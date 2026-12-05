@@ -4,6 +4,7 @@
 
 import CryptoKit
 import Foundation
+import OSLog
 import Security
 
 /// Authenticated execution-Host facts. The client never derives these from settings
@@ -1125,6 +1126,7 @@ nonisolated enum MacHostConfigurationPersistence {
 
 nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
     static let shared = MacRemoteHostConfigurationStore()
+    private static let logger = os.Logger(subsystem: "com.gaojc.Nola.mac", category: "MacRemoteHostConfigurationStore")
 
     private let keychainService = "com.gaojc.Nola.mac.connected-host"
     private let legacyKeychainAccount = "access-token"
@@ -1330,30 +1332,58 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
         var hosts = decodeSavedHostsLocked()
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return false }
         let removed = hosts.remove(at: index)
-        try? saveToken("", account: tokenKey(for: removed.id))
+
+        do {
+            try encodeSavedHostsLocked(hosts)
+        } catch {
+            Self.logger.error("Failed to persist host list after removing \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+
+        var persistedCleanly = true
+        do {
+            try saveToken("", account: tokenKey(for: removed.id))
+        } catch {
+            persistedCleanly = false
+            Self.logger.error("Failed to clear Keychain token for removed host \(removed.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
         if let removedURL = URL(string: removed.baseURLString) {
             NolaTailcatTransport.unregister(baseURL: removedURL)
         }
 
-        _ = try? encodeSavedHostsLocked(hosts)
         let currentActive = userDefaults.string(forKey: activeHostIDKey)
         if currentActive == id {
             if let next = hosts.first {
                 userDefaults.set(next.id, forKey: activeHostIDKey)
                 if syncsWithApplicationPort {
                     let nextToken = loadToken(account: tokenKey(for: next.id)) ?? ""
-                    try? syncLegacyConfigurationLocked(host: next, token: nextToken)
+                    do {
+                        try syncLegacyConfigurationLocked(host: next, token: nextToken)
+                    } catch {
+                        persistedCleanly = false
+                        Self.logger.error("Failed to sync fallback active host \(next.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    }
                 }
             } else {
                 userDefaults.removeObject(forKey: activeHostIDKey)
                 if syncsWithApplicationPort {
-                    try? saveToken("", account: legacyKeychainAccount)
-                    _ = try? applicationPort.deleteProductSetting(key: MacProductSettingKeys.connectedHostConfiguration)
+                    do {
+                        try saveToken("", account: legacyKeychainAccount)
+                    } catch {
+                        persistedCleanly = false
+                        Self.logger.error("Failed to clear legacy Keychain token: \(error.localizedDescription, privacy: .public)")
+                    }
+                    do {
+                        _ = try applicationPort.deleteProductSetting(key: MacProductSettingKeys.connectedHostConfiguration)
+                    } catch {
+                        persistedCleanly = false
+                        Self.logger.error("Failed to delete connected-host product setting: \(error.localizedDescription, privacy: .public)")
+                    }
                 }
             }
         }
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-        return true
+        return persistedCleanly
     }
 
     func updateHostMetadata(
@@ -1628,8 +1658,18 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            Self.logger.error("Keychain loadToken failed for account \(account, privacy: .public) with OSStatus \(status)")
+            return nil
+        }
+        guard let data = result as? Data else {
+            Self.logger.error("Keychain loadToken returned unexpected payload type for account \(account, privacy: .public)")
+            return nil
+        }
         return String(data: data, encoding: .utf8)
     }
 
@@ -2321,9 +2361,18 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         ]
         let envelope = try encrypt(payload, token: activeConfiguration.token)
         let body = try JSONSerialization.data(withJSONObject: envelope)
-        var request = URLRequest(
-            url: apiURL(baseURL: activeConfiguration.baseURL, path: "chat/conversations/\(trimmedID)/runtime-state")
-        )
+        let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        guard let encodedID = trimmedID.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        var requestURL = apiURL(baseURL: activeConfiguration.baseURL, path: "chat/conversations")
+        if var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false) {
+            components.percentEncodedPath += "/\(encodedID)/runtime-state"
+            if let composed = components.url {
+                requestURL = composed
+            }
+        }
+        var request = URLRequest(url: requestURL)
         request.httpMethod = "PATCH"
         request.httpBody = body
         request.timeoutInterval = 20

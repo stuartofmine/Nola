@@ -34,11 +34,23 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
             if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return is_forbidden_ip(IpAddr::V4(v4));
             }
+            let seg = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || (seg[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (seg[0] & 0xffc0) == 0xfe80 // Link-local fe80::/10
+                || (seg[0] & 0xffc0) == 0xfec0 // Deprecated site-local fec0::/10
+                || (seg[0] == 0x0064
+                    && seg[1] == 0xff9b
+                    && seg[2] == 0
+                    && seg[3] == 0
+                    && seg[4] == 0
+                    && seg[5] == 0) // NAT64 well-known 64:ff9b::/96
+                || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001) // NAT64 local-use 64:ff9b:1::/48
+                || seg[0] == 0x2002 // 6to4 2002::/16
+                || (seg[0] == 0x2001 && seg[1] == 0x0000) // Teredo 2001::/32
+                || (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0) // Discard-Only 100::/64
         }
     }
 }

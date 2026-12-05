@@ -75,13 +75,19 @@ pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<St
         format!("{base}/models")
     };
 
-    validate_configured_endpoint_url(&url)?;
+    let (validated_url, pinned_addrs) = validate_configured_endpoint_url(&url)?;
 
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     if is_local_or_lan_url(&url) {
         builder = builder.no_proxy();
+    }
+    if let Some(host) = validated_url.host_str() {
+        let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+        if !pinned_addrs.is_empty() && clean_host.parse::<std::net::IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(host, &pinned_addrs);
+        }
     }
     let client = builder
         .build()

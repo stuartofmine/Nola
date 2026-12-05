@@ -24,7 +24,7 @@ pub(super) struct ChannelReader {
     pub(super) pos: usize,
     pub(super) cancel: Option<Arc<AtomicBool>>,
     pub(super) finished_eof: bool,
-    pub(super) keepalive_interval: Duration,
+    pub(super) keepalive_interval: Option<Duration>,
 }
 
 impl ChannelReader {
@@ -35,8 +35,15 @@ impl ChannelReader {
             pos: 0,
             cancel: None,
             finished_eof: false,
-            keepalive_interval: DEFAULT_SSE_KEEPALIVE_INTERVAL,
+            keepalive_interval: Some(DEFAULT_SSE_KEEPALIVE_INTERVAL),
         }
+    }
+
+    /// Disable `: keepalive\n\n` injection for raw byte passthrough (e.g. gateway SSE proxy),
+    /// preventing synthetic comment frames from splicing mid-JSON-chunk across TCP boundaries.
+    pub(super) fn without_keepalive(mut self) -> Self {
+        self.keepalive_interval = None;
+        self
     }
 
     /// A paired client can resume a Host-owned turn after reconnecting. Its explicit
@@ -60,13 +67,13 @@ impl ChannelReader {
             pos: 0,
             cancel: Some(cancel),
             finished_eof: false,
-            keepalive_interval: DEFAULT_SSE_KEEPALIVE_INTERVAL,
+            keepalive_interval: Some(DEFAULT_SSE_KEEPALIVE_INTERVAL),
         }
     }
 
     #[cfg(test)]
     pub(super) fn with_keepalive_interval(mut self, interval: Duration) -> Self {
-        self.keepalive_interval = interval;
+        self.keepalive_interval = Some(interval);
         self
     }
 }
@@ -87,26 +94,41 @@ impl Read for ChannelReader {
             return Ok(0);
         }
         while self.pos >= self.buf.len() {
-            if self.finished_eof { return Ok(0); }
-            match self.rx.recv_timeout(self.keepalive_interval) {
-                Ok(chunk) if chunk.is_empty() => continue,
-                Ok(chunk) => {
-                    // Conversation-owned callbacks can outlive the response that installed them.
-                    self.finished_eof = chunk == b"data: [DONE]\n\n";
-                    self.buf = chunk;
-                    self.pos = 0;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // Periodic SSE comment keepalive forces socket write probes so
-                    // disconnected clients trigger Drop -> cancel within seconds instead
-                    // of locking the conversation in 409 conversation_busy for minutes.
-                    self.buf = SSE_KEEPALIVE_FRAME.to_vec();
-                    self.pos = 0;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.finished_eof = true;
-                    return Ok(0);
-                }
+            if self.finished_eof {
+                return Ok(0);
+            }
+            match self.keepalive_interval {
+                Some(interval) => match self.rx.recv_timeout(interval) {
+                    Ok(chunk) if chunk.is_empty() => continue,
+                    Ok(chunk) => {
+                        // Conversation-owned callbacks can outlive the response that installed them.
+                        self.finished_eof = chunk == b"data: [DONE]\n\n";
+                        self.buf = chunk;
+                        self.pos = 0;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Periodic SSE comment keepalive forces socket write probes so
+                        // disconnected clients trigger Drop -> cancel within seconds instead
+                        // of locking the conversation in 409 conversation_busy for minutes.
+                        self.buf = SSE_KEEPALIVE_FRAME.to_vec();
+                        self.pos = 0;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        self.finished_eof = true;
+                        return Ok(0);
+                    }
+                },
+                None => match self.rx.recv() {
+                    Ok(chunk) if chunk.is_empty() => continue,
+                    Ok(chunk) => {
+                        self.buf = chunk;
+                        self.pos = 0;
+                    }
+                    Err(_) => {
+                        self.finished_eof = true;
+                        return Ok(0);
+                    }
+                },
             }
         }
         let avail = &self.buf[self.pos..];

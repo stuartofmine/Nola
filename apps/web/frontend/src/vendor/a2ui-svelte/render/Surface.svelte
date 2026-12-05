@@ -4,6 +4,7 @@
     import type { UiSnapshot, UiInteraction, UiActionRef, UiEdit, UiSubmissionOutcome } from '../../../lib/generativeUi';
     import { readUiDraftState, saveUiDraftState, restoreUiAttempt, persistUiAttempt, retireUiAttempt, draftStateFromAttempt } from '../../../lib/uiDraftSession';
     import { uiIdentityKey, previewUiSurface, validateUiDraftPreview } from '../../../lib/generativeUi';
+    import { randomId } from '../../../lib/randomId';
     import type { UiDraftPreviewInput, UiDraftPreview } from '../../../lib/generativeUi';
     import { provideProjection } from './context';
     import Node from './Node.svelte';
@@ -95,13 +96,14 @@
                 draftRevision = recovered.revision;
                 unresolved = recovered.unresolved;
             }
-            restoring = false;
             failure = '';
         }).catch(error => {
             if (mounted) {
                 restoreFailed = true;
                 failure = error instanceof Error ? error.message : String(error);
             }
+        }).finally(() => {
+            if (mounted) restoring = false;
         });
         return () => { mounted = false; };
     });
@@ -169,7 +171,7 @@
         const edits = Object.values(drafts);
         const input: UiInteraction = { identity: snapshot.identity,
             expected_surface_revision: draftRevision ?? snapshot.revision, edits, action };
-        await deliver({ input, requestId: crypto.randomUUID(), submittedAtMs: Date.now() });
+        await deliver({ input, requestId: randomId(), submittedAtMs: Date.now() });
     }
     async function deliver(attempt: { input: UiInteraction; requestId: string; submittedAtMs: number }) {
         if (pending || !active()) return;
@@ -182,7 +184,6 @@
             await persistUiAttempt(mountedIdentity, attempt);
             const outcome = await oninteraction(attempt.input, attempt.requestId, attempt.submittedAtMs);
             if (identity !== uiIdentityKey(snapshot.identity) || !active()) return;
-            if (outcome.status !== 'unknown') await retireUiAttempt(mountedIdentity, attempt);
             if (outcome.status === 'committed') {
                 drafts = {};
                 draftRevision = null;
@@ -190,6 +191,13 @@
             } else {
                 failure = outcome.message;
                 unresolved = outcome.status === 'unknown' ? attempt : null;
+            }
+            if (outcome.status !== 'unknown') {
+                try {
+                    await retireUiAttempt(mountedIdentity, attempt);
+                } catch {
+                    // Best-effort cleanup; committed/rejected state is already finalized.
+                }
             }
         } catch (error) {
             if (identity === uiIdentityKey(snapshot.identity) && active()) {

@@ -328,6 +328,8 @@ fn source_group_blocked(record: &Value, groups: &BTreeSet<String>) -> bool {
                 | "local_file"
                 | "localfolder"
                 | "local_folder"
+                | "localdirectory"
+                | "local_directory"
                 | "dir"
                 | "directory"
                 | "folder"

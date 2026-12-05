@@ -346,6 +346,28 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
     Ok(())
 }
 
+/// Returns the smallest valid UTF-8 string strictly greater than every string starting with
+/// `prefix` (in SQLite `BINARY` / UTF-8 byte order), or `None` when `prefix` is empty or
+/// consists solely of `char::MAX` (`\u{10FFFF}`).
+fn next_prefix_upper_bound(prefix: &str) -> Option<String> {
+    for (byte_idx, ch) in prefix.char_indices().rev() {
+        let next = if ch == '\u{D7FF}' {
+            Some('\u{E000}')
+        } else if ch < char::MAX {
+            char::from_u32(ch as u32 + 1)
+        } else {
+            None
+        };
+        if let Some(next_ch) = next {
+            let mut upper = String::with_capacity(byte_idx + next_ch.len_utf8());
+            upper.push_str(&prefix[..byte_idx]);
+            upper.push(next_ch);
+            return Some(upper);
+        }
+    }
+    None
+}
+
 fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
     let mut stmt = conn.prepare("SELECT json, updated_at_ms FROM mcp_servers ORDER BY id")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
@@ -670,6 +692,8 @@ impl Store {
                  created_at_ms INTEGER NOT NULL,
                  updated_at_ms INTEGER NOT NULL
              );
+             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+                 ON sessions (updated_at_ms DESC, id);
 
              CREATE TABLE IF NOT EXISTS events (
                  scope TEXT NOT NULL,
@@ -703,6 +727,8 @@ impl Store {
                  created_at_ms INTEGER NOT NULL,
                  updated_at_ms INTEGER NOT NULL
              );
+             CREATE INDEX IF NOT EXISTS idx_memory_items_ns_updated
+                 ON memory_items (namespace, updated_at_ms DESC);
 
              CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
                  id UNINDEXED,
@@ -1691,14 +1717,27 @@ impl Store {
     /// List all KV entries whose key begins with `prefix` (case-sensitive, ordered by key).
     pub fn list_kv_prefix(&self, prefix: &str) -> Result<Vec<(String, Value)>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT key, value_json FROM kv WHERE key >= ?1 AND substr(key, 1, length(?1)) = ?1 ORDER BY key ASC",
-            )?;
-            let rows = stmt
-                .query_map(params![prefix], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = if let Some(upper) = next_prefix_upper_bound(prefix) {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT key, value_json FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key ASC",
+                )?;
+                let collected = stmt
+                    .query_map(params![prefix, upper], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            } else {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT key, value_json FROM kv WHERE key >= ?1 ORDER BY key ASC",
+                )?;
+                let collected = stmt
+                    .query_map(params![prefix], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                collected
+            };
             let mut out = Vec::with_capacity(rows.len());
             for (k, raw) in rows {
                 if let Ok(v) = serde_json::from_str::<Value>(&raw) {
@@ -1898,20 +1937,6 @@ impl Store {
     }
 }
 
-fn next_prefix_upper_bound(prefix: &str) -> Option<String> {
-    let mut bytes = prefix.as_bytes().to_vec();
-    while let Some(last) = bytes.pop() {
-        if last < 0xFF {
-            bytes.push(last + 1);
-            if let Ok(s) = String::from_utf8(bytes.clone()) {
-                return Some(s);
-            }
-            bytes.pop();
-        }
-    }
-    None
-}
-
 impl Store {
 
     // --- Sync Engine (Changes & Peer Cursors) ---
@@ -2026,25 +2051,25 @@ impl Store {
                 "DELETE FROM doc_chunks_fts WHERE source_id = ?1",
                 params![source_id],
             )?;
+            let mut insert_chunk = tx.prepare_cached(
+                "INSERT INTO doc_chunks (id, source_id, path, chunk_index, content, sha256, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            let mut insert_fts = tx.prepare_cached(
+                "INSERT INTO doc_chunks_fts (id, source_id, path, content)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
             for chunk in chunks {
-                tx.execute(
-                    "INSERT INTO doc_chunks (id, source_id, path, chunk_index, content, sha256, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        chunk.id,
-                        source_id,
-                        chunk.path,
-                        chunk.chunk_index,
-                        chunk.content,
-                        chunk.sha256,
-                        chunk.updated_at_ms,
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO doc_chunks_fts (id, source_id, path, content)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![chunk.id, source_id, chunk.path, chunk.content],
-                )?;
+                insert_chunk.execute(params![
+                    chunk.id,
+                    source_id,
+                    chunk.path,
+                    chunk.chunk_index,
+                    chunk.content,
+                    chunk.sha256,
+                    chunk.updated_at_ms,
+                ])?;
+                insert_fts.execute(params![chunk.id, source_id, chunk.path, chunk.content])?;
             }
             Ok(chunks.len())
         })
@@ -2256,49 +2281,51 @@ impl Store {
                 "DELETE FROM code_edges WHERE workspace_root = ?1 AND rel_path = ?2",
                 params![file.workspace_root, file.rel_path],
             )?;
+            let mut insert_symbol = tx.prepare_cached(
+                "INSERT INTO code_symbols (id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            let mut insert_symbol_fts = tx.prepare_cached(
+                "INSERT INTO code_symbols_fts (id, workspace_root, rel_path, name, qualified_name, signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
             for sym in symbols {
-                tx.execute(
-                    "INSERT INTO code_symbols (id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        sym.id,
-                        file.workspace_root,
-                        file.rel_path,
-                        sym.name,
-                        sym.qualified_name,
-                        sym.kind,
-                        sym.language,
-                        sym.start_line,
-                        sym.end_line,
-                        sym.signature,
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO code_symbols_fts (id, workspace_root, rel_path, name, qualified_name, signature)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        sym.id,
-                        file.workspace_root,
-                        file.rel_path,
-                        sym.name,
-                        sym.qualified_name,
-                        sym.signature,
-                    ],
-                )?;
+                insert_symbol.execute(params![
+                    sym.id,
+                    file.workspace_root,
+                    file.rel_path,
+                    sym.name,
+                    sym.qualified_name,
+                    sym.kind,
+                    sym.language,
+                    sym.start_line,
+                    sym.end_line,
+                    sym.signature,
+                ])?;
+                insert_symbol_fts.execute(params![
+                    sym.id,
+                    file.workspace_root,
+                    file.rel_path,
+                    sym.name,
+                    sym.qualified_name,
+                    sym.signature,
+                ])?;
             }
+            drop(insert_symbol);
+            drop(insert_symbol_fts);
+            let mut insert_edge = tx.prepare_cached(
+                "INSERT INTO code_edges (workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
             for edge in edges {
-                tx.execute(
-                    "INSERT INTO code_edges (workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        file.workspace_root,
-                        edge.from_symbol,
-                        edge.to_symbol,
-                        file.rel_path,
-                        edge.line,
-                        edge.edge_kind,
-                    ],
-                )?;
+                insert_edge.execute(params![
+                    file.workspace_root,
+                    edge.from_symbol,
+                    edge.to_symbol,
+                    file.rel_path,
+                    edge.line,
+                    edge.edge_kind,
+                ])?;
             }
             Ok(())
         })
@@ -3702,5 +3729,89 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("/secret/path"));
+    }
+
+    #[test]
+    fn list_kv_prefix_matches_exact_boundaries_and_schema_indexes_exist() {
+        let store = Store::open_in_memory().unwrap();
+        let entries = [
+            ("prefi", serde_json::json!(0)),
+            ("prefix", serde_json::json!(1)),
+            ("prefix:a", serde_json::json!(2)),
+            ("prefix:z", serde_json::json!(3)),
+            ("prefix;", serde_json::json!(4)),
+            ("prefix\u{7f}", serde_json::json!(5)),
+            ("prefix\u{7f}sub", serde_json::json!(6)),
+            ("prefix\u{80}", serde_json::json!(7)),
+            ("prefix\u{ff}", serde_json::json!(8)),
+            ("prefix\u{ff}tail", serde_json::json!(9)),
+            ("prefix\u{100}", serde_json::json!(10)),
+            ("prefiy", serde_json::json!(11)),
+            ("中文:1", serde_json::json!(12)),
+            ("中\u{6588}:1", serde_json::json!(13)),
+            ("\u{10FFFF}a", serde_json::json!(14)),
+        ];
+        for (k, v) in &entries {
+            store.set_kv(k, v).unwrap();
+        }
+
+        let keys_for = |prefix: &str| -> Vec<String> {
+            store
+                .list_kv_prefix(prefix)
+                .unwrap()
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
+        };
+
+        assert_eq!(
+            keys_for("prefix:"),
+            vec!["prefix:a".to_string(), "prefix:z".to_string()]
+        );
+        assert_eq!(
+            keys_for("prefix"),
+            vec![
+                "prefix".to_string(),
+                "prefix:a".to_string(),
+                "prefix:z".to_string(),
+                "prefix;".to_string(),
+                "prefix\u{7f}".to_string(),
+                "prefix\u{7f}sub".to_string(),
+                "prefix\u{80}".to_string(),
+                "prefix\u{ff}".to_string(),
+                "prefix\u{ff}tail".to_string(),
+                "prefix\u{100}".to_string(),
+            ]
+        );
+        assert_eq!(
+            keys_for("prefix\u{7f}"),
+            vec!["prefix\u{7f}".to_string(), "prefix\u{7f}sub".to_string()]
+        );
+        assert_eq!(
+            keys_for("prefix\u{ff}"),
+            vec!["prefix\u{ff}".to_string(), "prefix\u{ff}tail".to_string()]
+        );
+        assert_eq!(keys_for("中文:"), vec!["中文:1".to_string()]);
+        assert_eq!(keys_for("\u{10FFFF}"), vec!["\u{10FFFF}a".to_string()]);
+        assert_eq!(keys_for("").len(), entries.len());
+
+        store
+            .with_conn(|conn| {
+                let user_ver: u32 = conn.query_row("PRAGMA user_version;", [], |r| {
+                    let v: i64 = r.get(0)?;
+                    Ok(v as u32)
+                })?;
+                assert_eq!(user_ver, NOLA_SQLITE_USER_VERSION);
+                for idx in ["idx_sessions_updated_at", "idx_memory_items_ns_updated"] {
+                    let exists: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                        params![idx],
+                        |r| r.get(0),
+                    )?;
+                    assert!(exists, "expected index {idx} to exist");
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }

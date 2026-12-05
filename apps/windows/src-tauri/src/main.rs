@@ -172,8 +172,9 @@ fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
 
 pub(crate) fn stop_host(app: &AppHandle) {
     let state = app.state::<Desktop>();
-    let mut guard = lock_unpoisoned(&state.host);
-    if let Some(mut host) = guard.take() {
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    let host = lock_unpoisoned(&state.host).take();
+    if let Some(mut host) = host {
         host.stop();
     }
 }
@@ -341,11 +342,15 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
         if state.generation.load(Ordering::SeqCst) != generation {
             return Ok(());
         }
-        let (mut child, origin) = host::Host::start(
+        let Some((mut child, origin)) = host::Host::start(
             &path.resource_dir().map_err(|e| e.to_string())?,
             &data,
             &workspace,
-        )?;
+            &|| state.generation.load(Ordering::SeqCst) != generation,
+        )?
+        else {
+            return Ok(());
+        };
         if state.generation.load(Ordering::SeqCst) != generation {
             child.stop();
             return Ok(());

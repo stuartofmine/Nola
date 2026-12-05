@@ -440,29 +440,50 @@ struct AppleStreamingInlineText: View {
     let renderedText: String
     let streaming: Bool
     let reduceMotion: Bool
+    let visiblePrefixCount: Int
     let render: ([AppleInlineAppendRevealState.Segment]) -> Text
-    @State private var reveal: AppleInlineAppendRevealState
+    @State private var reveal: AppleInlineAppendRevealState?
 
     init(renderedText: String, streaming: Bool, reduceMotion: Bool, visiblePrefixCount: Int = 0,
          render: @escaping ([AppleInlineAppendRevealState.Segment]) -> Text) {
-        self.renderedText = renderedText; self.streaming = streaming; self.reduceMotion = reduceMotion; self.render = render
-        _reveal = State(initialValue: AppleInlineAppendRevealState(text: renderedText,
-            streaming: streaming && !reduceMotion, visiblePrefixCount: visiblePrefixCount, at: Date()))
+        self.renderedText = renderedText
+        self.streaming = streaming
+        self.reduceMotion = reduceMotion
+        self.visiblePrefixCount = visiblePrefixCount
+        self.render = render
     }
 
     var body: some View {
-        if streaming || !reveal.segments.isEmpty { animatedText }
+        if streaming || !(reveal?.segments.isEmpty ?? true) { animatedText }
         else { render([]) }
     }
 
     private var animatedText: some View {
-        let projection = reveal.updating(text: renderedText, streaming: streaming, reduceMotion: reduceMotion, at: Date())
+        let projection: AppleInlineAppendRevealState
+        if let current = reveal {
+            if current.text == renderedText,
+               !reduceMotion,
+               streaming == (current.completedAt == nil),
+               current.segments.isEmpty {
+                projection = current
+            } else {
+                projection = current.updating(text: renderedText, streaming: streaming, reduceMotion: reduceMotion, at: Date())
+            }
+        } else {
+            projection = AppleInlineAppendRevealState(
+                text: renderedText,
+                streaming: streaming && !reduceMotion,
+                visiblePrefixCount: visiblePrefixCount,
+                at: Date()
+            )
+        }
         let starts = Dictionary(uniqueKeysWithValues: projection.segments.map { ($0.id, $0.startedAt) })
+        let segmentOrder = projection.segments.map(\.id)
         let text = render(projection.segments)
         return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: starts.isEmpty || reduceMotion)) { timeline in
             if #available(iOS 18.0, macOS 15.0, *) {
                 text.textRenderer(ApplePhraseTextRenderer(now: timeline.date, startedAt: starts,
-                    segmentOrder: projection.segments.map(\.id), completedAt: projection.completedAt, reduceMotion: reduceMotion))
+                    segmentOrder: segmentOrder, completedAt: projection.completedAt, reduceMotion: reduceMotion))
             } else {
                 text
             }
@@ -472,7 +493,7 @@ struct AppleStreamingInlineText: View {
             guard let latest = projection.segments.map(\.startedAt).max() else { return }
             do { try await Task.sleep(for: .seconds(max(0, min(latest.addingTimeInterval(AppleStreamingRevealTiming.duration), projection.completedAt?.addingTimeInterval(AppleStreamingRevealTiming.completionDuration) ?? .distantFuture).timeIntervalSinceNow))) }
             catch { return }
-            reveal.segments = []
+            reveal?.segments = []
         }
     }
 }
@@ -491,19 +512,26 @@ struct AppleStreamingAttributedText: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         AppleStreamingInlineText(renderedText: String(value.characters), streaming: streaming, reduceMotion: reduceMotion) { segments in
+            if segments.isEmpty { return Text(value) }
+            let characters = value.characters
             var text = Text("")
             var cursor = 0
-            func slice(_ range: Range<Int>) -> Text {
-                let lower = value.characters.index(value.startIndex, offsetBy: range.lowerBound)
-                let upper = value.characters.index(value.startIndex, offsetBy: range.upperBound)
-                return Text(AttributedString(value[lower..<upper]))
+            var cursorIndex = value.startIndex
+            func slice(to target: Int) -> Text {
+                guard target > cursor else { return Text("") }
+                let nextIndex = characters.index(cursorIndex, offsetBy: target - cursor, limitedBy: value.endIndex) ?? value.endIndex
+                let result = Text(AttributedString(value[cursorIndex..<nextIndex]))
+                cursor = target
+                cursorIndex = nextIndex
+                return result
             }
             for segment in segments {
-                if cursor < segment.range.lowerBound { text = text + slice(cursor..<segment.range.lowerBound) }
-                text = text + slice(segment.range).customAttribute(ApplePhraseRevealAttribute(id: segment.id))
-                cursor = segment.range.upperBound
+                if cursor < segment.range.lowerBound { text = text + slice(to: segment.range.lowerBound) }
+                text = text + slice(to: segment.range.upperBound).customAttribute(ApplePhraseRevealAttribute(id: segment.id))
             }
-            if cursor < value.characters.count { text = text + slice(cursor..<value.characters.count) }
+            if cursorIndex < value.endIndex {
+                text = text + Text(AttributedString(value[cursorIndex..<value.endIndex]))
+            }
             return text
         }
     }

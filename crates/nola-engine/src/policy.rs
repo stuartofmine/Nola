@@ -391,12 +391,41 @@ fn rm_args_include_force_option(args: &[String]) -> bool {
 }
 
 fn extract_shell_c_script(args: &[String]) -> Option<&str> {
-    match args {
-        [flag, script] if matches!(flag.as_str(), "-c" | "-lc" | "-cl") => Some(script.as_str()),
-        [f1, f2, script] if f1 == "-l" && f2 == "-c" => Some(script.as_str()),
-        [f1, f2, script] if f1 == "-c" && f2 == "-l" => Some(script.as_str()),
-        _ => None,
+    let mut i = 0;
+    let mut found_c = false;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            return if found_c {
+                args.get(i + 1).map(String::as_str)
+            } else {
+                None
+            };
+        }
+        if arg.starts_with("--") {
+            if matches!(arg, "--rcfile" | "--init-file") {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if (arg.starts_with('-') || arg.starts_with('+')) && arg.len() > 1 {
+            let is_dash = arg.starts_with('-');
+            let flags = &arg[1..];
+            if is_dash && flags.contains('c') {
+                found_c = true;
+            }
+            if flags.contains('o') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        return if found_c { Some(arg) } else { None };
     }
+    None
 }
 
 /// Extract inner scripts of unquoted or double-quoted `$(...)` and backtick substitutions.
@@ -1095,13 +1124,7 @@ fn is_readonly_safe_segment(
                     matches!(a.as_str(), "-d" | "-dv" | "-dvv" | "--display" | "--verify" | "-v")
                 })
         }
-        "tar" => args.first().is_some_and(|a| {
-            (a.contains('t') || a == "--list")
-                && !a.contains('x')
-                && !a.contains('c')
-                && !a.contains('r')
-                && !a.contains('u')
-        }),
+        "tar" => is_readonly_safe_tar_args(args),
         "unzip" => args
             .iter()
             .any(|a| matches!(a.as_str(), "-l" | "-Z" | "-p" | "-t")),
@@ -1134,10 +1157,14 @@ fn is_readonly_safe_segment(
             args.first().map(String::as_str),
             Some("--version" | "version" | "ps" | "images" | "info" | "inspect")
         ),
-        "kubectl" => matches!(
-            args.first().map(String::as_str),
-            Some("version" | "get" | "describe" | "config" | "api-resources" | "cluster-info")
-        ) && !args.iter().any(|a| matches!(a.as_str(), "set-context" | "use-context" | "delete-context")),
+        "kubectl" => match args.first().map(String::as_str) {
+            Some("version" | "get" | "describe" | "api-resources" | "cluster-info") => true,
+            Some("config") => matches!(
+                args.get(1).map(String::as_str),
+                Some("view" | "get-contexts" | "current-context" | "get-clusters")
+            ),
+            _ => false,
+        },
         "gh" => matches!(
             (args.first().map(String::as_str), args.get(1).map(String::as_str)),
             (Some("--version" | "version"), _)
@@ -1148,8 +1175,16 @@ fn is_readonly_safe_segment(
         "bat" | "batcat" | "ag" | "ack" => !args.iter().any(|a| {
             a == "--pager" || a.starts_with("--pager=")
         }),
-        "bash" | "zsh" | "sh" => extract_shell_c_script(args)
-            .is_some_and(|script| is_readonly_safe_shell_command_with_depth(script, workspace_root, depth + 1)),
+        "bash" | "zsh" | "sh" => {
+            !args.iter().any(|a| {
+                a == "--rcfile"
+                    || a.starts_with("--rcfile=")
+                    || a == "--init-file"
+                    || a.starts_with("--init-file=")
+            }) && extract_shell_c_script(args).is_some_and(|script| {
+                is_readonly_safe_shell_command_with_depth(script, workspace_root, depth + 1)
+            })
+        }
         "cd" => is_readonly_safe_cd_args(args, workspace_root),
         // Strictly allow read-only line-range printing (`sed -n '1,12p' [file]`), never `-i`/`-f`/`w`/`e`.
         "sed" => is_readonly_safe_sed_args(args),
@@ -1198,6 +1233,74 @@ fn is_readonly_safe_segment(
         "git" => is_readonly_safe_git_args(args, workspace_root),
         _ => false,
     }
+}
+
+fn is_readonly_safe_tar_args(args: &[String]) -> bool {
+    if args.is_empty() {
+        return false;
+    }
+    let mut has_list = false;
+    let mut expects_value = false;
+    for (idx, arg) in args.iter().enumerate() {
+        if arg == "--" {
+            break;
+        }
+        if expects_value {
+            expects_value = false;
+            continue;
+        }
+        if arg == "--list" {
+            has_list = true;
+            continue;
+        }
+        if arg.starts_with("--") {
+            let opt = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
+            // Allowlist safe read-only long flags; reject --checkpoint-action, --to-command,
+            // --use-compress-program, --rsh-command, --rmt-command, --info-script, etc.
+            match opt {
+                "--verbose"
+                | "--gzip"
+                | "--gunzip"
+                | "--ungzip"
+                | "--bzip2"
+                | "--xz"
+                | "--zstd"
+                | "--auto-compress"
+                | "--utc"
+                | "--full-time"
+                | "--numeric-owner"
+                | "--ignore-zeros" => {}
+                "--file" | "--directory" | "--exclude" => {
+                    if !arg.contains('=') {
+                        expects_value = true;
+                    }
+                }
+                _ => return false,
+            }
+            continue;
+        }
+        if arg.starts_with('-') || idx == 0 {
+            let flags = arg.strip_prefix('-').unwrap_or(arg.as_str());
+            if flags.is_empty() {
+                return false;
+            }
+            for ch in flags.chars() {
+                match ch {
+                    't' => has_list = true,
+                    'v' | 'z' | 'j' | 'J' | 'a' | 'i' | 'k' | 'm' | 'p' => {}
+                    'f' | 'C' => {
+                        if flags.ends_with(ch) {
+                            expects_value = true;
+                        }
+                        break;
+                    }
+                    // Reject -x/-c/-r/-u/-I/-F and any other non-allowlisted short flags
+                    _ => return false,
+                }
+            }
+        }
+    }
+    has_list
 }
 
 fn is_readonly_safe_xargs_args(args: &[String], workspace_root: &Path, depth: usize) -> bool {
@@ -2587,8 +2690,20 @@ fn tool_matches(pattern: &str, tool_name: &str, domain: CapabilityDomain) -> boo
     if (p == "bash" || p == "pty_exec" || p == "process") && domain == CapabilityDomain::Process {
         return true;
     }
-    let domain_str = format!("{domain:?}").to_ascii_lowercase();
-    if p.to_ascii_lowercase() == domain_str {
+    let domain_compact = format!("{domain:?}").to_ascii_lowercase();
+    let domain_snake = match domain {
+        CapabilityDomain::FilesRead => "files_read",
+        CapabilityDomain::FilesWrite => "files_write",
+        CapabilityDomain::Process => "process",
+        CapabilityDomain::Network => "network",
+        CapabilityDomain::Browser => "browser",
+        CapabilityDomain::Memory => "memory",
+        CapabilityDomain::Mcp => "mcp",
+        CapabilityDomain::InteractiveUi => "interactive_ui",
+        CapabilityDomain::System => "system",
+    };
+    let p_lower = p.to_ascii_lowercase();
+    if p_lower == domain_compact || p_lower == domain_snake {
         return true;
     }
     // Enforce strict MCP server-name boundaries so `mcp__a*` never over-matches `mcp__admin__delete`
@@ -3789,5 +3904,161 @@ mod codex_compat_tests {
             policy.evaluate(&computer_spec, &json!({"action": "get_clipboard"}), ws_path).action,
             PermissionAction::Ask
         );
+    }
+
+    #[test]
+    fn tar_and_kubectl_config_readonly_hardening() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_path = ws.path();
+        let policy = EffectivePolicy::load(ws_path, None, false, Some(PermissionProfile::Cautious), true);
+        let bash_spec = make_spec("bash", CapabilityDomain::Process, false);
+
+        // Safe tar listing commands remain allowed
+        for safe_cmd in [
+            "tar -tf archive.tar",
+            "tar -tzvf archive.tar.gz",
+            "tar --list -f archive.tar",
+            "tar tf archive.tar",
+        ] {
+            assert_eq!(
+                policy.evaluate(&bash_spec, &json!({"command": safe_cmd}), ws_path).action,
+                PermissionAction::Allow,
+                "expected safe tar command to be allowed: {safe_cmd}"
+            );
+        }
+
+        // Dangerous tar flags MUST NOT be treated as read-only safe
+        for unsafe_cmd in [
+            "tar -tf archive.tar --checkpoint=1 --checkpoint-action=exec=id",
+            "tar -tf archive.tar --to-command=sh",
+            "tar -tf archive.tar --use-compress-program=sh",
+            "tar -tf archive.tar -I sh",
+            "tar -tIf sh archive.tar",
+            "tar --list -f archive.tar --rsh-command=sh",
+            "tar -xf archive.tar",
+        ] {
+            assert_ne!(
+                policy.evaluate(&bash_spec, &json!({"command": unsafe_cmd}), ws_path).action,
+                PermissionAction::Allow,
+                "expected unsafe tar command to require approval/deny: {unsafe_cmd}"
+            );
+        }
+
+        // Safe kubectl config subcommands remain allowed
+        for safe_cmd in [
+            "kubectl config view",
+            "kubectl config get-contexts",
+            "kubectl config current-context",
+            "kubectl config get-clusters",
+        ] {
+            assert_eq!(
+                policy.evaluate(&bash_spec, &json!({"command": safe_cmd}), ws_path).action,
+                PermissionAction::Allow,
+                "expected safe kubectl config command to be allowed: {safe_cmd}"
+            );
+        }
+
+        // Mutating / non-allowlisted kubectl config subcommands MUST NOT be allowed
+        for unsafe_cmd in [
+            "kubectl config set-credentials admin --token=abc",
+            "kubectl config set-cluster prod --server=https://evil.example",
+            "kubectl config set current-context prod",
+            "kubectl config unset users.admin",
+            "kubectl config delete-cluster prod",
+            "kubectl config use-context prod",
+            "kubectl config",
+        ] {
+            assert_ne!(
+                policy.evaluate(&bash_spec, &json!({"command": unsafe_cmd}), ws_path).action,
+                PermissionAction::Allow,
+                "expected unsafe kubectl config command to require approval/deny: {unsafe_cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_shell_c_script_handles_flag_clusters_long_flags_and_positional_args() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_path = ws.path();
+        let policy = EffectivePolicy::load(ws_path, None, false, Some(PermissionProfile::Cautious), true);
+        let bash_spec = make_spec("bash", CapabilityDomain::Process, false);
+
+        // Dangerous nested scripts hidden behind flag clusters, long flags, or trailing $0 args MUST be detected
+        for dangerous_cmd in [
+            "bash -ec 'rm -rf /tmp/x'",
+            "bash -xc 'rm -rf /tmp/x'",
+            "bash --noprofile -c 'rm -rf /tmp/x'",
+            "bash --noprofile --norc -lc 'rm -rf /tmp/x'",
+            "bash -c 'rm -rf /tmp/x' _",
+            "sh -c 'rm -rf /tmp/x' _ arg1 arg2",
+            "zsh -o errexit -c 'rm -rf /tmp/x' _",
+            "bash -c -- 'rm -rf /tmp/x' _",
+        ] {
+            assert_eq!(
+                dangerous_shell_command_reason(dangerous_cmd),
+                Some("forced_rm"),
+                "expected dangerous nested shell -c command to be flagged as forced_rm: {dangerous_cmd}"
+            );
+            assert_ne!(
+                policy.evaluate(&bash_spec, &json!({"command": dangerous_cmd}), ws_path).action,
+                PermissionAction::Allow,
+                "expected dangerous nested shell -c command not to be auto-allowed: {dangerous_cmd}"
+            );
+        }
+
+        // Safe read-only bash -c with --rcfile MUST NOT be auto-allowed
+        assert_ne!(
+            policy
+                .evaluate(&bash_spec, &json!({"command": "bash --rcfile /tmp/evil.sh -c 'ls'"}), ws_path)
+                .action,
+            PermissionAction::Allow
+        );
+    }
+
+    #[test]
+    fn tool_matches_accepts_canonical_snake_case_capability_domains() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_path = ws.path();
+        let write_spec = make_spec("write_file", CapabilityDomain::FilesWrite, false);
+        let read_spec = make_spec("read_file", CapabilityDomain::FilesRead, true);
+        let ui_spec = make_spec("request_user_input", CapabilityDomain::InteractiveUi, false);
+
+        let mut policy = EffectivePolicy::load(ws_path, None, false, Some(PermissionProfile::AllowAll), true);
+        policy.rules.push(PermissionRule {
+            scope: RuleScope::User,
+            action: PermissionAction::Deny,
+            tool_pattern: "files_write".into(),
+            resource_pattern: None,
+        });
+        policy.rules.push(PermissionRule {
+            scope: RuleScope::User,
+            action: PermissionAction::Ask,
+            tool_pattern: "files_read".into(),
+            resource_pattern: None,
+        });
+        policy.rules.push(PermissionRule {
+            scope: RuleScope::User,
+            action: PermissionAction::Deny,
+            tool_pattern: "interactive_ui".into(),
+            resource_pattern: None,
+        });
+
+        assert_eq!(
+            policy.evaluate(&write_spec, &json!({"path": "a.txt"}), ws_path).action,
+            PermissionAction::Deny
+        );
+        assert_eq!(
+            policy.evaluate(&read_spec, &json!({"path": "a.txt"}), ws_path).action,
+            PermissionAction::Ask
+        );
+        assert_eq!(
+            policy.evaluate(&ui_spec, &json!({"question": "hi?"}), ws_path).action,
+            PermissionAction::Deny
+        );
+        // Legacy compact lowercase still matches
+        assert!(tool_matches("fileswrite", "write_file", CapabilityDomain::FilesWrite));
+        assert!(tool_matches("files_write", "write_file", CapabilityDomain::FilesWrite));
+        assert!(tool_matches("FILES_READ", "read_file", CapabilityDomain::FilesRead));
+        assert!(tool_matches("interactive_ui", "request_user_input", CapabilityDomain::InteractiveUi));
     }
 }

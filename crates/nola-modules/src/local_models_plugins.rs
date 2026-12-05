@@ -497,6 +497,39 @@ impl Default for LocalModelProcessManager {
     }
 }
 
+const MAX_MODEL_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+
+fn effective_model_download_cap(expected_bytes: Option<u64>) -> u64 {
+    expected_bytes
+        .filter(|&b| b > 0)
+        .map(|b| b.min(MAX_MODEL_DOWNLOAD_BYTES))
+        .unwrap_or(MAX_MODEL_DOWNLOAD_BYTES)
+}
+
+fn validate_local_model_extra_args(extra_args: &[String]) -> Result<(), String> {
+    for raw in extra_args {
+        let arg = raw.trim();
+        let blocked = arg == "--host"
+            || arg.starts_with("--host=")
+            || arg == "-H"
+            || arg.starts_with("-H=")
+            || (arg.len() > 2 && arg.starts_with("-H"))
+            || arg == "--port"
+            || arg.starts_with("--port=")
+            || arg == "-p"
+            || arg.starts_with("-p=")
+            || (arg.len() > 2
+                && arg.starts_with("-p")
+                && arg[2..].chars().all(|c| c.is_ascii_digit()));
+        if blocked {
+            return Err(format!(
+                "extra_args cannot override loopback host/port flag '{arg}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl LocalModelProcessManager {
     pub fn new() -> Self {
         Self {
@@ -628,6 +661,7 @@ impl LocalModelProcessManager {
         port: u16,
         extra_args: &[String],
     ) -> Result<Value, String> {
+        validate_local_model_extra_args(extra_args)?;
         let status = probe_engine_status(engine);
         let ready = status.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
         let Some(binary_path) = status
@@ -1732,7 +1766,7 @@ impl ModelDownloadManager {
 
                     for hop in 0..=MAX_REDIRECTS {
                         let mut builder = reqwest::blocking::Client::builder()
-                            .timeout(Duration::from_secs(300))
+                            .connect_timeout(Duration::from_secs(30))
                             .redirect(reqwest::redirect::Policy::none())
                             .user_agent("Nola/2.0");
                         if current_is_loopback {
@@ -1781,7 +1815,15 @@ impl ModelDownloadManager {
                         .ok_or_else(|| "download failed without final HTTP response".to_string())?;
                     let status_code = resp.status();
 
+                    let max_download_bytes = effective_model_download_cap(plan_bg.expected_bytes);
+
                     if status_code.as_u16() == 416 && existing_bytes > 0 {
+                        if existing_bytes > max_download_bytes {
+                            let _ = fs::remove_file(&part_path);
+                            return Err(format!(
+                                "download size {existing_bytes} bytes exceeds maximum allowed {max_download_bytes} bytes"
+                            ));
+                        }
                         // Existing `.part` is already at or beyond server size; proceed to verification.
                         state_bg.downloaded_bytes = existing_bytes;
                         state_bg.total_bytes = Some(existing_bytes);
@@ -1796,6 +1838,13 @@ impl ModelDownloadManager {
                         } else {
                             content_len.or(plan_bg.expected_bytes)
                         };
+                        if let Some(t) = total {
+                            if t > max_download_bytes {
+                                return Err(format!(
+                                    "download size {t} bytes exceeds maximum allowed {max_download_bytes} bytes"
+                                ));
+                            }
+                        }
                         let mut file = if is_partial {
                             state_bg.downloaded_bytes = existing_bytes;
                             OpenOptions::new()
@@ -1833,10 +1882,18 @@ impl ModelDownloadManager {
                             if n == 0 {
                                 break;
                             }
+                            let next_downloaded =
+                                state_bg.downloaded_bytes.saturating_add(n as u64);
+                            if next_downloaded > max_download_bytes {
+                                drop(file);
+                                let _ = fs::remove_file(&part_path);
+                                return Err(format!(
+                                    "download exceeded maximum allowed size of {max_download_bytes} bytes"
+                                ));
+                            }
                             file.write_all(&buf[..n])
                                 .map_err(|e| format!("disk write error: {e}"))?;
-                            state_bg.downloaded_bytes =
-                                state_bg.downloaded_bytes.saturating_add(n as u64);
+                            state_bg.downloaded_bytes = next_downloaded;
                             since_flush_bytes = since_flush_bytes.saturating_add(n as u64);
                             if since_flush_bytes >= 262_144
                                 || last_persist.elapsed() >= Duration::from_millis(200)
@@ -4157,5 +4214,126 @@ mod tests {
             flag_err.contains("must not start with '-'"),
             "expected flag rejection, got: {flag_err}"
         );
+    }
+
+    #[test]
+    fn p1_58_model_download_enforces_byte_cap_and_no_300s_cap() {
+        assert_eq!(effective_model_download_cap(None), MAX_MODEL_DOWNLOAD_BYTES);
+        assert_eq!(effective_model_download_cap(Some(0)), MAX_MODEL_DOWNLOAD_BYTES);
+        assert_eq!(effective_model_download_cap(Some(1024)), 1024);
+        assert_eq!(
+            effective_model_download_cap(Some(MAX_MODEL_DOWNLOAD_BYTES + 1)),
+            MAX_MODEL_DOWNLOAD_BYTES
+        );
+
+        // Start a local loopback HTTP server returning 64 bytes while expected_bytes is 16.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let body = vec![b'A'; 64];
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let mgr: &'static ModelDownloadManager = Box::leak(Box::new(ModelDownloadManager::new()));
+        let dest = dir.path().join("oversized.gguf");
+        let state = mgr
+            .start_download(
+                &store,
+                ModelDownloadPlan {
+                    id: None,
+                    name: "oversized".into(),
+                    engine: "llama.cpp".into(),
+                    url: format!("http://{addr}/oversized.gguf"),
+                    dest_path: dest.display().to_string(),
+                    sha256: None,
+                    quantization: None,
+                    expected_bytes: Some(16),
+                },
+            )
+            .unwrap();
+
+        let mut final_status = String::new();
+        let mut final_error: Option<String> = None;
+        for _ in 0..100 {
+            let cur = mgr.current_status(&store);
+            if cur.get("id").and_then(|v| v.as_str()) == Some(state.id.as_str()) {
+                final_status = cur
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                final_error = cur
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                if final_status == "failed" || final_status == "installed" {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = srv.join();
+        assert_eq!(final_status, "failed");
+        assert!(
+            final_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("exceeds maximum allowed"),
+            "unexpected error: {:?}",
+            final_error
+        );
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn p1_59_start_local_model_rejects_host_and_port_override_flags() {
+        for bad in [
+            vec!["--host".into(), "0.0.0.0".into()],
+            vec!["--host=0.0.0.0".into()],
+            vec!["-H".into(), "0.0.0.0".into()],
+            vec!["-H=0.0.0.0".into()],
+            vec!["-H0.0.0.0".into()],
+            vec!["--port".into(), "9999".into()],
+            vec!["--port=9999".into()],
+            vec!["-p".into(), "9999".into()],
+            vec!["-p=9999".into()],
+            vec!["-p9999".into()],
+        ] {
+            let err = validate_local_model_extra_args(&bad).unwrap_err();
+            assert!(
+                err.contains("loopback host/port"),
+                "expected loopback flag rejection for {bad:?}, got: {err}"
+            );
+        }
+        assert!(validate_local_model_extra_args(&[
+            "--ctx-size".into(),
+            "4096".into(),
+            "--threads".into(),
+            "4".into(),
+        ])
+        .is_ok());
+
+        let mgr = LocalModelProcessManager::new();
+        let err = mgr
+            .start_local_model(
+                "m1",
+                "llama.cpp",
+                "/tmp/model.gguf",
+                8081,
+                &["--host=0.0.0.0".into()],
+            )
+            .unwrap_err();
+        assert!(err.contains("loopback host/port"), "got: {err}");
     }
 }

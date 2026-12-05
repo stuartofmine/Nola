@@ -1269,3 +1269,21 @@ fn mobile_web_search_and_web_fetch_resolve_under_network_read_only_policy() {
         }
     }
 }
+
+#[test]
+fn ffi_panic_guards_catch_unwinds_and_return_clean_fallbacks() {
+    let ptr = ffi_catch_cstr(|| panic!("simulated ffi boom"));
+    assert!(!ptr.is_null());
+    let json_str = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_string();
+    unsafe { nola_core_free_c_string(ptr) };
+    let val: Value = serde_json::from_str(&json_str).expect("valid error json");
+    assert_eq!(val["ok"], json!(false));
+    assert_eq!(val["error"], json!("internal_panic"));
+    assert_eq!(val["message"], json!("simulated ffi boom"));
+
+    let null_ptr: *mut NolaCoreApplication = ffi_catch_ptr(|| panic!("ptr boom"));
+    assert!(null_ptr.is_null());
+    assert!(!ffi_catch_bool(|| panic!("bool boom")));
+    assert_eq!(ffi_catch_usize(|| panic!("usize boom")), 0);
+    ffi_catch_void(|| panic!("void boom"));
+}

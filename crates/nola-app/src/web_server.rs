@@ -13,8 +13,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::Utc;
@@ -111,7 +111,9 @@ use paired::*;
 use static_assets::*;
 use tailcat::*;
 
-const MAX_CONCURRENT_REQUESTS: usize = 32;
+const MAX_CONCURRENT_SSE_REQUESTS: usize = 32;
+const MAX_CONCURRENT_API_REQUESTS: usize = 64;
+const MAX_CONCURRENT_CONTROL_REQUESTS: usize = 32;
 
 struct WebServerState {
     store: Store,
@@ -142,29 +144,117 @@ struct WebServerState {
     self_lan_host: Option<crate::lan_discovery::DiscoveredLanHost>,
 }
 
-struct RequestSlotGuard {
-    limiter: Arc<(Mutex<usize>, Condvar)>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestPool {
+    Control,
+    Sse,
+    Api,
 }
 
-impl Drop for RequestSlotGuard {
-    fn drop(&mut self) {
-        let (lock, cvar) = &*self.limiter;
-        if let Ok(mut in_flight) = lock.lock() {
-            *in_flight = in_flight.saturating_sub(1);
-            cvar.notify_one();
+fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>) -> RequestPool {
+    let raw_path = url.split('?').next().unwrap_or(url);
+    let normalized = raw_path
+        .strip_prefix("/api/mobile/")
+        .map(|rest| format!("/api/{rest}"));
+    let path = normalized.as_deref().unwrap_or(raw_path);
+
+    if path == "/api/health"
+        || path.ends_with("/cancel")
+        || (path.starts_with("/api/chat/conversations/")
+            && (path.ends_with("/runtime-state")
+                || path.ends_with("/runtime-snapshot")
+                || path.contains("/approvals/")
+                || path.contains("/questions/")))
+    {
+        return RequestPool::Control;
+    }
+
+    let accepts_sse = accept_header
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+    if accepts_sse
+        || (*method == Method::Get
+            && (path == "/api/activity/stream"
+                || path == "/api/native-browser/host/poll"
+                || (path.starts_with("/api/chat/conversations/")
+                    && path.ends_with("/tasks/events"))))
+    {
+        return RequestPool::Sse;
+    }
+
+    RequestPool::Api
+}
+
+struct RequestLimiter {
+    sse: AtomicUsize,
+    api: AtomicUsize,
+    control: AtomicUsize,
+    max_sse: usize,
+    max_api: usize,
+    max_control: usize,
+}
+
+impl RequestLimiter {
+    fn new(max_sse: usize, max_api: usize, max_control: usize) -> Arc<Self> {
+        Arc::new(Self {
+            sse: AtomicUsize::new(0),
+            api: AtomicUsize::new(0),
+            control: AtomicUsize::new(0),
+            max_sse,
+            max_api,
+            max_control,
+        })
+    }
+
+    fn default_limits() -> Arc<Self> {
+        Self::new(
+            MAX_CONCURRENT_SSE_REQUESTS,
+            MAX_CONCURRENT_API_REQUESTS,
+            MAX_CONCURRENT_CONTROL_REQUESTS,
+        )
+    }
+
+    fn counter_and_limit(&self, pool: RequestPool) -> (&AtomicUsize, usize) {
+        match pool {
+            RequestPool::Sse => (&self.sse, self.max_sse),
+            RequestPool::Api => (&self.api, self.max_api),
+            RequestPool::Control => (&self.control, self.max_control),
+        }
+    }
+
+    fn try_acquire(self: &Arc<Self>, pool: RequestPool) -> Option<RequestSlotGuard> {
+        let (counter, limit) = self.counter_and_limit(pool);
+        let mut cur = counter.load(Ordering::Acquire);
+        loop {
+            if cur >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(RequestSlotGuard {
+                        limiter: Arc::clone(self),
+                        pool,
+                    });
+                }
+                Err(actual) => cur = actual,
+            }
         }
     }
 }
 
-fn acquire_request_slot(limiter: &Arc<(Mutex<usize>, Condvar)>) -> RequestSlotGuard {
-    let (lock, cvar) = &**limiter;
-    let mut in_flight = lock.lock().unwrap();
-    while *in_flight >= MAX_CONCURRENT_REQUESTS {
-        in_flight = cvar.wait(in_flight).unwrap();
-    }
-    *in_flight += 1;
-    RequestSlotGuard {
-        limiter: Arc::clone(limiter),
+struct RequestSlotGuard {
+    limiter: Arc<RequestLimiter>,
+    pool: RequestPool,
+}
+
+impl Drop for RequestSlotGuard {
+    fn drop(&mut self) {
+        let (counter, _) = self.limiter.counter_and_limit(self.pool);
+        counter.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -535,13 +625,26 @@ pub fn run_web_server(
         auxiliary_ops,
         self_lan_host,
     });
-    let request_limiter = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let request_limiter = RequestLimiter::default_limits();
 
     for req in server.incoming_requests() {
         if shutdown_flag.load(Ordering::SeqCst) {
             break;
         }
-        let slot = acquire_request_slot(&request_limiter);
+        let pool = classify_request_pool(req.method(), req.url(), header_value(&req, "accept"));
+        let Some(slot) = request_limiter.try_acquire(pool) else {
+            let _ = respond_json(
+                req,
+                503,
+                &json!({
+                    "ok": false,
+                    "code": "server_busy",
+                    "error": "server_busy",
+                    "message": "Server is currently handling too many concurrent requests"
+                }),
+            );
+            continue;
+        };
         let st = Arc::clone(&state);
         let _ = std::thread::Builder::new()
             .name("nola-http-worker".into())

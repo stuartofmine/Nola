@@ -555,12 +555,20 @@ class WebHostApiServiceImpl @Inject constructor(
         pinnedCertificateSha256: String,
     ): JsonObject {
         val encodedId = java.net.URLEncoder.encode(conversationId, Charsets.UTF_8.name())
+            .replace("+", "%20")
+            .replace("*", "%2A")
+            .replace("%7E", "~")
+        val normalizedOverride = modelOverride?.trim()?.takeIf { it.isNotEmpty() }
         return patchV2Json(
             hostBaseUrl = hostBaseUrl,
             token = token,
             path = "chat/conversations/$encodedId/runtime-state",
             body = buildJsonObject {
-                put("model_override", modelOverride?.trim().orEmpty())
+                if (normalizedOverride != null) {
+                    put("model_override", normalizedOverride)
+                } else {
+                    put("model_override", JsonNull)
+                }
             },
             pinnedCertificateSha256 = pinnedCertificateSha256,
         )

@@ -157,6 +157,50 @@ fn to_owned_c_string(s: String) -> *mut c_char {
         .into_raw()
 }
 
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+fn ffi_catch_cstr<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(ptr) => ptr,
+        Err(payload) => {
+            let msg = panic_payload_message(payload);
+            to_owned_c_json(json!({
+                "ok": false,
+                "code": "internal_panic",
+                "error": "internal_panic",
+                "message": msg
+            }))
+        }
+    }
+}
+
+fn ffi_catch_ptr<T, F: FnOnce() -> *mut T>(f: F) -> *mut T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(ptr) => ptr,
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+fn ffi_catch_bool<F: FnOnce() -> bool>(f: F) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
+}
+
+fn ffi_catch_usize<F: FnOnce() -> usize>(f: F) -> usize {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(0)
+}
+
+fn ffi_catch_void<F: FnOnce()>(f: F) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -175,9 +219,11 @@ unsafe fn parse_json_slice(ptr: *const u8, len: usize) -> Option<Value> {
 /// `ptr` must be null or a pointer previously returned by `nola_core_*`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_free_c_string(ptr: *mut c_char) {
+    ffi_catch_void(|| {
     if !ptr.is_null() {
         drop(unsafe { CString::from_raw(ptr) });
     }
+    })
 }
 
 /// Alias for `nola_core_free_c_string` used by Apple/Android model privacy bridges.
@@ -186,7 +232,9 @@ pub unsafe extern "C" fn nola_core_free_c_string(ptr: *mut c_char) {
 /// `ptr` must be null or a pointer previously returned by `nola_core_redact_model_request_json`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_model_privacy_free(ptr: *mut c_char) {
+    ffi_catch_void(|| {
     unsafe { nola_core_free_c_string(ptr) };
+    })
 }
 
 #[no_mangle]
@@ -248,6 +296,7 @@ pub unsafe extern "C" fn nola_core_application_open(
     path_utf8: *const u8,
     path_len: usize,
 ) -> *mut NolaCoreApplication {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     set_last_open_error(None);
     if path_utf8.is_null() || path_len == 0 {
         set_last_open_error(Some("empty database path".into()));
@@ -290,6 +339,14 @@ pub unsafe extern "C" fn nola_core_application_open(
     Box::into_raw(Box::new(NolaCoreApplication {
         inner: Arc::new(AppInner { store, suite, mcp }),
     }))
+    })) {
+        Ok(ptr) => ptr,
+        Err(payload) => {
+            let msg = panic_payload_message(payload);
+            set_last_open_error(Some(format!("internal panic: {msg}")));
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// Return a borrowed pointer to the last error message from `nola_core_application_open`
@@ -309,6 +366,7 @@ pub extern "C" fn nola_core_application_last_open_error() -> *const c_char {
 /// `app` must be null or a valid pointer returned by `nola_core_application_open` / `retain`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_application_free(app: *mut NolaCoreApplication) {
+    ffi_catch_void(|| {
     if !app.is_null() {
         let boxed = unsafe { Box::from_raw(app) };
         if Arc::strong_count(&boxed.inner) == 1 {
@@ -323,6 +381,7 @@ pub unsafe extern "C" fn nola_core_application_free(app: *mut NolaCoreApplicatio
         }
         drop(boxed);
     }
+    })
 }
 
 /// Retain an additional handle pointing to the same `NolaCoreApplication` store.
@@ -333,6 +392,7 @@ pub unsafe extern "C" fn nola_core_application_free(app: *mut NolaCoreApplicatio
 pub unsafe extern "C" fn nola_core_mobile_mcp_retain(
     app: *mut NolaCoreApplication,
 ) -> *mut NolaCoreApplication {
+    ffi_catch_ptr(|| {
     if app.is_null() {
         return std::ptr::null_mut();
     }
@@ -340,6 +400,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_retain(
     Box::into_raw(Box::new(NolaCoreApplication {
         inner: Arc::clone(&app_ref.inner),
     }))
+    })
 }
 
 /// Execute a JSON envelope against an opened `NolaCoreApplication` and return an owned JSON C string.
@@ -352,6 +413,7 @@ pub unsafe extern "C" fn nola_core_application_execute(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if app.is_null() || json_ptr.is_null() {
         return to_owned_c_json(json!({
             "status": "rejected",
@@ -369,6 +431,7 @@ pub unsafe extern "C" fn nola_core_application_execute(
     };
     let resp = handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req);
     to_owned_c_json(resp)
+    })
 }
 
 /// Submit an idempotent command envelope wrapped in the mobile outer envelope `{"ok": true, "result": <Receipt>}`.
@@ -381,6 +444,7 @@ pub unsafe extern "C" fn nola_core_application_submit(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if app.is_null() {
         return to_owned_c_json(
             json!({"ok": false, "error": {"code": "null_application", "message": "null application handle"}}),
@@ -405,6 +469,7 @@ pub unsafe extern "C" fn nola_core_application_submit(
         }
     }
     to_owned_c_json(json!({"ok": true, "result": receipt}))
+    })
 }
 
 /// Dispatch trusted expert-host operations against the application store.
@@ -419,6 +484,7 @@ pub unsafe extern "C" fn nola_core_application_expert_host_operation(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if app.is_null() || json_ptr.is_null() {
         return to_owned_c_json(json!({
             "ok": false,
@@ -498,6 +564,7 @@ pub unsafe extern "C" fn nola_core_application_expert_host_operation(
             "error": err
         }))
     }
+    })
 }
 
 /// Attest an edited resend host policy against the application store.
@@ -514,6 +581,7 @@ pub unsafe extern "C" fn nola_core_application_attest_resend_host_policy(
     config_ptr: *const u8,
     config_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let fail = |code: &str, message: &str| {
         to_owned_c_json(json!({"ok": false, "error": {"code": code, "message": message}}))
     };
@@ -659,6 +727,7 @@ pub unsafe extern "C" fn nola_core_application_attest_resend_host_policy(
         })
         .to_string(),
     )
+    })
 }
 
 /// Ingest personal intelligence events, memory candidates, and task outcomes into SQLite FTS5.
@@ -671,6 +740,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_ingest(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if app.is_null() {
         return to_owned_c_string(json!({"ok": false, "error": "null application"}).to_string());
     }
@@ -835,6 +905,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_ingest(
         })
         .to_string(),
     )
+    })
 }
 
 /// Recall matching intelligence memory items and build formatted recall context.
@@ -847,6 +918,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_recall(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if app.is_null() {
         return to_owned_c_string(json!({"ok": false, "context": "", "items": []}).to_string());
     }
@@ -873,6 +945,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_recall(
         .collect::<Vec<_>>()
         .join("\n");
     to_owned_c_string(json!({"ok": true, "context": context, "items": items}).to_string())
+    })
 }
 
 /// Snapshot stored intelligence state in schema v1 format (`events`, `memories`, `strategies`, `outcomes`).
@@ -883,6 +956,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_recall(
 pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
     app: *mut NolaCoreApplication,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if app.is_null() {
         return to_owned_c_string(
             json!({"schema_version": 1, "events": [], "memories": [], "strategies": [], "outcomes": []})
@@ -925,6 +999,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
         })
         .to_string(),
     )
+    })
 }
 
 /// Clear stored intelligence memory items across all intelligence namespaces.
@@ -935,6 +1010,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
 pub unsafe extern "C" fn nola_core_application_intelligence_clear(
     app: *mut NolaCoreApplication,
 ) -> bool {
+    ffi_catch_bool(|| {
     if app.is_null() {
         return false;
     }
@@ -955,6 +1031,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_clear(
         }
     }
     true
+    })
 }
 
 fn resolve_recall_store(req: &Value) -> Option<Store> {
@@ -992,6 +1069,7 @@ pub unsafe extern "C" fn nola_core_intelligence_recall(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return to_owned_c_string(
             json!({"ok": true, "context": "", "items": [], "strategies": []}).to_string(),
@@ -1196,6 +1274,7 @@ pub unsafe extern "C" fn nola_core_intelligence_recall(
         })
         .to_string(),
     )
+    })
 }
 
 fn format_recall_context(items: &[Value], strategies: &[Value]) -> String {
@@ -1254,6 +1333,7 @@ pub unsafe extern "C" fn nola_core_context_plan(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -1329,6 +1409,7 @@ pub unsafe extern "C" fn nola_core_context_plan(
         })
         .to_string(),
     )
+    })
 }
 
 fn message_tool_call_ids(msg: &Value) -> Vec<String> {
@@ -1435,6 +1516,7 @@ pub unsafe extern "C" fn nola_core_context_prepare(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -1612,6 +1694,7 @@ pub unsafe extern "C" fn nola_core_context_prepare(
         })
         .to_string(),
     )
+    })
 }
 
 /// Apply the same per-component bounds to both native preparation entry points.
@@ -1717,6 +1800,7 @@ pub unsafe extern "C" fn nola_core_memory_select_json(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -1887,6 +1971,7 @@ pub unsafe extern "C" fn nola_core_memory_select_json(
         })
         .to_string(),
     )
+    })
 }
 
 fn parse_timestamp_utc(val: &Value) -> Option<DateTime<Utc>> {
@@ -2064,6 +2149,7 @@ pub unsafe extern "C" fn nola_core_data_source_resolve(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -2129,6 +2215,7 @@ pub unsafe extern "C" fn nola_core_data_source_resolve(
         Ok(true) => emit(true, false, false, true, true, "stale"),
         Ok(false) => emit(true, true, false, false, false, "ready"),
     }
+    })
 }
 
 /// Evaluate managed resource access control against owner & strictly bound grants.
@@ -2140,6 +2227,7 @@ pub unsafe extern "C" fn nola_core_resource_access_evaluate_json(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -2229,6 +2317,7 @@ pub unsafe extern "C" fn nola_core_resource_access_evaluate_json(
         })
         .to_string(),
     )
+    })
 }
 
 fn risk_rank(risk: &str) -> u8 {
@@ -2353,6 +2442,7 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -2557,6 +2647,7 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
         })
         .to_string(),
     )
+    })
 }
 
 /// Fail-closed check whether an MCP tool invocation is permitted under mobile/macOS tool policy.
@@ -2569,6 +2660,7 @@ pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(
     json_ptr: *const u8,
     json_len: usize,
 ) -> bool {
+    ffi_catch_bool(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return false;
     };
@@ -2691,6 +2783,7 @@ pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(
     }
 
     false
+    })
 }
 
 fn prompt_layer_rank(layer: &str) -> Option<u8> {
@@ -2727,6 +2820,7 @@ pub unsafe extern "C" fn nola_core_compose_agent_prompt_json(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let err_resp = |code: &str, msg: String| {
         to_owned_c_string(
             json!({
@@ -2892,6 +2986,7 @@ pub unsafe extern "C" fn nola_core_compose_agent_prompt_json(
         })
         .to_string(),
     )
+    })
 }
 
 /// Normalize model output content, `<think>` reasoning blocks, and tool calls for mobile hosts.
@@ -2903,6 +2998,7 @@ pub unsafe extern "C" fn nola_core_parse_agent_model_output(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -3020,6 +3116,7 @@ pub unsafe extern "C" fn nola_core_parse_agent_model_output(
         })
         .to_string(),
     )
+    })
 }
 
 /// Stitch a continuation chunk onto accumulated model output, stripping any overlapping suffix/prefix.
@@ -3031,6 +3128,7 @@ pub unsafe extern "C" fn nola_core_stitch_agent_model_continuation(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
@@ -3054,6 +3152,7 @@ pub unsafe extern "C" fn nola_core_stitch_agent_model_continuation(
         }
     }
     to_owned_c_string(json!({"append": &cont[overlap..]}).to_string())
+    })
 }
 
 fn is_intermediate_child_pump_response(payload: &Value) -> bool {
@@ -3126,6 +3225,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
     json_len: usize,
     error_out: *mut *mut c_char,
 ) -> *mut NolaCoreChildPump {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     if app.is_null() {
         if !error_out.is_null() {
             unsafe { *error_out = to_owned_c_string("null application handle".into()) };
@@ -3740,6 +3840,23 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
             std::ptr::null_mut()
         }
     }
+    })) {
+        Ok(ptr) => ptr,
+        Err(payload) => {
+            let msg = panic_payload_message(payload);
+            if !error_out.is_null() {
+                unsafe {
+                    *error_out = to_owned_c_json(json!({
+                        "ok": false,
+                        "code": "internal_panic",
+                        "error": "internal_panic",
+                        "message": msg
+                    }));
+                }
+            }
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// Poll an embedded child pump for the next event, blocking up to `wait_ms` on `recv_timeout`.
@@ -3752,6 +3869,7 @@ pub unsafe extern "C" fn nola_core_child_pump_poll(
     pump: *mut NolaCoreChildPump,
     wait_ms: u32,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if pump.is_null() {
         return to_owned_c_string(
             json!({
@@ -3836,6 +3954,7 @@ pub unsafe extern "C" fn nola_core_child_pump_poll(
             )
         }
     }
+    })
 }
 
 /// Deliver a host response (approval, user input, or tool/model result) back to a running child pump.
@@ -3849,6 +3968,7 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if pump.is_null() {
         return to_owned_c_json(
             json!({"ok": false, "error": {"code": "closed", "message": "child pump is unavailable"}}),
@@ -3908,6 +4028,7 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(
     to_owned_c_string(
         json!({"ok": true, "result": {"committed": true, "pump_id": pump.pump_id}}).to_string(),
     )
+    })
 }
 
 /// Signal an embedded child pump to cancel and close its channels.
@@ -3916,9 +4037,11 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(
 /// `pump` must be null or a valid pointer from `nola_core_child_pump_start`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_child_pump_close(pump: *mut NolaCoreChildPump) {
+    ffi_catch_void(|| {
     if !pump.is_null() {
         close_child_pump(unsafe { &*pump });
     }
+    })
 }
 
 /// Cancel, join the background worker thread, and free an embedded child pump.
@@ -3927,6 +4050,7 @@ pub unsafe extern "C" fn nola_core_child_pump_close(pump: *mut NolaCoreChildPump
 /// `pump` must be null or a valid pointer from `nola_core_child_pump_start`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_child_pump_free(pump: *mut NolaCoreChildPump) {
+    ffi_catch_void(|| {
     if !pump.is_null() {
         let pump = unsafe { Box::from_raw(pump) };
         close_child_pump(&pump);
@@ -3935,6 +4059,7 @@ pub unsafe extern "C" fn nola_core_child_pump_free(pump: *mut NolaCoreChildPump)
             let _ = handle.join();
         }
     }
+    })
 }
 
 struct McpCancelGuard {
@@ -3975,6 +4100,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
     json_ptr: *const u8,
     json_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let req = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
     let op = req
         .get("operation")
@@ -4483,6 +4609,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                 .to_string(),
         ),
     }
+    })
 }
 
 fn mobile_github_skill_package(root: &Path, req: &Value) -> Result<Value, String> {
@@ -4648,6 +4775,7 @@ pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
     root_path: *const c_char,
     request_json: *const c_char,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     if root_path.is_null() || request_json.is_null() {
         return to_owned_c_json(json!({"ok": false, "error": "null argument"}));
     }
@@ -4669,6 +4797,7 @@ pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
         Ok(package) => to_owned_c_json(json!({"ok": true, "value": package})),
         Err(error) => to_owned_c_json(json!({"ok": false, "error": error})),
     }
+    })
 }
 
 /// Redact high-confidence secrets/tokens (and an optional active credential) in a JSON payload
@@ -4684,6 +4813,7 @@ pub unsafe extern "C" fn nola_core_redact_model_request_json(
     credential: *const u8,
     credential_len: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     unsafe {
         nola_core_redact_model_request_for_endpoint(
             input,
@@ -4693,6 +4823,7 @@ pub unsafe extern "C" fn nola_core_redact_model_request_json(
             std::ptr::null(),
         )
     }
+    })
 }
 
 /// Endpoint-aware variant. A missing endpoint uses the public-provider policy.
@@ -4707,6 +4838,7 @@ pub unsafe extern "C" fn nola_core_redact_model_request_for_endpoint(
     credential_len: usize,
     endpoint: *const c_char,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let endpoint = if endpoint.is_null() {
         ""
     } else {
@@ -4734,6 +4866,7 @@ pub unsafe extern "C" fn nola_core_redact_model_request_for_endpoint(
     let text = String::from_utf8_lossy(slice);
     let (out, _) = PrivacyRedactor.redact_text_for_endpoint(&text, endpoint, &extra_secrets);
     to_owned_c_string(out)
+    })
 }
 
 /// Check a signed software update feed manifest for Apple/Android/Desktop hosts.
@@ -4746,6 +4879,7 @@ pub unsafe extern "C" fn nola_core_software_update_json(
     input: *const u8,
     size: usize,
 ) -> *mut c_char {
+    ffi_catch_cstr(|| {
     let err_json = |code: &str, msg: String| {
         to_owned_c_json(json!({
             "ok": false,
@@ -4932,6 +5066,7 @@ pub unsafe extern "C" fn nola_core_software_update_json(
         }
         Err(err) => err_json("update_check_failed", err),
     }
+    })
 }
 
 fn format_update_check_response(
@@ -4981,6 +5116,7 @@ fn format_update_check_response(
 /// `text` must be either null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn nola_v2_estimate_tokens(text: *const c_char) -> usize {
+    ffi_catch_usize(|| {
     if text.is_null() {
         return 0;
     }
@@ -4988,6 +5124,7 @@ pub unsafe extern "C" fn nola_v2_estimate_tokens(text: *const c_char) -> usize {
         Ok(s) => estimate_text_tokens(s),
         Err(_) => 0,
     }
+    })
 }
 
 #[cfg(test)]

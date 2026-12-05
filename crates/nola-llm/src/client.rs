@@ -7,7 +7,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use nola_types::{
@@ -193,8 +193,8 @@ fn should_try_fallback(err: &LlmError) -> bool {
 /// Concrete HTTP transport client for executing `StructuredModelRequest`s.
 #[derive(Clone)]
 pub struct LlmClient {
-    http: Client,
-    http_loopback: Client,
+    http: Arc<OnceLock<Client>>,
+    http_loopback: Arc<OnceLock<Client>>,
     transport: reqwest::Client,
     transport_loopback: reqwest::Client,
     connect_timeout: Duration,
@@ -208,6 +208,23 @@ pub struct LlmClient {
 
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 20;
 const LONG_TIMEOUT_NO_RETRY_THRESHOLD: Duration = Duration::from_secs(30);
+
+fn is_io_timeout(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::TimedOut {
+        return true;
+    }
+    if let Some(wait_err) = err.get_ref().and_then(|e| e.downcast_ref::<WaitError>()) {
+        return matches!(wait_err, WaitError::Timeout)
+            || matches!(wait_err, WaitError::Http(e) if e.is_timeout());
+    }
+    false
+}
+
+fn is_io_cancelled(err: &std::io::Error) -> bool {
+    err.get_ref()
+        .and_then(|e| e.downcast_ref::<WaitError>())
+        .is_some_and(|w| matches!(w, WaitError::Cancelled))
+}
 
 impl LlmClient {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> {
@@ -226,17 +243,6 @@ impl LlmClient {
         let connect_timeout = connect_timeout
             .max(Duration::from_millis(50))
             .min(request_timeout);
-        let http = Client::builder()
-            .connect_timeout(connect_timeout)
-            .timeout(request_timeout)
-            .build()
-            .map_err(|e| LlmError::Http(e.to_string()))?;
-        let http_loopback = Client::builder()
-            .connect_timeout(connect_timeout)
-            .timeout(request_timeout)
-            .no_proxy()
-            .build()
-            .map_err(|e| LlmError::Http(e.to_string()))?;
         // A redirect may replay the inference body to an endpoint outside its authorized route.
         // All model retries and route changes must pass through the per-attempt disclosure guard.
         let builder = || reqwest::Client::builder()
@@ -254,8 +260,8 @@ impl LlmClient {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
         Ok(Self {
-            http,
-            http_loopback,
+            http: Arc::new(OnceLock::new()),
+            http_loopback: Arc::new(OnceLock::new()),
             transport,
             transport_loopback,
             connect_timeout,
@@ -280,9 +286,22 @@ impl LlmClient {
     /// and the standard system-proxy client for remote URLs.
     pub fn client_for_url(&self, url: &str) -> &Client {
         if is_loopback_url(url) {
-            &self.http_loopback
+            self.http_loopback.get_or_init(|| {
+                Client::builder()
+                    .connect_timeout(self.connect_timeout)
+                    .timeout(self.request_timeout)
+                    .no_proxy()
+                    .build()
+                    .expect("failed to build loopback blocking HTTP client")
+            })
         } else {
-            &self.http
+            self.http.get_or_init(|| {
+                Client::builder()
+                    .connect_timeout(self.connect_timeout)
+                    .timeout(self.request_timeout)
+                    .build()
+                    .expect("failed to build blocking HTTP client")
+            })
         }
     }
 
@@ -506,11 +525,12 @@ impl LlmClient {
             }
 
             let attempt_started = Instant::now();
+            let expects_stream = stream || route.protocol == ModelProtocol::SiwcResponses;
             let rb = http
                 .post(&built.url)
                 .headers(header_map)
                 .body(body_bytes);
-            let rb = if stream {
+            let rb = if expects_stream {
                 rb
             } else {
                 rb.timeout(self.request_timeout)
@@ -527,7 +547,7 @@ impl LlmClient {
                             .get("content-type")
                             .and_then(|v| v.to_str().ok())
                             .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
-                            .unwrap_or(stream);
+                            .unwrap_or(expects_stream);
                         if is_sse {
                             let mut reader =
                                 ResponseReader::new(runtime, resp, self.request_timeout, cancel);
@@ -565,13 +585,28 @@ impl LlmClient {
                                     if !emitted_text_delta
                                         && attempt < self.max_retries
                                         && match &err {
-                                            LlmError::Io(_) => true,
+                                            LlmError::Io(io_err) => {
+                                                if is_io_cancelled(io_err) {
+                                                    false
+                                                } else if is_io_timeout(io_err) {
+                                                    attempt_started.elapsed()
+                                                        < LONG_TIMEOUT_NO_RETRY_THRESHOLD
+                                                        && timeout_retries_used
+                                                            < self.max_timeout_retries
+                                                } else {
+                                                    true
+                                                }
+                                            }
                                             LlmError::Status { status, .. } => {
                                                 is_retryable_status(*status)
                                             }
                                             _ => false,
                                         } =>
                                 {
+                                    if matches!(&err, LlmError::Io(io_err) if is_io_timeout(io_err))
+                                    {
+                                        timeout_retries_used += 1;
+                                    }
                                     let status = match &err {
                                         LlmError::Status { status, .. } => Some(*status),
                                         _ => None,

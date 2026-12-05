@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -531,6 +532,218 @@ test("Windows desktop shell integration against isolated real nola web renders S
         expect(pageErrors).toEqual([]);
         await context.close();
     } finally {
+        await stopHost(host);
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test("real browser chat E2E: CJK IME Enter guard, mid-stream SSE cancel preserves partial text, A2UI surface renders, and <br> table + Copy appear immediately", async ({ browser }) => {
+    const cliPath = resolveNolaBinary();
+    const port = await allocatePort();
+    const mockLlmPort = await allocatePort();
+    const origin = `http://127.0.0.1:${port}`;
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nola-chat-e2e-"));
+    const tmpHome = path.join(tmpRoot, "home");
+    const tmpDb = path.join(tmpRoot, "nola.db");
+    fs.mkdirSync(tmpHome, { recursive: true });
+
+    // Configure an isolated local mock OpenAI Chat Completions upstream in $HOME/.nola/config.json.
+    fs.mkdirSync(path.join(tmpHome, ".nola"), { recursive: true });
+    fs.writeFileSync(
+        path.join(tmpHome, ".nola", "config.json"),
+        JSON.stringify({
+            llm: {
+                default_model: { connection: "mock", model: "mock-chat" },
+                connections: [
+                    {
+                        id: "mock",
+                        name: "Mock OpenAI",
+                        protocol: "openai_chat",
+                        endpoint: `http://127.0.0.1:${mockLlmPort}/v1`,
+                        api_key: "sk-mock-e2e",
+                        models: [{ id: "mock-chat" }],
+                    },
+                ],
+            },
+        }),
+        "utf8",
+    );
+
+    let llmCalls = 0;
+    const openMockStreams = new Set<http.ServerResponse>();
+    const mockLlm = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk.toString("utf8"); });
+        req.on("end", () => {
+            llmCalls += 1;
+            const parsed = JSON.parse(body || "{}") as { messages?: Array<{ role?: string; content?: unknown }> };
+            const hasToolResult = (parsed.messages ?? []).some((m) => m.role === "tool");
+
+            res.writeHead(200, {
+                "Content-Type": "text/event-stream; charset=utf-8",
+                "Cache-Control": "no-cache",
+                Connection: "keep-alive",
+            });
+
+            if (llmCalls === 1) {
+                // Turn 1: emit partial text immediately, then hold stream open until UI cancels.
+                openMockStreams.add(res);
+                res.write(
+                    `data: ${JSON.stringify({
+                        id: "cmpl-1",
+                        object: "chat.completion.chunk",
+                        choices: [{ index: 0, delta: { role: "assistant", content: "Partial streamed reply before cancel." }, finish_reason: null }],
+                    })}\n\n`,
+                );
+                const timer = setInterval(() => {
+                    if (!res.writableEnded) res.write(": keepalive\n\n");
+                }, 250);
+                res.on("close", () => {
+                    clearInterval(timer);
+                    openMockStreams.delete(res);
+                    if (!res.writableEnded) res.end();
+                });
+                return;
+            }
+
+            if (!hasToolResult) {
+                // Turn 2 step 1: invoke real Rust render_ui_surface tool for an interactive A2UI card.
+                const args = JSON.stringify({
+                    sendDataModel: true,
+                    surface_id: "trip_prefs",
+                    summary: "Trip Preferences",
+                    root_id: "card",
+                    components: [
+                        { id: "card", component: "Card", child: "col" },
+                        { id: "col", component: "Column", children: ["title", "dest", "go"] },
+                        { id: "title", component: "Text", variant: "h3", text: "Plan your trip" },
+                        { id: "dest", component: "TextField", label: "Destination", bind: "/destination" },
+                        { id: "go", component: "Button", variant: "primary", child: "go_lbl", action_id: "plan_trip" },
+                        { id: "go_lbl", component: "Text", text: "Generate Plan" },
+                    ],
+                    data_model: { destination: "Kyoto" },
+                });
+                res.write(
+                    `data: ${JSON.stringify({
+                        id: "cmpl-2a",
+                        object: "chat.completion.chunk",
+                        choices: [{
+                            index: 0,
+                            delta: {
+                                role: "assistant",
+                                tool_calls: [{ index: 0, id: "call_a2ui_1", type: "function", function: { name: "render_ui_surface", arguments: args } }],
+                            },
+                            finish_reason: null,
+                        }],
+                    })}\n\n`,
+                );
+                res.write(
+                    `data: ${JSON.stringify({
+                        id: "cmpl-2a",
+                        object: "chat.completion.chunk",
+                        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+                    })}\n\n`,
+                );
+                res.write("data: [DONE]\n\n");
+                res.end();
+                return;
+            }
+
+            // Turn 2 step 2: return Markdown table with <br> to verify real DOM table line breaks & Copy button.
+            const content = "Summary ready.\n\n| Item | Detail |\n| --- | --- |\n| Schedule | Day 1<br>Day 2 |\n";
+            res.write(
+                `data: ${JSON.stringify({
+                    id: "cmpl-2b",
+                    object: "chat.completion.chunk",
+                    choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+                })}\n\n`,
+            );
+            res.write(
+                `data: ${JSON.stringify({
+                    id: "cmpl-2b",
+                    object: "chat.completion.chunk",
+                    choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+                })}\n\n`,
+            );
+            res.write("data: [DONE]\n\n");
+            res.end();
+        });
+    });
+
+    await new Promise<void>((resolve) => mockLlm.listen(mockLlmPort, "127.0.0.1", () => resolve()));
+
+    const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: tmpHome,
+        NOLA_HOME: tmpHome,
+        NOLA_DB_PATH: tmpDb,
+    };
+    delete childEnv.NOLA_MAC_APP_SUPPORT;
+
+    const logs: string[] = [];
+    const host = spawn(cliPath, ["web", "--host", "127.0.0.1", "--port", String(port), "--web-root", webRoot], {
+        cwd: tmpRoot,
+        env: childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    host.stdout.on("data", (chunk: Buffer) => logs.push(chunk.toString("utf8")));
+    host.stderr.on("data", (chunk: Buffer) => logs.push(chunk.toString("utf8")));
+
+    try {
+        await waitForHealth(origin, host, logs);
+        const context = await browser.newContext({ viewport: { width: 1280, height: 840 }, colorScheme: "dark", locale: "en-US" });
+        const page = await context.newPage();
+        const pageErrors: string[] = [];
+        page.on("pageerror", (err) => pageErrors.push(err.message));
+
+        await page.goto(origin + "/chat");
+        await page.getByRole("button", { name: "New conversation", exact: true }).click();
+        const composer = page.locator("#chat-composer");
+        await expect(composer).toBeEnabled();
+        await expect(page).toHaveURL(/conversation=.+/);
+
+        // 1. CJK IME composition Enter guard: neither mid-composition Enter nor immediate post-compositionend Enter may submit.
+        await composer.fill("你好世界");
+        await composer.evaluate((el) => {
+            el.focus();
+            el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "你好" }));
+            el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 229, isComposing: true, bubbles: true, cancelable: true }));
+            el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好世界" }));
+            el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+        });
+        await page.waitForTimeout(150);
+        expect(llmCalls).toBe(0);
+        await expect(composer).toHaveValue("你好世界");
+
+        // 2. Mid-stream SSE cancel preserves already-streamed partial text and unlocks the composer.
+        await composer.fill("Stream long answer");
+        await page.getByRole("button", { name: "Send", exact: true }).click();
+        await expect(page.locator(".chat-main")).toContainText("Partial streamed reply before cancel.", { timeout: 10_000 });
+        const stopBtn = page.getByRole("button", { name: /Stop|Cancel/i }).first();
+        await expect(stopBtn).toBeVisible();
+        await stopBtn.click();
+        // Composer returns to idle and partial text remains visible (never wiped on cancel).
+        await expect(stopBtn).toBeHidden({ timeout: 5_000 });
+        await expect(page.locator(".chat-main")).toContainText("Partial streamed reply before cancel.");
+
+        // 3. Follow-up turn renders real A2UI interactive surface + Markdown <br> inside table + Copy button immediately.
+        await composer.fill("Render interactive card and table");
+        await page.getByRole("button", { name: "Send", exact: true }).click();
+        await expect(page.locator(".chat-main")).toContainText("Plan your trip", { timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "Generate Plan" })).toBeVisible();
+        const tableCell = page.locator(".chat-main table td").filter({ hasText: "Day 1" }).first();
+        await expect(tableCell).toBeVisible({ timeout: 10_000 });
+        expect(await tableCell.locator("br").count()).toBeGreaterThanOrEqual(1);
+        expect(await tableCell.textContent()).not.toContain("<br>");
+        await expect(page.getByRole("button", { name: /Copy/i }).last()).toBeVisible({ timeout: 3_000 });
+
+        expect(pageErrors).toEqual([]);
+        await context.close();
+    } finally {
+        for (const res of openMockStreams) {
+            if (!res.writableEnded) res.end();
+        }
+        await new Promise<void>((resolve) => mockLlm.close(() => resolve()));
         await stopHost(host);
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

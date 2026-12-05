@@ -52,6 +52,16 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         var mirrorPending: Bool? = nil
     }
     private struct SubmissionRecord: Codable { let ticket: ConversationDraftSubmissionTicket; let committed: Bool }
+    private let pendingLock = NSLock()
+    private final class PendingSave: @unchecked Sendable {
+        var draft: ConversationComposerDraftStore.Draft
+        init(_ draft: ConversationComposerDraftStore.Draft) {
+            self.draft = draft
+        }
+    }
+    // Coalesce only queued keystroke writes that have not started.
+    // Barrier operations detach pending entries so saves never merge backwards.
+    private var pendingSaves: [ConversationComposerDraftStore.Owner: PendingSave] = [:]
     private var revisions: [ConversationComposerDraftStore.Owner: Int64] = [:]
     private enum Failure: LocalizedError {
         case conflict, deleted
@@ -150,9 +160,16 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     private func submissionURL(_ id: UUID) -> URL {
         root.appendingPathComponent("submissions", isDirectory: true).appendingPathComponent("\(id.uuidString).json")
     }
+    private func fencePendingSave(for owner: ConversationComposerDraftStore.Owner? = nil) {
+        pendingLock.lock()
+        if let owner { pendingSaves.removeValue(forKey: owner) }
+        else { pendingSaves.removeAll() }
+        pendingLock.unlock()
+    }
     func stageSubmission(owner: ConversationComposerDraftStore.Owner, conversationID: UUID, userMessageID: UUID,
                          configurationRevision: Int64?, draft: ConversationComposerDraftStore.Draft) throws -> ConversationDraftSubmissionTicket {
-        try Self.disk.sync { try locked {
+        fencePendingSave(for: owner)
+        return try Self.disk.sync { try locked {
             try validateRevision(owner)
             let ticket = ConversationDraftSubmissionTicket(sourceOwner: owner, conversationID: conversationID,
                 userMessageID: userMessageID, configurationRevision: configurationRevision,
@@ -166,24 +183,32 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         } }
     }
     func commitSubmission(_ ticket: ConversationDraftSubmissionTicket) throws {
-        try Self.disk.sync { try locked {
-            let url = submissionURL(ticket.userMessageID)
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
-            let record = try decoder.decode(SubmissionRecord.self, from: Data(contentsOf: url))
-            guard record.ticket == ticket else { throw Failure.conflict }
-            if record.committed { try FileManager.default.removeItem(at: url); return }
-            let current = try manifest(ticket.sourceOwner)
-            // New edits have a new local version. Commit the intent while
-            // preserving those edits; never remove content by text matching.
-            if current?.deleted != true && (current?.revision ?? 0) == ticket.draftRevision {
-                revisions[ticket.sourceOwner] = current?.revision ?? 0
-                switch ticket.sourceOwner {
-                case .unsent: try removeFromDisk(ticket.sourceOwner)
-                case .conversation: try saveToDisk(.init(), owner: ticket.sourceOwner)
+        fencePendingSave(for: ticket.sourceOwner)
+        try Self.disk.sync {
+            let pendingSync: Manifest? = try locked {
+                let url = submissionURL(ticket.userMessageID)
+                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+                let record = try decoder.decode(SubmissionRecord.self, from: Data(contentsOf: url))
+                guard record.ticket == ticket else { throw Failure.conflict }
+                if record.committed { try FileManager.default.removeItem(at: url); return nil }
+                let current = try manifest(ticket.sourceOwner)
+                var toSync: Manifest? = nil
+                // New edits have a new local version. Commit the intent while
+                // preserving those edits; never remove content by text matching.
+                if current?.deleted != true && (current?.revision ?? 0) == ticket.draftRevision {
+                    revisions[ticket.sourceOwner] = current?.revision ?? 0
+                    switch ticket.sourceOwner {
+                    case .unsent: try removeFromDisk(ticket.sourceOwner)
+                    case .conversation: toSync = try saveToDisk(.init(), owner: ticket.sourceOwner)
+                    }
                 }
+                try FileManager.default.removeItem(at: url)
+                return toSync
             }
-            try FileManager.default.removeItem(at: url)
-        } }
+            if let pendingSync {
+                try syncDraft(pendingSync, owner: ticket.sourceOwner)
+            }
+        }
     }
     func retireRejectedSubmission(_ ticket: ConversationDraftSubmissionTicket) throws {
         try Self.disk.sync { try locked {
@@ -239,17 +264,33 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         } }
     }
     func load(_ owner: ConversationComposerDraftStore.Owner) throws -> ConversationComposerDraftStore.Draft? {
-        try Self.disk.sync { try locked { try loadFromDisk(owner) } }
+        fencePendingSave(for: owner)
+        return try Self.disk.sync {
+            let loaded = try locked { try loadFromDisk(owner) }
+            guard let loaded else {
+                if case .conversation(let id) = owner,
+                   let snap = try runtime?().conversationRuntimeSnapshot(conversationID: id.uuidString),
+                   !snap.control.draftText.isEmpty {
+                    return .init(text: snap.control.draftText, mentions: [], attachments: [], notice: nil, configuration: nil, restored: true)
+                }
+                return nil
+            }
+            var draft = loaded.draft
+            if let pendingSync = loaded.pendingSync {
+                do { try syncDraft(pendingSync, owner: owner) }
+                catch {
+                    let combined = [draft.notice, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
+                    draft = .init(text: draft.text, mentions: draft.mentions, attachments: draft.attachments,
+                                  notice: combined, configuration: draft.configuration, restored: draft.restored)
+                }
+            }
+            return draft
+        }
     }
-    private func loadFromDisk(_ owner: ConversationComposerDraftStore.Owner) throws -> ConversationComposerDraftStore.Draft? {
+    private func loadFromDisk(_ owner: ConversationComposerDraftStore.Owner) throws -> (draft: ConversationComposerDraftStore.Draft, pendingSync: Manifest?)? {
         let directory = folder(owner)
         guard let manifest = try manifest(owner) else {
             revisions[owner] = 0
-            if case .conversation(let id) = owner,
-               let snap = try runtime?().conversationRuntimeSnapshot(conversationID: id.uuidString),
-               !snap.control.draftText.isEmpty {
-                return .init(text: snap.control.draftText, mentions: [], attachments: [], notice: nil, configuration: nil, restored: true)
-            }
             return nil
         }
         guard !manifest.deleted else { throw Failure.deleted }
@@ -271,19 +312,35 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         }
         guard manifest.mentions?.isEmpty != false || AppleDraftMention.segments(manifest.mentions ?? [], in: manifest.text) != nil else { throw CocoaError(.fileReadCorruptFile) }
         if !failed { cachedAttachments = (owner, manifest.revision, attachments) }
-        var notice = failed ? NSLocalizedString("Some attachments could not be restored. Please attach them again.", comment: "Draft recovery") : nil
-        do { try syncDraft(manifest, owner: owner) }
-        catch { notice = [notice, error.localizedDescription].compactMap { $0 }.joined(separator: "\n") }
-        return .init(text: manifest.text, mentions: manifest.mentions ?? [], attachments: attachments,
-                     notice: notice,
-                     configuration: manifest.configuration, restored: true)
+        let notice = failed ? NSLocalizedString("Some attachments could not be restored. Please attach them again.", comment: "Draft recovery") : nil
+        let draft = ConversationComposerDraftStore.Draft(
+            text: manifest.text, mentions: manifest.mentions ?? [], attachments: attachments,
+            notice: notice, configuration: manifest.configuration, restored: true
+        )
+        return (draft, manifest.mirrorPending == true ? manifest : nil)
     }
     func save(_ draft: ConversationComposerDraftStore.Draft, owner: ConversationComposerDraftStore.Owner) throws {
-        // Capture an immutable value, preserving write/delete order across all
-        // repository instances. No encoding or filesystem work on keystrokes.
-        Self.disk.async { [self] in
-            do { try locked { try saveToDisk(draft, owner: owner) } }
-            catch {
+        // Capture an immutable value, coalescing queued keystroke writes per owner
+        // while preserving write/delete order across all repository instances.
+        pendingLock.lock()
+        if let pending = pendingSaves[owner] {
+            pending.draft = draft
+            pendingLock.unlock()
+            return
+        }
+        let pending = PendingSave(draft)
+        pendingSaves[owner] = pending
+        Self.disk.async { [self, pending] in
+            pendingLock.lock()
+            if pendingSaves[owner] === pending { pendingSaves.removeValue(forKey: owner) }
+            let snapshot = pending.draft
+            pendingLock.unlock()
+            do {
+                let pendingSync = try locked { try saveToDisk(snapshot, owner: owner) }
+                if let pendingSync {
+                    try syncDraft(pendingSync, owner: owner)
+                }
+            } catch {
                 let detail = error.localizedDescription
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: Self.writeFailed, object: nil,
@@ -291,8 +348,10 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
                 }
             }
         }
+        pendingLock.unlock()
     }
-    private func saveToDisk(_ draft: ConversationComposerDraftStore.Draft, owner: ConversationComposerDraftStore.Owner) throws {
+    @discardableResult
+    private func saveToDisk(_ draft: ConversationComposerDraftStore.Draft, owner: ConversationComposerDraftStore.Owner) throws -> Manifest? {
         let old = try manifest(owner)
         guard old?.deleted != true else { throw Failure.deleted }
         let expected = revisions[owner] ?? 0
@@ -326,15 +385,25 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         if old?.attachments.map(\.filename) != references.map(\.filename) {
             try cleanAttachments(in: directory, keeping: references)
         }
-        try syncDraft(value, owner: owner)
+        return value.mirrorPending == true ? value : nil
     }
     private func syncDraft(_ value: Manifest, owner: ConversationComposerDraftStore.Owner) throws {
         guard value.mirrorPending == true, case .conversation(let id) = owner, let runtime else { return }
         _ = try runtime().patchConversationControlState(conversationID: id.uuidString,
             patch: AppleConversationControlPatch(draftText: value.text))
-        var acknowledged = value
-        acknowledged.mirrorPending = nil
-        try write(encoder.encode(acknowledged), to: folder(owner).appendingPathComponent("manifest.json"))
+        try locked {
+            guard let current = try manifest(owner), !current.deleted, current.revision == value.revision else { return }
+            var acknowledged = current
+            acknowledged.mirrorPending = nil
+            try write(encoder.encode(acknowledged), to: folder(owner).appendingPathComponent("manifest.json"))
+        }
+    }
+    private func clearMirroredDraft(for owner: ConversationComposerDraftStore.Owner) {
+        guard case .conversation(let id) = owner, let runtime else { return }
+        _ = try? runtime().patchConversationControlState(
+            conversationID: id.uuidString,
+            patch: AppleConversationControlPatch(draftText: "")
+        )
     }
     private func cleanAttachments(in directory: URL, keeping references: [AttachmentReference]) throws {
         let retained = Set(references.map(\.filename))
@@ -347,9 +416,14 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         }
     }
     func remove(_ owner: ConversationComposerDraftStore.Owner) throws {
-        try Self.disk.sync { try locked { try removeFromDisk(owner) } }
+        fencePendingSave(for: owner)
+        try Self.disk.sync {
+            try locked { try removeFromDisk(owner) }
+            clearMirroredDraft(for: owner)
+        }
     }
     func removeAll() throws {
+        fencePendingSave()
         try Self.disk.sync {
             guard FileManager.default.fileExists(atPath: root.path) else {
                 revisions.removeAll()
@@ -370,6 +444,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         }
     }
     func validateForSubmission(_ owner: ConversationComposerDraftStore.Owner) throws {
+        fencePendingSave(for: owner)
         try Self.disk.sync { try locked { try validateRevision(owner) } }
     }
     private func validateRevision(_ owner: ConversationComposerDraftStore.Owner) throws {
@@ -378,20 +453,32 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         guard (current?.revision ?? 0) == (revisions[owner] ?? 0) else { throw Failure.conflict }
     }
     func movePendingDraft(_ draft: ConversationComposerDraftStore.Draft, from owner: ConversationComposerDraftStore.Owner, to id: UUID) throws {
-        try Self.disk.sync { try locked {
-            let target = ConversationComposerDraftStore.Owner.conversation(id)
-            guard case .unsent = owner, try manifest(target) == nil else { throw Failure.conflict }
-            try validateRevision(owner)
-            try saveToDisk(draft, owner: target)
-            try removeFromDisk(owner)
-        } }
+        let target = ConversationComposerDraftStore.Owner.conversation(id)
+        fencePendingSave(for: owner)
+        fencePendingSave(for: target)
+        try Self.disk.sync {
+            let pendingSync: Manifest? = try locked {
+                guard case .unsent = owner, try manifest(target) == nil else { throw Failure.conflict }
+                try validateRevision(owner)
+                let toSync = try saveToDisk(draft, owner: target)
+                try removeFromDisk(owner)
+                return toSync
+            }
+            if let pendingSync {
+                try syncDraft(pendingSync, owner: target)
+            }
+        }
     }
 
     func retire(_ owner: ConversationComposerDraftStore.Owner) throws {
-        try Self.disk.sync { try locked {
-            try validateRevision(owner)
-            try removeFromDisk(owner)
-        } }
+        fencePendingSave(for: owner)
+        try Self.disk.sync {
+            try locked {
+                try validateRevision(owner)
+                try removeFromDisk(owner)
+            }
+            clearMirroredDraft(for: owner)
+        }
     }
     private func removeFromDisk(_ owner: ConversationComposerDraftStore.Owner) throws {
         let directory = folder(owner)

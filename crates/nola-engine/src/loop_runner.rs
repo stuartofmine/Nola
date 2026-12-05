@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
 use nola_store::{EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
@@ -17,8 +17,8 @@ use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
 use nola_types::{
     estimate_request_tokens, new_id, now_ms, sha256_hex, ContentVersion, ContextBudget,
     FrozenSystemBlock, GenerationParams, HistoryMessage, HookDecision, HookEvent, HostCapabilities,
-    MediaAttachment, MemoryItem, ModelRouteConfig, ModelStopReason, ModelStreamDelta,
-    NormalizedModelResponse, ResourceEffect, ResourceOperation, RuntimeReminder,
+    MediaAttachment, MemoryItem, ModelProtocol, ModelRouteConfig, ModelStopReason,
+    ModelStreamDelta, NormalizedModelResponse, ResourceEffect, ResourceOperation, RuntimeReminder,
     Session, StructuredModelRequest, TokenUsage, ToolExecutionResult, ToolModelPayload,
     VersionTransition,
 };
@@ -499,6 +499,24 @@ struct PersistedSessionState {
     revision: u64,
 }
 
+/// Borrowed view used when serializing `session_state:{id}` so `persist_state`
+/// never deep-clones the entire conversation `history`, `policy`, or `activated_tools`.
+#[derive(Serialize)]
+struct PersistedSessionStateRef<'a> {
+    history: &'a [HistoryMessage],
+    policy: &'a EffectivePolicy,
+    activated_tools: &'a [String],
+    usage: &'a TokenUsage,
+    revision: u64,
+}
+
+/// Lightweight projection for `load_session_usage` that skips deserializing `history`.
+#[derive(Deserialize)]
+struct PersistedSessionUsageOnly {
+    #[serde(default)]
+    usage: TokenUsage,
+}
+
 /// Deterministic workspace-scoped memory namespace (`ws:<16-hex-sha256>`).
 /// Canonicalizes `workspace_root` first so symlink aliases (e.g. `/var` vs `/private/var` on macOS)
 /// always resolve to the exact same namespace.
@@ -516,7 +534,7 @@ pub fn load_session_usage(store: &Store, session_id: &str) -> TokenUsage {
         .get_kv(&state_key)
         .ok()
         .flatten()
-        .and_then(|v| serde_json::from_value::<PersistedSessionState>(v).ok())
+        .and_then(|v| serde_json::from_value::<PersistedSessionUsageOnly>(v).ok())
         .map(|s| s.usage)
         .unwrap_or_default()
 }
@@ -953,10 +971,12 @@ impl AgentEngine {
             "model": cfg.route.model,
             "resume": cfg.resume,
         });
-        for dec in middleware
-            .hooks
-            .run_event(HookEvent::SessionStart, "session", &start_payload)
-        {
+        for dec in middleware.hooks.run_event_cancellable(
+            HookEvent::SessionStart,
+            "session",
+            &start_payload,
+            run_ctx.cancel.as_deref(),
+        ) {
             match dec {
                 HookDecision::InjectContext { text } => {
                     pending_reminders.push(RuntimeReminder {
@@ -1182,19 +1202,7 @@ impl AgentEngine {
             let estimated_req_tokens = estimate_request_tokens(&request);
 
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
-            let stream_reset_cb = Arc::clone(&stream_reset_flag);
             let physical_check = Arc::clone(&restrict);
-            let call_params = CallParams {
-                before_send: Some(Arc::new(move |request| physical_check(request)
-                    .map_err(|error| LlmError::Wire(error.to_string())))),
-                generation: GenerationParams::default(),
-                fallbacks: Vec::new(),
-                cancel: Some(Arc::clone(&cfg.cancel)),
-                on_stream_reset: Some(Arc::new(move || {
-                    stream_reset_cb.store(true, Ordering::SeqCst);
-                })),
-                on_retry: None,
-            };
 
             let mut step_streamed_text = false;
             let mut step_streamed_trailing_newlines = 0;
@@ -1203,7 +1211,44 @@ impl AgentEngine {
                 let mut partial_text = String::new();
                 let mut partial_reasoning = String::new();
                 let mut last_checkpoint: Option<std::time::Instant> = None;
+                let mut last_checkpoint_bytes: usize = 0;
                 let mut checkpoint_error = None;
+                let attempt_cancel = Arc::new(AtomicBool::new(cfg.cancel.load(Ordering::SeqCst)));
+                let stream_reset_cb = Arc::clone(&stream_reset_flag);
+                let attempt_physical_check = Arc::clone(&physical_check);
+                let call_params = CallParams {
+                    before_send: Some(Arc::new(move |request| {
+                        attempt_physical_check(request)
+                            .map_err(|error| LlmError::Wire(error.to_string()))
+                    })),
+                    generation: GenerationParams::default(),
+                    fallbacks: Vec::new(),
+                    cancel: Some(Arc::clone(&attempt_cancel)),
+                    on_stream_reset: Some(Arc::new(move || {
+                        stream_reset_cb.store(true, Ordering::SeqCst);
+                    })),
+                    on_retry: None,
+                };
+                let cancel_bridge_done = Arc::new((Mutex::new(false), Condvar::new()));
+                let cancel_bridge_handle = {
+                    let parent_cancel = Arc::clone(&cfg.cancel);
+                    let child_cancel = Arc::clone(&attempt_cancel);
+                    let done = Arc::clone(&cancel_bridge_done);
+                    std::thread::spawn(move || {
+                        let (lock, cvar) = &*done;
+                        let mut finished = lock.lock().unwrap();
+                        while !*finished {
+                            if parent_cancel.load(Ordering::SeqCst) {
+                                child_cancel.store(true, Ordering::SeqCst);
+                                break;
+                            }
+                            let (guard, _) = cvar
+                                .wait_timeout(finished, std::time::Duration::from_millis(25))
+                                .unwrap();
+                            finished = guard;
+                        }
+                    })
+                };
                 let mut checkpoint =
                     |history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str| {
                         let has_partial = !text.is_empty() || !reasoning.is_empty();
@@ -1241,10 +1286,15 @@ impl AgentEngine {
                         if stream_reset_flag.swap(false, Ordering::SeqCst) {
                             partial_text.clear();
                             partial_reasoning.clear();
+                            last_checkpoint_bytes = 0;
                             step_streamed_text = false;
                             step_streamed_trailing_newlines = 0;
                             if last_checkpoint.take().is_some() {
-                                checkpoint_error = checkpoint(&mut history, "", "").err();
+                                if let Err(err) = checkpoint(&mut history, "", "") {
+                                    checkpoint_error = Some(err);
+                                    attempt_cancel.store(true, Ordering::SeqCst);
+                                    return;
+                                }
                             }
                             on_event(AgentEvent::StreamReset);
                         }
@@ -1266,16 +1316,36 @@ impl AgentEngine {
                             _ => return,
                         }
                         // Bound writes during streaming. Save the first fragment for cold
-                        // recovery, then checkpoint at most once every two seconds.
+                        // recovery, then scale the checkpoint interval mildly with history
+                        // length (2s / 4s / 6s) and skip writes when no new bytes arrived.
+                        let partial_bytes = partial_text.len() + partial_reasoning.len();
+                        let checkpoint_interval_secs = match history.len() {
+                            0..=40 => 2,
+                            41..=120 => 4,
+                            _ => 6,
+                        };
                         if checkpoint_error.is_none()
-                            && last_checkpoint.is_none_or(|at| at.elapsed().as_secs() >= 2)
+                            && partial_bytes > last_checkpoint_bytes
+                            && last_checkpoint
+                                .is_none_or(|at| at.elapsed().as_secs() >= checkpoint_interval_secs)
                         {
-                            checkpoint_error =
-                                checkpoint(&mut history, &partial_text, &partial_reasoning).err();
+                            if let Err(err) =
+                                checkpoint(&mut history, &partial_text, &partial_reasoning)
+                            {
+                                checkpoint_error = Some(err);
+                                attempt_cancel.store(true, Ordering::SeqCst);
+                            }
                             last_checkpoint = Some(std::time::Instant::now());
+                            last_checkpoint_bytes = partial_bytes;
                         }
                     },
                 );
+                {
+                    let (lock, cvar) = &*cancel_bridge_done;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                }
+                let _ = cancel_bridge_handle.join();
                 if let Some(error) = checkpoint_error {
                     return Err(error);
                 }
@@ -1355,9 +1425,19 @@ impl AgentEngine {
                 prior_step_trailing_newlines = Some(step_streamed_trailing_newlines);
             }
 
-            // Calibrate local estimator using real server-reported input_tokens
-            if resp.usage.input_tokens > 0 && estimated_req_tokens > 0 {
-                let ratio = (resp.usage.input_tokens as f64) / (estimated_req_tokens as f64);
+            // Calibrate local estimator using real server-reported input tokens.
+            // Anthropic reports `input_tokens` excluding cached prompt tokens, so include
+            // `cache_read_tokens` and `cache_write_tokens` for total prompt size.
+            let reported_input_tokens = if cfg.route.protocol == ModelProtocol::AnthropicMessages {
+                resp.usage
+                    .input_tokens
+                    .saturating_add(resp.usage.cache_read_tokens)
+                    .saturating_add(resp.usage.cache_write_tokens)
+            } else {
+                resp.usage.input_tokens
+            };
+            if reported_input_tokens > 0 && estimated_req_tokens > 0 {
+                let ratio = (reported_input_tokens as f64) / (estimated_req_tokens as f64);
                 let clamped = ratio.clamp(1.0, 2.5);
                 token_calibration = (token_calibration * 0.6 + clamped * 0.4).clamp(1.0, 2.5);
             }
@@ -1501,6 +1581,9 @@ impl AgentEngine {
             let all_read_only = !mixed_skill_batch
                 && resp.tool_calls.len() > 1
                 && resp.tool_calls.iter().all(|tc| {
+                    if tc.name == "set_workspace" {
+                        return false;
+                    }
                     if tc.name == "git" {
                         return matches!(
                             tc.arguments.get("action").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1587,12 +1670,31 @@ impl AgentEngine {
                         });
                         continue;
                     }
-                    collected.push(middleware.execute(
+                    let outcome = middleware.execute(
                         &self.registry,
                         &run_ctx,
                         &tc.name,
                         tc.arguments.clone(),
-                    ));
+                    );
+                    if tc.name == "set_workspace" && !outcome.result.is_error {
+                        let val = outcome.result.payload.to_model_value();
+                        if let Some(new_ws) = val.get("workspace_root").and_then(|v| v.as_str()) {
+                            let new_path = std::path::PathBuf::from(new_ws);
+                            if new_path.is_dir() {
+                                run_ctx.workspace_root = new_path.clone();
+                                if let Ok(mut ws) = live_workspace.write() {
+                                    *ws = new_path;
+                                }
+                                active_policy.apply_durable_grants(
+                                    &self.store,
+                                    &session_id,
+                                    &run_ctx.workspace_root,
+                                );
+                                middleware.update_policy(active_policy.clone());
+                            }
+                        }
+                    }
+                    collected.push(outcome);
                 }
                 collected
             };
@@ -1638,16 +1740,18 @@ impl AgentEngine {
                     if let Some(new_ws) = val.get("workspace_root").and_then(|v| v.as_str()) {
                         let new_path = std::path::PathBuf::from(new_ws);
                         if new_path.is_dir() {
-                            run_ctx.workspace_root = new_path.clone();
-                            if let Ok(mut ws) = live_workspace.write() {
-                                *ws = new_path;
+                            if run_ctx.workspace_root != new_path {
+                                run_ctx.workspace_root = new_path.clone();
+                                if let Ok(mut ws) = live_workspace.write() {
+                                    *ws = new_path;
+                                }
+                                active_policy.apply_durable_grants(
+                                    &self.store,
+                                    &session_id,
+                                    &run_ctx.workspace_root,
+                                );
+                                middleware.update_policy(active_policy.clone());
                             }
-                            active_policy.apply_durable_grants(
-                                &self.store,
-                                &session_id,
-                                &run_ctx.workspace_root,
-                            );
-                            middleware.update_policy(active_policy.clone());
                             if let Ok(Some(mut sess)) = self.store.get_session(&session_id) {
                                 sess.workspace_root = new_ws.to_string();
                                 sess.updated_at_ms = now_ms();
@@ -1854,11 +1958,11 @@ impl AgentEngine {
         expected_revision: &mut u64,
     ) -> Result<(), AgentError> {
         let next_revision = expected_revision.saturating_add(1);
-        let val = serde_json::to_value(PersistedSessionState {
-            history: history.to_vec(),
-            policy: policy.clone(),
-            activated_tools: activated_tools.to_vec(),
-            usage: usage.clone(),
+        let val = serde_json::to_value(PersistedSessionStateRef {
+            history,
+            policy,
+            activated_tools,
+            usage,
             revision: next_revision,
         })
         .unwrap_or(json!({}));
@@ -1954,10 +2058,18 @@ fn filter_media_for_route(
             "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
         );
         let is_pdf = mime == "application/pdf";
-        if !is_image && !is_pdf {
+        let is_audio = nola_llm::is_supported_audio_mime(&mime);
+        if !is_image && !is_pdf && !is_audio {
             notes.push(format!(
                 "Omitted media '{}' ({}): unsupported mime type",
                 att.filename, att.mime_type
+            ));
+            continue;
+        }
+        if is_audio && !limits.supports_audio {
+            notes.push(format!(
+                "Omitted audio '{}' ({}): protocol {:?} does not support audio input",
+                att.filename, att.mime_type, route.protocol
             ));
             continue;
         }
@@ -3142,6 +3254,442 @@ mod multi_step_text_tests {
             saved_state.revision > 1 && saved_tokens < initial_tokens,
             "compacted history must be persisted even when retry fails (rev={}, tokens before={initial_tokens}, after={saved_tokens})",
             saved_state.revision
+        );
+    }
+
+    #[test]
+    fn p1_09_filter_media_for_route_allows_audio_when_protocol_supports_it() {
+        let audio = MediaAttachment {
+            mime_type: "audio/mp3".into(),
+            bytes_base64: "AAAA".into(),
+            filename: "clip.mp3".into(),
+            raw_bytes_len: 3,
+            sha256: "abc".into(),
+        };
+        let mut gemini_route = ModelRouteConfig {
+            connection_id: "gemini".into(),
+            protocol: ModelProtocol::Gemini,
+            endpoint: "https://generativelanguage.googleapis.com".into(),
+            api_key: "k".into(),
+            model: "gemini-2.5-flash".into(),
+            context_window: 128_000,
+            max_output_tokens: Some(4_096),
+            temperature: None,
+            top_p: None,
+            reasoning_effort: None,
+            prompt_cache_key: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let (accepted, notes) = filter_media_for_route(&[audio.clone()], &gemini_route);
+        assert_eq!(accepted.len(), 1, "Gemini must accept supported audio mime");
+        assert!(notes.is_empty(), "unexpected notes: {notes:?}");
+
+        gemini_route.protocol = ModelProtocol::AnthropicMessages;
+        let (accepted_anth, notes_anth) = filter_media_for_route(&[audio], &gemini_route);
+        assert!(accepted_anth.is_empty(), "Anthropic must omit audio mime");
+        assert_eq!(notes_anth.len(), 1);
+    }
+
+    #[test]
+    fn p1_16_anthropic_token_calibration_includes_cache_read_and_write_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let sid = "sess-anth-cal";
+
+        struct TwoStepAnthropicCaller {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl ModelCaller for TwoStepAnthropicCaller {
+            fn call(
+                &self,
+                _route: &ModelRouteConfig,
+                _req: &StructuredModelRequest,
+                _stream: bool,
+                _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // Simulate Anthropic where input_tokens is tiny (10) while cache_read + cache_write
+                    // is much larger than our local estimate, pushing token_calibration up.
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("m1".into()),
+                        response_model: Some("claude".into()),
+                        content: String::new(),
+                        reasoning: None,
+                        tool_calls: vec![ModelToolCall {
+                            call_id: "tc1".into(),
+                            name: "list_dir".into(),
+                            arguments: json!({"path": "."}),
+                        }],
+                        stop_reason: ModelStopReason::ToolCalls,
+                        usage: TokenUsage {
+                            input_tokens: 10,
+                            output_tokens: 20,
+                            cache_read_tokens: 5_000,
+                            cache_write_tokens: 2_000,
+                            reasoning_tokens: 0,
+                            usage_reported: true,
+                        },
+                        continuation: None,
+                    })
+                } else {
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("m2".into()),
+                        response_model: Some("claude".into()),
+                        content: "done".into(),
+                        reasoning: None,
+                        tool_calls: vec![],
+                        stop_reason: ModelStopReason::Stop,
+                        usage: TokenUsage {
+                            input_tokens: 10,
+                            output_tokens: 5,
+                            cache_read_tokens: 5_000,
+                            cache_write_tokens: 0,
+                            reasoning_tokens: 0,
+                            usage_reported: true,
+                        },
+                        continuation: None,
+                    })
+                }
+            }
+        }
+
+        let engine = AgentEngine::new(
+            store,
+            Arc::new(ToolRegistry::with_builtin_tools()),
+            Arc::new(TwoStepAnthropicCaller {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        );
+        let ctx = ToolContext::new(dir.path());
+        let res = engine
+            .run(
+                &ctx,
+                "check",
+                AgentRunConfig {
+                    session_id: Some(sid.into()),
+                    resume: false,
+                    route: ModelRouteConfig {
+                        connection_id: "anthropic".into(),
+                        protocol: ModelProtocol::AnthropicMessages,
+                        endpoint: "https://api.anthropic.com".into(),
+                        api_key: "k".into(),
+                        model: "claude-sonnet-4-5".into(),
+                        context_window: 128_000,
+                        max_output_tokens: Some(4_096),
+                        temperature: None,
+                        top_p: None,
+                        reasoning_effort: None,
+                        prompt_cache_key: None,
+                        capabilities: ModelCapabilities::default(),
+                    },
+                    frozen_system_blocks: vec![],
+                    host_capabilities: HostCapabilities::default(),
+                    policy: EffectivePolicy {
+                        profile: PermissionProfile::AllowAll,
+                        workspace_trusted: true,
+                        network_allowed: true,
+                        rules: vec![],
+                        plan_mode: false,
+                    },
+                    hooks: HookRunner::default(),
+                    approval: None,
+                    max_steps: 4,
+                    force_tool_set: ForceToolSet::Auto,
+                    stream: false,
+                    json_schema: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    auto_recall_memory: false,
+                    inbox: None,
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(res.final_text, "done");
+        assert_eq!(res.usage.cache_read_tokens, 10_000);
+        assert_eq!(res.usage.cache_write_tokens, 2_000);
+    }
+
+    #[test]
+    fn p1_17_checkpoint_failure_sets_attempt_cancel_and_aborts_stream_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let sid = "sess-ckpt-abort";
+
+        struct ConflictOnFirstDeltaCaller {
+            store: Store,
+            sid: String,
+            deltas_emitted: Arc<std::sync::atomic::AtomicUsize>,
+            saw_cancel: Arc<AtomicBool>,
+        }
+        impl ModelCaller for ConflictOnFirstDeltaCaller {
+            fn call(
+                &self,
+                _route: &ModelRouteConfig,
+                _req: &StructuredModelRequest,
+                _stream: bool,
+                _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                unreachable!("call_cancellable should be invoked")
+            }
+
+            fn call_cancellable(
+                &self,
+                _route: &ModelRouteConfig,
+                _req: &StructuredModelRequest,
+                params: &CallParams,
+                _stream: bool,
+                on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                // Bump persisted revision out-of-band so the first streaming checkpoint hits StateConflict.
+                let key = format!("session_state:{}", self.sid);
+                let _ = self.store.set_kv(
+                    &key,
+                    &serde_json::to_value(PersistedSessionState {
+                        history: vec![],
+                        policy: EffectivePolicy::default(),
+                        activated_tools: vec![],
+                        usage: TokenUsage::default(),
+                        revision: 99,
+                    })
+                    .unwrap(),
+                );
+                for i in 0..10 {
+                    if params
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(Ordering::SeqCst))
+                    {
+                        self.saw_cancel.store(true, Ordering::SeqCst);
+                        return Err(LlmError::Cancelled);
+                    }
+                    self.deltas_emitted.fetch_add(1, Ordering::SeqCst);
+                    on_delta(ModelStreamDelta::Text(format!("chunk-{i} ")));
+                }
+                Ok(NormalizedModelResponse {
+                    response_id: Some("r1".into()),
+                    response_model: Some("m".into()),
+                    content: "finished".into(),
+                    reasoning: None,
+                    tool_calls: vec![],
+                    stop_reason: ModelStopReason::Stop,
+                    usage: TokenUsage::default(),
+                    continuation: None,
+                })
+            }
+        }
+
+        let deltas_emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        let outer_cancel = Arc::new(AtomicBool::new(false));
+        let engine = AgentEngine::new(
+            store.clone(),
+            Arc::new(ToolRegistry::with_builtin_tools()),
+            Arc::new(ConflictOnFirstDeltaCaller {
+                store,
+                sid: sid.into(),
+                deltas_emitted: Arc::clone(&deltas_emitted),
+                saw_cancel: Arc::clone(&saw_cancel),
+            }),
+        );
+        let ctx = ToolContext::new(dir.path());
+        let err = engine
+            .run(
+                &ctx,
+                "stream",
+                AgentRunConfig {
+                    session_id: Some(sid.into()),
+                    resume: false,
+                    route: ModelRouteConfig {
+                        connection_id: "openai".into(),
+                        protocol: ModelProtocol::OpenAiChat,
+                        endpoint: "http://127.0.0.1:9".into(),
+                        api_key: "k".into(),
+                        model: "gpt-4o".into(),
+                        context_window: 128_000,
+                        max_output_tokens: Some(1_024),
+                        temperature: None,
+                        top_p: None,
+                        reasoning_effort: None,
+                        prompt_cache_key: None,
+                        capabilities: ModelCapabilities::default(),
+                    },
+                    frozen_system_blocks: vec![],
+                    host_capabilities: HostCapabilities::default(),
+                    policy: EffectivePolicy {
+                        profile: PermissionProfile::AllowAll,
+                        workspace_trusted: true,
+                        network_allowed: true,
+                        rules: vec![],
+                        plan_mode: false,
+                    },
+                    hooks: HookRunner::default(),
+                    approval: None,
+                    max_steps: 2,
+                    force_tool_set: ForceToolSet::Auto,
+                    stream: true,
+                    json_schema: None,
+                    cancel: Arc::clone(&outer_cancel),
+                    auto_recall_memory: false,
+                    inbox: None,
+                },
+                |_| {},
+            )
+            .expect_err("checkpoint conflict must abort turn");
+
+        assert!(
+            matches!(err, AgentError::ConcurrentSessionConflict { .. }),
+            "expected ConcurrentSessionConflict, got {err:?}"
+        );
+        assert!(
+            saw_cancel.load(Ordering::SeqCst),
+            "attempt-cancel flag must be set immediately when checkpoint fails"
+        );
+        assert_eq!(
+            deltas_emitted.load(Ordering::SeqCst),
+            1,
+            "stream must abort right after the first failing checkpoint delta"
+        );
+        assert!(
+            !outer_cancel.load(Ordering::SeqCst),
+            "outer cfg.cancel must not be mutated by checkpoint failure"
+        );
+    }
+
+    #[test]
+    fn p1_18_set_workspace_applies_immediately_to_subsequent_tools_in_same_batch() {
+        let dir_old = tempfile::tempdir().unwrap();
+        let dir_new = tempfile::tempdir().unwrap();
+        std::fs::write(dir_old.path().join("marker.txt"), "OLD_WS").unwrap();
+        std::fs::write(dir_new.path().join("marker.txt"), "NEW_WS").unwrap();
+        let new_ws_str = dir_new.path().display().to_string();
+
+        struct BatchWorkspaceCaller {
+            new_ws: String,
+            calls: std::sync::atomic::AtomicUsize,
+            observed_tool_output: Arc<Mutex<String>>,
+        }
+        impl ModelCaller for BatchWorkspaceCaller {
+            fn call(
+                &self,
+                _route: &ModelRouteConfig,
+                req: &StructuredModelRequest,
+                _stream: bool,
+                _on_delta: &mut dyn FnMut(ModelStreamDelta),
+            ) -> Result<NormalizedModelResponse, LlmError> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("b1".into()),
+                        response_model: Some("m".into()),
+                        content: String::new(),
+                        reasoning: None,
+                        tool_calls: vec![
+                            ModelToolCall {
+                                call_id: "c_ws".into(),
+                                name: "set_workspace".into(),
+                                arguments: json!({"path": self.new_ws}),
+                            },
+                            ModelToolCall {
+                                call_id: "c_read".into(),
+                                name: "read_file".into(),
+                                arguments: json!({"path": "marker.txt"}),
+                            },
+                        ],
+                        stop_reason: ModelStopReason::ToolCalls,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    })
+                } else {
+                    for msg in &req.history {
+                        if let HistoryMessage::Tool {
+                            call_id, payload, ..
+                        } = msg
+                        {
+                            if call_id == "c_read" {
+                                *self.observed_tool_output.lock().unwrap() =
+                                    payload.to_model_string();
+                            }
+                        }
+                    }
+                    Ok(NormalizedModelResponse {
+                        response_id: Some("b2".into()),
+                        response_model: Some("m".into()),
+                        content: "switched and read".into(),
+                        reasoning: None,
+                        tool_calls: vec![],
+                        stop_reason: ModelStopReason::Stop,
+                        usage: TokenUsage::default(),
+                        continuation: None,
+                    })
+                }
+            }
+        }
+
+        let observed = Arc::new(Mutex::new(String::new()));
+        let store = Store::open_in_memory().unwrap();
+        let engine = AgentEngine::new(
+            store,
+            Arc::new(ToolRegistry::with_builtin_tools()),
+            Arc::new(BatchWorkspaceCaller {
+                new_ws: new_ws_str,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                observed_tool_output: Arc::clone(&observed),
+            }),
+        );
+        let ctx = ToolContext::new(dir_old.path());
+        let res = engine
+            .run(
+                &ctx,
+                "switch and read",
+                AgentRunConfig {
+                    session_id: Some("sess-batch-ws".into()),
+                    resume: false,
+                    route: ModelRouteConfig {
+                        connection_id: "openai".into(),
+                        protocol: ModelProtocol::OpenAiChat,
+                        endpoint: "http://127.0.0.1:9".into(),
+                        api_key: "k".into(),
+                        model: "gpt-4o".into(),
+                        context_window: 128_000,
+                        max_output_tokens: Some(1_024),
+                        temperature: None,
+                        top_p: None,
+                        reasoning_effort: None,
+                        prompt_cache_key: None,
+                        capabilities: ModelCapabilities::default(),
+                    },
+                    frozen_system_blocks: vec![],
+                    host_capabilities: HostCapabilities::default(),
+                    policy: EffectivePolicy {
+                        profile: PermissionProfile::AllowAll,
+                        workspace_trusted: true,
+                        network_allowed: true,
+                        rules: vec![],
+                        plan_mode: false,
+                    },
+                    hooks: HookRunner::default(),
+                    approval: None,
+                    max_steps: 4,
+                    force_tool_set: ForceToolSet::Auto,
+                    stream: false,
+                    json_schema: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    auto_recall_memory: false,
+                    inbox: None,
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(res.final_text, "switched and read");
+        let read_out = observed.lock().unwrap().clone();
+        assert!(
+            read_out.contains("NEW_WS"),
+            "subsequent read_file in same batch must read from new workspace, got: {read_out}"
+        );
+        assert!(
+            !read_out.contains("OLD_WS"),
+            "subsequent read_file must not read from old workspace: {read_out}"
         );
     }
 }

@@ -117,8 +117,19 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
                 (draft?.configuration as? PersistedDraftState<*>)?.edited == true
             if (!edited) job.cancel()
         }
-        val pending = loads.values.toList()
-        saves.launch { pending.forEach { it.join() }; callbacks.cancel() }
+        val pendingLoads = loads.values.toList()
+        val activeSaves = pendingSaves.toList()
+        val rotation = ownerRotation
+        saves.launch {
+            try {
+                rotation?.join()
+                pendingLoads.forEach { it.join() }
+                activeSaves.forEach { it.join() }
+            } finally {
+                callbacks.cancel()
+                saves.cancel()
+            }
+        }
     }
     suspend fun awaitReady(id: String?): ConversationComposerDraft {
         val draft = forConversation(id)

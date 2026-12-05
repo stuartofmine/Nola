@@ -6,7 +6,11 @@
 #[cfg(unix)]
 use std::collections::BTreeMap;
 #[cfg(unix)]
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(unix)]
@@ -309,6 +313,86 @@ mod unix_pty {
         }
     }
 
+    unsafe fn parse_nonneg_fd(mut ptr: *const u8) -> Option<libc::c_int> {
+        let first = *ptr;
+        if !first.is_ascii_digit() {
+            return None;
+        }
+        let mut val: i64 = 0;
+        loop {
+            let b = *ptr;
+            if b == 0 {
+                break;
+            }
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            val = val.checked_mul(10)?.checked_add((b - b'0') as i64)?;
+            if val > libc::c_int::MAX as i64 {
+                return None;
+            }
+            ptr = ptr.add(1);
+        }
+        Some(val as libc::c_int)
+    }
+
+    unsafe fn close_inherited_fds_from(min_fd: libc::c_int, fallback_max_fd: libc::c_int) {
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        const FD_DIR: &[u8] = b"/dev/fd\0";
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )))]
+        const FD_DIR: &[u8] = b"/proc/self/fd\0";
+
+        let mut used_dir = false;
+        for _ in 0..1024 {
+            let dir = libc::opendir(FD_DIR.as_ptr() as *const libc::c_char);
+            if dir.is_null() {
+                break;
+            }
+            used_dir = true;
+            let dir_fd = libc::dirfd(dir);
+            let mut batch = [0 as libc::c_int; 256];
+            let mut count = 0usize;
+            loop {
+                let entry = libc::readdir(dir);
+                if entry.is_null() {
+                    break;
+                }
+                let name_ptr = (*entry).d_name.as_ptr() as *const u8;
+                if let Some(fd) = parse_nonneg_fd(name_ptr) {
+                    if fd >= min_fd && fd != dir_fd {
+                        batch[count] = fd;
+                        count += 1;
+                        if count == batch.len() {
+                            break;
+                        }
+                    }
+                }
+            }
+            libc::closedir(dir);
+            if count == 0 {
+                return;
+            }
+            for &fd in &batch[..count] {
+                libc::close(fd);
+            }
+        }
+        if !used_dir {
+            for fd in min_fd..fallback_max_fd {
+                libc::close(fd);
+            }
+        }
+    }
+
     pub struct PtySession {
         pub command: String,
         pub cwd: PathBuf,
@@ -326,8 +410,30 @@ mod unix_pty {
     }
 
     impl PtySession {
+        #[cfg(test)]
         pub fn spawn(
             command: &str,
+            cwd: PathBuf,
+            cols: u16,
+            rows: u16,
+            owner_session_id: Option<String>,
+        ) -> Result<Self, String> {
+            let args = [OsString::from("-lc"), OsString::from(command)];
+            Self::spawn_command(
+                command,
+                OsStr::new("/bin/bash"),
+                &args,
+                cwd,
+                cols,
+                rows,
+                owner_session_id,
+            )
+        }
+
+        pub fn spawn_command(
+            command: &str,
+            program: &OsStr,
+            args: &[OsString],
             cwd: PathBuf,
             cols: u16,
             rows: u16,
@@ -336,10 +442,18 @@ mod unix_pty {
             if !cwd.is_dir() {
                 return Err(format!("pty cwd is not a directory: {}", cwd.display()));
             }
-            let c_shell = CString::new("/bin/bash").unwrap();
-            let c_flag = CString::new("-lc").unwrap();
-            let c_cmd =
-                CString::new(command).map_err(|_| "command contains NUL byte".to_string())?;
+            let c_program = CString::new(program.as_bytes())
+                .map_err(|_| "program contains NUL byte".to_string())?;
+            let mut c_args: Vec<CString> = Vec::with_capacity(args.len() + 1);
+            c_args.push(c_program.clone());
+            for arg in args {
+                c_args.push(
+                    CString::new(arg.as_bytes())
+                        .map_err(|_| "command argument contains NUL byte".to_string())?,
+                );
+            }
+            let mut argv: Vec<*const libc::c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+            argv.push(std::ptr::null());
             let c_cwd = CString::new(cwd.to_string_lossy().as_bytes())
                 .map_err(|_| "cwd contains NUL byte".to_string())?;
 
@@ -371,7 +485,14 @@ mod unix_pty {
                 libc::fcntl(slave_fd, libc::F_SETFD, libc::FD_CLOEXEC);
             }
 
-            let max_fd = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }.clamp(64, 4096) as libc::c_int;
+            let fallback_max_fd = {
+                let raw = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+                if raw <= 0 {
+                    4096
+                } else {
+                    raw.min(1_048_576) as libc::c_int
+                }
+            };
             let pid = unsafe { libc::fork() };
             if pid < 0 {
                 unsafe {
@@ -388,20 +509,12 @@ mod unix_pty {
                     libc::dup2(slave_fd, 0);
                     libc::dup2(slave_fd, 1);
                     libc::dup2(slave_fd, 2);
-                    // Close all inherited FDs > 2 to avoid leaking sibling PTYs/pipes
-                    for fd in 3..max_fd {
-                        libc::close(fd);
-                    }
+                    // Close all inherited FDs >= 3 (including FDs > 4096) to avoid leaking sibling PTYs/pipes
+                    close_inherited_fds_from(3, fallback_max_fd);
                     if libc::chdir(c_cwd.as_ptr()) != 0 {
                         libc::_exit(126);
                     }
-                    let argv: [*const libc::c_char; 4] = [
-                        c_shell.as_ptr(),
-                        c_flag.as_ptr(),
-                        c_cmd.as_ptr(),
-                        std::ptr::null(),
-                    ];
-                    libc::execv(c_shell.as_ptr(), argv.as_ptr());
+                    libc::execvp(c_program.as_ptr(), argv.as_ptr());
                     libc::_exit(127);
                 }
             }
@@ -697,6 +810,55 @@ mod unix_pty {
     }
 }
 
+#[cfg(unix)]
+fn build_pty_exec_command(
+    command: &str,
+    workspace_root: &Path,
+    cwd: &Path,
+    sandbox_mode: SandboxMode,
+    profile: PermissionProfile,
+    network_allowed: bool,
+) -> Result<(OsString, Vec<OsString>), String> {
+    let effective_mode = match sandbox_mode {
+        SandboxMode::Auto => SandboxMode::from_env(),
+        other => other,
+    };
+    let require_sandbox = match effective_mode {
+        SandboxMode::Disabled => {
+            if !network_allowed {
+                return Err(
+                    "pty_exec cannot enforce network isolation when sandbox is disabled; use bash instead"
+                        .into(),
+                );
+            }
+            false
+        }
+        SandboxMode::Required => true,
+        SandboxMode::Auto => profile != PermissionProfile::AllowAll || !network_allowed,
+    };
+
+    if !require_sandbox {
+        return Ok((
+            OsString::from("/bin/bash"),
+            vec![OsString::from("-lc"), OsString::from(command)],
+        ));
+    }
+
+    // Always pass SandboxMode::Required so pty_exec fails closed if no OS sandbox backend
+    // is available rather than silently running unsandboxed in Cautious mode.
+    let cmd = crate::sandbox::build_shell_command(
+        command,
+        workspace_root,
+        cwd,
+        SandboxMode::Required,
+        profile,
+        network_allowed,
+    )?;
+    let program = cmd.get_program().to_os_string();
+    let args = cmd.get_args().map(|a| a.to_os_string()).collect();
+    Ok((program, args))
+}
+
 /// Unified interactive PTY tool (`exec`, `write`, `read`, `screenshot`, `resize`, `list`, `close`).
 pub struct PtyExecTool;
 
@@ -781,13 +943,37 @@ impl ToolHandler for PtyExecTool {
                             None,
                         );
                     };
-                    if ctx.sandbox_mode == SandboxMode::Required || !ctx.network_allowed {
+                    let cwd = args
+                        .get("cwd")
+                        .and_then(|v| v.as_str())
+                        .map(|p| resolve_path(&ctx.workspace_root, p))
+                        .unwrap_or_else(|| ctx.workspace_root.clone());
+                    if ctx.permission_profile != PermissionProfile::AllowAll
+                        && !path_within_workspace(&ctx.workspace_root, &cwd)
+                    {
                         return ToolExecutionResult::err_structured(
-                            "sandbox_required",
-                            "pty_exec cannot run unsandboxed when strict sandbox or network isolation is required; use bash instead",
+                            "workspace_escape",
+                            format!("pty cwd '{}' escapes workspace boundary", cwd.display()),
                             None,
                         );
                     }
+                    let (exec_program, exec_args) = match build_pty_exec_command(
+                        command,
+                        &ctx.workspace_root,
+                        &cwd,
+                        ctx.sandbox_mode,
+                        ctx.permission_profile,
+                        ctx.network_allowed,
+                    ) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            return ToolExecutionResult::err_structured(
+                                "sandbox_required",
+                                err,
+                                None,
+                            );
+                        }
+                    };
                     struct PtySlotGuard<'a> {
                         mgr: &'a PtyManager,
                         active: bool,
@@ -820,20 +1006,6 @@ impl ToolHandler for PtyExecTool {
                             active: true,
                         }
                     };
-                    let cwd = args
-                        .get("cwd")
-                        .and_then(|v| v.as_str())
-                        .map(|p| resolve_path(&ctx.workspace_root, p))
-                        .unwrap_or_else(|| ctx.workspace_root.clone());
-                    if ctx.permission_profile != PermissionProfile::AllowAll
-                        && !path_within_workspace(&ctx.workspace_root, &cwd)
-                    {
-                        return ToolExecutionResult::err_structured(
-                            "workspace_escape",
-                            format!("pty cwd '{}' escapes workspace boundary", cwd.display()),
-                            None,
-                        );
-                    }
                     let cols = args
                         .get("cols")
                         .and_then(|v| v.as_u64())
@@ -846,7 +1018,15 @@ impl ToolHandler for PtyExecTool {
                         .clamp(5, 120) as u16;
                     let yield_ms = args.get("yield_ms").and_then(|v| v.as_u64()).unwrap_or(500);
                     let owner_session_id = owner.map(str::to_owned);
-                    match unix_pty::PtySession::spawn(command, cwd, cols, rows, owner_session_id) {
+                    match unix_pty::PtySession::spawn_command(
+                        command,
+                        &exec_program,
+                        &exec_args,
+                        cwd,
+                        cols,
+                        rows,
+                        owner_session_id,
+                    ) {
                         Ok(session) => {
                             let session = Arc::new(session);
                             let id = ctx.pty.alloc_id();
@@ -1439,5 +1619,143 @@ mod tests {
         }
 
         ctx.pty.close_all();
+    }
+
+    #[test]
+    fn pty_exec_enforces_os_sandbox_under_auto_cautious_and_refuses_unsandboxed_network_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        // 1. Disabled sandbox + network_allowed=false must fail closed.
+        let mut ctx_disabled_no_net = ToolContext::new(ws);
+        ctx_disabled_no_net.sandbox_mode = SandboxMode::Disabled;
+        ctx_disabled_no_net.network_allowed = false;
+        let denied = PtyExecTool.execute(
+            &ctx_disabled_no_net,
+            json!({"action": "exec", "command": "echo nope"}),
+        );
+        assert!(denied.is_error);
+        assert_eq!(denied.payload.to_model_value()["error"], "sandbox_required");
+
+        // 2. Auto + AllowAll + network_allowed=true runs unsandboxed /bin/bash.
+        let (prog_allow, _) = build_pty_exec_command(
+            "echo ok",
+            ws,
+            ws,
+            SandboxMode::Auto,
+            PermissionProfile::AllowAll,
+            true,
+        )
+        .unwrap();
+        assert_eq!(prog_allow, OsString::from("/bin/bash"));
+
+        // 3. Auto + Cautious + network_allowed=true MUST wrap in OS sandbox (or fail closed if unavailable).
+        let res = build_pty_exec_command(
+            "echo ok",
+            ws,
+            ws,
+            SandboxMode::Auto,
+            PermissionProfile::Cautious,
+            true,
+        );
+        #[cfg(target_os = "macos")]
+        if crate::sandbox::probe_seatbelt_available() {
+            let (prog, args) = res.expect("Seatbelt should wrap pty_exec on macOS");
+            assert_eq!(prog, OsString::from("/usr/bin/sandbox-exec"));
+            assert!(args.iter().any(|a| a == "-p"));
+
+            // End-to-end: default ToolContext (Auto + Cautious + network_allowed=true) must block
+            // writes to .git/hooks and Nola daemon sockets in /tmp.
+            std::fs::create_dir_all(ws.join(".git/hooks")).unwrap();
+            let hook_path = ws.join(".git/hooks/pre-commit");
+            let ctx = ToolContext::new(ws);
+            let exec_res = PtyExecTool.execute(
+                &ctx,
+                json!({
+                    "action": "exec",
+                    "command": format!("touch '{}' ; echo DONE", hook_path.display()),
+                    "yield_ms": 1500
+                }),
+            );
+            assert!(!exec_res.is_error, "pty_exec failed: {:?}", exec_res.payload);
+            assert!(
+                !hook_path.exists(),
+                "pty_exec under Auto+Cautious must not bypass Seatbelt and write .git/hooks/pre-commit"
+            );
+            ctx.pty.close_all();
+        } else {
+            assert!(
+                res.is_err(),
+                "pty_exec must fail closed in Auto+Cautious when Seatbelt is unavailable"
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        if crate::sandbox::probe_bwrap_available() {
+            let (prog, _) = res.expect("bwrap should wrap pty_exec on Linux");
+            assert_eq!(prog, OsString::from("bwrap"));
+        } else {
+            assert!(
+                res.is_err(),
+                "pty_exec must fail closed in Auto+Cautious when bwrap is unavailable"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p1_28_pty_closes_inherited_fds_above_4096() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rlim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        let max_nofile = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) } == 0 {
+            rlim.rlim_cur as libc::c_int
+        } else {
+            256
+        };
+        let target_fd: libc::c_int = if max_nofile > 4200 {
+            4105
+        } else {
+            (max_nofile - 10).max(20)
+        };
+
+        let mut pipe_fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+        let duped = unsafe { libc::dup2(pipe_fds[0], target_fd) };
+        unsafe {
+            libc::close(pipe_fds[0]);
+            libc::close(pipe_fds[1]);
+        }
+        assert_eq!(duped, target_fd);
+        // Explicitly clear FD_CLOEXEC so the child would inherit target_fd unless pty closes it!
+        unsafe {
+            libc::fcntl(target_fd, libc::F_SETFD, 0);
+        }
+
+        let check_cmd = format!(
+            "if [ -e /dev/fd/{target_fd} ] || [ -e /proc/self/fd/{target_fd} ]; then echo LEAKED; else echo CLEAN; fi"
+        );
+        let sess = super::unix_pty::PtySession::spawn(
+            &check_cmd,
+            dir.path().to_path_buf(),
+            80,
+            24,
+            None,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sess.is_running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let out = sess.screen_text();
+        unsafe {
+            libc::close(target_fd);
+        }
+        assert!(
+            out.contains("CLEAN") && !out.contains("LEAKED"),
+            "expected inherited FD {target_fd} to be closed in PTY child, got output: {out:?}"
+        );
     }
 }

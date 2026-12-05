@@ -843,10 +843,14 @@ impl CdpEventBuffers {
 // Persistent Native Rust RFC 6455 CDP WebSocket Client
 // ============================================================================
 
+const MAX_CDP_MSG_BYTES: usize = 64 * 1024 * 1024;
+const CDP_RX_COMPACT_THRESHOLD: usize = 65_536;
+
 struct CdpSocket {
     ws_url: String,
     stream: TcpStream,
     rx_buf: Vec<u8>,
+    rx_pos: usize,
     next_id: u64,
     mask_seed: u64,
     buffers: CdpEventBuffers,
@@ -907,6 +911,7 @@ impl CdpSocket {
             ws_url: ws_url.to_string(),
             stream,
             rx_buf: leftover,
+            rx_pos: 0,
             next_id: 0,
             mask_seed: (nola_types::now_ms() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A,
             buffers: CdpEventBuffers::default(),
@@ -972,7 +977,7 @@ impl CdpSocket {
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<u8>, String> {
         let mut tmp = [0u8; 8192];
-        while self.rx_buf.len() < n {
+        while self.rx_buf.len().saturating_sub(self.rx_pos) < n {
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Err("browser CDP operation cancelled".into());
             }
@@ -988,8 +993,17 @@ impl CdpSocket {
                 Err(e) => return Err(format!("CDP ws read failed: {e}")),
             }
         }
-        let out = self.rx_buf[..n].to_vec();
-        self.rx_buf.drain(..n);
+        let start = self.rx_pos;
+        let end = start + n;
+        let out = self.rx_buf[start..end].to_vec();
+        self.rx_pos = end;
+        if self.rx_pos == self.rx_buf.len() {
+            self.rx_buf.clear();
+            self.rx_pos = 0;
+        } else if self.rx_pos >= CDP_RX_COMPACT_THRESHOLD {
+            self.rx_buf.drain(..self.rx_pos);
+            self.rx_pos = 0;
+        }
         Ok(out)
     }
 
@@ -997,6 +1011,15 @@ impl CdpSocket {
         &mut self,
         deadline: Instant,
         cancel: Option<&AtomicBool>,
+    ) -> Result<Value, String> {
+        self.recv_message_with_limit(deadline, cancel, MAX_CDP_MSG_BYTES)
+    }
+
+    fn recv_message_with_limit(
+        &mut self,
+        deadline: Instant,
+        cancel: Option<&AtomicBool>,
+        max_msg_bytes: usize,
     ) -> Result<Value, String> {
         let mut fragments = Vec::new();
         let mut in_text = false;
@@ -1011,12 +1034,21 @@ impl CdpSocket {
                 len = u16::from_be_bytes([ext[0], ext[1]]) as usize;
             } else if len == 127 {
                 let ext = self.recv_exact(8, deadline, cancel)?;
-                len = u64::from_be_bytes([
+                let raw_len = u64::from_be_bytes([
                     ext[0], ext[1], ext[2], ext[3], ext[4], ext[5], ext[6], ext[7],
-                ]) as usize;
+                ]);
+                if raw_len > max_msg_bytes as u64 {
+                    return Err(format!("CDP websocket frame too large ({raw_len} bytes)"));
+                }
+                len = raw_len as usize;
             }
-            if len > 64 * 1024 * 1024 {
+            if len > max_msg_bytes {
                 return Err(format!("CDP websocket frame too large ({len} bytes)"));
+            }
+            if op == 0 && in_text && fragments.len().saturating_add(len) > max_msg_bytes {
+                return Err(format!(
+                    "CDP websocket fragmented message exceeds {max_msg_bytes} bytes"
+                ));
             }
             let mask_key = if masked {
                 let m = self.recv_exact(4, deadline, cancel)?;
@@ -1043,6 +1075,11 @@ impl CdpSocket {
                     in_text = true;
                 }
                 0 if in_text => {
+                    if fragments.len().saturating_add(payload.len()) > max_msg_bytes {
+                        return Err(format!(
+                            "CDP websocket fragmented message exceeds {max_msg_bytes} bytes"
+                        ));
+                    }
                     fragments.extend_from_slice(&payload);
                 }
                 _ => continue,
@@ -1496,12 +1533,51 @@ impl ManagedBrowserSession {
     }
 }
 
+#[cfg(unix)]
+fn browser_child_exited_without_reap(pid: libc::pid_t) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    rc == 0 && info.si_pid == pid
+}
+
+fn terminate_browser_child(ch: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pgid = ch.id() as libc::pid_t;
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+            let grace_deadline = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < grace_deadline {
+                if browser_child_exited_without_reap(pgid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            // Terminate the entire browser process group (renderer/GPU/utility helpers)
+            // before reaping `ch` so the PGID cannot be recycled prematurely.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = ch.kill();
+    let _ = ch.wait();
+}
+
 impl Drop for ManagedBrowserSession {
     fn drop(&mut self) {
         self.cdp = None;
         if let Some(mut ch) = self.child.take() {
-            let _ = ch.kill();
-            let _ = ch.wait();
+            terminate_browser_child(&mut ch);
         }
         if !self.persistent_profile {
             let _ = fs::remove_dir_all(&self.user_data_dir);
@@ -1614,6 +1690,11 @@ impl BrowserManager {
         cmd.arg("about:blank")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let child = cmd.spawn().map_err(|e| {
             if !persistent_profile {
@@ -1644,8 +1725,7 @@ impl BrowserManager {
         }
         if !ready {
             let mut ch = child;
-            let _ = ch.kill();
-            let _ = ch.wait();
+            terminate_browser_child(&mut ch);
             if !persistent_profile {
                 let _ = fs::remove_dir_all(&profile_dir);
             }
@@ -3961,5 +4041,133 @@ mod tests {
         assert_eq!(queued["action"], "navigate");
         assert_eq!(queued["args"]["url"], "https://example.com");
         assert_eq!(queued["args"]["nola_owner_id"], "nola-default");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p1_29_terminate_browser_child_kills_process_group_grandchild() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(format!(
+                "sleep 30 & echo $! > '{}'; wait",
+                pid_file.display()
+            ))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let mut grandchild_pid: Option<libc::pid_t> = None;
+        for _ in 0..50 {
+            if let Ok(s) = fs::read_to_string(&pid_file) {
+                if let Ok(p) = s.trim().parse::<libc::pid_t>() {
+                    grandchild_pid = Some(p);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let gpid = grandchild_pid.expect("grandchild pid should be written");
+        terminate_browser_child(&mut child);
+
+        let mut dead = false;
+        for _ in 0..30 {
+            if unsafe { libc::kill(gpid, 0) } != 0 {
+                dead = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(dead, "browser process group grandchild {gpid} must be terminated");
+    }
+
+    #[test]
+    fn p2_35_cdp_socket_rejects_fragmented_message_exceeding_cumulative_limit() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // Frame 1: FIN=0, opcode=1 (text), 60 bytes
+            let p1 = b"{\"data\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            assert_eq!(p1.len(), 60);
+            s.write_all(&[0x01, p1.len() as u8]).unwrap();
+            s.write_all(p1).unwrap();
+            // Frame 2: FIN=1, opcode=0 (continuation), 60 bytes -> cumulative 120 > limit 100
+            let p2 = b"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}";
+            assert_eq!(p2.len(), 60);
+            s.write_all(&[0x80, p2.len() as u8]).unwrap();
+            s.write_all(p2).unwrap();
+            let _ = s.flush();
+        });
+
+        let stream = TcpStream::connect(addr).unwrap();
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+        let mut sock = CdpSocket {
+            ws_url: "ws://127.0.0.1/test".into(),
+            stream,
+            rx_buf: Vec::new(),
+            rx_pos: 0,
+            next_id: 0,
+            mask_seed: 1,
+            buffers: CdpEventBuffers::default(),
+            stealth_installed: false,
+        };
+        let err = sock
+            .recv_message_with_limit(Instant::now() + Duration::from_secs(2), None, 100)
+            .expect_err("cumulative fragmented message over limit must fail");
+        assert!(
+            err.contains("fragmented message exceeds 100 bytes"),
+            "unexpected error: {err}"
+        );
+        let _ = server.join();
+    }
+
+    #[test]
+    fn p2_35_cdp_socket_rx_pos_cursor_advances_and_compacts_at_threshold() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (_s, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+
+        let stream = TcpStream::connect(addr).unwrap();
+        let total = CDP_RX_COMPACT_THRESHOLD + 32;
+        let payload: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let mut sock = CdpSocket {
+            ws_url: "ws://127.0.0.1/test".into(),
+            stream,
+            rx_buf: payload.clone(),
+            rx_pos: 0,
+            next_id: 0,
+            mask_seed: 1,
+            buffers: CdpEventBuffers::default(),
+            stealth_installed: false,
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+
+        // Small 2-byte reads advance rx_pos without draining rx_buf
+        let first = sock.recv_exact(2, deadline, None).unwrap();
+        assert_eq!(first, payload[0..2]);
+        assert_eq!(sock.rx_pos, 2);
+        assert_eq!(sock.rx_buf.len(), total);
+
+        // Reading up to CDP_RX_COMPACT_THRESHOLD triggers compaction and resets rx_pos to 0
+        let bulk = sock
+            .recv_exact(CDP_RX_COMPACT_THRESHOLD - 2, deadline, None)
+            .unwrap();
+        assert_eq!(bulk, payload[2..CDP_RX_COMPACT_THRESHOLD]);
+        assert_eq!(sock.rx_pos, 0);
+        assert_eq!(sock.rx_buf.len(), 32);
+
+        // Consuming remaining bytes clears rx_buf and keeps rx_pos at 0
+        let tail = sock.recv_exact(32, deadline, None).unwrap();
+        assert_eq!(tail, payload[CDP_RX_COMPACT_THRESHOLD..]);
+        assert_eq!(sock.rx_pos, 0);
+        assert!(sock.rx_buf.is_empty());
+
+        let _ = server.join();
     }
 }

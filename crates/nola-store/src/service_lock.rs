@@ -106,7 +106,10 @@ pub fn read_discovery(db_path: &Path) -> Result<Option<ServiceDiscovery>, StoreE
         if disc.euid != unsafe { libc::geteuid() } {
             return Ok(None);
         }
-        if disc.pid == 0 || unsafe { libc::kill(disc.pid as libc::pid_t, 0) } != 0 {
+        if disc.pid == 0
+            || disc.pid > libc::pid_t::MAX as u32
+            || unsafe { libc::kill(disc.pid as libc::pid_t, 0) } != 0
+        {
             return Ok(None);
         }
     }
@@ -316,5 +319,30 @@ mod tests {
         symlink(&victim, &lock_path).unwrap();
         let err = ServiceLock::acquire(&db, &sock).err().unwrap();
         assert!(matches!(err, StoreError::Io(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_discovery_rejects_pid_overflow_and_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("nola.db");
+        let sock = default_socket_path(&db);
+        let disc_file = discovery_path(&db);
+        let euid = unsafe { libc::geteuid() };
+
+        for invalid_pid in [0u32, (libc::pid_t::MAX as u32) + 1, u32::MAX] {
+            let fake = ServiceDiscovery {
+                socket_path: sock.to_string_lossy().into_owned(),
+                pid: invalid_pid,
+                euid,
+                protocol_version: PROTOCOL_VERSION,
+            };
+            let bytes = serde_json::to_vec_pretty(&fake).unwrap();
+            fs::write(&disc_file, bytes).unwrap();
+            assert!(
+                read_discovery(&db).unwrap().is_none(),
+                "read_discovery must reject invalid pid {invalid_pid} (which wraps to negative pid_t)"
+            );
+        }
     }
 }

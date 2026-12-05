@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Projection event log/snapshots, part derivation, terminal reception, agent command queue, and task controls.
 
+use std::sync::{Condvar, Mutex, OnceLock};
+
 use chrono::Utc;
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
@@ -19,6 +21,41 @@ pub(super) fn projection_event_scope_key(scope_type: &str, conv_id: Option<&str>
     }
 }
 
+static PROJECTION_EPOCH: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+
+fn projection_notifier() -> &'static (Mutex<u64>, Condvar) {
+    PROJECTION_EPOCH.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+pub(super) fn notify_projection_waiters() {
+    let (lock, cvar) = projection_notifier();
+    let mut epoch = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *epoch = epoch.wrapping_add(1);
+    cvar.notify_all();
+}
+
+fn projection_epoch() -> u64 {
+    let (lock, _) = projection_notifier();
+    *lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wait_for_projection_change(observed_epoch: u64, deadline: std::time::Instant) {
+    let now = std::time::Instant::now();
+    if now >= deadline {
+        return;
+    }
+    // Same-process writes wake immediately via Condvar; cross-process WAL
+    // writes are still observed within 50ms without 15ms busy-polling.
+    let timeout = deadline
+        .saturating_duration_since(now)
+        .min(std::time::Duration::from_millis(50));
+    let (lock, cvar) = projection_notifier();
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if *guard == observed_epoch {
+        let _ = cvar.wait_timeout(guard, timeout);
+    }
+}
+
 pub(super) fn append_projection_event(store: &Store, conv_id: &str, mutation: Value) {
     let scope_key = Store::conversation_projection_scope(conv_id);
     let payload = json!({
@@ -28,6 +65,7 @@ pub(super) fn append_projection_event(store: &Store, conv_id: &str, mutation: Va
         "occurred_at": Utc::now().to_rfc3339()
     });
     let _ = store.append_event(&scope_key, "projection", payload, 50_000);
+    notify_projection_waiters();
 }
 
 pub(super) fn latest_projection_sequence(store: &Store, scope_key: &str) -> u64 {
@@ -220,11 +258,13 @@ pub(super) fn dispatch_projection_cursor_wait(
         };
         proj.max(raw).max(after_seq)
     };
+    let mut observed_epoch = projection_epoch();
     let mut seq = read_cursor_seq();
     if seq <= after_seq && wait_ms > 0 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
         while seq <= after_seq && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            wait_for_projection_change(observed_epoch, deadline);
+            observed_epoch = projection_epoch();
             seq = read_cursor_seq();
         }
     }
@@ -286,6 +326,7 @@ pub(super) fn dispatch_projection_event_suffix(
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
     let (mut raw_events, resync) = loop {
+        let observed_epoch = projection_epoch();
         let latest = match fetch()? {
             EventPage::ResyncRequired { latest_seq, .. } => latest_seq,
             EventPage::Events(events)
@@ -301,7 +342,7 @@ pub(super) fn dispatch_projection_event_suffix(
                 break (events, false)
             }
             EventPage::Events(_) => {
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                wait_for_projection_change(observed_epoch, deadline);
                 continue;
             }
         };
@@ -1299,4 +1340,42 @@ pub(super) fn dispatch_read_admitted_remote_run_identity(
         }
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_cursor_wait_wakes_immediately_on_condvar_notify() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("proj_wait.db")).unwrap();
+        let store_writer = store.clone();
+        let conv_id = "conv-condvar-wake";
+
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            append_projection_event(&store_writer, conv_id, json!({"type": "message_delta"}));
+        });
+
+        let start = std::time::Instant::now();
+        let res = dispatch_projection_cursor_wait(
+            &store,
+            &json!({
+                "conversation_id": conv_id,
+                "after_seq": 0,
+                "wait_ms": 250
+            }),
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        handle.join().unwrap();
+
+        let seq = res.get("sequence").and_then(|v| v.as_u64()).unwrap_or(0);
+        assert!(seq >= 1, "expected sequence >= 1 after append_projection_event, got {seq}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(180),
+            "expected Condvar wakeup well before 250ms timeout, took {elapsed:?}"
+        );
+    }
 }

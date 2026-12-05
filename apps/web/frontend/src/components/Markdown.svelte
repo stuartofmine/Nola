@@ -25,19 +25,39 @@
         wasStreaming = streaming;
     });
     const cache = new StreamingMarkdownCache();
-    let previous = untrack(() => streaming && initialText ? cache.update(initialText).text : '');
-    let visiblePrefix = $state(untrack(() => previous.length));
+    const initialSnapshot = untrack(() => (streaming && initialText ? cache.update(initialText) : null));
+    let previousStableLen = initialSnapshot ? initialSnapshot.stableTextLength : 0;
+    let previousTail = initialSnapshot ? initialSnapshot.tailText : '';
+    let previousPrefixResets = cache.prefixResets;
+    let visiblePrefix = $state(previousStableLen + previousTail.length);
     const snapshot = $derived(cache.update(source));
-    const frozenBlocks = $derived(
-        streaming ? snapshot.blocks.slice(0, snapshot.stableBlockCount) : snapshot.blocks,
-    );
-    const tailBlocks = $derived(
-        streaming ? snapshot.blocks.slice(snapshot.stableBlockCount) : [],
-    );
     $effect.pre(() => {
-        const next = streaming ? snapshot.text : '';
-        visiblePrefix = streaming && next.startsWith(previous) ? previous.length : next.length;
-        previous = next;
+        if (!streaming) {
+            previousStableLen = 0;
+            previousTail = '';
+            previousPrefixResets = cache.prefixResets;
+            visiblePrefix = 0;
+            return;
+        }
+        const nextStableLen = snapshot.stableTextLength;
+        const nextTail = snapshot.tailText;
+        const nextTotalLen = nextStableLen + nextTail.length;
+        const prevTotalLen = previousStableLen + previousTail.length;
+        const resets = cache.prefixResets;
+        if (resets === previousPrefixResets) {
+            if (nextStableLen === previousStableLen && nextTail.startsWith(previousTail)) {
+                visiblePrefix = prevTotalLen;
+            } else if (nextStableLen > previousStableLen) {
+                visiblePrefix = Math.min(prevTotalLen, nextTotalLen);
+            } else {
+                visiblePrefix = nextTotalLen;
+            }
+        } else {
+            visiblePrefix = nextTotalLen;
+        }
+        previousStableLen = nextStableLen;
+        previousTail = nextTail;
+        previousPrefixResets = resets;
     });
     function prefix(node: object, length: number) {
         return Math.max(0, Math.min(length, visiblePrefix - snapshot.offsetOf(node)));
@@ -88,7 +108,7 @@
     {/each}
 {/snippet}
 
-{#snippet renderBlocks(nodes: MarkdownBlock[], live: boolean)}
+{#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean)}
     {#each nodes as node}
         {#if node.kind === 'paragraph'}<p>{@render inlines(node.children, live)}</p>
         {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`}>{@render inlines(node.children, live)}</svelte:element>
@@ -122,7 +142,7 @@
     {/each}
 {/snippet}
 
-<div class="markdown" bind:this={container}>{@render renderBlocks(frozenBlocks, false)}{#if tailBlocks.length}{@render renderBlocks(tailBlocks, true)}{/if}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+<div class="markdown" bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false)}{#if snapshot.tailBlocks.length}{@render renderBlocks(snapshot.tailBlocks, streaming)}{/if}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }

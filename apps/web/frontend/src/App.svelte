@@ -114,6 +114,8 @@
         }
         let index = 0;
         let restoring = false;
+        let navigationToken = 0;
+        let navigationInFlight = false;
         history.replaceState({...history.state, nolaWorkspaceIndex: index}, '');
         const navigate = (href: string) => {
             const target = workspaceDestination(href, location.href);
@@ -123,10 +125,16 @@
                 const content = new CustomEvent(workspaceContentNavigationEvent, {detail: target.href, cancelable: true});
                 if (!window.dispatchEvent(content)) return true;
             }
+            if (navigationInFlight) return true;
+            const token = ++navigationToken;
+            navigationInFlight = true;
             void mayLeave().then(allowed => {
+                if (token !== navigationToken) return;
                 if (!allowed) return;
                 history.pushState({nolaWorkspaceIndex: ++index}, '', target);
                 show(target);
+            }).finally(() => {
+                if (token === navigationToken) navigationInFlight = false;
             });
             return true;
         };
@@ -144,11 +152,30 @@
             // Native fragment entries keep the same workspace index. They do
             // not discard an editor and must not remount the current page.
             if (next === index) return;
+            if (navigationInFlight) {
+                restoring = true;
+                history.go(index - next);
+                return;
+            }
+            const token = ++navigationToken;
             const prevIndex = index;
+            navigationInFlight = true;
             void mayLeave().then(allowed => {
-                if (!allowed) { restoring = true; history.go(prevIndex - next); return; }
-                index = next;
+                if (token !== navigationToken) return;
+                if (!allowed) {
+                    const current = history.state?.nolaWorkspaceIndex;
+                    const delta = Number.isSafeInteger(current) ? prevIndex - current : prevIndex - next;
+                    if (delta !== 0) {
+                        restoring = true;
+                        history.go(delta);
+                    }
+                    return;
+                }
+                const current = history.state?.nolaWorkspaceIndex;
+                index = Number.isSafeInteger(current) ? current : next;
                 show(new URL(location.href));
+            }).finally(() => {
+                if (token === navigationToken) navigationInFlight = false;
             });
         };
         const unload = (event: BeforeUnloadEvent) => {
@@ -159,6 +186,8 @@
         window.addEventListener('popstate', pop);
         window.addEventListener('beforeunload', unload);
         return () => {
+            navigationToken++;
+            navigationInFlight = false;
             updateController.abort();
             document.removeEventListener('click', click);
             window.removeEventListener(workspaceNavigationEvent, requested);

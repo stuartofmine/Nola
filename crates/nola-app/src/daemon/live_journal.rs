@@ -166,14 +166,17 @@ impl LiveJournalPublisher {
                         let ord = self.alloc_ordinal();
                         self.active_reasoning_part = Some((pid, ord, String::new()));
                     }
-                    let (r_pid, r_ord, r_text_snapshot) = {
-                        let (pid, ord, text) = self.active_reasoning_part.as_mut().unwrap();
+                    {
+                        let (_, _, text) = self.active_reasoning_part.as_mut().unwrap();
                         text.push_str(delta);
-                        (pid.clone(), *ord, text.clone())
-                    };
+                    }
                     self.published_any_reasoning_part = true;
                     if is_first || self.last_reasoning_publish.elapsed() >= self.reasoning_throttle
                     {
+                        let (r_pid, r_ord, r_text_snapshot) = {
+                            let (pid, ord, text) = self.active_reasoning_part.as_ref().unwrap();
+                            (pid.clone(), *ord, text.clone())
+                        };
                         self.last_reasoning_publish = Instant::now();
                         let cursor = publish_journal_part(
                             store,
@@ -219,14 +222,17 @@ impl LiveJournalPublisher {
                         let ord = self.alloc_ordinal();
                         self.active_text_part = Some((pid, ord, String::new()));
                     }
-                    let (t_pid, t_ord, t_text_snapshot) = {
-                        let (pid, ord, text) = self.active_text_part.as_mut().unwrap();
+                    {
+                        let (_, _, text) = self.active_text_part.as_mut().unwrap();
                         text.push_str(delta);
-                        (pid.clone(), *ord, text.clone())
-                    };
+                    }
                     self.published_any_text_part = true;
-                    self.last_published_text_part_id = Some(t_pid.clone());
                     if is_first || self.last_text_publish.elapsed() >= self.text_throttle {
+                        let (t_pid, t_ord, t_text_snapshot) = {
+                            let (pid, ord, text) = self.active_text_part.as_ref().unwrap();
+                            (pid.clone(), *ord, text.clone())
+                        };
+                        self.last_published_text_part_id = Some(t_pid.clone());
                         self.last_text_publish = Instant::now();
                         let cursor = publish_journal_part(
                             store,
@@ -934,5 +940,76 @@ fn record_deliverable(list: &mut Vec<(PathBuf, String)>, path: PathBuf, op: Stri
         existing.1 = op;
     } else if list.len() < 12 {
         list.push((path, op));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throttled_deltas_accumulate_full_text_and_emit_only_when_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("journal.db")).unwrap();
+        let run = json!({
+            "conversation_id": "conv-throttle",
+            "session_id": "conv-throttle",
+            "run_id": "run-throttle",
+            "assistant_message_id": "asst-throttle",
+            "journal_identity": {
+                "source_store_epoch": "epoch-1",
+                "conversation_id": "conv-throttle",
+                "run_id": "run-throttle",
+                "assistant_message_id": "asst-throttle"
+            }
+        });
+        let mut publisher = LiveJournalPublisher::new(run, "host-1".to_string(), 1, None);
+
+        // First reasoning delta publishes immediately; rapid follow-ups within throttle window are buffered.
+        let r1 = publisher.on_agent_event(
+            &store,
+            &AgentEvent::ReasoningDelta {
+                delta: "step 1 ".into(),
+            },
+        );
+        assert_eq!(r1.len(), 1);
+        let r2 = publisher.on_agent_event(
+            &store,
+            &AgentEvent::ReasoningDelta {
+                delta: "step 2 ".into(),
+            },
+        );
+        let r3 = publisher.on_agent_event(
+            &store,
+            &AgentEvent::ReasoningDelta {
+                delta: "step 3".into(),
+            },
+        );
+        assert!(r2.is_empty());
+        assert!(r3.is_empty());
+
+        // Transitioning to TextDelta finalizes the full buffered reasoning and publishes the first text delta.
+        let t1 = publisher.on_agent_event(
+            &store,
+            &AgentEvent::TextDelta {
+                delta: "hello ".into(),
+            },
+        );
+        assert_eq!(t1.len(), 2);
+        let t2 = publisher.on_agent_event(
+            &store,
+            &AgentEvent::TextDelta {
+                delta: "world".into(),
+            },
+        );
+        assert!(t2.is_empty());
+        assert_eq!(
+            publisher.active_text_part.as_ref().map(|(_, _, s)| s.as_str()),
+            Some("hello world")
+        );
+        assert_eq!(
+            publisher.last_published_text_part_id.as_deref(),
+            Some("asst-throttle:text")
+        );
     }
 }

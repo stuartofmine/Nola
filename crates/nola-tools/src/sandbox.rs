@@ -51,7 +51,10 @@ pub fn probe_bwrap_available() -> bool {
                     "/dev",
                     "--proc",
                     "/proc",
+                    "--new-session",
                     "--unshare-user",
+                    "--unshare-pid",
+                    "--unshare-ipc",
                     "--",
                     "true",
                 ])
@@ -88,15 +91,69 @@ pub fn probe_seatbelt_available() -> bool {
     })
 }
 
+/// Validate that a canonicalized temporary directory path is genuinely inside
+/// standard system temp roots (never `/`, `$HOME`, or arbitrary directories).
+fn is_safe_temp_dir(canon: &Path) -> bool {
+    if !canon.is_absolute() || !canon.is_dir() {
+        return false;
+    }
+    if canon == Path::new("/private/tmp")
+        || canon.starts_with("/private/tmp/")
+        || canon == Path::new("/tmp")
+        || canon.starts_with("/tmp/")
+        || canon == Path::new("/private/var/tmp")
+        || canon.starts_with("/private/var/tmp/")
+        || canon == Path::new("/var/tmp")
+        || canon.starts_with("/var/tmp/")
+    {
+        return true;
+    }
+    // macOS per-user Darwin temp dir: /private/var/folders/<bucket>/<hash>/T(/...)?
+    if let Ok(rel) = canon.strip_prefix("/private/var/folders") {
+        let mut comps = rel.components();
+        let c1 = comps.next();
+        let c2 = comps.next();
+        let c3 = comps.next();
+        if matches!(c1, Some(std::path::Component::Normal(_)))
+            && matches!(c2, Some(std::path::Component::Normal(_)))
+            && matches!(c3, Some(std::path::Component::Normal(t)) if t == "T")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Build an Apple Seatbelt SBPL profile allowing read-only system access + read/write
-/// inside `workspace_root`, `/tmp`, and `TMPDIR`, protecting `.git/hooks` + `.git/config`
-/// under non-AllowAll profiles, and toggling `(allow network*)` vs `(deny network*)`.
+/// inside `workspace_root`, `/tmp`, and validated `TMPDIR`, protecting `.git/hooks` + `.git/config`
+/// under non-AllowAll profiles, denying writes to Nola daemon sockets in `/tmp`, and toggling
+/// `(allow network*)` vs `(deny network*)`.
 ///
 /// All paths are JSON-encoded literals so spaces/quotes cannot inject SBPL syntax.
 pub fn build_seatbelt_profile(
     workspace_root: &Path,
     profile: PermissionProfile,
     network_allowed: bool,
+) -> Result<String, String> {
+    let mut candidate_tmpdirs = vec![std::env::temp_dir()];
+    if let Some(tmpdir_env) = std::env::var_os("TMPDIR") {
+        if !tmpdir_env.is_empty() {
+            candidate_tmpdirs.push(std::path::PathBuf::from(tmpdir_env));
+        }
+    }
+    build_seatbelt_profile_with_tmpdirs(
+        workspace_root,
+        profile,
+        network_allowed,
+        &candidate_tmpdirs,
+    )
+}
+
+pub(crate) fn build_seatbelt_profile_with_tmpdirs(
+    workspace_root: &Path,
+    profile: PermissionProfile,
+    network_allowed: bool,
+    candidate_tmpdirs: &[std::path::PathBuf],
 ) -> Result<String, String> {
     use std::collections::BTreeSet;
 
@@ -115,16 +172,12 @@ pub fn build_seatbelt_profile(
     let mut writable_dirs: BTreeSet<std::path::PathBuf> = BTreeSet::new();
     writable_dirs.insert(std::path::PathBuf::from("/tmp"));
     writable_dirs.insert(std::path::PathBuf::from("/private/tmp"));
-    let sys_tmp = std::env::temp_dir();
-    writable_dirs.insert(sys_tmp.clone());
-    if let Ok(canon_tmp) = std::fs::canonicalize(&sys_tmp) {
-        writable_dirs.insert(canon_tmp);
-    }
-    if let Ok(tmpdir_env) = std::env::var("TMPDIR") {
-        let td = std::path::PathBuf::from(tmpdir_env);
-        if !td.as_os_str().is_empty() {
-            writable_dirs.insert(td.clone());
-            if let Ok(canon) = std::fs::canonicalize(&td) {
+    for cand in candidate_tmpdirs {
+        if cand.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(cand) {
+            if is_safe_temp_dir(&canon) {
                 writable_dirs.insert(canon);
             }
         }
@@ -140,6 +193,10 @@ pub fn build_seatbelt_profile(
             encode_path(dir)?
         ));
     }
+
+    // Protect Nola daemon UDS sockets in /tmp and /private/tmp from write/unlink/link tampering.
+    sbpl.push_str("(deny file-write* (regex #\"^/(private/)?tmp/nola-application-\"))\n");
+    sbpl.push_str("(deny file-link (regex #\"^/(private/)?tmp/nola-application-\"))\n");
 
     // Standard device nodes required for shell redirections and terminals.
     sbpl.push_str(
@@ -252,6 +309,72 @@ fn build_unsandboxed_shell_command(shell_cmd: &str, cwd: &Path) -> Command {
     cmd
 }
 
+/// Build the Linux `bwrap` argument list for a sandboxed shell execution.
+/// Kept platform-independent so unit tests can verify isolation flags and `.git`
+/// protection rules on every host OS.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn build_bwrap_args(
+    shell_cmd: &str,
+    workspace_root: &Path,
+    cwd: &Path,
+    profile: PermissionProfile,
+    network_allowed: bool,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "--die-with-parent".into(),
+        "--new-session".into(),
+        "--unshare-user".into(),
+        "--unshare-pid".into(),
+        "--unshare-ipc".into(),
+        "--ro-bind".into(),
+        "/".into(),
+        "/".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+        "--tmpfs".into(),
+        "/tmp".into(),
+    ];
+    if Path::new("/dev/shm").exists() {
+        args.extend(["--bind".into(), "/dev/shm".into(), "/dev/shm".into()]);
+    }
+    if Path::new("/dev/pts").exists() {
+        args.extend(["--dev-bind".into(), "/dev/pts".into(), "/dev/pts".into()]);
+    }
+    let ws_str = workspace_root.to_string_lossy().into_owned();
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    args.extend(["--bind".into(), ws_str.clone(), ws_str]);
+    if profile != PermissionProfile::AllowAll {
+        let git_entry = workspace_root.join(".git");
+        if git_entry.exists() {
+            let git_hooks = workspace_root.join(".git/hooks");
+            let git_config = workspace_root.join(".git/config");
+            if git_entry.is_file() || !git_hooks.exists() || !git_config.exists() {
+                let s = git_entry.to_string_lossy().into_owned();
+                args.extend(["--ro-bind".into(), s.clone(), s]);
+            } else {
+                let hooks_s = git_hooks.to_string_lossy().into_owned();
+                args.extend(["--ro-bind".into(), hooks_s.clone(), hooks_s]);
+                let config_s = git_config.to_string_lossy().into_owned();
+                args.extend(["--ro-bind".into(), config_s.clone(), config_s]);
+            }
+        }
+    }
+    if !network_allowed {
+        args.push("--unshare-net".into());
+    }
+    args.extend([
+        "--chdir".into(),
+        cwd_str,
+        "--".into(),
+        "/bin/bash".into(),
+        "-lc".into(),
+        shell_cmd.into(),
+    ]);
+    args
+}
+
 /// Build a shell `Command` wrapped in the host OS sandbox when appropriate:
 /// - Linux: `bwrap` binding ONLY `workspace_root` (never arbitrary `cwd`), isolating `/tmp` via
 ///   `--tmpfs`, and protecting `.git/hooks` + `.git/config` under non-AllowAll profiles.
@@ -320,38 +443,13 @@ pub fn build_shell_command(
         }
 
         let mut cmd = Command::new("bwrap");
-        cmd.args(["--die-with-parent", "--unshare-user", "--ro-bind", "/", "/"]);
-        cmd.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
-        if Path::new("/dev/shm").exists() {
-            cmd.args(["--bind", "/dev/shm", "/dev/shm"]);
-        }
-        if Path::new("/dev/pts").exists() {
-            cmd.args(["--dev-bind", "/dev/pts", "/dev/pts"]);
-        }
-        let ws_str = workspace_root.to_string_lossy().into_owned();
-        let cwd_str = cwd.to_string_lossy().into_owned();
-        cmd.args(["--bind", &ws_str, &ws_str]);
-        if profile != PermissionProfile::AllowAll {
-            let git_hooks = workspace_root.join(".git/hooks");
-            if git_hooks.exists() {
-                let s = git_hooks.to_string_lossy().into_owned();
-                cmd.args(["--ro-bind", &s, &s]);
-            }
-            let git_config = workspace_root.join(".git/config");
-            if git_config.exists() {
-                let s = git_config.to_string_lossy().into_owned();
-                cmd.args(["--ro-bind", &s, &s]);
-            }
-            let git_entry = workspace_root.join(".git");
-            if git_entry.is_file() {
-                let s = git_entry.to_string_lossy().into_owned();
-                cmd.args(["--ro-bind", &s, &s]);
-            }
-        }
-        if !network_allowed {
-            cmd.arg("--unshare-net");
-        }
-        cmd.args(["--chdir", &cwd_str, "--", "/bin/bash", "-lc", shell_cmd]);
+        cmd.args(build_bwrap_args(
+            shell_cmd,
+            workspace_root,
+            cwd,
+            profile,
+            network_allowed,
+        ));
         Ok(cmd)
     }
 
@@ -365,5 +463,132 @@ pub fn build_shell_command(
             );
         }
         Ok(build_unsandboxed_shell_command(shell_cmd, cwd))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bwrap_args_enforce_session_pid_ipc_isolation_and_protect_git_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        // 1. `.git` directory exists, but neither `.git/hooks` nor `.git/config` exists yet.
+        let git_dir = ws.join(".git");
+        std::fs::create_dir(&git_dir).unwrap();
+        let args = build_bwrap_args("echo hi", ws, ws, PermissionProfile::Cautious, false);
+        assert!(args.contains(&"--new-session".to_string()));
+        assert!(args.contains(&"--unshare-pid".to_string()));
+        assert!(args.contains(&"--unshare-ipc".to_string()));
+        assert!(args.contains(&"--unshare-net".to_string()));
+        let git_s = git_dir.to_string_lossy().into_owned();
+        assert!(
+            args.windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == git_s && w[2] == git_s),
+            "expected whole .git to be ro-bound when hooks/config are absent: {args:?}"
+        );
+
+        // 2. Only `.git/hooks` exists (`.git/config` still missing) -> still ro-bind `.git`.
+        let hooks = git_dir.join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let args_partial = build_bwrap_args("echo hi", ws, ws, PermissionProfile::Cautious, true);
+        assert!(!args_partial.contains(&"--unshare-net".to_string()));
+        assert!(
+            args_partial
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == git_s && w[2] == git_s),
+            "expected whole .git to be ro-bound when .git/config is missing: {args_partial:?}"
+        );
+
+        // 3. Both `.git/hooks` and `.git/config` exist -> ro-bind both targets.
+        let config = git_dir.join("config");
+        std::fs::write(&config, "[core]\n").unwrap();
+        let args_full = build_bwrap_args("echo hi", ws, ws, PermissionProfile::Cautious, true);
+        let hooks_s = hooks.to_string_lossy().into_owned();
+        let config_s = config.to_string_lossy().into_owned();
+        assert!(
+            args_full
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == hooks_s && w[2] == hooks_s),
+            "expected .git/hooks ro-bind: {args_full:?}"
+        );
+        assert!(
+            args_full
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == config_s && w[2] == config_s),
+            "expected .git/config ro-bind: {args_full:?}"
+        );
+
+        // 4. AllowAll does not ro-bind `.git`.
+        let args_allow = build_bwrap_args("echo hi", ws, ws, PermissionProfile::AllowAll, true);
+        assert!(
+            !args_allow
+                .windows(3)
+                .any(|w| w[0] == "--ro-bind" && (w[1] == git_s || w[1] == hooks_s || w[1] == config_s)),
+            "AllowAll should not ro-bind .git: {args_allow:?}"
+        );
+    }
+
+    #[test]
+    fn seatbelt_profile_rejects_arbitrary_tmpdir_and_protects_nola_daemon_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        let mut hostile_tmpdirs = vec![std::path::PathBuf::from("/")];
+        if let Some(home) = std::env::var_os("HOME") {
+            hostile_tmpdirs.push(std::path::PathBuf::from(home));
+        }
+        let sbpl = build_seatbelt_profile_with_tmpdirs(
+            ws,
+            PermissionProfile::Cautious,
+            true,
+            &hostile_tmpdirs,
+        )
+        .unwrap();
+
+        assert!(
+            !sbpl.contains("(allow file-write* (subpath \"/\"))"),
+            "SBPL must never allow writes to '/' when TMPDIR=/"
+        );
+        if let Ok(home) = std::env::var("HOME") {
+            let enc_home = serde_json::to_string(&home).unwrap();
+            assert!(
+                !sbpl.contains(&format!("(allow file-write* (subpath {enc_home}))")),
+                "SBPL must never allow writes to $HOME when TMPDIR=$HOME"
+            );
+        }
+        assert!(
+            sbpl.contains("(deny file-write* (regex #\"^/(private/)?tmp/nola-application-\"))"),
+            "SBPL must deny writes/unlinks to Nola daemon sockets in /tmp"
+        );
+        assert!(
+            sbpl.contains("(deny file-link (regex #\"^/(private/)?tmp/nola-application-\"))"),
+            "SBPL must deny hardlinks to Nola daemon sockets in /tmp"
+        );
+
+        #[cfg(target_os = "macos")]
+        if probe_seatbelt_available() {
+            let pid = std::process::id();
+            let sock_probe = format!("/tmp/nola-application-v1-seatbelt-test-{pid}.sock");
+            let _ = std::fs::remove_file(&sock_probe);
+            let status = Command::new("/usr/bin/sandbox-exec")
+                .args([
+                    "-p",
+                    &sbpl,
+                    "/bin/bash",
+                    "-lc",
+                    &format!("touch '{sock_probe}'"),
+                ])
+                .status()
+                .unwrap();
+            let existed = Path::new(&sock_probe).exists();
+            let _ = std::fs::remove_file(&sock_probe);
+            assert!(
+                !status.success() && !existed,
+                "Seatbelt must block creating/writing {sock_probe}"
+            );
+        }
     }
 }

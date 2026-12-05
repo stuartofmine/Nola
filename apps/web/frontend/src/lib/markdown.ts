@@ -40,12 +40,16 @@ export type MarkdownBlockMetric = {
 };
 
 export type StreamingMarkdownSnapshot = {
-    blocks: MarkdownBlock[];
+    readonly blocks: MarkdownBlock[];
+    readonly stableBlocks: readonly MarkdownBlock[];
+    readonly tailBlocks: readonly MarkdownBlock[];
     stablePrefixSource: string;
     mutableTailSource: string;
     stableBlockCount: number;
-    text: string;
-    blockMetrics: readonly MarkdownBlockMetric[];
+    readonly text: string;
+    readonly stableTextLength: number;
+    readonly tailText: string;
+    readonly blockMetrics: readonly MarkdownBlockMetric[];
     offsetOf(node: object): number;
 };
 
@@ -144,8 +148,15 @@ const mathInlineExtension: TokenizerExtension = {
     start(src: string) {
         let idx = src.indexOf('$');
         while (idx !== -1) {
+            const nextDollar = src.indexOf('$', idx + 1);
+            if (nextDollar === -1) return undefined;
+            const nl = src.indexOf('\n', idx + 1);
+            if (nl !== -1 && nextDollar > nl) {
+                idx = nextDollar;
+                continue;
+            }
             if (matchInlineMath(src, idx)) return idx;
-            idx = src.indexOf('$', idx + 1);
+            idx = nextDollar;
         }
         return undefined;
     },
@@ -439,7 +450,9 @@ export class StreamingMarkdownCache {
     private normalizedSource = '';
     private stablePrefix = '';
     private stableBlocks: MarkdownBlock[] = [];
+    private stableBlocksSnapshot: readonly MarkdownBlock[] = [];
     private stableBlockMetrics: MarkdownBlockMetric[] = [];
+    private stableMetricsSnapshot: readonly MarkdownBlockMetric[] = [];
     private stableText = '';
     private stableTextLength = 0;
     private stableLinks: Links = Object.create(null) as Links;
@@ -478,7 +491,9 @@ export class StreamingMarkdownCache {
     private resetStableState(): void {
         this.stablePrefix = '';
         this.stableBlocks = [];
+        this.stableBlocksSnapshot = [];
         this.stableBlockMetrics = [];
+        this.stableMetricsSnapshot = [];
         this.stableText = '';
         this.stableTextLength = 0;
         this.stableLinks = Object.create(null) as Links;
@@ -521,10 +536,14 @@ export class StreamingMarkdownCache {
             const offsets = this.nodeOffsets;
             this.lastSnapshot = {
                 blocks: [],
+                stableBlocks: [],
+                tailBlocks: [],
                 stablePrefixSource: '',
                 mutableTailSource: '',
                 stableBlockCount: 0,
                 text: '',
+                stableTextLength: 0,
+                tailText: '',
                 blockMetrics: [],
                 offsetOf: (node: object) => offsets.get(node) ?? 0,
             };
@@ -549,10 +568,14 @@ export class StreamingMarkdownCache {
             const offsets = this.nodeOffsets;
             this.lastSnapshot = {
                 blocks: fallbackBlocks,
+                stableBlocks: [],
+                tailBlocks: fallbackBlocks,
                 stablePrefixSource: '',
                 mutableTailSource: normalized,
                 stableBlockCount: 0,
                 text: metric.text,
+                stableTextLength: 0,
+                tailText: metric.text,
                 blockMetrics: [metric],
                 offsetOf: (node: object) => offsets.get(node) ?? 0,
             };
@@ -606,6 +629,10 @@ export class StreamingMarkdownCache {
                         this.stableText += metric.text;
                         this.stableTextLength += metric.length;
                     }
+                    if (newlyFrozenBlocks.length > 0) {
+                        this.stableBlocksSnapshot = this.stableBlocks.slice();
+                        this.stableMetricsSnapshot = this.stableBlockMetrics.slice();
+                    }
                     this.stablePrefix += frozenChunkSource;
                     if (!this.stableMayHaveBracket && frozenChunkSource.includes('[')) {
                         this.stableMayHaveBracket = true;
@@ -632,20 +659,44 @@ export class StreamingMarkdownCache {
         }
         this.tailBlockMetrics = tailMetrics;
 
-        const combinedBlocks = this.stableBlocks.length > 0
-            ? this.stableBlocks.concat(tailBlocks)
-            : tailBlocks;
-        const combinedMetrics = this.stableBlockMetrics.length > 0
-            ? this.stableBlockMetrics.concat(tailMetrics)
-            : tailMetrics;
+        const stableBlocksSnap = this.stableBlocksSnapshot;
+        const stableMetricsSnap = this.stableMetricsSnapshot;
+        const stableTextSnap = this.stableText;
+        const stableTextLen = this.stableTextLength;
         const offsets = this.nodeOffsets;
+        let cachedBlocks: MarkdownBlock[] | null = null;
+        let cachedMetrics: readonly MarkdownBlockMetric[] | null = null;
+        let cachedText: string | null = null;
         this.lastSnapshot = {
-            blocks: combinedBlocks,
+            get blocks() {
+                if (!cachedBlocks) {
+                    cachedBlocks = stableBlocksSnap.length > 0
+                        ? (stableBlocksSnap as MarkdownBlock[]).concat(tailBlocks)
+                        : tailBlocks;
+                }
+                return cachedBlocks;
+            },
+            stableBlocks: stableBlocksSnap,
+            tailBlocks,
             stablePrefixSource: this.stablePrefix,
             mutableTailSource: mutableInput,
-            stableBlockCount: this.stableBlocks.length,
-            text: this.stableText + tailText,
-            blockMetrics: combinedMetrics,
+            stableBlockCount: stableBlocksSnap.length,
+            stableTextLength: stableTextLen,
+            tailText,
+            get text() {
+                if (cachedText === null) {
+                    cachedText = stableTextSnap + tailText;
+                }
+                return cachedText;
+            },
+            get blockMetrics() {
+                if (!cachedMetrics) {
+                    cachedMetrics = stableMetricsSnap.length > 0
+                        ? stableMetricsSnap.concat(tailMetrics)
+                        : tailMetrics;
+                }
+                return cachedMetrics;
+            },
             offsetOf: (node: object) => offsets.get(node) ?? 0,
         };
         return this.lastSnapshot;

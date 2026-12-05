@@ -1038,13 +1038,7 @@ pub(super) fn handle_goal_cmd(
         Some("run") => {
             let goal_id = args.get(1).ok_or("usage: nola goal run <goal_id>")?;
             let cfg = load_active_config(store);
-            let mut route = resolve_model_route(&cfg)?;
-            if let Some(ref m) = opts.model {
-                route.model = m.clone();
-            }
-            if let Some(ref ep) = opts.endpoint {
-                route.endpoint = ep.clone();
-            }
+            let route = resolve_route_with_overrides(&cfg, opts, None)?;
             let caller: Arc<dyn ModelCaller> =
                 Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);
@@ -1106,13 +1100,7 @@ pub(super) fn handle_room_cmd(
                 return Err("room message cannot be empty".into());
             }
             let cfg = load_active_config(store);
-            let mut route = resolve_model_route(&cfg)?;
-            if let Some(ref m) = opts.model {
-                route.model = m.clone();
-            }
-            if let Some(ref ep) = opts.endpoint {
-                route.endpoint = ep.clone();
-            }
+            let route = resolve_route_with_overrides(&cfg, opts, None)?;
             let caller: Arc<dyn ModelCaller> =
                 Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);
@@ -1150,13 +1138,7 @@ pub(super) fn handle_scheduler_cmd(
     match args.first().map(String::as_str) {
         Some("tick") => {
             let cfg = load_active_config(store);
-            let mut route = resolve_model_route(&cfg)?;
-            if let Some(ref m) = opts.model {
-                route.model = m.clone();
-            }
-            if let Some(ref ep) = opts.endpoint {
-                route.endpoint = ep.clone();
-            }
+            let route = resolve_route_with_overrides(&cfg, opts, None)?;
             let caller: Arc<dyn ModelCaller> =
                 Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);

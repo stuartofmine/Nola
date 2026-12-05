@@ -2254,6 +2254,7 @@ fn subagents_parallel_wait_worktree_watchdog_reconcile_inbox_and_tool_factory() 
     let mut reg = ToolRegistry::with_builtin_tools();
     crate::register_subagent_tools(&mgr, &mut reg);
     let ctx = ToolContext::new(dir.path());
+    mgr.set_parent_inbox_for(&ctx.session_id, Arc::clone(&parent_inbox));
 
     // Spawn 2 background tasks, task 1 with isolated git worktree!
     let s1 = reg.execute(

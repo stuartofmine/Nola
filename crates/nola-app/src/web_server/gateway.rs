@@ -295,7 +295,7 @@ pub(super) fn handle_gateway_route(
                 let response = Response::new(
                     StatusCode(status_code),
                     headers,
-                    ChannelReader::new(rx),
+                    ChannelReader::new(rx).without_keepalive(),
                     None,
                     None,
                 );

@@ -609,7 +609,9 @@ fn finish_device_tool(run: &mut Value, result: Value) -> Result<(), (&'static st
     let mut calls = Vec::new();
     let mut outputs = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let finished = run["completed_tools"].as_array().unwrap();
+    let Some(finished) = run["completed_tools"].as_array() else {
+        return Err(("storage_error", "Invalid tool result history".into()));
+    };
     let start = run["round_tool_offset"].as_u64().unwrap_or_default() as usize;
     for request in &requests[model_at + 1..] {
         let tool = &request["payload"];
@@ -669,7 +671,10 @@ fn finish_device_tool(run: &mut Value, result: Value) -> Result<(), (&'static st
         "availability_epoch": previous["availability_epoch"], "lease_id": null, "delivery": null,
         "payload": payload
     });
-    run["requests"].as_array_mut().unwrap().push(next);
+    run["requests"]
+        .as_array_mut()
+        .ok_or(("storage_error", "Missing committed request queue".into()))?
+        .push(next);
     Ok(())
 }
 
@@ -4187,5 +4192,27 @@ mod journal_replication_tests {
         assert_eq!(replacement["complete"], true);
         assert_eq!(replacement["records"].as_array().unwrap().len(), 1);
         assert_eq!(replacement["next"], latest);
+    }
+
+    #[test]
+    fn finish_device_tool_rejects_malformed_run_without_panicking() {
+        let mut bad_completed = json!({
+            "completed_tools": "not-an-array",
+            "requests": []
+        });
+        let err = finish_device_tool(&mut bad_completed, json!({"call_id": "c1"}))
+            .expect_err("malformed completed_tools must return Err instead of panicking");
+        assert_eq!(err.0, "storage_error");
+
+        let mut non_object = json!("corrupt");
+        let err = finish_device_tool(&mut non_object, json!({"call_id": "c1"}))
+            .expect_err("non-object run must return Err instead of panicking");
+        assert_eq!(err.0, "storage_error");
+
+        let mut bad_requests = json!({
+            "completed_tools": [],
+            "requests": "not-an-array"
+        });
+        assert!(finish_device_tool(&mut bad_requests, json!({"call_id": "c1"})).is_ok());
     }
 }

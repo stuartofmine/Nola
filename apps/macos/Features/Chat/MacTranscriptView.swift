@@ -87,6 +87,28 @@ struct MacTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let transcriptWindow = MacTranscriptWindowPolicy.project(
+            messages,
+            isRunning: isRunning,
+            visibleMessageLimit: visibleMessageLimit
+        )
+        let messageIDs = messages.map(\.id)
+        let enteringMessageIDs: Set<UUID> = if isRunning,
+            knownMessageConversationID == conversationID,
+            let previous = knownMessageIDs,
+            messages.count > previous.count
+        {
+            MacTranscriptMessageMotionPolicy.appendedIDs(
+                previousConversationID: knownMessageConversationID,
+                conversationID: conversationID,
+                previous: previous,
+                current: messageIDs
+            )
+        } else {
+            []
+        }
+        let lastMessageID = messages.last?.id
+
         VStack(spacing: 0) {
             if let compactionSourceNotice {
                 MacInlineNotice(
@@ -104,18 +126,6 @@ struct MacTranscriptView: View {
             let transcriptWidth = MacChatBubbleLayout.transcriptWidth(
                 availableWidth: availableSpace.size.width
             )
-            let transcriptWindow = MacTranscriptWindowPolicy.project(
-                messages,
-                isRunning: isRunning,
-                visibleMessageLimit: visibleMessageLimit
-            )
-            let appendedMessageIDs = MacTranscriptMessageMotionPolicy.appendedIDs(
-                previousConversationID: knownMessageConversationID,
-                conversationID: conversationID,
-                previous: knownMessageIDs,
-                current: messages.map(\.id)
-            )
-            let enteringMessageIDs = isRunning ? appendedMessageIDs : Set<UUID>()
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -152,12 +162,13 @@ struct MacTranscriptView: View {
                         .accessibilityIdentifier("chat.history.loadEarlier")
                     }
                     ForEach(transcriptWindow.messages) { message in
-                        messageRow(message, transcriptWidth: transcriptWidth)
-                            .transition(enteringMessageIDs.contains(message.id) && !reduceMotion
+                        let isEntering = !enteringMessageIDs.isEmpty && enteringMessageIDs.contains(message.id)
+                        messageRow(message, transcriptWidth: transcriptWidth, lastMessageID: lastMessageID)
+                            .transition(isEntering && !reduceMotion
                                 ? .opacity.combined(with: .offset(y: 8))
                                 : .identity)
                             .transaction { transaction in
-                                if enteringMessageIDs.contains(message.id) {
+                                if isEntering {
                                     transaction.animation = reduceMotion ? nil : .easeOut(duration: 0.19)
                                 }
                             }
@@ -244,7 +255,7 @@ struct MacTranscriptView: View {
             .onChange(of: terminalRevision) { _, _ in
                 scrollController.contentChanged()
             }
-            .onChange(of: messages.map(\.id), initial: true) { _, ids in
+            .onChange(of: messageIDs, initial: true) { _, ids in
                 if knownMessageConversationID == conversationID,
                    let previousIDs = knownMessageIDs,
                    ids.last != previousIDs.last {
@@ -299,7 +310,7 @@ struct MacTranscriptView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: compactionSourceNotice)
     }
 
-    private func messageRow(_ message: MacChatMessage, transcriptWidth: CGFloat) -> some View {
+    private func messageRow(_ message: MacChatMessage, transcriptWidth: CGFloat, lastMessageID: UUID?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
         if let source = sourceAuthors[message.canonicalMessageID ?? ""] {
             Text(source).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
@@ -312,13 +323,13 @@ struct MacTranscriptView: View {
                 readRevision: readUIRevision, pendingSubmission: pendingUI, submit: submitUI, permitsFollowupActions: permitsFollowupUIActions, readLocalSource: readLocalSource),
             isCurrent: { trackedConversationID == conversationID }) {
         let resolvedTaskRunID = resolveTaskRunID?(message) ?? message.journalReference?.cursor.identity.run_id
+        let isActiveAssistantTail = isRunning && message.role == .assistant && message.id == lastMessageID
         MacMessageView(
             conversationID: conversationID,
             message: message,
             transcriptWidth: transcriptWidth,
-            isStreaming: isRunning && message.role == .assistant && message.id == messages.last?.id,
-            liveActivities: isRunning && message.role == .assistant && message.id == messages.last?.id
-                ? liveActivities : [],
+            isStreaming: isActiveAssistantTail,
+            liveActivities: isActiveAssistantTail ? liveActivities : [],
             isSearchMatch: !searchText.isEmpty && message.text.localizedCaseInsensitiveContains(searchText),
             onSendTaskGuidance: { taskID, text in
                 guard let runID = resolvedTaskRunID else { return }
