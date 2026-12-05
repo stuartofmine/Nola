@@ -7,7 +7,7 @@
         parseConversationPdfResources,
         type ConversationPdfResource,
     } from '../lib/chatResources';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedToolName, t } from '../lib/i18n';
     import {
         getV2BrowserState,
         type V2BrowserState,
@@ -58,7 +58,7 @@
                 const url = safeExternalHttpUrl(rawUrl);
                 if (url && !seen.has(url)) {
                     seen.add(url);
-                    pages.push({ id: tc.callId, title: tc.name, url });
+                    pages.push({ id: tc.callId, title: localizedToolName($locale, tc.name), url });
                 }
             }
         }
@@ -329,6 +329,13 @@
         justify-content: space-between;
         gap: 8px;
     }
+    .bp-head strong {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    .bp-head .bp-muted {
+        flex: none;
+    }
     h3 {
         margin: 0;
         font-size: 12px;
@@ -435,6 +442,7 @@
         border-color: var(--control-hover-border);
     }
     .bp-badge {
+        flex: none;
         padding: 2px 8px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);

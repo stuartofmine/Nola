@@ -56,6 +56,10 @@
         font-size: .875rem;
         box-shadow: var(--dialog-shadow);
     }
+    .toast > span {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
     .toast[data-tone='error'] { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); color: var(--danger); }
     .toast[data-tone='success'] { border-color: color-mix(in srgb, var(--success) 55%, var(--border)); }
     .toast-close {

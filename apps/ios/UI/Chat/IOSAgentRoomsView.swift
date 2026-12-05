@@ -1430,13 +1430,13 @@ struct IOSAgentRoomTimeline: View {
         }))
         .onAppear { proxy.scrollTo("room-bottom", anchor: .bottom) }
         .onChange(of: workspace.rows.map { "\($0.id):\($0.projected.revision):\($0.message.canonicalJournalCursor?.sequence ?? "")" }) { _, _ in
-            if followsBottom { proxy.scrollTo("room-bottom", anchor: .bottom) }
+            if followsBottom && !userScrolling { proxy.scrollTo("room-bottom", anchor: .bottom) }
         }
         .onChange(of: ordinaryMessages.map { $0.content + $0.thinking }) { _, _ in
-            if followsBottom { proxy.scrollTo("room-bottom", anchor: .bottom) }
+            if followsBottom && !userScrolling { proxy.scrollTo("room-bottom", anchor: .bottom) }
         }
         .onChange(of: submissions.map(\.id) + pending.map(\.id)) { _, _ in
-            if followsBottom { proxy.scrollTo("room-bottom", anchor: .bottom) }
+            if followsBottom && !userScrolling { proxy.scrollTo("room-bottom", anchor: .bottom) }
         }
         .overlay(alignment: .bottomTrailing) {
             let showsJumpToLatest = !followsBottom && distanceFromBottom > 180

@@ -1565,17 +1565,40 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    public static func updateConversationModelOverride(
+    func fetchConversationRuntimeSnapshot(
+        conversationID: String
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        try await Self.fetchConversationRuntimeSnapshot(
+            baseURL: config.baseURL,
+            token: config.token,
+            conversationID: conversationID,
+            pinnedCertificateSHA256: config.pinnedCertificateSHA256
+        )
+    }
+
+    func patchConversationControlState(
+        conversationID: String,
+        patch: AppleConversationControlPatch
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        try await Self.patchConversationControlState(
+            baseURL: config.baseURL,
+            token: config.token,
+            conversationID: conversationID,
+            patch: patch,
+            pinnedCertificateSHA256: config.pinnedCertificateSHA256
+        )
+    }
+
+    static func fetchConversationRuntimeSnapshot(
         baseURL: URL,
         token: String,
-        conversationId: String,
-        modelOverride: String?,
+        conversationID: String,
         pinnedCertificateSHA256: String? = nil
-    ) async throws -> String? {
+    ) async throws -> AppleConversationRuntimeSnapshot {
         guard MobileHostTransportPolicy.allows(baseURL) else {
             throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
         }
-        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedConversationId = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedConversationId.isEmpty else {
             throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
         }
@@ -1585,70 +1608,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
             certificatePin: pinnedCertificateSHA256
         )
-        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedConversationId
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-state")
-        var request = URLRequest(url: url)
-        request.httpMethod = "PATCH"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        let trimmedOverride = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload: [String: Any] = [
-            "model_override": (trimmedOverride?.isEmpty == false) ? trimmedOverride! : NSNull()
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(
-            payload,
-            token: token
-        ))
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host runtime state response"))
-            }
-            let decoded: [String: Any]
-            if object["type"] as? String == "encrypted" {
-                decoded = try decryptMobileJSON(object, token: token)
-            } else {
-                decoded = object
-            }
-            if let control = decoded["control"] as? [String: Any],
-               let resolved = (control["model_override"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !resolved.isEmpty {
-                return resolved
-            }
-            if let resolved = (decoded["model_override"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !resolved.isEmpty {
-                return resolved
-            }
-            return (trimmedOverride?.isEmpty == false) ? trimmedOverride : nil
-        } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
-        }
-    }
-
-    public static func fetchConversationRuntimeSnapshotModelOverride(
-        baseURL: URL,
-        token: String,
-        conversationId: String,
-        pinnedCertificateSHA256: String? = nil
-    ) async throws -> String? {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedConversationId.isEmpty else { return nil }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedConversationId
+        let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? trimmedConversationId
         let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-snapshot")
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -1658,23 +1619,104 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         applyMobileAuth(to: &request, token: token)
 
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
-        let (data, response) = try await session.data(for: request)
-        try validateHTTP(response: response, data: data)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTP(response: response, data: data)
+            let decodedData = try unwrapMobileResponseData(data, token: token)
+            return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
         }
-        let decoded: [String: Any]
-        if object["type"] as? String == "encrypted" {
-            decoded = try decryptMobileJSON(object, token: token)
-        } else {
-            decoded = object
+    }
+
+    static func patchConversationControlState(
+        baseURL: URL,
+        token: String,
+        conversationID: String,
+        patch: AppleConversationControlPatch,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> AppleConversationRuntimeSnapshot {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
         }
-        if let control = decoded["control"] as? [String: Any],
-           let resolved = (control["model_override"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        let trimmedConversationId = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedConversationId.isEmpty else {
+            throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? trimmedConversationId
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-state")
+        var request = URLRequest(url: url)
+        request.httpMethod = "PATCH"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        let patchData = try JSONEncoder().encode(patch)
+        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSONData(
+            patchData,
+            token: token
+        ))
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTP(response: response, data: data)
+            let decodedData = try unwrapMobileResponseData(data, token: token)
+            return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
+    public static func updateConversationModelOverride(
+        baseURL: URL,
+        token: String,
+        conversationId: String,
+        modelOverride: String?,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> String? {
+        let trimmedOverride = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let patch = (trimmedOverride?.isEmpty == false)
+            ? AppleConversationControlPatch(modelOverride: trimmedOverride)
+            : AppleConversationControlPatch(clearModelOverride: true)
+        let snapshot = try await patchConversationControlState(
+            baseURL: baseURL,
+            token: token,
+            conversationID: conversationId,
+            patch: patch,
+            pinnedCertificateSHA256: pinnedCertificateSHA256
+        )
+        if let resolved = snapshot.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
            !resolved.isEmpty {
             return resolved
         }
-        return nil
+        return (trimmedOverride?.isEmpty == false) ? trimmedOverride : nil
+    }
+
+    public static func fetchConversationRuntimeSnapshotModelOverride(
+        baseURL: URL,
+        token: String,
+        conversationId: String,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> String? {
+        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedConversationId.isEmpty else { return nil }
+        let snapshot = try await fetchConversationRuntimeSnapshot(
+            baseURL: baseURL,
+            token: token,
+            conversationID: trimmedConversationId,
+            pinnedCertificateSHA256: pinnedCertificateSHA256
+        )
+        let resolved = snapshot.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (resolved?.isEmpty == false) ? resolved : nil
     }
 
     public struct ActivePairedHostCredentials: Sendable, Equatable {
@@ -4134,6 +4176,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     nonisolated static func encryptMobileJSON(_ payload: [String: Any], token: String) throws -> [String: Any] {
         let plaintext = try JSONSerialization.data(withJSONObject: payload)
+        return try encryptMobileJSONData(plaintext, token: token)
+    }
+
+    nonisolated static func encryptMobileJSONData(_ plaintext: Data, token: String) throws -> [String: Any] {
         let key = SymmetricKey(data: Data(SHA256.hash(data: Data(token.utf8))))
         let nonce = AES.GCM.Nonce()
         let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: mobileCryptoAAD)
@@ -4144,6 +4190,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             "ciphertext": base64URLEncode(sealed.ciphertext),
             "tag": base64URLEncode(sealed.tag),
         ]
+    }
+
+    nonisolated static func unwrapMobileResponseData(_ data: Data, token: String) throws -> Data {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NolaError.llm(.invalidResponse(reason: "Invalid host runtime response"))
+        }
+        if object["type"] as? String == "encrypted" {
+            let decrypted = try decryptMobileJSON(object, token: token)
+            return try JSONSerialization.data(withJSONObject: decrypted)
+        }
+        return data
     }
 
     nonisolated static func decryptMobileJSON(_ envelope: [String: Any], token: String) throws -> [String: Any] {

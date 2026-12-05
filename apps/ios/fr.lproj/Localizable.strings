@@ -3629,3 +3629,6 @@
 "host.permission.review_missing" = "L’hôte n’a pas fourni de détails à vérifier. Vous pouvez refuser cette demande.";
 "expert.host.expert_worker_unavailable" = "Cet hôte ne peut pas exécuter cet expert. Continuez dans la conversation principale ou choisissez un hôte compatible.";
 "expert.host.configuration_unavailable" = "Choisissez un modèle disponible dans la bibliothèque des experts, puis ajoutez à nouveau cet expert à la conversation.";
+"activity.emptyFiltered" = "Modifiez les filtres ou la recherche.";
+"activity.resetFilters" = "Réinitialiser les filtres";
+"chat.history.loadEarlier" = "Charger les messages précédents";

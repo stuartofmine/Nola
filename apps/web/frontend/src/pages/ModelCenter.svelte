@@ -301,25 +301,27 @@
                             {@const modelTitle = model.displayName || cleanModelName(model.name || model.id)}
                             {@const canRun = model.running || (readiness[modelEngine] ?? model.binaryAvailable ?? runtimeAvailable(modelEngine))}
                             <article class="model-row" aria-busy={busy === model.id}>
-                                <div class="row between">
-                                    <div class="model-title">
-                                        <h3>{modelTitle}</h3>
-                                        <span class="status-pill" data-running={model.running || undefined}>{t($locale, model.running ? 'models.running' : model.download?.status === 'downloading' ? 'local.downloading' : model.selected ? 'models.selected' : model.installed ? 'models.installed' : 'models.notDownloaded')}</span>
+                                <div class="model-info">
+                                    <div class="row between">
+                                        <div class="model-title">
+                                            <h3>{modelTitle}</h3>
+                                            <span class="status-pill" data-running={model.running || undefined}>{t($locale, model.running ? 'models.running' : model.download?.status === 'downloading' ? 'local.downloading' : model.selected ? 'models.selected' : model.installed ? 'models.installed' : 'models.notDownloaded')}</span>
+                                        </div>
+                                        <span class="muted tabular">{model.downloadBytes != null ? formatUnifiedGb(model.downloadBytes, $locale) : ''}</span>
                                     </div>
-                                    <span class="muted tabular">{model.downloadBytes != null ? formatUnifiedGb(model.downloadBytes, $locale) : ''}</span>
+                                    {#if model.name && model.name !== modelTitle}<small class="muted">{model.name}</small>{/if}
+                                    {#if model.description || model.subtitle}<p class="muted">{model.description || model.subtitle}</p>{/if}
+                                    <p class="model-details muted tabular">
+                                        {#if model.quantization || model.format}<span>{model.quantization || model.format}</span>{/if}
+                                        <span>{t($locale, 'local.context')} · {formatContext(model.parameters?.contextTokens ?? model.contextWindowTokens)}</span>
+                                        {#if model.estimatedRuntimeBytes}<span>{t($locale, 'local.runtime')} · {formatUnifiedGb(model.estimatedRuntimeBytes, $locale)}</span>{/if}
+                                        <span>{engineName(modelEngine)}</span>
+                                    </p>
+                                    {#if model.download?.status === 'downloading'}
+                                        <progress aria-label={t($locale, 'models.downloadProgress')} value={model.download.totalBytes > 0 ? model.download.downloadedBytes : undefined} max={model.download.totalBytes || undefined}></progress>
+                                    {/if}
+                                    {#if model.download?.error}<p class="error">{model.download.error}</p>{/if}
                                 </div>
-                                {#if model.name && model.name !== modelTitle}<small class="muted">{model.name}</small>{/if}
-                                {#if model.description || model.subtitle}<p class="muted">{model.description || model.subtitle}</p>{/if}
-                                <p class="model-details muted tabular">
-                                    {#if model.quantization || model.format}<span>{model.quantization || model.format}</span>{/if}
-                                    <span>{t($locale, 'local.context')} · {formatContext(model.parameters?.contextTokens ?? model.contextWindowTokens)}</span>
-                                    {#if model.estimatedRuntimeBytes}<span>{t($locale, 'local.runtime')} · {formatUnifiedGb(model.estimatedRuntimeBytes, $locale)}</span>{/if}
-                                    <span>{engineName(modelEngine)}</span>
-                                </p>
-                                {#if model.download?.status === 'downloading'}
-                                    <progress aria-label={t($locale, 'models.downloadProgress')} value={model.download.totalBytes > 0 ? model.download.downloadedBytes : undefined} max={model.download.totalBytes || undefined}></progress>
-                                {/if}
-                                {#if model.download?.error}<p class="error">{model.download.error}</p>{/if}
                                 <div class="actions">
                                     {#if model.installed}
                                         {#if model.running}
@@ -386,8 +388,8 @@
     .tabular { font-variant-numeric: tabular-nums; }
     .models { display: grid; gap: 12px; }
     .model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); min-width: 0; }
-    .model-row > :not(.actions) { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
-    .model-row > .actions { grid-column: 2; grid-row: 1 / span 5; align-content: center; align-items: center; max-width: 320px; }
+    .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+    .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
     .model-row .actions button:not(.primary) { border-color: transparent; background: transparent; }
     .storage-card { background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
@@ -400,7 +402,7 @@
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
-        .model-row > .actions { grid-column: 1; grid-row: auto; justify-content: flex-start; max-width: none; margin-top: 4px; }
+        .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }
     }
     @media (max-width: 760px) {
         .models-header { padding: 24px 16px 20px; gap: 12px; }

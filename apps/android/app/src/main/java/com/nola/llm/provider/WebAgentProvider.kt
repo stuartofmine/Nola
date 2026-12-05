@@ -6,6 +6,8 @@ import com.nola.core.AgentCoreToolCatalog
 import com.nola.core.AgentCoreRuntimeIdentity
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionMode
+import com.nola.data.local.ConversationControlPatch
+import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.remote.api.WebHostApiService
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
 import com.nola.data.remote.api.rewriteLoopbackHttpUrlForWebHost
@@ -715,11 +717,39 @@ class WebAgentProvider @Inject constructor(
         )
     }
 
+    suspend fun getConversationRuntimeSnapshot(
+        conversationId: String,
+        configuration: Config? = config,
+    ): ConversationRuntimeSnapshot {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        return webHostApi.getConversationRuntimeSnapshot(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            conversationId = conversationId,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
+    suspend fun patchConversationRuntimeState(
+        conversationId: String,
+        patch: ConversationControlPatch,
+        configuration: Config? = config,
+    ): ConversationRuntimeSnapshot {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        return webHostApi.patchConversationRuntimeState(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            conversationId = conversationId,
+            patch = patch,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
     suspend fun updateConversationModelOverride(
         conversationId: String,
         modelOverride: String?,
         configuration: Config? = config,
-    ): JsonObject {
+    ): ConversationRuntimeSnapshot {
         val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
         return webHostApi.updateConversationModelOverride(
             hostBaseUrl = cfg.hostBaseUrl,

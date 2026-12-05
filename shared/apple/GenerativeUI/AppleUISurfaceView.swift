@@ -471,10 +471,12 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
                             node(child).disabled(disabled)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }.padding(20)
             #if os(macOS)
-            .frame(minWidth: 420, minHeight: 320)
+            .frame(minWidth: 420, idealWidth: 520, maxWidth: 680, minHeight: 320, idealHeight: 440, maxHeight: 620)
+            .background(MacDesignColor.canvas)
             #endif
         }
     }

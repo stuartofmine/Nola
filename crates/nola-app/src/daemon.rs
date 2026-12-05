@@ -1330,15 +1330,20 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                 })
             }
         }
-        Err((code, msg)) => json!({
-            "protocol_version": PROTOCOL_VERSION,
-            "client_id": client_id,
-            "request_id": request_id,
-            "received_at": received_at,
-            "completed_at": completed_at,
-            "status": "rejected",
-            "error": daemon_error_payload(code, msg)
-        }),
+        Err((code, msg)) => {
+            let ce = nola_types::CanonicalError::from_code(code, msg.clone());
+            let error = daemon_error_payload_from_canonical(code, msg, &ce);
+            json!({
+                "protocol_version": PROTOCOL_VERSION,
+                "client_id": client_id,
+                "request_id": request_id,
+                "received_at": received_at,
+                "completed_at": completed_at,
+                "status": "rejected",
+                "error": error,
+                "error_detail": ce
+            })
+        }
     };
 
     if let Some(digest) = payload_digest {
@@ -1353,9 +1358,11 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
     resp
 }
 
-pub(crate) fn daemon_error_payload(code: &str, message: impl Into<String>) -> Value {
-    let msg = message.into();
-    let ce = nola_types::CanonicalError::from_code(code, msg.clone());
+fn daemon_error_payload_from_canonical(
+    code: &str,
+    msg: String,
+    ce: &nola_types::CanonicalError,
+) -> Value {
     let recoverable = ce.retryable || matches!(code, "storage_error" | "conversation_busy");
     json!({
         "code": ce.code,
@@ -1367,6 +1374,12 @@ pub(crate) fn daemon_error_payload(code: &str, message: impl Into<String>) -> Va
         "recovery_action": ce.recovery_action,
         "user_message": ce.user_message
     })
+}
+
+pub(crate) fn daemon_error_payload(code: &str, message: impl Into<String>) -> Value {
+    let msg = message.into();
+    let ce = nola_types::CanonicalError::from_code(code, msg.clone());
+    daemon_error_payload_from_canonical(code, msg, &ce)
 }
 
 pub fn dispatch_command(
@@ -2588,12 +2601,36 @@ pub fn dispatch_command(
                 store
                     .set_kv(&format!("plan:{id}"), &record)
                     .map_err(|e| ("storage_error", e.to_string()))?;
+                let plan_mode_opt = payload
+                    .get("plan_mode")
+                    .or_else(|| payload.get("enabled"))
+                    .or_else(|| inner.get("plan_mode"))
+                    .or_else(|| inner.get("enabled"))
+                    .and_then(|v| v.as_bool());
+                crate::runtime_state::sync_control_state_after_legacy_write(
+                    store,
+                    &crate::shared_conversation_runtime(),
+                    id,
+                    None,
+                    None,
+                    None,
+                    plan_mode_opt,
+                );
                 return Ok(record);
             }
             if op == "clear" || op == "delete" {
                 store
                     .set_kv(&format!("plan:{id}"), &Value::Null)
                     .map_err(|e| ("storage_error", e.to_string()))?;
+                crate::runtime_state::sync_control_state_after_legacy_write(
+                    store,
+                    &crate::shared_conversation_runtime(),
+                    id,
+                    None,
+                    None,
+                    None,
+                    Some(false),
+                );
                 return Ok(json!({"ok": true, "conversation_id": id, "plan": Value::Null}));
             }
             if op == "get" {
@@ -2714,7 +2751,7 @@ pub fn dispatch_command(
         }
         "list_open_user_input_waits" => {
             let conv_id = args.get("conversation_id").and_then(|v| v.as_str());
-            let waits: Vec<Value> = conv_id
+            let mut waits: Vec<Value> = conv_id
                 .and_then(|cid| store.get_kv(&format!("open_waits:{cid}")).ok().flatten())
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
@@ -2731,6 +2768,51 @@ pub fn dispatch_command(
                     matches_conv && is_open
                 })
                 .collect();
+            if let Some(cid) = conv_id {
+                let mut seen_ids: std::collections::HashSet<String> = waits
+                    .iter()
+                    .filter_map(|w| {
+                        w.get("wait_id")
+                            .or_else(|| w.get("request_id"))
+                            .or_else(|| w.get("id"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    })
+                    .collect();
+                for item in crate::shared_conversation_runtime()
+                    .interactions()
+                    .pending_for_conversation(cid)
+                {
+                    if let nola_engine::PendingInteractionView::UserQuestion {
+                        request_id,
+                        conversation_id,
+                        run_id,
+                        question,
+                        options,
+                        created_at_ms,
+                        expires_at_ms,
+                    } = item
+                    {
+                        if seen_ids.insert(request_id.clone()) {
+                            waits.push(json!({
+                                "wait_id": request_id,
+                                "request_id": request_id,
+                                "conversation_id": conversation_id,
+                                "run_id": run_id,
+                                "question": question,
+                                "options": options,
+                                "created_at_ms": created_at_ms,
+                                "expires_at_ms": expires_at_ms,
+                                "wait": {
+                                    "wait_id": request_id,
+                                    "request_id": request_id,
+                                    "state": { "type": "open" }
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
             Ok(Value::Array(waits))
         }
         "respond_to_conversation_wait" => {
@@ -3425,6 +3507,12 @@ pub fn dispatch_command(
             {
                 sess.model_connection = (!src.is_empty()).then(|| src.to_string());
             }
+            let model_override: Option<Option<&str>> = effective
+                .get("selected_model_id")
+                .or_else(|| effective.get("selectedModelId"))
+                .or_else(|| effective.get("model_id"))
+                .and_then(|v| v.as_str())
+                .map(|mid| (!mid.is_empty()).then_some(mid));
             if let Some(mid) = effective
                 .get("selected_model_id")
                 .or_else(|| effective.get("selectedModelId"))
@@ -3501,6 +3589,11 @@ pub fn dispatch_command(
             {
                 meta["isPinned"] = json!(pinned);
             }
+            let reasoning_effort: Option<Option<&str>> = effective
+                .get("reasoning_effort")
+                .or_else(|| effective.get("reasoningEffort"))
+                .and_then(|v| v.as_str())
+                .map(|eff| (!eff.is_empty()).then_some(eff));
             if let Some(eff) = effective
                 .get("reasoning_effort")
                 .or_else(|| effective.get("reasoningEffort"))
@@ -3669,15 +3762,25 @@ pub fn dispatch_command(
             let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
                 .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
-            crate::shared_conversation_runtime().set_control_state(
-                id,
-                crate::runtime_state::load_conversation_control_state(store, id),
-            );
 
             sess.updated_at_ms = now_ms();
             store
                 .upsert_session(&sess)
                 .map_err(|e| ("storage_error", e.to_string()))?;
+            let perm_override = match validated_perm {
+                Some(Some(canonical)) => Some(canonical),
+                Some(None) => Some("cautious"),
+                None => None,
+            };
+            crate::runtime_state::sync_control_state_after_legacy_write(
+                store,
+                &crate::shared_conversation_runtime(),
+                id,
+                model_override,
+                reasoning_effort,
+                perm_override,
+                None,
+            );
             append_projection_event(
                 store,
                 id,
@@ -3885,9 +3988,14 @@ pub fn dispatch_command(
             let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
                 .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
-            crate::shared_conversation_runtime().set_control_state(
+            crate::runtime_state::sync_control_state_after_legacy_write(
+                store,
+                &crate::shared_conversation_runtime(),
                 id,
-                crate::runtime_state::load_conversation_control_state(store, id),
+                None,
+                None,
+                Some(canonical_mode),
+                None,
             );
 
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);

@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,8 +63,8 @@ import com.nola.R
 import com.nola.data.remote.api.HostWorkspaceDirectoryListing
 import com.nola.data.remote.dto.HostModelProfileDto
 
-internal val HostOnlineGreen = Color(0xFF22C55E)
-internal val HostAccentBlue = Color(0xFF3B82F6)
+internal val HostOnlineGreen: Color @Composable get() = NolaColors.success
+internal val HostAccentBlue: Color @Composable get() = NolaColors.info
 
 internal fun hostWorkspaceFolderLabel(workspaceRoot: String?, fallback: String): String {
     val trimmed = workspaceRoot?.trim()?.trimEnd('/', '\\').orEmpty()
@@ -120,10 +122,12 @@ internal fun HostWorkspaceAndModelsSheet(
         containerColor = NolaDialogTokens.containerColor,
         tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .testTag("chat.host.workspace.sheet"),
         ) {

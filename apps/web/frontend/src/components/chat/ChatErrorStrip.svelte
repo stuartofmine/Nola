@@ -114,4 +114,19 @@
         background: color-mix(in srgb, var(--danger) 10%, transparent);
         border-color: transparent;
     }
+    @media (pointer: coarse), (max-width: 760px) {
+        .chat-error-retry {
+            display: inline-flex;
+            align-items: center;
+            min-height: 44px;
+            padding: 8px 10px;
+        }
+        .chat-error-dismiss {
+            width: 44px;
+            height: 44px;
+            min-width: 44px;
+            min-height: 44px;
+            font-size: 18px;
+        }
+    }
 </style>

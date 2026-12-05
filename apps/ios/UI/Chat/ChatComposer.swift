@@ -1143,7 +1143,7 @@ struct ChatComposer<ModelControl: View>: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                                .frame(width: 36, height: 44)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(NolaPressableButtonStyle())

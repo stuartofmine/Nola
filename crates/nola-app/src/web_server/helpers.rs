@@ -1842,6 +1842,16 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
     if approve_req {
         return match approve_agent_plan(store, conv_id) {
             Ok(plan) => {
+                let plan_mode_now = is_plan_mode(store, conv_id);
+                crate::runtime_state::sync_control_state_after_legacy_write(
+                    store,
+                    &crate::shared_conversation_runtime(),
+                    conv_id,
+                    None,
+                    None,
+                    None,
+                    Some(plan_mode_now),
+                );
                 let _ = store.append_event(conv_id, "plan_approved", json!({"plan": plan}), 50_000);
                 (
                     200,
@@ -1849,7 +1859,7 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
                         "ok": true,
                         "approved": true,
                         "conversationId": conv_id,
-                        "planMode": is_plan_mode(store, conv_id),
+                        "planMode": plan_mode_now,
                         "plan": plan
                     }),
                 )
@@ -1887,6 +1897,15 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
         }
         let _ = store.set_kv(&format!("plan:{conv_id}"), &plan_val);
         let _ = set_plan_mode(store, conv_id, false);
+        crate::runtime_state::sync_control_state_after_legacy_write(
+            store,
+            &crate::shared_conversation_runtime(),
+            conv_id,
+            None,
+            None,
+            None,
+            Some(false),
+        );
         let _ = store.append_event(
             conv_id,
             "plan_rejected",
@@ -1909,6 +1928,15 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
     if action.as_deref() == Some("clear") {
         let _ = store.set_kv(&format!("plan:{conv_id}"), &Value::Null);
         let _ = set_plan_mode(store, conv_id, false);
+        crate::runtime_state::sync_control_state_after_legacy_write(
+            store,
+            &crate::shared_conversation_runtime(),
+            conv_id,
+            None,
+            None,
+            None,
+            Some(false),
+        );
         let _ = store.append_event(conv_id, "plan_cleared", json!({}), 50_000);
         return (
             200,
@@ -1938,6 +1966,15 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
         if let Err(e) = set_plan_mode(store, conv_id, enabled) {
             return (500, json!({"ok": false, "error": e.to_string()}));
         }
+        crate::runtime_state::sync_control_state_after_legacy_write(
+            store,
+            &crate::shared_conversation_runtime(),
+            conv_id,
+            None,
+            None,
+            None,
+            Some(enabled),
+        );
         let _ = store.append_event(
             conv_id,
             "plan_mode_updated",

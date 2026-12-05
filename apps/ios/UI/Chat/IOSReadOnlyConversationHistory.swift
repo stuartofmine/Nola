@@ -24,7 +24,7 @@ struct IOSReadOnlyConversationHistory: View {
                     } else if loading || !loaded {
                         ProgressView().frame(maxWidth: .infinity)
                     } else if beforeOrdinal != nil {
-                        Button("Load earlier messages") { Task { await load() } }
+                        Button("chat.history.loadEarlier") { Task { await load() } }
                             .frame(maxWidth: .infinity, minHeight: 44)
                     } else if messages.isEmpty {
                         Text("chat.history.no_messages").foregroundStyle(.secondary)

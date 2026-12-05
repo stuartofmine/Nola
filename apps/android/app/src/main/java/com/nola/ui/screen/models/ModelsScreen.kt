@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -1203,7 +1204,7 @@ private fun ActiveHostOverviewCard(
                 }
                 IconButton(
                     onClick = onEditConnection,
-                    modifier = Modifier.size(34.dp).testTag(MODEL_HOST_CONNECTION_TEST_TAG),
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(MODEL_HOST_CONNECTION_TEST_TAG),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Settings,
@@ -1488,7 +1489,7 @@ private fun SavedWebHostsCard(
                         IconButton(
                             onClick = { onRename(host) },
                             enabled = switchingHostId == null,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Icon(
                                 painter = androidx.compose.ui.res.painterResource(R.drawable.nola_edit),
@@ -1497,10 +1498,11 @@ private fun SavedWebHostsCard(
                                 modifier = Modifier.size(15.dp),
                             )
                         }
+                        Spacer(Modifier.width(4.dp))
                         IconButton(
                             onClick = { onRemove(host.id) },
                             enabled = switchingHostId == null,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Delete,

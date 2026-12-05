@@ -348,7 +348,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        padding: 6px 14px;
+        padding: calc(6px + env(safe-area-inset-top, 0px)) 14px 6px;
         background: var(--accent-subtle);
         border-bottom: 1px solid var(--hairline);
         color: var(--content);
@@ -385,6 +385,14 @@
         cursor: pointer;
     }
     .software-update-banner-dismiss:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
+    @media (pointer: coarse) {
+        .software-update-banner-dismiss {
+            width: 44px;
+            height: 44px;
+            min-width: 44px;
+            min-height: 44px;
+        }
+    }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
     .management-navigation { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: env(safe-area-inset-top, 0px) 16px 0; border-bottom: 1px solid var(--hairline); }

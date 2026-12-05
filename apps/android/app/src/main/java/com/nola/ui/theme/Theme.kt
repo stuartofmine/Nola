@@ -129,19 +129,19 @@ private val NolaTypography = Typography(
     ),
     bodyLarge = TextStyle(
         fontSize = 17.sp,
-        lineHeight = 28.sp,
+        lineHeight = 31.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     bodyMedium = TextStyle(
         fontSize = 16.sp,
-        lineHeight = 26.sp,
+        lineHeight = 29.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     bodySmall = TextStyle(
         fontSize = 13.sp,
-        lineHeight = 18.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),

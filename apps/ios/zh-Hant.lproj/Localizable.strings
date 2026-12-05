@@ -3345,3 +3345,6 @@
 "host.permission.review_missing" = "宿主機未提供操作詳情。你可以拒絕此次請求。";
 "expert.host.expert_worker_unavailable" = "目前的宿主無法執行此專家任務。你可以在主對話中繼續，或切換到支援專家任務的宿主。";
 "expert.host.configuration_unavailable" = "請在專家庫中為此專家選擇可用的模型，再將專家重新加入對話。";
+"activity.emptyFiltered" = "請調整篩選條件或搜尋詞。";
+"activity.resetFilters" = "重設篩選";
+"chat.history.loadEarlier" = "載入較早的訊息";

@@ -186,6 +186,7 @@
             height: 100dvh;
             margin: 0;
             border-radius: 0;
+            padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
         }
     }
 </style>

@@ -111,10 +111,18 @@ fn enrich_ffi_error_value(mut val: Value) -> Value {
     if obj.contains_key("error_detail") {
         return val;
     }
+    let status = obj.get("status").and_then(Value::as_str);
     let is_error = obj.get("ok") == Some(&Value::Bool(false))
-        || obj.get("status").and_then(Value::as_str) == Some("rejected");
+        || status == Some("rejected")
+        || status == Some("conflict");
     if !is_error {
         return val;
+    }
+    if let Some(err_obj) = obj.get("error").and_then(Value::as_object) {
+        if err_obj.contains_key("schema_version") {
+            obj.insert("error_detail".to_string(), Value::Object(err_obj.clone()));
+            return val;
+        }
     }
     let (code, msg) = match obj.get("error") {
         Some(Value::Object(err_obj)) => {
@@ -141,6 +149,10 @@ fn enrich_ffi_error_value(mut val: Value) -> Value {
                 .to_string();
             (code, err_str.clone())
         }
+        _ if status == Some("conflict") => (
+            "revision_conflict".to_string(),
+            "revision conflict".to_string(),
+        ),
         _ => ("internal_error".to_string(), "operation failed".to_string()),
     };
     obj.insert("error_detail".to_string(), ffi_canonical_error(&code, msg));

@@ -276,7 +276,8 @@
     .row-actions { position:relative;flex:none; }
     .row-actions summary { display:grid;place-items:center;list-style:none;cursor:pointer;width:44px;height:44px;color:var(--muted);border-radius:999px; }
     .row-actions summary::-webkit-details-marker { display:none; }
-    .menu { position:absolute;inset-inline-end:0;top:100%;z-index:2;min-width:8.5rem;padding:6px;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow); }
+    .menu { position:absolute;inset-inline-end:0;top:100%;z-index:40;min-width:8.5rem;padding:6px;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow); }
+    li:last-child .menu { top:auto;bottom:100%; }
     .menu button { width:100%;text-align:start;border:0;background:transparent;border-radius:var(--radius-control); }
     .menu button.danger:hover:not(:disabled) { background:var(--danger-hover-bg); }
     @media(hover:hover){.row-actions summary:hover,.resource a:hover { color:var(--accent);background:var(--accent-subtle); }}

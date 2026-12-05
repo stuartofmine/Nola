@@ -949,7 +949,9 @@ extension ChatManager {
         guard let digest = intent.request_digest else {
             return cancel ? try store.abandonPreparedSubmission(intent.identity) : intent
         }
-        guard let receipt = try await provider.submissionReceipt(identity: intent.identity, digest: digest, cancel: cancel) else { return intent }
+        guard let receipt = try await provider.submissionReceipt(identity: intent.identity, digest: digest, cancel: cancel) else {
+            return cancel ? try store.abandonPreparedSubmission(intent.identity) : intent
+        }
         let accepted = try store.acceptRemoteSubmissionReceipt(receipt)
         if cancel, accepted.phase == "admitted" {
             try await provider.cancelHostGeneration(identity: intent.identity)
@@ -960,23 +962,56 @@ extension ChatManager {
     public func cancelPendingRemoteSubmission() {
         if !isConversationExecution { selectedExecution?.cancelPendingRemoteSubmission(); return }
         guard let conversationID = currentConversationId,
-              let provider = remoteSubmissionProviders[conversationID.uuidString]
-                ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
-              let store = container.conversationStore as? any ConversationRemoteTurnStore,
-              let intent = try? store.remoteSubmissionIntent(conversationID: conversationID.uuidString) else { return }
+              let store = container.conversationStore as? any ConversationRemoteTurnStore else {
+            remoteSubmissionPending = false
+            remoteObservationUnresolved = false
+            remoteRunObservationError = nil
+            return
+        }
+        guard let intent = try? store.remoteSubmissionIntent(conversationID: conversationID.uuidString) else {
+            remoteSubmissionPending = false
+            remoteObservationUnresolved = false
+            remoteRunObservationError = nil
+            return
+        }
+        let provider = remoteSubmissionProviders[conversationID.uuidString]
+            ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+        guard let provider else {
+            _ = try? store.abandonPreparedSubmission(intent.identity)
+            remoteSubmissionPending = false
+            remoteObservationUnresolved = false
+            remoteRunObservationError = nil
+            if case .error = processingState { processingState = .idle }
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
                 let result = try await self.refreshRemoteSubmission(provider: provider, store: store,
                     conversationID: conversationID.uuidString, cancel: true, expectedIdentity: intent.identity)
                 guard self.currentConversationId == conversationID else { return }
-                if result?.phase == "cancelled" || result?.phase == "rejected" {
+                if result == nil || result?.phase == "cancelled" || result?.phase == "rejected" || result?.phase == "admitted" {
                     self.remoteSubmissionPending = false
                     self.remoteObservationUnresolved = false
-                    self.processingState = .completed
+                    self.remoteRunObservationError = nil
+                    if result?.phase != "admitted" {
+                        self.processingState = .idle
+                    }
                 }
                 await self.restoreRemoteJournalIfNeeded()
-            } catch { if self.currentConversationId == conversationID { self.remoteRunObservationError = error.localizedDescription } }
+            } catch {
+                guard self.currentConversationId == conversationID else { return }
+                // If the host is unreachable or changed and there is no active run, allow abandoning the local prepared intent.
+                if self.observedRemoteRun == nil,
+                   (try? store.abandonPreparedSubmission(intent.identity)) != nil {
+                    self.remoteSubmissionPending = false
+                    self.remoteObservationUnresolved = false
+                    self.remoteRunObservationError = nil
+                    if case .error = self.processingState { self.processingState = .idle }
+                } else {
+                    self.remoteRunObservationError = error.localizedDescription
+                }
+            }
         }
     }
 

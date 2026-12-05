@@ -483,97 +483,27 @@ pub(super) fn build_activity_detail(
 ///    (sorted running-first, then most-recent `updated_at_ms` descending) with full metadata.
 /// 2. Session todos (`load_session_todos`) tagged with `kind: "todo"`.
 pub(crate) fn build_conversation_task_projection_items(store: &Store, conv_id: &str) -> Vec<Value> {
-    let mut subagent_items: Vec<(bool, i64, String, Value)> = Vec::new();
-    if let Ok(durable_tasks) = store.list_module_records::<Value>("durable_task") {
-        for rec in durable_tasks {
-            let parent = rec
-                .get("parent_session_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if parent != conv_id {
-                continue;
-            }
-            let tid = rec
-                .get("task_id")
-                .or_else(|| rec.get("id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
-            if tid.is_empty() {
-                continue;
-            }
-            let role = rec
-                .get("role")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("subagent");
-            let title = rec
-                .get("title")
-                .or_else(|| rec.get("role"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(tid);
-            let status = rec
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("running")
-                .trim()
-                .to_ascii_lowercase();
-            let summary = rec
-                .get("last_event_summary")
-                .or_else(|| rec.get("output_summary"))
-                .or_else(|| rec.get("error"))
-                .or_else(|| rec.get("output"))
-                .or_else(|| rec.get("prompt_summary"))
-                .or_else(|| rec.get("prompt"))
-                .and_then(|v| v.as_str())
-                .map(|s| s.chars().take(240).collect::<String>())
-                .unwrap_or_default();
-            let active_tool = rec.get("active_tool").cloned().unwrap_or(Value::Null);
-            let steps = rec.get("steps").and_then(|v| v.as_u64()).unwrap_or(0);
-            let parent_task_id = rec.get("parent_task_id").cloned().unwrap_or(Value::Null);
-            let child_session_id = rec
-                .get("session_id")
-                .or_else(|| rec.get("child_session_id"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let worktree_path = rec.get("worktree_path").cloned().unwrap_or(Value::Null);
-            let branch = rec.get("branch").cloned().unwrap_or(Value::Null);
-            let updated_at_ms = rec
-                .get("updated_at_ms")
-                .or_else(|| rec.get("ended_at_ms"))
-                .or_else(|| rec.get("started_at_ms"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            let is_running = status == "running";
-            let item = json!({
-                "id": tid,
-                "title": title,
-                "role": role,
-                "agent": role,
-                "status": status,
-                "summary": summary,
-                "kind": "subagent",
-                "active_tool": active_tool,
-                "steps": steps,
-                "parent_task_id": parent_task_id,
-                "child_session_id": child_session_id,
-                "worktree_path": worktree_path,
-                "branch": branch,
-                "updated_at_ms": updated_at_ms
-            });
-            subagent_items.push((is_running, updated_at_ms, tid.to_string(), item));
-        }
-    }
-    subagent_items.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.cmp(&a.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-
-    let mut tasks: Vec<Value> = subagent_items.into_iter().map(|(_, _, _, v)| v).collect();
+    let mut tasks: Vec<Value> = crate::runtime_state::load_conversation_background_tasks(store, conv_id)
+        .into_iter()
+        .map(|task| {
+            json!({
+                "id": task.id,
+                "title": task.title,
+                "role": task.role,
+                "agent": task.role,
+                "status": task.status,
+                "summary": task.summary.unwrap_or_default(),
+                "kind": task.kind,
+                "active_tool": task.active_tool,
+                "steps": task.steps,
+                "parent_task_id": task.parent_task_id,
+                "child_session_id": task.child_session_id,
+                "worktree_path": task.worktree_path,
+                "branch": task.branch,
+                "updated_at_ms": task.updated_at_ms
+            })
+        })
+        .collect();
     let todos = load_session_todos(store, conv_id);
     for (idx, t) in todos.as_array().into_iter().flatten().enumerate() {
         tasks.push(json!({

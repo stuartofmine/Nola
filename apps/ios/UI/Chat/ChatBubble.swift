@@ -16,10 +16,10 @@
 import SwiftUI
 import UIKit
 
-/// Match the prototype's 17/28 reading rhythm while retaining Dynamic Type.
+/// Comfortable ~1.8x reading rhythm (17/30.5) on mobile while retaining Dynamic Type.
 enum IOSChatProseMetrics {
     static var lineSpacing: CGFloat {
-        max(0, UIFontMetrics(forTextStyle: .body).scaledValue(for: 28)
+        max(0, UIFontMetrics(forTextStyle: .body).scaledValue(for: 30.5)
             - UIFont.preferredFont(forTextStyle: .body).lineHeight)
     }
 }
