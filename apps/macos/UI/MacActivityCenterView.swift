@@ -11,7 +11,6 @@ struct MacActivityCenterView: View {
     let automationOnly: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.macActivityApplicationClient) private var activityClient
-    @State private var showsLocalSummaries = false
     init(navigationAction: (() -> Void)? = nil, navigationLabel: String? = nil, automationOnly: Bool = false) {
         self.navigationAction = navigationAction
         self.navigationLabel = navigationLabel
@@ -25,18 +24,15 @@ struct MacActivityCenterView: View {
                 navigationKind: .back, navigationLabel: LocalizedStringKey(resolvedNavigationLabel)) {
                 EmptyView()
             } actions: {
-                Button("activity.localSummaries") { showsLocalSummaries = true }
+                EmptyView()
             }
             NavigationStack {
-                AppleActivityView(source: automationOnly ? "automation" : "all", load: { query in
+                AppleActivityView(source: automationOnly ? "background" : "all", load: { query in
                     try await Task.detached { try client.listActivity(query) }.value
                 }, detail: { entry in
                     try await Task.detached { try client.activityDetail(entry) }.value
                 }, openSource: { source in openWindow(value: source) })
             }
-        }
-        .sheet(isPresented: $showsLocalSummaries) {
-            MacLocalActivitySummariesPanel(automationOnly: automationOnly)
         }
     }
 }

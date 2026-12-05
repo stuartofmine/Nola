@@ -1643,4 +1643,18 @@
     <string name="skill_github_installed_success">Habilidad «%1$s» instalada.</string>
     <string name="expert_host_expert_worker_unavailable">Este anfitrión no puede ejecutar al experto. Continúa en la conversación principal o cambia a un anfitrión compatible.</string>
     <string name="expert_host_configuration_unavailable">Elige un modelo disponible en la biblioteca de expertos y vuelve a añadir al experto a la conversación.</string>
+    <string name="activity_tab_attention">Pendientes</string>
+    <string name="activity_tab_background">Fondo y programadas</string>
+    <string name="activity_section_attention">Requiere tu atención</string>
+    <string name="activity_section_running">En curso</string>
+    <string name="activity_section_outcomes">Resultados recientes</string>
+    <string name="activity_action_view_progress">Ver progreso</string>
+    <string name="activity_action_open">Abrir</string>
+    <string name="activity_section_personal">Próximos · Agenda y cumpleaños</string>
+    <string name="activity_personal_birthday">Cumpleaños</string>
+    <string name="activity_personal_calendar">Evento</string>
+    <string name="activity_personal_reminder">Recordatorio</string>
+    <string name="activity_personal_today">Hoy</string>
+    <string name="activity_personal_tomorrow">Mañana</string>
+    <string name="activity_personal_in_days">En %d días</string>
 </resources>

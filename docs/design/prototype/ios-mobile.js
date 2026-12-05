@@ -13,28 +13,63 @@ window.iosMobile = (() => {
     const scene = {id:'host-pair'};
     let hostStatus = '', verifying = false;
     const rows = [
-        {title:'设计草案等待保存', source:'对话', detail:'等待授权', route:'permission', waiting:true},
-        {title:'整理阅读摘记', source:'智能体', detail:'等待补充范围', route:'input', waiting:true},
-        {title:'本地模型比较', source:'对话', detail:'已完成', route:'result'},
-        {title:'模型请求失败', source:'计划', detail:'连接被拒绝', route:'failed'}
+        {id:'permission', section:'attention', kind:'approval', title:'等待审批 · 写入 deploy.yaml', summary:'来自「发布脚本重构」· 刚刚', time:'刚刚', route:'permission'},
+        {id:'bday', section:'personal', kind:'birthday', title:'林悦 · 联系人生日', summary:'今天 · 通讯录生日提醒', time:'今天', route:'result'},
+        {id:'cal', section:'personal', kind:'calendar', title:'产品版本评审会', summary:'今天 14:00 - 15:00 · 会议室 A', time:'14:00', route:'result'},
+        {id:'rem', section:'personal', kind:'reminder', title:'提交季度报销单', summary:'明天截止 · 注意事项', time:'明天', route:'result'},
+        {id:'failed', section:'attention', kind:'automation', title:'每日竞品简报执行失败', summary:'网络请求超时 · 12 分钟前', time:'12 分钟前', route:'failed', failed:true},
+        {id:'running', section:'running', kind:'agent', title:'代码审查子代理运行中', summary:'正在检查鉴权模块 (4/6) · 42 秒', time:'42 秒', route:'running', progress:67},
+        {id:'result', section:'outcome', kind:'automation', title:'早间科技与 AI 简报', summary:'已整理 8 条核心动态：Rust 1.100.1 发布要点与安全修复汇总…', time:'08:30', route:'result'}
     ];
     function segments(items, selected, action) {
         return '<div class="ios-segments" role="group">'+Object.entries(items).map(([id,title]) =>
             `<button data-action="im:${action}:${id}" aria-pressed="${id===selected}">${esc(title)}</button>`).join('')+'</div>';
     }
     function activityRows() {
-        const visible = rows.filter(r => (activitySource==='全部'||r.source===activitySource)
-            && (!attention||r.waiting) && (r.title+r.source+r.detail).includes(activityQuery));
-        return visible.length?visible.map(r=>`<button class="ios-activity-row" data-action="im:activity:${esc(r.route)}"><strong>${esc(r.title)}</strong><span><small>${esc(r.detail)}</small> <small>${esc(r.source)}</small></span></button>`).join('')
-            : '<p class="im-footnote">没有匹配的活动</p>';
+        const q = activityQuery.trim().toLowerCase();
+        const visible = rows.filter(r => {
+            const tabOk = activitySource==='全部'
+                || (activitySource==='待处理' && r.section==='attention')
+                || (activitySource==='后台与定时' && (r.section==='running' || r.kind==='automation' || r.kind==='agent'));
+            return tabOk && (!q || (r.title + ' ' + r.summary).toLowerCase().includes(q));
+        });
+        if (!visible.length) return '<p class="im-footnote">一切就绪，暂无匹配的活动</p>';
+        const sections = [
+            ['attention', '待我处理', 'is-warn'],
+            ['personal', '近期关注 · 日程与生日', 'is-danger'],
+            ['running', '正在进行', 'is-info'],
+            ['outcome', '今天 · 最近产出', 'is-success']
+        ];
+        return sections.map(([sec, label, dot]) => {
+            const items = visible.filter(r => r.section === sec);
+            if (!items.length) return '';
+            const cards = items.map(r => {
+                const dotCls = r.failed ? 'is-danger' : dot;
+                if (r.section === 'attention' && r.kind === 'approval') {
+                    return `<article class="im-act-card"><button class="im-act-body" data-action="im:activity:${esc(r.route)}"><span class="im-act-title"><span class="act-dot ${dotCls}"></span>${esc(r.title)}</span><span class="im-act-summary">${esc(r.summary)}</span></button><div class="im-act-actions"><button class="im-act-btn is-primary" data-action="im:ios-approve:${esc(r.id)}">批准</button><button class="im-act-btn" data-action="im:activity:${esc(r.route)}">查看详情</button></div></article>`;
+                }
+                if (r.failed) {
+                    return `<article class="im-act-card"><div class="im-act-card-row"><button class="im-act-body" data-action="im:activity:${esc(r.route)}"><span class="im-act-title"><span class="act-dot is-danger"></span>${esc(r.title)}</span><span class="im-act-summary">${esc(r.summary)}</span></button><button class="im-act-btn is-compact" data-action="im:ios-retry:${esc(r.id)}">重试</button></div></article>`;
+                }
+                if (r.section === 'running') {
+                    return `<article class="im-act-card"><button class="im-act-body" data-action="im:activity:${esc(r.route)}"><span class="im-act-title"><span class="act-dot is-info"></span>${esc(r.title)}</span><span class="im-act-summary">${esc(r.summary)}</span></button><div class="im-act-bar"><i style="width:${r.progress||50}%"></i></div></article>`;
+                }
+                return `<article class="im-act-card"><button class="im-act-body" data-action="im:activity:${esc(r.route)}"><span class="im-act-title"><span class="act-dot is-success"></span>${esc(r.title)}<span class="im-act-time">${esc(r.time)}</span></span><span class="im-act-summary">${esc(r.summary)}</span></button></article>`;
+            }).join('');
+            return `<h2 class="im-act-head"><span class="act-dot ${dot}"></span>${label}</h2>${cards}`;
+        }).join('');
     }
-    function activity({header,icon,row}) {
-        return `<section class="im-screen im-grouped">${header('活动','',icon('bell','通知中心','notifications'))}
-          <div class="im-group">${row('calendar','计划',plans[0]?.name||'暂无即将执行的计划','nav:plans')}</div>
-          ${segments(Object.fromEntries(['全部','对话','智能体','计划'].map(t=>[t,t])),activitySource,'ios-activity')}
-          <label class="ios-attention"><span>${rows.length} 条近期记录</span><span>等待你回应</span><input type="checkbox" role="switch" id="ios-attention" aria-label="等待你回应" ${attention?'checked':''}></label>
-          <p class="ios-local-scope">本设备已保存的运行记录，包含已恢复的远端结果。</p><div class="ios-search-row"><label class="im-search">${svg('search')}<input type="search" id="ios-activity-search" placeholder="搜索标题、来源或结果状态" value="${esc(activityQuery)}"></label>${icon('retry','刷新活动','ios-refresh')}</div>
-          <div id="ios-activity-rows" class="im-group">${activityRows()}</div></section>`;
+    function activity({header,icon}) {
+        const pendingCnt = rows.filter(r => r.section === 'attention').length;
+        const tabs = [
+            ['全部', '全部'],
+            ['待处理', pendingCnt ? `待处理 ${pendingCnt}` : '待处理'],
+            ['后台与定时', '后台与定时']
+        ];
+        return `<section class="im-screen im-grouped">${header('活动','',icon('retry','刷新活动','ios-refresh')+icon('calendar','计划与定时','nav:plans'))}
+          <div class="im-act-tabs" role="group" aria-label="活动筛选">${tabs.map(([id,label])=>`<button data-action="im:ios-activity:${id}" aria-pressed="${id===activitySource}">${esc(label)}</button>`).join('')}</div>
+          <div class="ios-search-row"><label class="im-search">${svg('search')}<input type="search" id="ios-activity-search" placeholder="搜索待处理、后台任务或产出" value="${esc(activityQuery)}"></label></div>
+          <div id="ios-activity-rows" class="im-act-wrap">${activityRows()}</div></section>`;
     }
     function library({header,row}) {
         return `<section class="im-screen im-grouped">${header('资料')}<div class="im-group">
@@ -112,8 +147,18 @@ window.iosMobile = (() => {
             else sheet(title,`<p>${esc(content[value]||'')}</p>`);
         }
         if (action==='ios-model-tab') {tab=value;render();}
-        if (action==='ios-refresh') {render();toast('已刷新本地示例记录');}
+        if (action==='ios-refresh') {render();toast('已刷新活动');}
         if (action==='ios-activity') {activitySource=value;render();}
+        if (action==='ios-approve') {
+            const item = rows.find(r=>r.id===value);
+            if (item) { item.section='outcome'; item.title='已批准写入 deploy.yaml'; item.summary='已保存 deploy.yaml 到当前工作区，流程继续执行。'; item.time='刚刚'; }
+            render(); toast('已批准，操作继续执行');
+        }
+        if (action==='ios-retry') {
+            const item = rows.find(r=>r.id===value);
+            if (item) { item.section='outcome'; item.failed=false; item.title='每日竞品简报已生成'; item.summary='重试成功：已整理 6 条竞品更新并保存摘要。'; item.time='刚刚'; }
+            render(); toast('重试完成，已生成最新产出');
+        }
         if (action==='ios-preset') {
             const p=apiProviderPresets.find(p=>p.id===value);
             if (p) {modelSetupDraft={...modelSetupDraft,endpoint:value==='anthropic'?'https://api.anthropic.com':value==='deepseek'?'https://api.deepseek.com/v1':p.endpoint,protocol:p.protocol,name:value==='custom'?'':p.label};render();}

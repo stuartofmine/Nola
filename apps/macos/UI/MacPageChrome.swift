@@ -611,14 +611,13 @@ private struct MacToolbarIconModifier: ViewModifier {
                 height: MacDesignTokens.Control.iconButton
             )
             .foregroundStyle(isActive || isHovered ? Color.primary : Color.secondary)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(backgroundColor)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(borderColor, lineWidth: 1)
-                    }
-            }
+            .macGlassSurface(
+                in: Capsule(style: .continuous),
+                strong: isActive || isHovered,
+                showShadow: false,
+                borderColor: isActive ? MacDesignColor.glassRim : nil,
+                interactive: true
+            )
             .contentShape(Capsule(style: .continuous))
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovering in
@@ -629,22 +628,107 @@ private struct MacToolbarIconModifier: ViewModifier {
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isActive)
     }
+}
 
-    private var backgroundColor: Color {
-        if isActive {
-            return MacDesignColor.selected
+private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
+    let strong: Bool
+    let showShadow: Bool
+    let borderColor: Color?
+    let borderWidth: CGFloat
+    let interactive: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(shape.fill(strong ? MacDesignColor.surfaceRaised : MacDesignColor.panel))
+                .overlay {
+                    shape.strokeBorder(borderColor ?? MacDesignColor.borderSubtle, lineWidth: borderWidth)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(
+                        interactive ? .regular.interactive() : .regular,
+                        in: shape
+                    )
+                    .overlay {
+                        if let borderColor {
+                            shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                legacyGlassBody(content)
+            }
+            #else
+            legacyGlassBody(content)
+            #endif
         }
-        if isEnabled && isHovered {
-            return colorScheme == .dark ? MacDesignColor.surfaceRaised : MacDesignColor.glassSurfaceStrong
-        }
-        return MacDesignColor.glassSurface
     }
 
-    private var borderColor: Color {
-        if isActive || (isEnabled && isHovered) {
-            return MacDesignColor.glassRim
-        }
-        return MacDesignColor.hairline
+    private func legacyGlassBody(_ content: Content) -> some View {
+        let rimGradient = LinearGradient(
+            colors: [
+                colorScheme == .dark ? Color.white.opacity(0.24) : Color.white.opacity(0.88),
+                colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.08)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        return content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(
+                        colorScheme == .dark
+                            ? Color(white: 0.14).opacity(strong ? 0.44 : 0.28)
+                            : Color.white.opacity(strong ? 0.56 : 0.38)
+                    )
+                }
+            }
+            .overlay {
+                ZStack {
+                    shape.strokeBorder(rimGradient, lineWidth: borderWidth)
+                    if let borderColor {
+                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .shadow(
+                color: showShadow ? Color.black.opacity(colorScheme == .dark ? 0.40 : 0.07) : .clear,
+                radius: showShadow ? (colorScheme == .dark ? 18 : 12) : 0,
+                x: 0,
+                y: showShadow ? (colorScheme == .dark ? 8 : 5) : 0
+            )
+    }
+}
+
+extension View {
+    func macGlassSurface<S: InsettableShape>(
+        in shape: S,
+        strong: Bool = false,
+        showShadow: Bool = true,
+        borderColor: Color? = nil,
+        borderWidth: CGFloat = 1,
+        interactive: Bool = false
+    ) -> some View {
+        modifier(
+            MacGlassSurfaceModifier(
+                shape: shape,
+                strong: strong,
+                showShadow: showShadow,
+                borderColor: borderColor,
+                borderWidth: borderWidth,
+                interactive: interactive
+            )
+        )
     }
 }
 

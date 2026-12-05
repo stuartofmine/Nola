@@ -662,25 +662,13 @@ struct MacComposerView: View {
             inputRow
             bottomToolbar
         }
-        .background {
-            composerShape
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    composerShape.fill(MacDesignColor.glassSurfaceStrong)
-                }
-        }
-        .clipShape(composerShape)
-        .overlay {
-            composerShape
-                .strokeBorder(composerStrokeColor, lineWidth: (dropTargeted || composerFocused.wrappedValue) ? 1.25 : 1)
-                .allowsHitTesting(false)
-        }
-        .shadow(
-            color: composerFocused.wrappedValue
-                ? Color.black.opacity(colorScheme == .dark ? 0.58 : 0.10)
-                : Color.black.opacity(colorScheme == .dark ? 0.44 : 0.06),
-            radius: composerFocused.wrappedValue ? (colorScheme == .dark ? 24 : 16) : (colorScheme == .dark ? 18 : 12),
-            y: composerFocused.wrappedValue ? (colorScheme == .dark ? 10 : 6) : (colorScheme == .dark ? 8 : 4)
+        .macGlassSurface(
+            in: composerShape,
+            strong: true,
+            showShadow: true,
+            borderColor: (dropTargeted || composerFocused.wrappedValue) ? composerStrokeColor : nil,
+            borderWidth: (dropTargeted || composerFocused.wrappedValue) ? 1.25 : 1,
+            interactive: false
         )
         .onHover { isInputHovered = $0 }
         .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: dropTargeted)

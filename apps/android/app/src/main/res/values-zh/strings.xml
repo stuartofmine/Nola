@@ -1643,4 +1643,18 @@
     <string name="skill_github_installed_success">已安装技能“%1$s”。</string>
     <string name="expert_host_expert_worker_unavailable">当前宿主无法执行此专家任务。你可以在主会话中继续，或切换到支持专家任务的宿主。</string>
     <string name="expert_host_configuration_unavailable">请在专家库中为此专家选择可用模型，再将专家重新加入会话。</string>
+    <string name="activity_tab_attention">待处理</string>
+    <string name="activity_tab_background">后台与定时</string>
+    <string name="activity_section_attention">待我处理</string>
+    <string name="activity_section_running">正在进行</string>
+    <string name="activity_section_outcomes">最近产出</string>
+    <string name="activity_action_view_progress">查看进度</string>
+    <string name="activity_action_open">打开</string>
+    <string name="activity_section_personal">近期关注 · 日程与生日</string>
+    <string name="activity_personal_birthday">联系人生日</string>
+    <string name="activity_personal_calendar">日程</string>
+    <string name="activity_personal_reminder">注意事项</string>
+    <string name="activity_personal_today">今天</string>
+    <string name="activity_personal_tomorrow">明天</string>
+    <string name="activity_personal_in_days">%d 天后</string>
 </resources>

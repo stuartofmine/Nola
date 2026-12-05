@@ -71,7 +71,7 @@ fun Modifier.nolaSurface(radius: Dp = 20.dp, raised: Boolean = false,
     return elevation.background(fill, shape).border(1.dp, resolvedBorder, shape).clip(shape)
 }
 
-/** Floating Liquid-Glass chrome surface with translucent fill, 1dp specular rim, and soft elevation. */
+/** Floating Liquid-Glass chrome surface with translucent fill, vertical sheen, specular rim, and soft elevation. */
 @Composable
 fun Modifier.nolaGlassSurface(
     radius: Dp = 26.dp,
@@ -80,12 +80,29 @@ fun Modifier.nolaGlassSurface(
 ): Modifier {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val fill = if (strong) NolaColors.glassStrongFill else NolaColors.glassFill
-    val resolvedBorder = if (border != Color.Unspecified) border else NolaColors.glassBorder
+    val sheenBrush = remember(isDark) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.01f))
+            } else {
+                listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.04f))
+            },
+        )
+    }
+    val rimBrush = remember(isDark) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+            } else {
+                listOf(Color.White.copy(alpha = 0.92f), Color.Black.copy(alpha = 0.08f))
+            },
+        )
+    }
     val shape = remember(radius) {
         if (radius >= 999.dp) androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
         else NolaContinuousShape(radius)
     }
-    return this
+    val base = this
         .shadow(
             elevation = if (isDark) 12.dp else 8.dp,
             shape = shape,
@@ -94,6 +111,7 @@ fun Modifier.nolaGlassSurface(
             spotColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.08f),
         )
         .background(fill, shape)
-        .border(1.dp, resolvedBorder, shape)
-        .clip(shape)
+        .background(sheenBrush, shape)
+        .border(1.dp, rimBrush, shape)
+    return (if (border != Color.Unspecified) base.border(1.dp, border, shape) else base).clip(shape)
 }

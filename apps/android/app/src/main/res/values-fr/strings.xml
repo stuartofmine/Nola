@@ -1643,4 +1643,18 @@
     <string name="skill_github_installed_success">Compétence « %1$s » installée.</string>
     <string name="expert_host_expert_worker_unavailable">Cet hôte ne peut pas exécuter cet expert. Continuez dans la conversation principale ou choisissez un hôte compatible.</string>
     <string name="expert_host_configuration_unavailable">Choisissez un modèle disponible dans la bibliothèque des experts, puis ajoutez à nouveau cet expert à la conversation.</string>
+    <string name="activity_tab_attention">À traiter</string>
+    <string name="activity_tab_background">Arrière-plan et planifié</string>
+    <string name="activity_section_attention">Action requise</string>
+    <string name="activity_section_running">En cours</string>
+    <string name="activity_section_outcomes">Résultats récents</string>
+    <string name="activity_action_view_progress">Progression</string>
+    <string name="activity_action_open">Ouvrir</string>
+    <string name="activity_section_personal">À venir · Agenda et anniversaires</string>
+    <string name="activity_personal_birthday">Anniversaire</string>
+    <string name="activity_personal_calendar">Agenda</string>
+    <string name="activity_personal_reminder">Rappel</string>
+    <string name="activity_personal_today">Aujourd\'hui</string>
+    <string name="activity_personal_tomorrow">Demain</string>
+    <string name="activity_personal_in_days">Dans %d jours</string>
 </resources>

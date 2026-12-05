@@ -730,13 +730,20 @@ final class MacCoreContractsTests: XCTestCase {
         let allActivity = try port.listActivity(
             AppleActivityQuery(source: nil, needs_response: false, query: "", cursor: nil, limit: 50)
         )
-        XCTAssertTrue(
+        XCTAssertFalse(
             allActivity.entries.contains(where: { $0.conversation_id == doneConversationID }),
-            "list_activity(needs_response: false) should include completed conversations"
+            "default list_activity should exclude ordinary idle conversations"
         )
         XCTAssertTrue(
             allActivity.entries.contains(where: { $0.conversation_id == waitingConversationID && $0.needs_response }),
             "list_activity(needs_response: false) must NOT hide waiting conversations"
+        )
+        let explicitConversations = try port.listActivity(
+            AppleActivityQuery(source: "conversation", needs_response: false, query: "", cursor: nil, limit: 50)
+        )
+        XCTAssertTrue(
+            explicitConversations.entries.contains(where: { $0.conversation_id == doneConversationID }),
+            "list_activity(source: \"conversation\") preserves 2.0.0 compatibility for explicit conversation queries"
         )
         let waitingOnlyActivity = try port.listActivity(
             AppleActivityQuery(source: nil, needs_response: true, query: "", cursor: nil, limit: 50)
