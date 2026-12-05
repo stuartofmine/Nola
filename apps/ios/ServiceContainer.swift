@@ -137,6 +137,7 @@ public final class ServiceContainer: ObservableObject {
     @Published var healthDataSourceEnabled: Bool = false
 
     private let mainActorWatchdog = MainActorWatchdog(thresholdSeconds: 8)
+    private var notificationObserverTokens: [NSObjectProtocol] = []
     
     // Chat management
     @Published var chatManager: ChatManager!
@@ -584,54 +585,64 @@ public final class ServiceContainer: ObservableObject {
         // Listen for external candidate resultset notifications (best-effort diagnostic/fallback)
         // External integrators may post a Notification named "com.nola.external.candidates"
         // with userInfo keys: "requestToken" (String) and "candidates" (Data / JSON array of SummaryItem)
-        NotificationCenter.default.addObserver(forName: NSNotification.Name("com.nola.external.candidates"), object: nil, queue: OperationQueue.main) { [weak self] note in
-            MainActor.assumeIsolated {
-                self?.handleExternalCandidateNotification(note)
+        notificationObserverTokens.append(
+            NotificationCenter.default.addObserver(forName: NSNotification.Name("com.nola.external.candidates"), object: nil, queue: OperationQueue.main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    self?.handleExternalCandidateNotification(note)
+                }
             }
-        }
+        )
 
         // Listen for user tapping notifications (from AppNotificationDelegate)
-        NotificationCenter.default.addObserver(forName: NSNotification.Name("com.nola.notification.response"), object: nil, queue: OperationQueue.main) { [weak self] note in
-            MainActor.assumeIsolated {
-            guard let self = self else { return }
-            // Extract dedupeKey/eventId from posted userInfo if present
-            if let info = note.userInfo {
-                if let dedupe = info["dedupeKey"] as? String {
-                    self.pendingNotificationDedupeKey = dedupe
-                } else if let eventId = info["eventId"] as? String {
-                    self.pendingNotificationDedupeKey = eventId
-                } else if let id = info["id"] as? String {
-                    // fallback to notification identifier
-                    self.pendingNotificationDedupeKey = id
-                }
-                self.markTappedNotificationAsRead(info: info, dedupeFromResult: nil)
-            }
-            // Optionally, log or trigger analytics
-            var metaMap: [String: String] = [:]
-            if let raw = note.userInfo {
-                // Convert AnyHashable keys and Any values into [String: String]
-                for (k, v) in raw {
-                    metaMap[String(describing: k)] = String(describing: v)
-                }
-            }
-            self.logger.log(.info, "ServiceContainer", "Notification tap received", metadata: metaMap)
-            }
-        }
-
-        // Listen for internal notification open requests (e.g., NotificationCenterView context menu)
-        NotificationCenter.default.addObserver(forName: NSNotification.Name("com.nola.notification.open"), object: nil, queue: OperationQueue.main) { [weak self] note in
-            MainActor.assumeIsolated {
-                guard let self else { return }
+        notificationObserverTokens.append(
+            NotificationCenter.default.addObserver(forName: NSNotification.Name("com.nola.notification.response"), object: nil, queue: OperationQueue.main) { [weak self] note in
+                MainActor.assumeIsolated {
+                guard let self = self else { return }
+                // Extract dedupeKey/eventId from posted userInfo if present
                 if let info = note.userInfo {
                     if let dedupe = info["dedupeKey"] as? String {
                         self.pendingNotificationDedupeKey = dedupe
+                    } else if let eventId = info["eventId"] as? String {
+                        self.pendingNotificationDedupeKey = eventId
                     } else if let id = info["id"] as? String {
+                        // fallback to notification identifier
                         self.pendingNotificationDedupeKey = id
+                    }
+                    self.markTappedNotificationAsRead(info: info, dedupeFromResult: nil)
+                }
+                // Optionally, log or trigger analytics
+                var metaMap: [String: String] = [:]
+                if let raw = note.userInfo {
+                    // Convert AnyHashable keys and Any values into [String: String]
+                    for (k, v) in raw {
+                        metaMap[String(describing: k)] = String(describing: v)
+                    }
+                }
+                self.logger.log(.info, "ServiceContainer", "Notification tap received", metadata: metaMap)
+                }
+            }
+        )
+
+        // Listen for internal notification open requests (e.g., NotificationCenterView context menu)
+        notificationObserverTokens.append(
+            NotificationCenter.default.addObserver(forName: NSNotification.Name("com.nola.notification.open"), object: nil, queue: OperationQueue.main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let info = note.userInfo {
+                        if let dedupe = info["dedupeKey"] as? String {
+                            self.pendingNotificationDedupeKey = dedupe
+                        } else if let id = info["id"] as? String {
+                            self.pendingNotificationDedupeKey = id
+                        }
                     }
                 }
             }
-        }
+        )
 
+    }
+
+    deinit {
+        notificationObserverTokens.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
     @MainActor

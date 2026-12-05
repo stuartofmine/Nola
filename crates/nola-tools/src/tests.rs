@@ -2946,3 +2946,107 @@ fn codex_apply_patch_end_to_end_add_update_move_delete_crlf_unicode_and_boundary
         assert!(bad.is_error, "escape patch must be rejected: {bad_patch}");
     }
 }
+
+#[test]
+fn p1_24_code_exec_fails_closed_when_allowed_tools_empty() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let invoked_cb = Arc::clone(&invoked);
+    let dispatcher: crate::CodeModeDispatcher = Arc::new(move |name, _args| {
+        invoked_cb.store(true, Ordering::SeqCst);
+        Ok(json!({"called": name}))
+    });
+    let ctx = ToolContext::new(dir.path()).with_code_mode_dispatcher(dispatcher, Vec::new());
+
+    let res = reg.execute(
+        "code_exec",
+        &ctx,
+        json!({"code": "return tools.read_file({path: 'a'});"}),
+    );
+    assert!(res.is_error, "empty allowed_tools must fail closed");
+    assert!(
+        !invoked.load(Ordering::SeqCst),
+        "dispatcher must never be invoked when allowed_tools is empty"
+    );
+}
+
+#[test]
+fn p1_25_is_forbidden_ip_blocks_special_ipv6_ranges() {
+    use std::net::IpAddr;
+    for blocked in [
+        "64:ff9b::7f00:1",         // NAT64 well-known 64:ff9b::/96
+        "64:ff9b::a9fe:a9fe",      // NAT64 well-known cloud metadata
+        "64:ff9b:1::1",            // NAT64 local-use 64:ff9b:1::/48
+        "2002:7f00:1::1",          // 6to4 2002::/16
+        "2001::1",                 // Teredo 2001::/32
+        "100::1",                  // Discard-Only 100::/64
+        "fec0::1",                 // Site-local fec0::/10
+        "feff::1",                 // Site-local upper bound
+    ] {
+        let ip: IpAddr = blocked.parse().unwrap();
+        assert!(
+            crate::web::is_forbidden_ip(ip),
+            "expected IPv6 address {blocked} to be forbidden"
+        );
+    }
+    let public_v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+    assert!(!crate::web::is_forbidden_ip(public_v6));
+}
+
+#[test]
+fn p1_26_file_pipeline_rejects_oversized_files_before_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let big_path = dir.path().join("huge.txt");
+    let f = std::fs::File::create(&big_path).unwrap();
+    f.set_len(crate::file_pipeline::MAX_READ_TEXT_BYTES + 1).unwrap();
+    drop(f);
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+
+    let read_res = reg.execute("read_file", &ctx, json!({"path": "huge.txt"}));
+    assert!(read_res.is_error);
+    assert_eq!(read_res.payload.to_model_value()["error"], "file_too_large");
+
+    let write_res = reg.execute(
+        "write_file",
+        &ctx,
+        json!({"path": "huge.txt", "content": "small"}),
+    );
+    assert!(write_res.is_error);
+    assert_eq!(
+        write_res.payload.to_model_value()["error"],
+        "file_too_large"
+    );
+
+    let edit_res = reg.execute(
+        "edit_file",
+        &ctx,
+        json!({"path": "huge.txt", "old_text": "a", "new_text": "b"}),
+    );
+    assert!(edit_res.is_error);
+    assert_eq!(edit_res.payload.to_model_value()["error"], "file_too_large");
+
+    let del_res = crate::FileMutationPipeline::delete_file(&ctx, &big_path);
+    assert!(del_res.is_err(), "delete_file must reject oversized file");
+    assert!(del_res.unwrap_err().contains("byte text limit"));
+}
+
+#[test]
+fn p1_27_bash_does_not_kill_after_reap() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+    let res = reg.execute(
+        "bash",
+        &ctx,
+        json!({"command": "(sleep 0.4) & echo done", "timeout_secs": 5}),
+    );
+    assert!(!res.is_error, "bash failed: {:?}", res.payload);
+    let val = res.payload.to_model_value();
+    assert_eq!(val["exit_code"], 0);
+    assert!(val["stdout"].as_str().unwrap_or("").contains("done"));
+}

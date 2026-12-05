@@ -1130,45 +1130,61 @@ fn install_skill_bundle_atomically(
         }
         Ok(())
     };
-
-    reject_symlink(skills_root).map_err(|e| ("symlink_rejected", e))?;
-    let dest_dir = skills_root.join(safe_name);
-    reject_symlink(&dest_dir).map_err(|e| ("symlink_rejected", e))?;
-    let dir_existed = dest_dir.exists();
-
-    let cleanup_if_new = || {
-        if !dir_existed {
-            let _ = fs::remove_dir_all(&dest_dir);
+    let reject_symlink_chain = |root: &Path, rel: &Path| -> Result<(), String> {
+        reject_symlink(root)?;
+        let mut cur = root.to_path_buf();
+        for comp in rel.components() {
+            cur.push(comp.as_os_str());
+            reject_symlink(&cur)?;
         }
+        Ok(())
     };
 
-    if let Err(e) = fs::create_dir_all(&dest_dir) {
+    reject_symlink(skills_root).map_err(|e| ("symlink_rejected", e))?;
+    if let Err(e) = fs::create_dir_all(skills_root) {
         return Err(("write_error", e.to_string()));
     }
-    if let Err(e) = reject_symlink(&dest_dir) {
-        cleanup_if_new();
+    reject_symlink(skills_root).map_err(|e| ("symlink_rejected", e))?;
+
+    let dest_dir = skills_root.join(safe_name);
+    reject_symlink(&dest_dir).map_err(|e| ("symlink_rejected", e))?;
+    // If an existing skill directory is present, also verify none of its existing ancestor/target
+    // paths for the bundle are symlinks before staging.
+    if dest_dir.exists() {
+        reject_symlink(&dest_dir.join("SKILL.md")).map_err(|e| ("symlink_rejected", e))?;
+        if manifest_bytes.is_some() {
+            reject_symlink(&dest_dir.join("NOLA_MANIFEST.json"))
+                .map_err(|e| ("symlink_rejected", e))?;
+        }
+        for (_, clean_rel, _) in supporting_files {
+            reject_symlink_chain(&dest_dir, clean_rel).map_err(|e| ("symlink_rejected", e))?;
+        }
+    }
+
+    let stage_dir = skills_root.join(format!(".{safe_name}.stage-{}", new_id()));
+    let cleanup_stage = || {
+        let _ = fs::remove_dir_all(&stage_dir);
+    };
+
+    if let Err(e) = fs::create_dir_all(&stage_dir) {
+        return Err(("write_error", e.to_string()));
+    }
+    if let Err(e) = reject_symlink(&stage_dir) {
+        cleanup_stage();
         return Err(("symlink_rejected", e));
     }
 
-    let dest = dest_dir.join("SKILL.md");
-    if let Err(e) = reject_symlink(&dest) {
-        cleanup_if_new();
-        return Err(("symlink_rejected", e));
-    }
-    if let Err(e) = fs::write(&dest, skill_md_bytes) {
-        cleanup_if_new();
+    let stage_skill_md = stage_dir.join("SKILL.md");
+    if let Err(e) = fs::write(&stage_skill_md, skill_md_bytes) {
+        cleanup_stage();
         return Err(("write_error", e.to_string()));
     }
 
     let mut manifest_loaded = false;
     if let Some(m_buf) = manifest_bytes {
-        let manifest_dest = dest_dir.join("NOLA_MANIFEST.json");
-        if let Err(e) = reject_symlink(&manifest_dest) {
-            cleanup_if_new();
-            return Err(("symlink_rejected", e));
-        }
+        let manifest_dest = stage_dir.join("NOLA_MANIFEST.json");
         if let Err(e) = fs::write(&manifest_dest, m_buf) {
-            cleanup_if_new();
+            cleanup_stage();
             return Err(("write_error", e.to_string()));
         }
         manifest_loaded = true;
@@ -1176,43 +1192,66 @@ fn install_skill_bundle_atomically(
 
     let mut installed_files = Vec::new();
     for (rel, clean_rel, f_buf) in supporting_files {
-        let target = dest_dir.join(clean_rel);
-        if !path_within_workspace(&dest_dir, &target) {
-            cleanup_if_new();
+        let target = stage_dir.join(clean_rel);
+        if !path_within_workspace(&stage_dir, &target) {
+            cleanup_stage();
             return Err((
                 "invalid_manifest_files",
                 format!("supporting file '{rel}' escapes skill directory"),
             ));
         }
+        if let Err(e) = reject_symlink_chain(&stage_dir, clean_rel) {
+            cleanup_stage();
+            return Err(("symlink_rejected", e));
+        }
         if let Some(parent) = target.parent() {
-            if let Err(e) = reject_symlink(parent) {
-                cleanup_if_new();
-                return Err(("symlink_rejected", e));
-            }
             if let Err(e) = fs::create_dir_all(parent) {
-                cleanup_if_new();
+                cleanup_stage();
                 return Err(("write_error", e.to_string()));
             }
         }
-        if let Err(e) = reject_symlink(&target) {
-            cleanup_if_new();
+        if let Err(e) = reject_symlink_chain(&stage_dir, clean_rel) {
+            cleanup_stage();
             return Err(("symlink_rejected", e));
         }
-        if !path_within_workspace(&dest_dir, &target) {
-            cleanup_if_new();
+        if !path_within_workspace(&stage_dir, &target) {
+            cleanup_stage();
             return Err((
                 "invalid_manifest_files",
                 format!("supporting file '{rel}' escapes skill directory"),
             ));
         }
         if let Err(e) = fs::write(&target, f_buf) {
-            cleanup_if_new();
+            cleanup_stage();
             return Err(("write_error", e.to_string()));
         }
         installed_files.push(rel.clone());
     }
 
-    Ok((dest, dest_dir, manifest_loaded, installed_files))
+    // Re-check symlink guards immediately prior to atomic swap into `dest_dir`.
+    if let Err(e) = reject_symlink(skills_root).and_then(|_| reject_symlink(&dest_dir)) {
+        cleanup_stage();
+        return Err(("symlink_rejected", e));
+    }
+
+    if dest_dir.exists() {
+        let backup_dir = skills_root.join(format!(".{safe_name}.backup-{}", new_id()));
+        if let Err(e) = fs::rename(&dest_dir, &backup_dir) {
+            cleanup_stage();
+            return Err(("write_error", e.to_string()));
+        }
+        if let Err(e) = fs::rename(&stage_dir, &dest_dir) {
+            let _ = fs::rename(&backup_dir, &dest_dir);
+            cleanup_stage();
+            return Err(("write_error", e.to_string()));
+        }
+        let _ = fs::remove_dir_all(&backup_dir);
+    } else if let Err(e) = fs::rename(&stage_dir, &dest_dir) {
+        cleanup_stage();
+        return Err(("write_error", e.to_string()));
+    }
+
+    Ok((dest_dir.join("SKILL.md"), dest_dir, manifest_loaded, installed_files))
 }
 
 /// Explicitly record why an advertised skill was skipped for the current task (`skill_skip`).
@@ -1495,5 +1534,94 @@ mod tests {
         assert!(dest_dir.join("scripts/run.sh").is_file());
         assert!(manifest_loaded);
         assert_eq!(installed, vec!["scripts/run.sh"]);
+    }
+
+    #[test]
+    fn p1_56_atomic_skill_upgrade_preserves_existing_on_failure_and_rejects_symlink_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        let skills_root = dir.path().join("skills");
+
+        // Install v1
+        let (dest_v1, dest_dir, _, _) = install_skill_bundle_atomically(
+            &skills_root,
+            "upgrade-skill",
+            b"# v1",
+            None,
+            &[(
+                "sub/helper.sh".into(),
+                PathBuf::from("sub/helper.sh"),
+                b"echo v1".to_vec(),
+            )],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&dest_v1).unwrap(), "# v1");
+
+        // Failed upgrade (invalid supporting path) must leave v1 completely intact!
+        let err = install_skill_bundle_atomically(
+            &skills_root,
+            "upgrade-skill",
+            b"# v2-broken",
+            None,
+            &[("../escape.sh".into(), PathBuf::from("../escape.sh"), b"bad".to_vec())],
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "invalid_manifest_files");
+        assert_eq!(fs::read_to_string(&dest_v1).unwrap(), "# v1");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("sub/helper.sh")).unwrap(),
+            "echo v1"
+        );
+
+        // Symlinked ancestor inside existing skill must be rejected without touching outside dir
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, dest_dir.join("evil_link")).unwrap();
+            let sym_err = install_skill_bundle_atomically(
+                &skills_root,
+                "upgrade-skill",
+                b"# v2-sym",
+                None,
+                &[(
+                    "evil_link/nested/pwn.sh".into(),
+                    PathBuf::from("evil_link/nested/pwn.sh"),
+                    b"pwn".to_vec(),
+                )],
+            )
+            .unwrap_err();
+            assert_eq!(sym_err.0, "symlink_rejected");
+            assert!(!outside.join("nested/pwn.sh").exists());
+            assert_eq!(fs::read_to_string(&dest_v1).unwrap(), "# v1");
+            let _ = fs::remove_file(dest_dir.join("evil_link"));
+        }
+
+        // Valid upgrade atomically replaces v1 with v2 and leaves no temp dirs behind
+        install_skill_bundle_atomically(
+            &skills_root,
+            "upgrade-skill",
+            b"# v2",
+            None,
+            &[(
+                "sub/helper.sh".into(),
+                PathBuf::from("sub/helper.sh"),
+                b"echo v2".to_vec(),
+            )],
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&dest_v1).unwrap(), "# v2");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("sub/helper.sh")).unwrap(),
+            "echo v2"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&skills_root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.contains(".stage-") || name.contains(".backup-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover staging/backup dirs found");
     }
 }

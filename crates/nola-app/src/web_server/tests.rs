@@ -999,7 +999,7 @@ fn encrypted_login_response_never_leaks_plaintext_session_token_when_aes_gcm_req
         "expires_in": 604800
     });
     let mobile_tok = "mobile-access-token-xyz";
-    let encrypted = maybe_encrypt_api_payload(&payload, Some(mobile_tok));
+    let encrypted = maybe_encrypt_api_payload(&payload, Some(mobile_tok)).unwrap();
     assert_eq!(encrypted["type"], "encrypted");
     assert_eq!(encrypted["alg"], "AES-256-GCM");
     let serialized = serde_json::to_string(&encrypted).unwrap();
@@ -1012,7 +1012,7 @@ fn encrypted_login_response_never_leaks_plaintext_session_token_when_aes_gcm_req
     assert_eq!(decrypted["authenticated"], true);
 
     // Without mobile crypto header, returns plaintext payload directly
-    let plain = maybe_encrypt_api_payload(&payload, None);
+    let plain = maybe_encrypt_api_payload(&payload, None).unwrap();
     assert_eq!(plain["token"], session_tok);
 }
 
@@ -5852,4 +5852,325 @@ fn github_skill_web_and_mobile_routes_validate_inputs_and_auth_without_network()
 
     srv_stop.store(true, Ordering::Release);
     srv_handle.join().unwrap();
+}
+
+#[test]
+fn mobile_crypto_fails_closed_when_encryption_errors() {
+    let secret = json!({
+        "type": "delta",
+        "token": "super-secret-session-token-999",
+        "content": "confidential-plaintext"
+    });
+
+    let sse_err = encode_sse_frame_with(&secret, Some("valid-tok"), |_, _| {
+        Err("simulated csprng failure".into())
+    });
+    let sse_str = String::from_utf8(sse_err).unwrap();
+    assert!(sse_str.starts_with("data: "));
+    assert!(sse_str.ends_with("\n\n"));
+    assert!(!sse_str.contains("super-secret-session-token-999"));
+    assert!(!sse_str.contains("confidential-plaintext"));
+    let sse_json: Value =
+        serde_json::from_str(sse_str.trim_start_matches("data: ").trim()).unwrap();
+    assert_eq!(sse_json["type"], "error");
+    assert_eq!(sse_json["code"], "encryption_failed");
+
+    let api_err = maybe_encrypt_api_payload_with(&secret, Some("valid-tok"), |_, _| {
+        Err("simulated aead failure".into())
+    });
+    assert!(api_err.is_err());
+
+    // Empty token must also fail closed rather than falling back to plaintext.
+    let sse_empty_tok = String::from_utf8(encode_sse_frame(&secret, Some(""))).unwrap();
+    assert!(!sse_empty_tok.contains("super-secret-session-token-999"));
+    assert!(maybe_encrypt_api_payload(&secret, Some("")).is_err());
+
+    // Repeated encryptions use distinct OS CSPRNG nonces.
+    let e1 = encrypt_mobile_json_envelope(&secret, "tok-1").unwrap();
+    let e2 = encrypt_mobile_json_envelope(&secret, "tok-1").unwrap();
+    assert_ne!(e1["nonce"], e2["nonce"]);
+}
+
+#[test]
+fn request_limiter_isolates_sse_api_and_control_pools_without_blocking() {
+    assert_eq!(
+        classify_request_pool(&Method::Get, "/api/health", None),
+        RequestPool::Control
+    );
+    assert_eq!(
+        classify_request_pool(
+            &Method::Post,
+            "/api/chat/conversations/c1/cancel",
+            None
+        ),
+        RequestPool::Control
+    );
+    assert_eq!(
+        classify_request_pool(
+            &Method::Post,
+            "/api/mobile/chat/conversations/c1/cancel",
+            None
+        ),
+        RequestPool::Control
+    );
+    assert_eq!(
+        classify_request_pool(
+            &Method::Patch,
+            "/api/chat/conversations/c1/runtime-state?foo=1",
+            None
+        ),
+        RequestPool::Control
+    );
+    assert_eq!(
+        classify_request_pool(
+            &Method::Get,
+            "/api/chat/conversations/c1/runtime-snapshot",
+            None
+        ),
+        RequestPool::Control
+    );
+    assert_eq!(
+        classify_request_pool(
+            &Method::Post,
+            "/api/chat/conversations/c1/messages",
+            Some("text/event-stream")
+        ),
+        RequestPool::Sse
+    );
+    assert_eq!(
+        classify_request_pool(
+            &Method::Get,
+            "/api/chat/conversations/c1/tasks/events?after=0",
+            None
+        ),
+        RequestPool::Sse
+    );
+    assert_eq!(
+        classify_request_pool(&Method::Get, "/api/chat/conversations", None),
+        RequestPool::Api
+    );
+
+    // Saturate the SSE pool (limit=2) and confirm:
+    // 1) A 3rd SSE request fails immediately (non-blocking None)
+    // 2) Control and API pools remain completely unstarved
+    // 3) Dropping an SSE slot immediately restores SSE capacity
+    let limiter = RequestLimiter::new(2, 2, 1);
+    let sse1 = limiter.try_acquire(RequestPool::Sse);
+    let sse2 = limiter.try_acquire(RequestPool::Sse);
+    assert!(sse1.is_some());
+    assert!(sse2.is_some());
+    assert!(limiter.try_acquire(RequestPool::Sse).is_none());
+
+    let ctrl = limiter.try_acquire(RequestPool::Control);
+    let api = limiter.try_acquire(RequestPool::Api);
+    assert!(ctrl.is_some());
+    assert!(api.is_some());
+
+    drop(sse1);
+    assert!(limiter.try_acquire(RequestPool::Sse).is_some());
+}
+
+#[test]
+fn p1_47_ssrf_probe_returns_pinned_addrs_and_fails_closed_on_dns_error() {
+    let (url, addrs) = validate_probe_url_ssrf("http://127.0.0.1:11434/v1/models").unwrap();
+    assert_eq!(url.host_str(), Some("127.0.0.1"));
+    assert_eq!(addrs.len(), 1);
+    assert_eq!(addrs[0].port(), 11434);
+    assert!(addrs[0].ip().is_loopback());
+
+    let (_, lh_addrs) = validate_probe_url_ssrf("http://localhost:8080/v1/models").unwrap();
+    assert!(!lh_addrs.is_empty());
+    assert!(lh_addrs.iter().all(|a| a.ip().is_loopback() && a.port() == 8080));
+
+    // Unresolvable hostnames MUST fail closed rather than silently passing.
+    let err = validate_probe_url_ssrf("http://nonexistent-ssrf-p1-47.invalid/v1/models")
+        .unwrap_err();
+    assert!(
+        err.contains("DNS resolution"),
+        "expected fail-closed DNS error, got: {err}"
+    );
+    let cfg_err = validate_configured_endpoint_url("http://nonexistent-ssrf-p1-47.invalid/v1")
+        .unwrap_err();
+    assert!(
+        cfg_err.contains("DNS resolution"),
+        "expected fail-closed DNS error on configured endpoint, got: {cfg_err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn p1_48_automation_bash_script_kills_process_group_without_deadlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    // Background grandchild holds stdout open; process-group SIGKILL + sync_channel timeout
+    // must prevent hanging for 30s.
+    let err = run_automation_bash_script_with_timeout(
+        "sleep 30 & wait",
+        dir.path(),
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(err.contains("timed out"), "expected timeout error, got: {err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "timeout deadlocked on grandchild FD: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn p1_49_oauth_callback_rejects_expired_and_consumes_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("nola.db")).unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+    let flows = Mutex::new(BTreeMap::new());
+
+    // 1. Expired flow is rejected with 400 and removed.
+    let (st, auth) = handle_source_oauth_route(
+        &store,
+        &suite,
+        &flows,
+        "/api/model-connections/opencode-login/authorize",
+        "",
+        &json!({"request_id": "oc-exp", "account_id": "acc-exp", "provider": "opencode", "method": 0}),
+    );
+    assert_eq!(st, 200);
+    let exp_state = auth["oauth_state"].as_str().unwrap().to_string();
+    flows.lock().unwrap().get_mut("oc-exp").unwrap().expires_at_ms = 1;
+    let (exp_cb_st, exp_cb_val) = handle_source_oauth_route(
+        &store,
+        &suite,
+        &flows,
+        "/api/model-connections/opencode-login/callback",
+        "",
+        &json!({"request_id": "oc-exp", "state": exp_state, "code": "tok-exp"}),
+    );
+    assert_eq!(exp_cb_st, 400);
+    assert_eq!(exp_cb_val["error"], "oauth_flow_expired");
+    assert!(!flows.lock().unwrap().contains_key("oc-exp"));
+
+    // 2. Valid flow is consumed atomically; replay returns 404.
+    let (st2, auth2) = handle_source_oauth_route(
+        &store,
+        &suite,
+        &flows,
+        "/api/model-connections/opencode-login/authorize",
+        "",
+        &json!({"request_id": "oc-once", "account_id": "acc-once", "provider": "opencode", "method": 0}),
+    );
+    assert_eq!(st2, 200);
+    let once_state = auth2["oauth_state"].as_str().unwrap().to_string();
+    let (ok_st, ok_val) = handle_source_oauth_route(
+        &store,
+        &suite,
+        &flows,
+        "/api/model-connections/opencode-login/callback",
+        "",
+        &json!({"request_id": "oc-once", "state": &once_state, "code": "tok-once"}),
+    );
+    assert_eq!(ok_st, 200);
+    assert_eq!(ok_val["state"], "source_callback_completed");
+    assert!(!flows.lock().unwrap().contains_key("oc-once"));
+
+    let (replay_st, replay_val) = handle_source_oauth_route(
+        &store,
+        &suite,
+        &flows,
+        "/api/model-connections/opencode-login/callback",
+        "",
+        &json!({"request_id": "oc-once", "state": once_state, "code": "tok-once"}),
+    );
+    assert_eq!(replay_st, 404);
+    assert_eq!(replay_val["error"], "oauth_flow_not_found");
+}
+
+#[test]
+fn p1_50_channel_reader_without_keepalive_preserves_raw_json_chunks() {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let mut reader = ChannelReader::new(rx)
+        .with_keepalive_interval(Duration::from_millis(10))
+        .without_keepalive();
+    let producer = std::thread::spawn(move || {
+        tx.send(b"data: {\"hello\":".to_vec()).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        tx.send(b"\"world\"}\n\n".to_vec()).unwrap();
+    });
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut out).unwrap();
+    producer.join().unwrap();
+    assert_eq!(out, "data: {\"hello\":\"world\"}\n\n");
+    assert!(!out.contains(": keepalive"));
+}
+
+#[test]
+fn p1_51_tailcat_stderr_drains_past_4k_cap_without_broken_pipe() {
+    let payload = vec![b'x'; 64 * 1024];
+    let mut cursor = std::io::Cursor::new(payload);
+    let captured = super::tailcat::drain_stderr_with_cap(&mut cursor, 4096);
+    assert_eq!(captured.len(), 4096);
+    assert_eq!(
+        cursor.position() as usize,
+        64 * 1024,
+        "stderr reader must drain entire stream to EOF so helper never receives SIGPIPE"
+    );
+}
+
+#[test]
+fn p1_52_mcp_discovery_deduplicates_in_flight_per_server_id() {
+    let server_id = format!("p1-52-dedup-{}", nola_types::new_id());
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let runs1 = Arc::clone(&runs);
+    let first = super::chat_sse::discover_mcp_tools_with_runner(
+        &server_id,
+        Duration::from_millis(30),
+        move || {
+            runs1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            Some(1usize)
+        },
+    );
+    assert!(first.is_none(), "first discovery should time out while blocked");
+
+    // While first is still in flight, a second call for the same server_id must be skipped!
+    let runs2 = Arc::clone(&runs);
+    let second = super::chat_sse::discover_mcp_tools_with_runner(
+        &server_id,
+        Duration::from_millis(30),
+        move || {
+            runs2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(2usize)
+        },
+    );
+    assert!(second.is_none());
+    assert_eq!(
+        runs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "must not spawn duplicate discovery thread for same server_id"
+    );
+
+    // Release first thread and wait briefly for Drop guard to clear in-flight entry.
+    let _ = release_tx.send(());
+    let mut succeeded = false;
+    for _ in 0..40 {
+        if super::chat_sse::discover_mcp_tools_with_runner(
+            &server_id,
+            Duration::from_millis(200),
+            || Some(3usize),
+        ) == Some(3)
+        {
+            succeeded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        succeeded,
+        "discovery should resume once prior in-flight worker completes"
+    );
 }

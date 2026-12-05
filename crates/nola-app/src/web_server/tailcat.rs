@@ -292,8 +292,7 @@ impl TailcatLeaseManager {
         let output = child.stdout.take().expect("tailcat helper stdout");
         if let Some(stderr) = child.stderr.take() {
             std::thread::spawn(move || {
-                let mut sink = Vec::new();
-                let _ = stderr.take(4096).read_to_end(&mut sink);
+                let _ = drain_stderr_with_cap(stderr, 4096);
             });
         }
         let child = Arc::new(Mutex::new(child));
@@ -483,4 +482,11 @@ impl TailcatLeaseManager {
                 .unwrap_or_else(|e| e.into_inner());
         }
     }
+}
+
+pub(super) fn drain_stderr_with_cap<R: Read>(mut reader: R, cap: u64) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let _ = reader.by_ref().take(cap).read_to_end(&mut captured);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    captured
 }

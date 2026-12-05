@@ -212,7 +212,17 @@ internal class ConversationDraftRepository(
         }
     }
 
-    suspend fun remove(key: String) = withContext(dispatcher) { locked { removeFromDisk(key) } }
+    suspend fun remove(key: String) = withContext(dispatcher) {
+        val conversationId = locked { removeFromDisk(key) }
+        if (conversationId != null && runtimeBridge != null) {
+            runCatching {
+                runtimeBridge.patchConversationControlState(
+                    conversationId,
+                    com.nola.data.local.ConversationControlPatch(draftText = ""),
+                )
+            }
+        }
+    }
     private fun validateRevision(key: String, allowObservedDeleted: Boolean = false) {
         val current = manifest(key)
         if (current?.revision != revisions[key]) throw Conflict()
@@ -237,7 +247,8 @@ internal class ConversationDraftRepository(
         saveToDisk(frozen.owner, Snapshot())
         true
     } }
-    private fun removeFromDisk(key: String) {
+    private fun removeFromDisk(key: String): String? {
+            val conversationId = conversationIdFor(key)
             val previous = manifest(key)
             val revision = Math.addExact(previous?.revision ?: 0L, 1L)
             val manifestFile = file(key)
@@ -253,5 +264,6 @@ internal class ConversationDraftRepository(
                 val current = if (index.exists()) json.decodeFromString<String>(index.readText()) else null
                 if (key == "draft:$current") createPendingOwner()
             }
+            return conversationId
     }
 }

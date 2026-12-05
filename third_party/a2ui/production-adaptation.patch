@@ -732,22 +732,94 @@
  </style>
 --- third_party/a2ui/svelte/src/lib/catalog/basic/markdown.ts
 +++ apps/web/frontend/src/vendor/a2ui-svelte/catalog/basic/markdown.ts
-@@ -22,13 +22,14 @@
- const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+@@ -19,50 +19,52 @@
+ 	return input.replace(/[&<>"']/g, (c) => ESCAPES[c]!);
+ }
+ 
+-const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
++const SAFE_PROTOCOLS = new Set(['http:', 'https:']);
  
  function safeHref(url: string): string | null {
 +	if (/[\u0000-\u0020\u007f]/.test(url)) return null;
  	try {
- 		const base =
- 			typeof globalThis.location === 'undefined'
- 				? 'https://a2ui.invalid'
- 				: globalThis.location.href;
- 		const parsed = new URL(url, base);
+-		const base =
+-			typeof globalThis.location === 'undefined'
+-				? 'https://a2ui.invalid'
+-				: globalThis.location.href;
+-		const parsed = new URL(url, base);
 -		return SAFE_PROTOCOLS.has(parsed.protocol) ? parsed.href : null;
++		const parsed = new URL(url);
 +		return SAFE_PROTOCOLS.has(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : null;
  	} catch {
  		return null;
  	}
+ }
+ 
++function formatEmphasis(text: string): string {
++	return text
++		.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
++		.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
++		.replace(/~~([^~]+)~~/g, '<del>$1</del>');
++}
++
+ /**
+  * Inline rules, applied to already-escaped text.
+  *
+- * Code spans are lifted out to placeholders before the other rules run and
+- * restored afterwards, so `` `**not bold**` `` stays literal. NULs are stripped
+- * from the source in `renderMarkdown`, which makes the placeholder unforgeable.
++ * Code spans and emitted links are lifted out to placeholders before the
++ * emphasis rules run and restored afterwards, so `` `**not bold**` `` stays
++ * literal and URLs containing `*` or `~` are never corrupted into HTML tags.
++ * NULs are stripped from the source in `renderMarkdown`, which makes the
++ * placeholders unforgeable.
+  */
+ function inline(escaped: string): string {
+ 	const codes: string[] = [];
+-	const lifted = escaped.replace(/`([^`]+)`/g, (_match, code: string) => {
++	const links: string[] = [];
++	const liftedCodes = escaped.replace(/`([^`]+)`/g, (_match, code: string) => {
+ 		codes.push(code);
+-		return ` ${codes.length - 1} `;
++		return `\u0000c${codes.length - 1}\u0000`;
+ 	});
+ 
+-	const marked = lifted
+-		.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label: string, href: string) => {
+-			const safe = safeHref(href.replace(/&amp;/g, '&'));
+-			return safe === null
+-				? match
+-				: `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+-		})
+-		.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+-		.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
+-		.replace(/~~([^~]+)~~/g, '<del>$1</del>');
++	const liftedLinks = liftedCodes.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label: string, href: string) => {
++		const safe = safeHref(href.replace(/&amp;/g, '&'));
++		if (safe === null) return match;
++		links.push(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${formatEmphasis(label)}</a>`);
++		return `\u0000l${links.length - 1}\u0000`;
++	});
+ 
+-	return marked.replace(
+-		/\u0000(\d+)\u0000/g,
+-		(_match, index: string) => `<code>${codes[Number(index)]}</code>`
+-	);
++	return formatEmphasis(liftedLinks)
++		.replace(/\u0000l(\d+)\u0000/g, (_match, index: string) => links[Number(index)] ?? '')
++		.replace(/\u0000c(\d+)\u0000/g, (_match, index: string) => `<code>${codes[Number(index)]}</code>`);
+ }
+ 
+ /**
+@@ -72,7 +74,7 @@
+ export function renderMarkdown(source: string): string {
+ 	if (source === '') return '';
+ 
+-	// Stripping NULs first is what makes the code-span placeholder unforgeable.
++	// Stripping NULs first is what makes the code-span and link placeholders unforgeable.
+ 	const lines = escapeHtml(source.replace(/\u0000/g, '')).split(/\r?\n/);
+ 	const out: string[] = [];
+ 	let listItems: string[] | null = null;
 --- third_party/a2ui/svelte/src/lib/catalog/basic/theme.css
 +++ apps/web/frontend/src/vendor/a2ui-svelte/catalog/basic/theme.css
 @@ -17,6 +17,7 @@
@@ -1112,7 +1184,7 @@
 +{#each nodes as node (node.key)}<Node id={node.id} />{/each}
 --- third_party/a2ui/svelte/src/lib/render/Surface.svelte
 +++ apps/web/frontend/src/vendor/a2ui-svelte/render/Surface.svelte
-@@ -1,78 +1,248 @@
+@@ -1,78 +1,256 @@
 -<!--
 -	Mounts one A2UI surface.
 +<script lang="ts">
@@ -1121,6 +1193,7 @@
 +    import type { UiSnapshot, UiInteraction, UiActionRef, UiEdit, UiSubmissionOutcome } from '../../../lib/generativeUi';
 +    import { readUiDraftState, saveUiDraftState, restoreUiAttempt, persistUiAttempt, retireUiAttempt, draftStateFromAttempt } from '../../../lib/uiDraftSession';
 +    import { uiIdentityKey, previewUiSurface, validateUiDraftPreview } from '../../../lib/generativeUi';
++    import { randomId } from '../../../lib/randomId';
 +    import type { UiDraftPreviewInput, UiDraftPreview } from '../../../lib/generativeUi';
 +    import { provideProjection } from './context';
 +    import Node from './Node.svelte';
@@ -1212,13 +1285,14 @@
 +                draftRevision = recovered.revision;
 +                unresolved = recovered.unresolved;
 +            }
-+            restoring = false;
 +            failure = '';
 +        }).catch(error => {
 +            if (mounted) {
 +                restoreFailed = true;
 +                failure = error instanceof Error ? error.message : String(error);
 +            }
++        }).finally(() => {
++            if (mounted) restoring = false;
 +        });
 +        return () => { mounted = false; };
 +    });
@@ -1286,7 +1360,7 @@
 +        const edits = Object.values(drafts);
 +        const input: UiInteraction = { identity: snapshot.identity,
 +            expected_surface_revision: draftRevision ?? snapshot.revision, edits, action };
-+        await deliver({ input, requestId: crypto.randomUUID(), submittedAtMs: Date.now() });
++        await deliver({ input, requestId: randomId(), submittedAtMs: Date.now() });
 +    }
 +    async function deliver(attempt: { input: UiInteraction; requestId: string; submittedAtMs: number }) {
 +        if (pending || !active()) return;
@@ -1299,7 +1373,6 @@
 +            await persistUiAttempt(mountedIdentity, attempt);
 +            const outcome = await oninteraction(attempt.input, attempt.requestId, attempt.submittedAtMs);
 +            if (identity !== uiIdentityKey(snapshot.identity) || !active()) return;
-+            if (outcome.status !== 'unknown') await retireUiAttempt(mountedIdentity, attempt);
 +            if (outcome.status === 'committed') {
 +                drafts = {};
 +                draftRevision = null;
@@ -1307,6 +1380,13 @@
 +            } else {
 +                failure = outcome.message;
 +                unresolved = outcome.status === 'unknown' ? attempt : null;
++            }
++            if (outcome.status !== 'unknown') {
++                try {
++                    await retireUiAttempt(mountedIdentity, attempt);
++                } catch {
++                    // Best-effort cleanup; committed/rejected state is already finalized.
++                }
 +            }
 +        } catch (error) {
 +            if (identity === uiIdentityKey(snapshot.identity) && active()) {

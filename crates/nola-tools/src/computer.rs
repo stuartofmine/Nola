@@ -198,21 +198,54 @@ fn materialize_private_helper() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir())
         .join(".nola/runtime");
-    fs::create_dir_all(&base).map_err(|e| format!("failed to create helper dir: {e}"))?;
+    materialize_private_helper_in(&base)
+}
+
+fn materialize_private_helper_in(base: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(base).map_err(|e| format!("failed to create helper dir: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+        let _ = fs::set_permissions(base, fs::Permissions::from_mode(0o700));
     }
     let hash = &sha256_hex(COMPUTER_HELPER_PY.as_bytes())[..12];
     let path = base.join(format!("computer_helper_{hash}.py"));
     if !path.is_file() {
-        fs::write(&path, COMPUTER_HELPER_PY.as_bytes())
-            .map_err(|e| format!("failed to write computer helper: {e}"))?;
+        let tmp_name = format!(
+            ".computer_helper_{hash}.{}.{}.tmp",
+            std::process::id(),
+            NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed)
+        );
+        let tmp_path = base.join(tmp_name);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("failed to create temp computer helper: {e}"))?;
+        if let Err(e) = file
+            .write_all(COMPUTER_HELPER_PY.as_bytes())
+            .and_then(|_| file.flush())
+        {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("failed to write computer helper: {e}"));
+        }
+        drop(file);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
+        if let Err(e) = fs::rename(&tmp_path, &path) {
+            let _ = fs::remove_file(&tmp_path);
+            if !path.is_file() {
+                return Err(format!("failed to install computer helper: {e}"));
+            }
         }
     }
     Ok(path)
@@ -456,6 +489,12 @@ impl Drop for ComputerWorker {
 fn worker_pool() -> &'static Mutex<Option<ComputerWorker>> {
     static POOL: OnceLock<Mutex<Option<ComputerWorker>>> = OnceLock::new();
     POOL.get_or_init(|| Mutex::new(None))
+}
+
+/// Cleanly terminate and reap the persistent computer helper worker process, if running.
+pub fn shutdown_computer_worker() {
+    let mut guard = worker_pool().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = None;
 }
 
 fn call_persistent_worker(
@@ -916,8 +955,11 @@ mod tests {
         );
     }
 
+    static WORKER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn computer_schema_and_persistent_worker_handle_status_and_zoom_validation() {
+        let _test_guard = WORKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let spec = ComputerTool.spec();
         let props = &spec.schema.parameters["properties"];
         for field in [
@@ -962,5 +1004,62 @@ mod tests {
             json!({"action": "zoom", "region": {"x": 0, "y": 0, "width": 0, "height": 100}}),
         );
         assert!(r2.is_error, "zoom with 0 width must fail cleanly");
+        shutdown_computer_worker();
+    }
+
+    #[test]
+    fn p2_36_materialize_private_helper_is_atomic_0600_and_concurrency_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("runtime");
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let base_clone = base.clone();
+                std::thread::spawn(move || {
+                    let path = materialize_private_helper_in(&base_clone).unwrap();
+                    let content = fs::read_to_string(&path).unwrap();
+                    assert_eq!(content, COMPUTER_HELPER_PY);
+                    path
+                })
+            })
+            .collect();
+        let paths: Vec<PathBuf> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for p in &paths[1..] {
+            assert_eq!(p, &paths[0]);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&paths[0]).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "helper script must have 0o600 permissions");
+        }
+        let leftover_tmps: Vec<_> = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "no temp helper files should remain after atomic rename"
+        );
+    }
+
+    #[test]
+    fn p2_36_shutdown_computer_worker_clears_active_worker_and_is_idempotent() {
+        let _test_guard = WORKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = ToolContext::new(".");
+        let r = ComputerTool.execute(&ctx, json!({"action": "status"}));
+        assert!(!r.is_error, "computer status failed: {:?}", r.payload);
+        assert!(
+            worker_pool().lock().unwrap().is_some(),
+            "worker should be active after status call"
+        );
+        shutdown_computer_worker();
+        assert!(
+            worker_pool().lock().unwrap().is_none(),
+            "worker should be cleared after shutdown_computer_worker()"
+        );
+        // Second call is a clean no-op
+        shutdown_computer_worker();
+        assert!(worker_pool().lock().unwrap().is_none());
     }
 }

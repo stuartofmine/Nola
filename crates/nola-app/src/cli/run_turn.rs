@@ -551,33 +551,7 @@ pub(super) fn execute_agent_turn(
     let cfg = load_active_config(store);
     let mut route = resolve_route_with_overrides(&cfg, opts, overrides.as_ref())?;
 
-    if let Some(ref model_override) = opts.model {
-        route.model = model_override.clone();
-    }
-    if let Some(ref endpoint_override) = opts.endpoint {
-        route.endpoint = endpoint_override.clone();
-    }
-    if let Some(ref effort) = opts.reasoning_effort {
-        route.reasoning_effort = Some(effort.clone());
-    }
     if let Some(ref ov) = overrides {
-        if let Some(ref m) = ov.model_id {
-            route.model = m.clone();
-        }
-        if let Some(ref ep) = ov.endpoint {
-            route.endpoint = ep.clone();
-        }
-        if let Some(ref key) = ov.api_key {
-            route.api_key = key.clone();
-        }
-        if let Some(ref proto) = ov.protocol {
-            if let Some(parsed) = ModelProtocol::parse(proto) {
-                route.protocol = parsed;
-            }
-        }
-        if let Some(ref effort) = ov.reasoning_effort {
-            route.reasoning_effort = Some(effort.clone());
-        }
         if let Some(temp) = ov.temperature {
             route.temperature = Some(temp);
         }
@@ -2365,20 +2339,60 @@ pub(super) fn resolve_route_with_overrides(
     } else {
         None
     };
+    let connection_pinned = base_cfg.is_some();
     let effective_cfg = base_cfg.as_ref().unwrap_or(cfg);
 
-    if ov_endpoint.is_some()
+    if ov_connection_id.is_some()
+        || ov_endpoint.is_some()
         || ov_model.is_some()
         || ov_api_key.is_some()
         || ov_protocol.is_some()
         || ov_reasoning_effort.is_some()
     {
-        let mut route = resolve_model_route(effective_cfg)?;
+        let mut selected_cfg: Option<AppliedConfig> = None;
+        let mut model_resolved_by_connection = false;
+        if ov_endpoint.is_none() {
+            if let Some(ref m) = ov_model {
+                if let Some((conn_id, resolved_model)) = select_connection_for_model(
+                    effective_cfg,
+                    ov_connection_id.as_deref(),
+                    m,
+                    connection_pinned,
+                ) {
+                    let mut cloned = effective_cfg.clone();
+                    cloned.llm.default_model = Some(DefaultModelSelection {
+                        connection: conn_id,
+                        model: resolved_model,
+                    });
+                    selected_cfg = Some(cloned);
+                    model_resolved_by_connection = true;
+                }
+            } else if let Some(ref cid) = ov_connection_id {
+                if let Some(conn) = effective_cfg.llm.connections.iter().find(|c| c.id == *cid) {
+                    let mut cloned = effective_cfg.clone();
+                    let chosen_model = conn
+                        .models
+                        .first()
+                        .map(|m| m.id.clone())
+                        .unwrap_or_default();
+                    cloned.llm.default_model = Some(DefaultModelSelection {
+                        connection: conn.id.clone(),
+                        model: chosen_model,
+                    });
+                    selected_cfg = Some(cloned);
+                }
+            }
+        }
+
+        let route_cfg = selected_cfg.as_ref().unwrap_or(effective_cfg);
+        let mut route = resolve_model_route(route_cfg)?;
         if let Some(ep) = ov_endpoint {
             route.endpoint = ep;
         }
-        if let Some(m) = ov_model {
-            route.model = m;
+        if !model_resolved_by_connection {
+            if let Some(m) = ov_model {
+                route.model = m;
+            }
         }
         if let Some(k) = ov_api_key {
             route.api_key = k;
@@ -2396,4 +2410,55 @@ pub(super) fn resolve_route_with_overrides(
     }
 
     resolve_model_route(effective_cfg)
+}
+
+fn select_connection_for_model(
+    cfg: &AppliedConfig,
+    ov_connection_id: Option<&str>,
+    model_spec: &str,
+    connection_pinned: bool,
+) -> Option<(String, String)> {
+    // 1. Honor explicit connection_id override first.
+    if let Some(cid) = ov_connection_id {
+        if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == cid) {
+            let model_name = model_spec
+                .split_once(':')
+                .filter(|(prefix, rest)| *prefix == conn.id && !rest.is_empty())
+                .map(|(_, rest)| rest)
+                .unwrap_or(model_spec);
+            return Some((conn.id.clone(), model_name.to_string()));
+        }
+    }
+
+    // 2. Check `conn_id:model_id` ONLY when `conn_id` matches a real configured connection ID
+    //    (so model names like `llama3:8b` are never split incorrectly).
+    if let Some((conn_id, model_name)) = model_spec.split_once(':') {
+        if !model_name.is_empty() && cfg.llm.connections.iter().any(|c| c.id == conn_id) {
+            return Some((conn_id.to_string(), model_name.to_string()));
+        }
+    }
+
+    // 3. Search configured connections owning `model_spec` unless `--profile <conn_id>` pinned one.
+    if !connection_pinned {
+        if let Some(sel) = &cfg.llm.default_model {
+            if let Some(conn) = cfg
+                .llm
+                .connections
+                .iter()
+                .find(|c| c.id == sel.connection && c.models.iter().any(|m| m.id == model_spec))
+            {
+                return Some((conn.id.clone(), model_spec.to_string()));
+            }
+        }
+        if let Some(conn) = cfg
+            .llm
+            .connections
+            .iter()
+            .find(|c| c.models.iter().any(|m| m.id == model_spec))
+        {
+            return Some((conn.id.clone(), model_spec.to_string()));
+        }
+    }
+
+    None
 }

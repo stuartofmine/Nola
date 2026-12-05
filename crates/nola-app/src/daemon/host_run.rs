@@ -27,7 +27,20 @@ pub(crate) fn host_worker_birth(pid: u32) -> Option<u64> {
     Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_linux_proc_stat_starttime(stat: &str) -> Option<u64> {
+    let (_, after_comm) = stat.rsplit_once(')')?;
+    // Field 3 (state) is index 0 after ')'; field 22 (starttime) is index 19.
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn host_worker_birth(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_linux_proc_stat_starttime(&stat)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn host_worker_birth(_: u32) -> Option<u64> {
     None
 }
@@ -37,7 +50,7 @@ pub(super) fn host_worker_alive(owner: &Value) -> Option<bool> {
     let pid = i32::try_from(owner["host_worker_pid"].as_u64()?)
         .ok()
         .filter(|pid| *pid > 1)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(expected) = owner.get("host_worker_birth").and_then(|v| v.as_u64()) {
         return Some(host_worker_birth(pid as u32) == Some(expected));
     }
@@ -259,10 +272,20 @@ pub(super) fn inspect(
     }))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn p1_54_parse_linux_proc_stat_starttime_handles_spaces_and_parens() {
+        // Field 1: pid, Field 2: (comm with spaces (and parens)), Fields 3..=22 (starttime=987654321)
+        let stat = "12345 (nola worker (v2)) S 1 12345 12345 0 -1 4194304 100 0 0 0 10 5 0 0 20 0 4 0 987654321 123456 500";
+        assert_eq!(parse_linux_proc_stat_starttime(stat), Some(987654321));
+        assert_eq!(parse_linux_proc_stat_starttime("12345 (short) S 1 2"), None);
+        assert_eq!(parse_linux_proc_stat_starttime("malformed"), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn host_worker_alive_rejects_mismatched_or_unreadable_birth() {
         let pid = std::process::id();

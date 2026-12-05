@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
 use chrono::Utc;
 use nola_types::{new_id, now_ms, sha256_hex, CanonicalError, ErrorCategory, RecoveryAction};
 use serde_json::{json, Value};
@@ -77,22 +79,23 @@ pub(super) fn ct_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Generate 32 cryptographically random bytes (OS CSPRNG via `/dev/urandom` or UUIDv4 CSPRNG fallback).
+/// Generate 32 cryptographically random bytes via the OS CSPRNG (`getrandom`).
 pub(super) fn random_bytes_32() -> [u8; 32] {
-    #[cfg(unix)]
-    {
-        if let Ok(mut f) = fs::File::open("/dev/urandom") {
-            let mut buf = [0u8; 32];
-            if f.read_exact(&mut buf).is_ok() {
-                return buf;
-            }
-        }
+    let mut buf = [0u8; 32];
+    if getrandom::getrandom(&mut buf).is_ok() {
+        return buf;
     }
     let seed = format!("{}:{}:{}:{}", new_id(), new_id(), new_id(), now_ms());
     let digest = Sha256::digest(seed.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&digest);
-    out
+    buf.copy_from_slice(&digest);
+    buf
+}
+
+/// Generate a 12-byte AES-GCM nonce directly from the OS CSPRNG (fails closed on RNG failure).
+fn random_nonce_12() -> Result<[u8; 12], String> {
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("csprng nonce failure: {e}"))?;
+    Ok(nonce)
 }
 
 pub(super) fn generate_hex_token_32() -> String {
@@ -635,28 +638,58 @@ pub(super) fn maybe_decrypt_mobile_body(
     decrypt_mobile_json_envelope(&val, access_token)
 }
 
-pub(super) fn encode_sse_frame(frame: &Value, crypto_tok: Option<&str>) -> Vec<u8> {
+pub(super) fn encode_sse_frame_with<F>(
+    frame: &Value,
+    crypto_tok: Option<&str>,
+    encryptor: F,
+) -> Vec<u8>
+where
+    F: FnOnce(&Value, &str) -> Result<Value, String>,
+{
     if let Some(tok) = crypto_tok {
-        if let Ok(mut env) = encrypt_mobile_json_envelope(frame, tok) {
-            if let Some(map) = env.as_object_mut() {
-                map.insert("type".into(), json!("encrypted"));
+        return match encryptor(frame, tok) {
+            Ok(mut env) => {
+                if let Some(map) = env.as_object_mut() {
+                    map.insert("type".into(), json!("encrypted"));
+                }
+                format!("data: {env}\n\n").into_bytes()
             }
-            return format!("data: {env}\n\n").into_bytes();
-        }
+            Err(_) => {
+                // Fail closed: never emit plaintext SSE frames when mobile encryption was requested.
+                b"data: {\"type\":\"error\",\"code\":\"encryption_failed\",\"error\":\"encryption_failed\"}\n\n".to_vec()
+            }
+        };
     }
     format!("data: {frame}\n\n").into_bytes()
 }
 
-pub(super) fn maybe_encrypt_api_payload(value: &Value, encrypt_for_token: Option<&str>) -> Value {
+pub(super) fn encode_sse_frame(frame: &Value, crypto_tok: Option<&str>) -> Vec<u8> {
+    encode_sse_frame_with(frame, crypto_tok, encrypt_mobile_json_envelope)
+}
+
+pub(super) fn maybe_encrypt_api_payload_with<F>(
+    value: &Value,
+    encrypt_for_token: Option<&str>,
+    encryptor: F,
+) -> Result<Value, String>
+where
+    F: FnOnce(&Value, &str) -> Result<Value, String>,
+{
     if let Some(tok) = encrypt_for_token {
-        if let Ok(mut env) = encrypt_mobile_json_envelope(value, tok) {
-            if let Some(map) = env.as_object_mut() {
-                map.insert("type".into(), json!("encrypted"));
-            }
-            return env;
+        let mut env = encryptor(value, tok)?;
+        if let Some(map) = env.as_object_mut() {
+            map.insert("type".into(), json!("encrypted"));
         }
+        return Ok(env);
     }
-    value.clone()
+    Ok(value.clone())
+}
+
+pub(super) fn maybe_encrypt_api_payload(
+    value: &Value,
+    encrypt_for_token: Option<&str>,
+) -> Result<Value, String> {
+    maybe_encrypt_api_payload_with(value, encrypt_for_token, encrypt_mobile_json_envelope)
 }
 
 fn looks_like_machine_error_code(s: &str) -> bool {
@@ -790,8 +823,14 @@ pub(super) fn respond_api_json(
     encrypt_for_token: Option<&str>,
 ) -> std::io::Result<()> {
     let enriched = enrich_api_error_payload(status, value);
-    let body = maybe_encrypt_api_payload(&enriched, encrypt_for_token);
-    respond_json(req, status, &body)
+    match maybe_encrypt_api_payload(&enriched, encrypt_for_token) {
+        Ok(body) => respond_json(req, status, &body),
+        Err(_) => respond_json(
+            req,
+            500,
+            &json!({"ok": false, "code": "encryption_failed", "error": "encryption_failed"}),
+        ),
+    }
 }
 
 pub(super) fn respond_api_json_with_headers(
@@ -802,8 +841,15 @@ pub(super) fn respond_api_json_with_headers(
     encrypt_for_token: Option<&str>,
 ) -> std::io::Result<()> {
     let enriched = enrich_api_error_payload(status, value);
-    let body = maybe_encrypt_api_payload(&enriched, encrypt_for_token);
-    respond_json_with_headers(req, status, &body, extra_headers)
+    match maybe_encrypt_api_payload(&enriched, encrypt_for_token) {
+        Ok(body) => respond_json_with_headers(req, status, &body, extra_headers),
+        Err(_) => respond_json_with_headers(
+            req,
+            500,
+            &json!({"ok": false, "code": "encryption_failed", "error": "encryption_failed"}),
+            extra_headers,
+        ),
+    }
 }
 
 pub(super) fn respond_json_with_headers(
@@ -1028,182 +1074,31 @@ pub(super) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub(super) const AES_SBOX: [u8; 256] = [
-    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
-    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
-    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
-    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
-    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
-    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
-    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
-    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
-    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
-    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
-    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
-    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
-    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
-    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
-    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
-    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
-];
-
-pub(super) fn aes256_expand_key(key: &[u8; 32]) -> [[u8; 16]; 15] {
-    let mut w = [0u32; 60];
-    for i in 0..8 {
-        w[i] = u32::from_be_bytes([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
-    }
-    let rcon: [u32; 8] = [
-        0x0100_0000,
-        0x0200_0000,
-        0x0400_0000,
-        0x0800_0000,
-        0x1000_0000,
-        0x2000_0000,
-        0x4000_0000,
-        0x8000_0000,
-    ];
-    let sub_word = |x: u32| -> u32 {
-        let b = x.to_be_bytes();
-        u32::from_be_bytes([
-            AES_SBOX[b[0] as usize],
-            AES_SBOX[b[1] as usize],
-            AES_SBOX[b[2] as usize],
-            AES_SBOX[b[3] as usize],
-        ])
-    };
-    for i in 8..60 {
-        let mut temp = w[i - 1];
-        if i % 8 == 0 {
-            temp = sub_word(temp.rotate_left(8)) ^ rcon[(i / 8) - 1];
-        } else if i % 8 == 4 {
-            temp = sub_word(temp);
-        }
-        w[i] = w[i - 8] ^ temp;
-    }
-    let mut rk = [[0u8; 16]; 15];
-    for r in 0..15 {
-        for c in 0..4 {
-            let bytes = w[r * 4 + c].to_be_bytes();
-            rk[r][c * 4..c * 4 + 4].copy_from_slice(&bytes);
-        }
-    }
-    rk
+pub(super) fn aes256_gcm_encrypt_checked(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<(Vec<u8>, [u8; 16]), String> {
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let mut ct = plaintext.to_vec();
+    let tag = cipher
+        .encrypt_in_place_detached(Nonce::from_slice(nonce), aad, &mut ct)
+        .map_err(|_| "aes-gcm encryption failed".to_string())?;
+    let mut tag_bytes = [0u8; 16];
+    tag_bytes.copy_from_slice(tag.as_slice());
+    Ok((ct, tag_bytes))
 }
 
-pub(super) fn xtime(x: u8) -> u8 {
-    (x << 1) ^ (((x >> 7) & 1) * 0x1b)
-}
-
-pub(super) fn aes256_encrypt_block(rk: &[[u8; 16]; 15], input: &[u8; 16]) -> [u8; 16] {
-    let mut s = *input;
-    for i in 0..16 {
-        s[i] ^= rk[0][i];
-    }
-    for (round, round_key) in rk.iter().enumerate().skip(1) {
-        for b in &mut s {
-            *b = AES_SBOX[*b as usize];
-        }
-        // ShiftRows (column-major layout)
-        let t = s;
-        s[1] = t[5];
-        s[5] = t[9];
-        s[9] = t[13];
-        s[13] = t[1];
-        s[2] = t[10];
-        s[6] = t[14];
-        s[10] = t[2];
-        s[14] = t[6];
-        s[3] = t[15];
-        s[7] = t[3];
-        s[11] = t[7];
-        s[15] = t[11];
-
-        if round < 14 {
-            for c in 0..4 {
-                let i = c * 4;
-                let (a0, a1, a2, a3) = (s[i], s[i + 1], s[i + 2], s[i + 3]);
-                let x = a0 ^ a1 ^ a2 ^ a3;
-                s[i] = a0 ^ x ^ xtime(a0 ^ a1);
-                s[i + 1] = a1 ^ x ^ xtime(a1 ^ a2);
-                s[i + 2] = a2 ^ x ^ xtime(a2 ^ a3);
-                s[i + 3] = a3 ^ x ^ xtime(a3 ^ a0);
-            }
-        }
-        for i in 0..16 {
-            s[i] ^= round_key[i];
-        }
-    }
-    s
-}
-
-pub(super) fn ghash_mul(x: u128, y: u128) -> u128 {
-    let mut z = 0u128;
-    let mut v = y;
-    for i in 0..128 {
-        if ((x >> (127 - i)) & 1) != 0 {
-            z ^= v;
-        }
-        let lsb = v & 1;
-        v >>= 1;
-        if lsb != 0 {
-            v ^= 0xe100_0000_0000_0000_0000_0000_0000_0000u128;
-        }
-    }
-    z
-}
-
-pub(super) fn ghash(h: u128, aad: &[u8], ct: &[u8]) -> [u8; 16] {
-    let mut y = 0u128;
-    let mut feed = |data: &[u8]| {
-        for chunk in data.chunks(16) {
-            let mut blk = [0u8; 16];
-            blk[..chunk.len()].copy_from_slice(chunk);
-            y ^= u128::from_be_bytes(blk);
-            y = ghash_mul(y, h);
-        }
-    };
-    feed(aad);
-    feed(ct);
-    let mut len_blk = [0u8; 16];
-    len_blk[..8].copy_from_slice(&((aad.len() as u64) * 8).to_be_bytes());
-    len_blk[8..].copy_from_slice(&((ct.len() as u64) * 8).to_be_bytes());
-    y ^= u128::from_be_bytes(len_blk);
-    y = ghash_mul(y, h);
-    y.to_be_bytes()
-}
-
+#[cfg(test)]
 pub(super) fn aes256_gcm_encrypt(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
     plaintext: &[u8],
 ) -> (Vec<u8>, [u8; 16]) {
-    let rk = aes256_expand_key(key);
-    let h = u128::from_be_bytes(aes256_encrypt_block(&rk, &[0u8; 16]));
-    let mut j0 = [0u8; 16];
-    j0[..12].copy_from_slice(nonce);
-    j0[15] = 1;
-
-    let mut ct = Vec::with_capacity(plaintext.len());
-    let mut counter = 2u32;
-    for chunk in plaintext.chunks(16) {
-        let mut cb = [0u8; 16];
-        cb[..12].copy_from_slice(nonce);
-        cb[12..16].copy_from_slice(&counter.to_be_bytes());
-        let ks = aes256_encrypt_block(&rk, &cb);
-        for (i, &b) in chunk.iter().enumerate() {
-            ct.push(b ^ ks[i]);
-        }
-        counter = counter.wrapping_add(1);
-    }
-
-    let s = ghash(h, aad, &ct);
-    let e_j0 = aes256_encrypt_block(&rk, &j0);
-    let mut tag = [0u8; 16];
-    for i in 0..16 {
-        tag[i] = s[i] ^ e_j0[i];
-    }
-    (ct, tag)
+    aes256_gcm_encrypt_checked(key, nonce, aad, plaintext)
+        .expect("aes256_gcm_encrypt failed on valid input")
 }
 
 pub(super) fn aes256_gcm_decrypt(
@@ -1213,34 +1108,16 @@ pub(super) fn aes256_gcm_decrypt(
     ciphertext: &[u8],
     expected_tag: &[u8; 16],
 ) -> Result<Vec<u8>, String> {
-    let rk = aes256_expand_key(key);
-    let h = u128::from_be_bytes(aes256_encrypt_block(&rk, &[0u8; 16]));
-    let mut j0 = [0u8; 16];
-    j0[..12].copy_from_slice(nonce);
-    j0[15] = 1;
-
-    let s = ghash(h, aad, ciphertext);
-    let e_j0 = aes256_encrypt_block(&rk, &j0);
-    let mut diff = 0u8;
-    for i in 0..16 {
-        diff |= (s[i] ^ e_j0[i]) ^ expected_tag[i];
-    }
-    if diff != 0 {
-        return Err("aes-gcm tag verification failed".into());
-    }
-
-    let mut pt = Vec::with_capacity(ciphertext.len());
-    let mut counter = 2u32;
-    for chunk in ciphertext.chunks(16) {
-        let mut cb = [0u8; 16];
-        cb[..12].copy_from_slice(nonce);
-        cb[12..16].copy_from_slice(&counter.to_be_bytes());
-        let ks = aes256_encrypt_block(&rk, &cb);
-        for (i, &b) in chunk.iter().enumerate() {
-            pt.push(b ^ ks[i]);
-        }
-        counter = counter.wrapping_add(1);
-    }
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let mut pt = ciphertext.to_vec();
+    cipher
+        .decrypt_in_place_detached(
+            Nonce::from_slice(nonce),
+            aad,
+            &mut pt,
+            Tag::from_slice(expected_tag),
+        )
+        .map_err(|_| "aes-gcm tag verification failed".to_string())?;
     Ok(pt)
 }
 
@@ -1252,12 +1129,13 @@ pub(super) fn derive_mobile_crypto_key(token: &str) -> [u8; 32] {
 }
 
 pub(super) fn encrypt_mobile_json_envelope(value: &Value, token: &str) -> Result<Value, String> {
+    if token.is_empty() {
+        return Err("mobile crypto token must not be empty".into());
+    }
     let plaintext = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let key = derive_mobile_crypto_key(token);
-    let rand32 = random_bytes_32();
-    let mut nonce = [0u8; 12];
-    nonce.copy_from_slice(&rand32[..12]);
-    let (ct, tag) = aes256_gcm_encrypt(&key, &nonce, MOBILE_CRYPTO_AAD, &plaintext);
+    let nonce = random_nonce_12()?;
+    let (ct, tag) = aes256_gcm_encrypt_checked(&key, &nonce, MOBILE_CRYPTO_AAD, &plaintext)?;
     Ok(json!({
         "v": 1,
         "alg": "AES-256-GCM",

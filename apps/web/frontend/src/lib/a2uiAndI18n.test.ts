@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { get } from 'svelte/store';
 import { applyUiSurfaceUpdate, uiIdentityKey, uiSurfaceReference } from './generativeUi.ts';
+import { renderMarkdown } from '../vendor/a2ui-svelte/catalog/basic/markdown.ts';
 import { localizedKindLabel, localizedRoleLabel } from './inspectorLabels.ts';
 import {
     initializeLocale,
@@ -248,5 +249,45 @@ test('inspectorLabels localizes known roles and kinds across all 9 locales and f
         const dirtyBadge = t(loc, 'chatInspector.worktreeDirty');
         assert.ok(mainBadge.length > 0 && mainBadge !== 'chatInspector.worktreeMain', `worktreeMain in ${loc}`);
         assert.ok(dirtyBadge.length > 0 && dirtyBadge !== 'chatInspector.worktreeDirty', `worktreeDirty in ${loc}`);
+    }
+});
+
+test('A2UI Surface uses randomId fallback instead of bare crypto.randomUUID (#61)', () => {
+    const surfaceSource = readFileSync(
+        new URL('../vendor/a2ui-svelte/render/Surface.svelte', import.meta.url),
+        'utf8',
+    );
+    assert.equal(surfaceSource.includes('crypto.randomUUID'), false);
+    assert.match(surfaceSource, /\bimport\s*\{[^}]*\brandomId\b[^}]*\}\s*from\s*['"]\.\.\/\.\.\/\.\.\/lib\/randomId['"]/);
+    assert.match(surfaceSource, /\brequestId:\s*randomId\(\)/);
+});
+
+test('A2UI markdown protects link URLs from emphasis regexes and rejects non-absolute http(s) hrefs (#62)', () => {
+    // URLs containing *, **, and ~~ must not be corrupted into <em>, <strong>, or <del>.
+    const withEmphasisChars = renderMarkdown(
+        'Check [docs **now**](https://example.com/~user/a*b*c/~~old~~/x**y**z) and `**code**`',
+    );
+    assert.equal(
+        withEmphasisChars,
+        '<p>Check <a href="https://example.com/~user/a*b*c/~~old~~/x**y**z" target="_blank" rel="noopener noreferrer">docs <strong>now</strong></a> and <code>**code**</code></p>',
+    );
+
+    // Code spans inside link labels still render cleanly.
+    const codeInLink = renderMarkdown('[`foo*bar*`](https://example.com/a*b*)');
+    assert.equal(
+        codeInLink,
+        '<p><a href="https://example.com/a*b*" target="_blank" rel="noopener noreferrer"><code>foo*bar*</code></a></p>',
+    );
+
+    // Relative, protocol-relative, mailto, and javascript URLs must be rejected (kept literal, no <a>).
+    for (const unsafe of [
+        '[api](/api/conversations)',
+        '[evil](//evil.com/phish)',
+        '[js](javascript:alert(1))',
+        '[mail](mailto:test@example.com)',
+        '[creds](https://user:pass@example.com/)',
+    ]) {
+        const rendered = renderMarkdown(unsafe);
+        assert.equal(rendered.includes('<a '), false, `expected unsafe link to be rejected: ${unsafe} -> ${rendered}`);
     }
 });

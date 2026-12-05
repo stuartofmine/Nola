@@ -136,8 +136,9 @@ pub fn should_stop_repetitive_output(text: &str) -> bool {
     const MIN_REPEAT_BLOCK_CHARS: usize = 128;
     const MAX_REPEAT_BLOCK_CHARS: usize = 1024;
     const REPEAT_LIMIT: usize = 3;
+    const ANCHOR_CHARS: usize = 8;
 
-    if text.chars().count() < MIN_CHARS {
+    if text.len() < MIN_CHARS {
         return false;
     }
 
@@ -146,17 +147,38 @@ pub fn should_stop_repetitive_output(text: &str) -> bool {
         .rev()
         .take(RECENT_CHAR_WINDOW)
         .collect::<Vec<_>>();
+    if recent.len() < MIN_CHARS {
+        return false;
+    }
     recent.reverse();
-    let max_block = MAX_REPEAT_BLOCK_CHARS.min(recent.len() / REPEAT_LIMIT);
+
+    let n = recent.len();
+    let max_block = MAX_REPEAT_BLOCK_CHARS.min(n / REPEAT_LIMIT);
     if max_block < MIN_REPEAT_BLOCK_CHARS {
         return false;
     }
 
+    let anchor = &recent[n - ANCHOR_CHARS..n];
+    let anchor_last = anchor[ANCHOR_CHARS - 1];
+
+    // A block of length `block_len` repeating `REPEAT_LIMIT` contiguous times at the tail
+    // must repeat the trailing `ANCHOR_CHARS` slice at every period offset. Checking the
+    // trailing anchor first skips non-candidate periods in O(1) without scanning blocks.
     for block_len in MIN_REPEAT_BLOCK_CHARS..=max_block {
-        let suffix_start = recent.len() - block_len;
-        let suffix = &recent[suffix_start..];
+        let prev_end = n - block_len;
+        if recent[prev_end - 1] != anchor_last {
+            continue;
+        }
+        if &recent[prev_end - ANCHOR_CHARS..prev_end] != anchor {
+            continue;
+        }
+        let prev2_end = prev_end - block_len;
+        if &recent[prev2_end - ANCHOR_CHARS..prev2_end] != anchor {
+            continue;
+        }
+        let suffix = &recent[prev_end..];
         let repeated = (1..REPEAT_LIMIT).all(|repeat_index| {
-            let start = recent.len() - block_len * (repeat_index + 1);
+            let start = n - block_len * (repeat_index + 1);
             &recent[start..start + block_len] == suffix
         });
         if repeated {
@@ -204,5 +226,42 @@ impl ReasoningProgressGuard {
             return Err(LlmError::RepetitiveReasoning);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repetitive_output_anchor_detector_catches_exact_blocks_and_ignores_normal_text() {
+        // Non-repetitive text >= 1800 chars must not trigger.
+        let mut non_repetitive = String::new();
+        for i in 0..300 {
+            non_repetitive.push_str(&format!("reasoning-step-{i:04}-analysis; "));
+        }
+        assert!(non_repetitive.len() >= 1800);
+        assert!(!should_stop_repetitive_output(&non_repetitive));
+
+        // 2 contiguous repetitions of a 200-char block must NOT trigger (requires 3).
+        let block_200: String = (0..200)
+            .map(|i| char::from_u32(('a' as u32) + (i % 26) as u32).unwrap())
+            .collect();
+        let prefix = "p".repeat(1600);
+        let two_repeats = format!("{prefix}{block_200}{block_200}");
+        assert!(!should_stop_repetitive_output(&two_repeats));
+
+        // 3 contiguous repetitions of a 128-char (min) and 512-char block MUST trigger.
+        let block_128: String = (0..128)
+            .map(|i| char::from_u32(('a' as u32) + (i % 26) as u32).unwrap())
+            .collect();
+        let three_min = format!("{prefix}{block_128}{block_128}{block_128}");
+        assert!(should_stop_repetitive_output(&three_min));
+
+        let block_512: String = (0..512)
+            .map(|i| if i % 5 == 0 { '中' } else { 'x' })
+            .collect();
+        let three_cjk = format!("{prefix}{block_512}{block_512}{block_512}");
+        assert!(should_stop_repetitive_output(&three_cjk));
     }
 }

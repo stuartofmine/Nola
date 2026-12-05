@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Session planning, structured todos, and interactive user input (`ToolTier::InteractiveOnly`).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use nola_store::Store;
@@ -21,16 +22,87 @@ pub struct TodoItem {
     pub status: String,
 }
 
+const DEFAULT_PLANNING_SESSION_KEY: &str = "__default__";
+
+fn planning_session_key(session_id: &str) -> &str {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        DEFAULT_PLANNING_SESSION_KEY
+    } else {
+        trimmed
+    }
+}
+
 #[derive(Default)]
 pub struct PlanningState {
-    pub todos: Mutex<Vec<TodoItem>>,
-    pub latest_plan: Mutex<Option<String>>,
-    pub user_input: Mutex<Option<UserInputCallback>>,
+    pub todos: Mutex<HashMap<String, Vec<TodoItem>>>,
+    pub latest_plan: Mutex<HashMap<String, String>>,
+    pub user_input: Mutex<HashMap<String, UserInputCallback>>,
 }
 
 impl PlanningState {
     pub fn set_user_input_callback(&self, cb: Option<UserInputCallback>) {
-        *self.user_input.lock().unwrap() = cb;
+        self.set_user_input_callback_for_session(DEFAULT_PLANNING_SESSION_KEY, cb);
+    }
+
+    pub fn set_user_input_callback_for_session(
+        &self,
+        session_id: &str,
+        cb: Option<UserInputCallback>,
+    ) {
+        let key = planning_session_key(session_id).to_string();
+        let mut map = self.user_input.lock().unwrap_or_else(|e| e.into_inner());
+        match cb {
+            Some(f) => {
+                map.insert(key, f);
+            }
+            None => {
+                map.remove(&key);
+            }
+        }
+    }
+
+    pub fn user_input_callback_for_session(&self, session_id: &str) -> Option<UserInputCallback> {
+        let key = planning_session_key(session_id);
+        let map = self.user_input.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(key)
+            .or_else(|| map.get(DEFAULT_PLANNING_SESSION_KEY))
+            .cloned()
+    }
+
+    pub fn todos_for_session(&self, session_id: &str) -> Vec<TodoItem> {
+        let key = planning_session_key(session_id);
+        self.todos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn latest_plan_for_session(&self, session_id: &str) -> Option<String> {
+        let key = planning_session_key(session_id);
+        self.latest_plan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    pub fn clear_session(&self, session_id: &str) {
+        let key = planning_session_key(session_id);
+        self.todos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        self.latest_plan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        self.user_input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
     }
 }
 
@@ -231,7 +303,14 @@ impl ToolHandler for UpdateTodosTool {
                 TodoItem { id, title, status }
             })
             .collect();
-        *self.state.todos.lock().unwrap() = items.clone();
+        self.state
+            .todos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                planning_session_key(&ctx.session_id).to_string(),
+                items.clone(),
+            );
         let val = json!({
             "session_id": ctx.session_id,
             "updated_at_ms": now_ms(),
@@ -310,7 +389,14 @@ impl ToolHandler for ProposePlanTool {
             (None, Some(steps)) => steps,
             (None, None) => String::new(),
         };
-        *self.state.latest_plan.lock().unwrap() = Some(content.clone());
+        self.state
+            .latest_plan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                planning_session_key(&ctx.session_id).to_string(),
+                content.clone(),
+            );
         let key = format!("plan:{}", ctx.session_id);
         let prev_rev = self
             .store
@@ -362,7 +448,7 @@ impl ToolHandler for RequestUserInputTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let mut options = extract_option_strings(&args);
         let question = if let Some(q) =
             first_non_empty_str(&args, &["question", "prompt", "message", "title", "text"])
@@ -401,7 +487,7 @@ impl ToolHandler for RequestUserInputTool {
         } else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'question'", None);
         };
-        let cb = self.state.user_input.lock().unwrap().clone();
+        let cb = self.state.user_input_callback_for_session(&ctx.session_id);
         match cb.and_then(|f| f(&question, &options)) {
             Some(answer) => ToolExecutionResult::ok_structured(
                 json!({"question": question, "answer": answer}),
@@ -522,5 +608,78 @@ mod tests {
         assert_eq!(log[1].0, "Deploy now?");
         assert_eq!(log[1].1, vec!["Yes", "No"]);
         assert_eq!(log[2].0, "First question?\nSecond question?");
+    }
+
+    #[test]
+    fn planning_state_isolates_sessions_and_recovers_from_poisoned_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let state = Arc::new(PlanningState::default());
+        let mut reg = ToolRegistry::default();
+        register_planning_tools(store, &state, &mut reg);
+
+        let ctx_a = ToolContext::new(dir.path()).with_session_id("sess-A");
+        let ctx_b = ToolContext::new(dir.path()).with_session_id("sess-B");
+
+        state.set_user_input_callback_for_session(
+            "sess-A",
+            Some(Arc::new(|_q, _opts| Some("answer-A".into()))),
+        );
+        state.set_user_input_callback_for_session(
+            "sess-B",
+            Some(Arc::new(|_q, _opts| Some("answer-B".into()))),
+        );
+
+        let _ = reg.execute(
+            "update_agent_todos",
+            &ctx_a,
+            json!({"todos": [{"title": "Task A", "status": "pending"}]}),
+        );
+        let _ = reg.execute(
+            "update_agent_todos",
+            &ctx_b,
+            json!({"todos": [{"title": "Task B", "status": "done"}]}),
+        );
+        let _ = reg.execute(
+            "propose_agent_plan",
+            &ctx_a,
+            json!({"title": "Plan A", "content": "Body A"}),
+        );
+        let _ = reg.execute(
+            "propose_agent_plan",
+            &ctx_b,
+            json!({"title": "Plan B", "content": "Body B"}),
+        );
+
+        assert_eq!(state.todos_for_session("sess-A").len(), 1);
+        assert_eq!(state.todos_for_session("sess-A")[0].title, "Task A");
+        assert_eq!(state.todos_for_session("sess-B")[0].title, "Task B");
+        assert_eq!(state.latest_plan_for_session("sess-A").as_deref(), Some("Body A"));
+        assert_eq!(state.latest_plan_for_session("sess-B").as_deref(), Some("Body B"));
+
+        let res_a = reg.execute("request_user_input", &ctx_a, json!({"question": "Q?"}));
+        let res_b = reg.execute("request_user_input", &ctx_b, json!({"question": "Q?"}));
+        assert_eq!(res_a.payload.to_model_value()["answer"], "answer-A");
+        assert_eq!(res_b.payload.to_model_value()["answer"], "answer-B");
+
+        // Poison all three mutexes and verify PlanningState recovers without panicking
+        let st_poison = Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _g1 = st_poison.todos.lock().unwrap();
+            let _g2 = st_poison.latest_plan.lock().unwrap();
+            let _g3 = st_poison.user_input.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+
+        assert!(state.todos.is_poisoned());
+        assert!(state.latest_plan.is_poisoned());
+        assert!(state.user_input.is_poisoned());
+
+        assert_eq!(state.todos_for_session("sess-A")[0].title, "Task A");
+        assert_eq!(state.latest_plan_for_session("sess-B").as_deref(), Some("Body B"));
+        let res_after = reg.execute("request_user_input", &ctx_a, json!({"question": "Still works?"}));
+        assert!(!res_after.is_error);
+        assert_eq!(res_after.payload.to_model_value()["answer"], "answer-A");
     }
 }

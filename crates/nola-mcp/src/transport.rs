@@ -6,7 +6,8 @@
 //! and non-fatal per-request error isolation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -24,7 +25,10 @@ use crate::McpError;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const SSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const SSE_READ_POLL_TIMEOUT: Duration = Duration::from_millis(250);
 const SSE_STREAM_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_MCP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_LIST_PAGES: usize = 32;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
@@ -216,19 +220,36 @@ struct HttpState {
     session_id: Arc<Mutex<Option<String>>>,
 }
 
+struct SseShutdownHandle(Mutex<Option<TcpStream>>);
+
+impl SseShutdownHandle {
+    fn shutdown(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some(stream) = guard.take() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+
 struct SseState {
     client: Client,
     server_id: String,
+    server_url: String,
     post_url: Arc<Mutex<String>>,
     headers: BTreeMap<String, String>,
     oauth: Option<Arc<McpOAuthManager>>,
     pending: PendingMap,
     closed: Arc<AtomicBool>,
+    shutdown_handle: Option<Arc<SseShutdownHandle>>,
 }
 
 impl Drop for SseState {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::SeqCst);
+        if let Some(handle) = &self.shutdown_handle {
+            handle.shutdown();
+        }
         fail_all_pending(&self.pending, "mcp sse connection closed");
     }
 }
@@ -297,17 +318,25 @@ impl McpConnection {
                 thread::spawn(move || {
                     let mut reader = BufReader::new(stdout);
                     let mut line = String::new();
-                    while let Ok(n) = reader.read_line(&mut line) {
-                        if n == 0 {
-                            break;
+                    let mut close_reason = "mcp stdio closed";
+                    loop {
+                        match read_bounded_line(&mut reader, &mut line, MAX_MCP_FRAME_BYTES) {
+                            BoundedLine::Eof | BoundedLine::Error => break,
+                            BoundedLine::TooLarge => {
+                                close_reason = "mcp stdio frame exceeded 16 MiB limit";
+                                break;
+                            }
+                            BoundedLine::TimedOut => continue,
+                            BoundedLine::Line => {
+                                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                                    dispatch_rpc_frame(&pending_bg, &flags_bg, &progress_bg, val);
+                                }
+                                line.clear();
+                            }
                         }
-                        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-                            dispatch_rpc_frame(&pending_bg, &flags_bg, &progress_bg, val);
-                        }
-                        line.clear();
                     }
                     closed_bg.store(true, Ordering::SeqCst);
-                    fail_all_pending(&pending_bg, "mcp stdio closed");
+                    fail_all_pending(&pending_bg, close_reason);
                 });
 
                 TransportBackend::Stdio(StdioState {
@@ -346,29 +375,38 @@ impl McpConnection {
                 let post_url = Arc::new(Mutex::new(url.clone()));
                 let closed = Arc::new(AtomicBool::new(false));
 
-                let bearer = resolve_bearer(&oauth, &cfg.id)?;
-                let sse_client = build_mcp_http_client(
-                    &url,
-                    Some(SSE_STREAM_TIMEOUT),
-                    Some(Duration::from_secs(10)),
-                )?;
+                let bearer = resolve_bearer(&oauth, &cfg.id, &url)?;
                 let hmap = build_headers(
                     &[("accept", "text/event-stream")],
                     &cfg.headers,
                     bearer.as_deref(),
                     None,
                 );
-                let resp = sse_client
-                    .get(&url)
-                    .headers(hmap)
-                    .send()
-                    .map_err(|e| McpError::Transport(e.to_string()))?;
-                if !resp.status().is_success() {
-                    return Err(McpError::Transport(format!(
-                        "mcp sse GET returned HTTP {}",
-                        resp.status()
-                    )));
-                }
+                let (mut sse_reader, shutdown_handle): (
+                    Box<dyn BufRead + Send>,
+                    Option<Arc<SseShutdownHandle>>,
+                ) = if url.starts_with("http://") {
+                    let (reader, handle) = open_plain_http_sse(&url, &hmap)?;
+                    (reader, Some(handle))
+                } else {
+                    let sse_client = build_mcp_http_client(
+                        &url,
+                        Some(SSE_STREAM_TIMEOUT),
+                        Some(Duration::from_secs(10)),
+                    )?;
+                    let resp = sse_client
+                        .get(&url)
+                        .headers(hmap)
+                        .send()
+                        .map_err(|e| McpError::Transport(e.to_string()))?;
+                    if !resp.status().is_success() {
+                        return Err(McpError::Transport(format!(
+                            "mcp sse GET returned HTTP {}",
+                            resp.status()
+                        )));
+                    }
+                    (Box::new(BufReader::new(resp)), None)
+                };
 
                 let (ep_tx, ep_rx) = mpsc::channel::<Result<String, String>>();
                 let pending_bg = Arc::clone(&pending);
@@ -378,88 +416,119 @@ impl McpConnection {
                 let progress_bg = Arc::clone(&progress_handlers);
                 let base_url = url.clone();
                 thread::spawn(move || {
-                    let mut reader = BufReader::new(resp);
                     let mut line = String::new();
                     let mut current_event = String::new();
                     let mut data_lines: Vec<String> = Vec::new();
+                    let mut event_data_bytes: usize = 0;
                     let mut ep_tx = Some(ep_tx);
 
-                    let mut flush_event = |ev: &mut String, data: &mut Vec<String>| -> bool {
-                        if data.is_empty() {
-                            ev.clear();
-                            return true;
-                        }
-                        let joined = data.join("\n");
-                        let d = joined.trim();
-                        if ev == "endpoint" && !d.is_empty() {
-                            match url::Url::parse(&base_url).and_then(|base| {
-                                base.join(d).map(|resolved| (base, resolved))
-                            }) {
-                                Ok((base, resolved)) => {
-                                    let same_origin = resolved.scheme() == base.scheme()
-                                        && resolved.host_str() == base.host_str()
-                                        && resolved.port_or_known_default()
-                                            == base.port_or_known_default();
-                                    if !same_origin {
+                    let mut flush_event =
+                        |ev: &mut String, data: &mut Vec<String>, bytes: &mut usize| -> bool {
+                            *bytes = 0;
+                            if data.is_empty() {
+                                ev.clear();
+                                return true;
+                            }
+                            let joined = data.join("\n");
+                            let d = joined.trim();
+                            if ev == "endpoint" && !d.is_empty() {
+                                match url::Url::parse(&base_url).and_then(|base| {
+                                    base.join(d).map(|resolved| (base, resolved))
+                                }) {
+                                    Ok((base, resolved)) => {
+                                        let same_origin = resolved.scheme() == base.scheme()
+                                            && resolved.host_str() == base.host_str()
+                                            && resolved.port_or_known_default()
+                                                == base.port_or_known_default();
+                                        if !same_origin {
+                                            if let Some(tx) = ep_tx.take() {
+                                                let _ = tx.send(Err(format!(
+                                                    "rejected cross-origin MCP SSE endpoint '{resolved}'"
+                                                )));
+                                            }
+                                            ev.clear();
+                                            data.clear();
+                                            return false;
+                                        }
+                                        let resolved_str = resolved.to_string();
+                                        *post_url_bg.lock().unwrap() = resolved_str.clone();
+                                        if let Some(tx) = ep_tx.take() {
+                                            let _ = tx.send(Ok(resolved_str));
+                                        }
+                                    }
+                                    Err(e) => {
                                         if let Some(tx) = ep_tx.take() {
                                             let _ = tx.send(Err(format!(
-                                                "rejected cross-origin MCP SSE endpoint '{resolved}'"
+                                                "invalid MCP SSE endpoint '{d}': {e}"
                                             )));
                                         }
                                         ev.clear();
                                         data.clear();
                                         return false;
                                     }
-                                    let resolved_str = resolved.to_string();
-                                    *post_url_bg.lock().unwrap() = resolved_str.clone();
-                                    if let Some(tx) = ep_tx.take() {
-                                        let _ = tx.send(Ok(resolved_str));
-                                    }
                                 }
-                                Err(e) => {
-                                    if let Some(tx) = ep_tx.take() {
-                                        let _ = tx.send(Err(format!(
-                                            "invalid MCP SSE endpoint '{d}': {e}"
-                                        )));
-                                    }
-                                    ev.clear();
-                                    data.clear();
-                                    return false;
-                                }
+                            } else if let Ok(val) = serde_json::from_str::<Value>(d) {
+                                dispatch_rpc_frame(&pending_bg, &flags_bg, &progress_bg, val);
                             }
-                        } else if let Ok(val) = serde_json::from_str::<Value>(d) {
-                            dispatch_rpc_frame(&pending_bg, &flags_bg, &progress_bg, val);
-                        }
-                        ev.clear();
-                        data.clear();
-                        true
-                    };
-
-                    while !closed_bg.load(Ordering::SeqCst) {
-                        let Ok(n) = reader.read_line(&mut line) else {
-                            break;
+                            ev.clear();
+                            data.clear();
+                            true
                         };
-                        if n == 0 {
-                            let _ = flush_event(&mut current_event, &mut data_lines);
-                            break;
-                        }
-                        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-                        if trimmed.is_empty() {
-                            if !flush_event(&mut current_event, &mut data_lines) {
+
+                    let mut close_reason = "mcp sse stream closed";
+                    while !closed_bg.load(Ordering::SeqCst) {
+                        match read_bounded_line(&mut sse_reader, &mut line, MAX_MCP_FRAME_BYTES) {
+                            BoundedLine::TimedOut => continue,
+                            BoundedLine::Eof => {
+                                let _ = flush_event(
+                                    &mut current_event,
+                                    &mut data_lines,
+                                    &mut event_data_bytes,
+                                );
                                 break;
                             }
-                        } else if let Some(ev) = trimmed.strip_prefix("event:") {
-                            current_event = ev.trim().to_string();
-                        } else if let Some(data) = trimmed.strip_prefix("data:") {
-                            data_lines.push(data.strip_prefix(' ').unwrap_or(data).to_string());
+                            BoundedLine::TooLarge => {
+                                close_reason = "mcp sse frame exceeded 16 MiB limit";
+                                if let Some(tx) = ep_tx.take() {
+                                    let _ = tx.send(Err(close_reason.into()));
+                                }
+                                break;
+                            }
+                            BoundedLine::Error => break,
+                            BoundedLine::Line => {
+                                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                                if trimmed.is_empty() {
+                                    if !flush_event(
+                                        &mut current_event,
+                                        &mut data_lines,
+                                        &mut event_data_bytes,
+                                    ) {
+                                        break;
+                                    }
+                                } else if let Some(ev) = trimmed.strip_prefix("event:") {
+                                    current_event = ev.trim().to_string();
+                                } else if let Some(data) = trimmed.strip_prefix("data:") {
+                                    let piece = data.strip_prefix(' ').unwrap_or(data);
+                                    event_data_bytes =
+                                        event_data_bytes.saturating_add(piece.len().saturating_add(1));
+                                    if event_data_bytes > MAX_MCP_FRAME_BYTES {
+                                        close_reason = "mcp sse event exceeded 16 MiB limit";
+                                        if let Some(tx) = ep_tx.take() {
+                                            let _ = tx.send(Err(close_reason.into()));
+                                        }
+                                        break;
+                                    }
+                                    data_lines.push(piece.to_string());
+                                }
+                                line.clear();
+                            }
                         }
-                        line.clear();
                     }
                     if let Some(tx) = ep_tx.take() {
                         let _ = tx.send(Err("sse stream closed before endpoint event".into()));
                     }
                     closed_bg.store(true, Ordering::SeqCst);
-                    fail_all_pending(&pending_bg, "mcp sse stream closed");
+                    fail_all_pending(&pending_bg, close_reason);
                 });
 
                 // Wait for the mandatory `event: endpoint` handshake frame!
@@ -467,10 +536,16 @@ impl McpConnection {
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) => {
                         closed.store(true, Ordering::SeqCst);
+                        if let Some(handle) = &shutdown_handle {
+                            handle.shutdown();
+                        }
                         return Err(McpError::Transport(e));
                     }
                     Err(_) => {
                         closed.store(true, Ordering::SeqCst);
+                        if let Some(handle) = &shutdown_handle {
+                            handle.shutdown();
+                        }
                         return Err(McpError::Transport(
                             "timed out waiting for MCP SSE endpoint event".into(),
                         ));
@@ -480,11 +555,13 @@ impl McpConnection {
                 TransportBackend::ServerSentEvents(SseState {
                     client,
                     server_id: cfg.id.clone(),
+                    server_url: url,
                     post_url,
                     headers: cfg.headers.clone(),
                     oauth,
                     pending,
                     closed,
+                    shutdown_handle,
                 })
             }
         };
@@ -791,7 +868,7 @@ impl McpConnection {
                 Ok(())
             }
             TransportBackend::StreamableHttp(http) => {
-                let bearer = resolve_bearer(&http.oauth, &http.server_id)?;
+                let bearer = resolve_bearer(&http.oauth, &http.server_id, &http.url)?;
                 let sid = http.session_id.lock().unwrap().clone();
                 let hmap = build_headers(
                     &[
@@ -806,7 +883,7 @@ impl McpConnection {
                 Ok(())
             }
             TransportBackend::ServerSentEvents(sse) => {
-                let bearer = resolve_bearer(&sse.oauth, &sse.server_id)?;
+                let bearer = resolve_bearer(&sse.oauth, &sse.server_id, &sse.server_url)?;
                 let target = sse.post_url.lock().unwrap().clone();
                 let hmap = build_headers(
                     &[("content-type", "application/json")],
@@ -899,7 +976,7 @@ impl McpConnection {
                 self.wait_for_pending_reply(&s.pending, id, rx, cancel.as_deref(), "stdio")
             }
             TransportBackend::StreamableHttp(http) => {
-                let bearer = resolve_bearer(&http.oauth, &http.server_id)?;
+                let bearer = resolve_bearer(&http.oauth, &http.server_id, &http.url)?;
                 let sid = http.session_id.lock().unwrap().clone();
                 let hmap = build_headers(
                     &[
@@ -981,7 +1058,7 @@ impl McpConnection {
                 if sse.closed.load(Ordering::SeqCst) {
                     return Err(McpError::Transport("mcp sse stream already closed".into()));
                 }
-                let bearer = resolve_bearer(&sse.oauth, &sse.server_id)?;
+                let bearer = resolve_bearer(&sse.oauth, &sse.server_id, &sse.server_url)?;
                 let (tx, rx) = mpsc::channel();
                 {
                     let mut pending = sse.pending.lock().unwrap();
@@ -1086,7 +1163,11 @@ fn send_streamable_http_request(
         return Ok(HttpRpcOutcome::SessionExpired);
     }
     if !status.is_success() {
-        let body = resp.text().unwrap_or_default();
+        let mut err_bytes = Vec::new();
+        let _ = resp
+            .take(MAX_MCP_FRAME_BYTES as u64)
+            .read_to_end(&mut err_bytes);
+        let body = String::from_utf8_lossy(&err_bytes);
         return Err(McpError::Transport(format!(
             "mcp http status {status}: {}",
             body.chars().take(300).collect::<String>()
@@ -1109,43 +1190,70 @@ fn send_streamable_http_request(
         let mut reader = BufReader::new(resp);
         let mut line = String::new();
         let mut data_lines: Vec<String> = Vec::new();
+        let mut event_data_bytes: usize = 0;
         loop {
-            line.clear();
-            let n = reader.read_line(&mut line).unwrap_or(0);
-            if n == 0 {
-                if !data_lines.is_empty() {
-                    let joined = data_lines.join("\n");
-                    if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
-                        dispatch_inline_notifications(&val, flags, progress_handlers);
-                        if let Some(res) = match_rpc_reply(&val, id) {
-                            return Ok(HttpRpcOutcome::Reply(res));
+            match read_bounded_line(&mut reader, &mut line, MAX_MCP_FRAME_BYTES) {
+                BoundedLine::TimedOut => continue,
+                BoundedLine::TooLarge => {
+                    return Err(McpError::Transport(
+                        "streamable_http SSE frame exceeded 16 MiB limit".into(),
+                    ));
+                }
+                BoundedLine::Eof | BoundedLine::Error => {
+                    if !data_lines.is_empty() {
+                        let joined = data_lines.join("\n");
+                        if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
+                            dispatch_inline_notifications(&val, flags, progress_handlers);
+                            if let Some(res) = match_rpc_reply(&val, id) {
+                                return Ok(HttpRpcOutcome::Reply(res));
+                            }
                         }
                     }
+                    break;
                 }
-                break;
-            }
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed.is_empty() {
-                if !data_lines.is_empty() {
-                    let joined = data_lines.join("\n");
-                    data_lines.clear();
-                    if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
-                        dispatch_inline_notifications(&val, flags, progress_handlers);
-                        if let Some(res) = match_rpc_reply(&val, id) {
-                            return Ok(HttpRpcOutcome::Reply(res));
+                BoundedLine::Line => {
+                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                    if trimmed.is_empty() {
+                        if !data_lines.is_empty() {
+                            let joined = data_lines.join("\n");
+                            data_lines.clear();
+                            event_data_bytes = 0;
+                            if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
+                                dispatch_inline_notifications(&val, flags, progress_handlers);
+                                if let Some(res) = match_rpc_reply(&val, id) {
+                                    return Ok(HttpRpcOutcome::Reply(res));
+                                }
+                            }
                         }
+                    } else if let Some(data) = trimmed.strip_prefix("data:") {
+                        let piece = data.strip_prefix(' ').unwrap_or(data);
+                        event_data_bytes =
+                            event_data_bytes.saturating_add(piece.len().saturating_add(1));
+                        if event_data_bytes > MAX_MCP_FRAME_BYTES {
+                            return Err(McpError::Transport(
+                                "streamable_http SSE event exceeded 16 MiB limit".into(),
+                            ));
+                        }
+                        data_lines.push(piece.to_string());
                     }
+                    line.clear();
                 }
-            } else if let Some(data) = trimmed.strip_prefix("data:") {
-                data_lines.push(data.strip_prefix(' ').unwrap_or(data).to_string());
             }
         }
         return Err(McpError::Transport(
             "streamable_http SSE response lacked matching JSON-RPC reply".into(),
         ));
     }
-    let val: Value = resp
-        .json()
+    let mut body = Vec::new();
+    resp.take((MAX_MCP_FRAME_BYTES as u64) + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| McpError::Transport(format!("failed reading json reply: {e}")))?;
+    if body.len() > MAX_MCP_FRAME_BYTES {
+        return Err(McpError::Transport(
+            "streamable_http JSON response exceeded 16 MiB limit".into(),
+        ));
+    }
+    let val: Value = serde_json::from_slice(&body)
         .map_err(|e| McpError::Transport(format!("invalid json reply: {e}")))?;
     dispatch_inline_notifications(&val, flags, progress_handlers);
     let reply = match_rpc_reply(&val, id)
@@ -1238,12 +1346,299 @@ fn decode_prompt_message(val: &Value) -> Option<McpPromptMessage> {
     Some(McpPromptMessage { role, content })
 }
 
+enum BoundedLine {
+    Eof,
+    Line,
+    TooLarge,
+    TimedOut,
+    Error,
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+    max_bytes: usize,
+) -> BoundedLine {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    match reader
+        .by_ref()
+        .take((remaining as u64).saturating_add(1))
+        .read_line(buf)
+    {
+        Ok(0) => {
+            if buf.is_empty() {
+                BoundedLine::Eof
+            } else {
+                BoundedLine::Line
+            }
+        }
+        Ok(_) => {
+            if buf.len() > max_bytes || (!buf.ends_with('\n') && buf.len() >= max_bytes) {
+                BoundedLine::TooLarge
+            } else {
+                BoundedLine::Line
+            }
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            if buf.len() > max_bytes {
+                BoundedLine::TooLarge
+            } else {
+                BoundedLine::TimedOut
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => BoundedLine::TimedOut,
+        Err(_) => BoundedLine::Error,
+    }
+}
+
+struct ChunkedBodyReader<R: BufRead> {
+    inner: R,
+    remaining_in_chunk: usize,
+    need_crlf: bool,
+    eof: bool,
+    size_line: String,
+}
+
+impl<R: BufRead> ChunkedBodyReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            remaining_in_chunk: 0,
+            need_crlf: false,
+            eof: false,
+            size_line: String::new(),
+        }
+    }
+}
+
+impl<R: BufRead> Read for ChunkedBodyReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.eof || out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.need_crlf {
+                let mut crlf = String::new();
+                let n = self.inner.by_ref().take(64).read_line(&mut crlf)?;
+                if n == 0 {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                self.need_crlf = false;
+            }
+            if self.remaining_in_chunk == 0 {
+                let n = self.inner.by_ref().take(256).read_line(&mut self.size_line)?;
+                if n == 0 {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                if !self.size_line.ends_with('\n') {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "oversized chunk header",
+                    ));
+                }
+                let raw = self
+                    .size_line
+                    .trim()
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                let size = usize::from_str_radix(raw, 16).map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid chunk size")
+                })?;
+                self.size_line.clear();
+                if size == 0 {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                self.remaining_in_chunk = size;
+            }
+            let want = out.len().min(self.remaining_in_chunk);
+            let n = self.inner.read(&mut out[..want])?;
+            if n == 0 {
+                self.eof = true;
+                return Ok(0);
+            }
+            self.remaining_in_chunk -= n;
+            if self.remaining_in_chunk == 0 {
+                self.need_crlf = true;
+            }
+            return Ok(n);
+        }
+    }
+}
+
+fn open_plain_http_sse(
+    raw_url: &str,
+    headers: &HeaderMap,
+) -> Result<(Box<dyn BufRead + Send>, Arc<SseShutdownHandle>), McpError> {
+    let parsed = url::Url::parse(raw_url).map_err(|e| McpError::Transport(e.to_string()))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| McpError::Transport("sse url missing host".into()))?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let addrs: Vec<std::net::SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| McpError::Transport(e.to_string()))?
+        .collect();
+    let mut last_err = None;
+    let mut stream_opt = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(10)) {
+            Ok(s) => {
+                stream_opt = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let mut stream = stream_opt.ok_or_else(|| {
+        McpError::Transport(
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "failed to connect to sse server".into()),
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(SSE_READ_POLL_TIMEOUT))
+        .map_err(McpError::Io)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(McpError::Io)?;
+
+    let shutdown_clone = stream.try_clone().map_err(McpError::Io)?;
+    let shutdown_handle = Arc::new(SseShutdownHandle(Mutex::new(Some(shutdown_clone))));
+
+    let path_and_query = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_string(),
+    };
+    let host_header = match parsed.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    let mut req = format!(
+        "GET {path_and_query} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n"
+    );
+    for (k, v) in headers {
+        if let Ok(vs) = v.to_str() {
+            if !vs.contains('\r') && !vs.contains('\n') {
+                req.push_str(&format!("{}: {}\r\n", k.as_str(), vs));
+            }
+        }
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).map_err(McpError::Io)?;
+    stream.flush().map_err(McpError::Io)?;
+
+    let mut reader = BufReader::new(stream);
+    let header_deadline = Instant::now() + SSE_HANDSHAKE_TIMEOUT;
+    let mut header_bytes = 0usize;
+    let mut status_line = String::new();
+    loop {
+        if Instant::now() >= header_deadline {
+            shutdown_handle.shutdown();
+            return Err(McpError::Transport(
+                "timed out waiting for MCP SSE HTTP response headers".into(),
+            ));
+        }
+        match read_bounded_line(&mut reader, &mut status_line, MAX_HTTP_HEADER_BYTES) {
+            BoundedLine::TimedOut => continue,
+            BoundedLine::TooLarge => {
+                shutdown_handle.shutdown();
+                return Err(McpError::Transport(
+                    "mcp sse HTTP status line exceeded header limit".into(),
+                ));
+            }
+            BoundedLine::Eof | BoundedLine::Error => {
+                shutdown_handle.shutdown();
+                return Err(McpError::Transport(
+                    "mcp sse connection closed before HTTP status line".into(),
+                ));
+            }
+            BoundedLine::Line => break,
+        }
+    }
+    header_bytes = header_bytes.saturating_add(status_line.len());
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| {
+            shutdown_handle.shutdown();
+            McpError::Transport(format!("invalid mcp sse HTTP status line: {}", status_line.trim()))
+        })?;
+    if !(200..300).contains(&status_code) {
+        shutdown_handle.shutdown();
+        return Err(McpError::Transport(format!(
+            "mcp sse GET returned HTTP {status_code}"
+        )));
+    }
+
+    let mut is_chunked = false;
+    let mut hdr_line = String::new();
+    loop {
+        if Instant::now() >= header_deadline {
+            shutdown_handle.shutdown();
+            return Err(McpError::Transport(
+                "timed out reading MCP SSE HTTP response headers".into(),
+            ));
+        }
+        let max_rem = MAX_HTTP_HEADER_BYTES.saturating_sub(header_bytes);
+        match read_bounded_line(&mut reader, &mut hdr_line, max_rem) {
+            BoundedLine::TimedOut => continue,
+            BoundedLine::TooLarge => {
+                shutdown_handle.shutdown();
+                return Err(McpError::Transport(
+                    "mcp sse HTTP response headers exceeded 64 KiB limit".into(),
+                ));
+            }
+            BoundedLine::Eof | BoundedLine::Error => {
+                shutdown_handle.shutdown();
+                return Err(McpError::Transport(
+                    "mcp sse connection closed before end of HTTP headers".into(),
+                ));
+            }
+            BoundedLine::Line => {
+                header_bytes = header_bytes.saturating_add(hdr_line.len());
+                let trimmed = hdr_line.trim_end_matches(&['\r', '\n'][..]);
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, val)) = trimmed.split_once(':') {
+                    if name.trim().eq_ignore_ascii_case("transfer-encoding")
+                        && val.to_ascii_lowercase().contains("chunked")
+                    {
+                        is_chunked = true;
+                    }
+                }
+                hdr_line.clear();
+            }
+        }
+    }
+
+    let body_reader: Box<dyn BufRead + Send> = if is_chunked {
+        Box::new(BufReader::new(ChunkedBodyReader::new(reader)))
+    } else {
+        Box::new(reader)
+    };
+    Ok((body_reader, shutdown_handle))
+}
+
 fn resolve_bearer(
     oauth: &Option<Arc<McpOAuthManager>>,
     server_id: &str,
+    server_url: &str,
 ) -> Result<Option<String>, McpError> {
     match oauth {
-        Some(mgr) => mgr.valid_access_token(server_id),
+        Some(mgr) => mgr.valid_access_token_with_policy(server_id, Some(is_loopback_url(server_url))),
         None => Ok(None),
     }
 }
@@ -2009,5 +2404,69 @@ exit 0
                 "no orphaned pending entries may remain after stdio close"
             );
         }
+    }
+
+    #[test]
+    fn p1_32_read_bounded_line_rejects_oversized_frame() {
+        let data = format!("{}\n", "x".repeat(128));
+        let mut cursor = std::io::Cursor::new(data.into_bytes());
+        let mut line = String::new();
+        assert!(matches!(
+            read_bounded_line(&mut cursor, &mut line, 64),
+            BoundedLine::TooLarge
+        ));
+    }
+
+    #[test]
+    fn p1_33_sse_drop_terminates_reader_promptly_without_300s_leak() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer_closed = Arc::new(AtomicBool::new(false));
+        let peer_closed_srv = Arc::clone(&peer_closed);
+
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut req_buf = [0u8; 2048];
+            let _ = stream.read(&mut req_buf);
+            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /message\n\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            // Wait until client closes the SSE socket
+            let mut probe = [0u8; 16];
+            loop {
+                match stream.read(&mut probe) {
+                    Ok(0) | Err(_) => {
+                        peer_closed_srv.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let cfg = McpServerConfig {
+            id: "sse-drop-test".into(),
+            name: "SSE Drop".into(),
+            transport: McpTransport::ServerSentEvents,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            url: Some(format!("http://{addr}/sse")),
+            headers: BTreeMap::new(),
+            enabled: true,
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
+        };
+        let conn = McpConnection::open(&cfg, None).unwrap();
+        let drop_started = Instant::now();
+        drop(conn);
+        srv.join().unwrap();
+        assert!(peer_closed.load(Ordering::SeqCst));
+        assert!(
+            drop_started.elapsed() < Duration::from_secs(2),
+            "SSE Drop took too long to close socket: {:?}",
+            drop_started.elapsed()
+        );
     }
 }

@@ -134,12 +134,18 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
         case "Slider":
             let minimum = scalar(node.props["min"], as: Double.self) ?? 0
             let maximum = scalar(node.props["max"], as: Double.self) ?? 100
-            if minimum < maximum {
+            if minimum.isFinite, maximum.isFinite, minimum < maximum {
                 let steps = scalar(node.props["steps"], as: Double.self) ?? 0
-                let currentValue = scalar(value(id, "value", node.props["value"]), as: Double.self) ?? minimum
-                let formattedValue = currentValue.rounded() == currentValue
-                    ? String(Int(currentValue.rounded()))
-                    : String(format: "%.1f", currentValue)
+                let rawValue = scalar(value(id, "value", node.props["value"]), as: Double.self) ?? minimum
+                let currentValue = rawValue.isFinite ? rawValue : minimum
+                let formattedValue: String = {
+                    if currentValue.rounded() == currentValue,
+                       let exactInt = Int(exactly: currentValue.rounded()) {
+                        return String(exactInt)
+                    }
+                    return String(format: "%.1f", currentValue)
+                }()
+                let step = (steps.isFinite && steps > 0) ? (maximum - minimum) / steps : 0
                 VStack(alignment: .leading) {
                     HStack {
                         Text(label(node))
@@ -148,8 +154,8 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    if steps > 0 {
-                        Slider(value: binding(node, default: minimum), in: minimum...maximum, step: (maximum - minimum) / steps)
+                    if step.isFinite, step > 0 {
+                        Slider(value: binding(node, default: minimum), in: minimum...maximum, step: step)
                     } else {
                         Slider(value: binding(node, default: minimum), in: minimum...maximum)
                     }
@@ -197,22 +203,37 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
         case "Tabs":
             let titles = node.props["tab_titles"]?.journalArray?.compactMap(\.journalString) ?? []
             let pickerLabel = label(node).isEmpty ? String(localized: "a2ui.tabs", defaultValue: "Tabs") : label(node)
+            let maxTabIndex = max(1, titles.count) - 1
+            let clampedTab = min(max(selectedTab, 0), maxTabIndex)
+            let tabSelection = Binding<Int>(
+                get: { min(max(selectedTab, 0), maxTabIndex) },
+                set: { selectedTab = min(max($0, 0), maxTabIndex) }
+            )
             VStack(alignment: .leading, spacing: 12) {
-                if titles.count <= 5 {
-                    Picker(pickerLabel, selection: $selectedTab) {
-                        ForEach(Array(titles.enumerated()), id: \.offset) { index, title in Text(title).tag(index) }
+                if !titles.isEmpty {
+                    if titles.count <= 5 {
+                        Picker(pickerLabel, selection: tabSelection) {
+                            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in Text(title).tag(index) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .accessibilityLabel(pickerLabel)
+                    } else {
+                        Picker(pickerLabel, selection: tabSelection) {
+                            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in Text(title).tag(index) }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityLabel(pickerLabel)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel(pickerLabel)
-                } else {
-                    Picker(pickerLabel, selection: $selectedTab) {
-                        ForEach(Array(titles.enumerated()), id: \.offset) { index, title in Text(title).tag(index) }
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityLabel(pickerLabel)
                 }
-                children(node, "tab:\(titles.indices.contains(selectedTab) ? selectedTab : 0)")
+                children(node, "tab:\(clampedTab)")
+            }
+            .onChange(of: titles.count) { _, newCount in
+                let upperBound = max(1, newCount) - 1
+                let clamped = min(max(selectedTab, 0), upperBound)
+                if selectedTab != clamped {
+                    selectedTab = clamped
+                }
             }
         case "Modal":
             if presentationOnly {

@@ -49,53 +49,92 @@ pub(super) fn is_allowed_module_kind(kind: &str) -> bool {
 }
 
 pub(super) fn run_automation_bash_script(script: &str, cwd: &Path) -> Result<String, String> {
-    let mut child = Command::new("bash")
-        .args(["-lc", script])
+    run_automation_bash_script_with_timeout(script, cwd, Duration::from_secs(60))
+}
+
+pub(super) fn run_automation_bash_script_with_timeout(
+    script: &str,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = Command::new("bash");
+    cmd.args(["-lc", script])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to spawn bash script: {e}"))?;
+    #[cfg(unix)]
+    let pgid = child.id() as libc::pid_t;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let out_handle = std::thread::spawn(move || -> Vec<u8> {
+    let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    let (err_tx, err_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(p) = stdout_pipe {
             let _ = p.take(256 * 1024).read_to_end(&mut buf);
         }
-        buf
+        let _ = out_tx.send(buf);
     });
-    let err_handle = std::thread::spawn(move || -> Vec<u8> {
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(p) = stderr_pipe {
             let _ = p.take(64 * 1024).read_to_end(&mut buf);
         }
-        buf
+        let _ = err_tx.send(buf);
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let kill_process_group = |child: &mut std::process::Child| {
+        #[cfg(unix)]
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = out_handle.join();
-                    let _ = err_handle.join();
-                    return Err("script automation timed out after 60s".into());
+                    kill_process_group(&mut child);
+                    let _ = out_rx.recv_timeout(Duration::from_millis(200));
+                    let _ = err_rx.recv_timeout(Duration::from_millis(200));
+                    return Err(format!(
+                        "script automation timed out after {}s",
+                        timeout.as_secs()
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_group(&mut child);
                 return Err(format!("script wait failed: {e}"));
             }
         }
     };
-    let stdout = String::from_utf8_lossy(&out_handle.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_handle.join().unwrap_or_default()).into_owned();
+    let stdout = String::from_utf8_lossy(
+        &out_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_default(),
+    )
+    .into_owned();
+    let stderr = String::from_utf8_lossy(
+        &err_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_default(),
+    )
+    .into_owned();
     if !status.success() {
         let detail = if stderr.trim().is_empty() {
             format!("script exited with status {status}")

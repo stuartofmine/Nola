@@ -92,6 +92,115 @@ fn resolve_route_with_overrides_prioritizes_explicit_overrides_and_reasoning_eff
 }
 
 #[test]
+fn resolve_route_with_overrides_resolves_model_across_multiple_connections() {
+    let mut cfg = AppliedConfig::default();
+    cfg.llm.connections.push(ConnectionConfig {
+        id: "primary".into(),
+        endpoint: "https://api.openai.com/v1".into(),
+        protocol: Some("responses".into()),
+        provider: None,
+        api_key: Some("sk-primary".into()),
+        api_key_env: None,
+        models: vec![ModelEntry {
+            id: "gpt-4.1".into(),
+            context_window: Some(128_000),
+            max_output_tokens: None,
+            temperature: None,
+            top_p: None,
+            reasoning_effort: None,
+            capabilities: None,
+        }],
+    });
+    cfg.llm.connections.push(ConnectionConfig {
+        id: "secondary".into(),
+        endpoint: "https://openrouter.ai/api/v1".into(),
+        protocol: Some("chat_completions".into()),
+        provider: None,
+        api_key: Some("sk-secondary".into()),
+        api_key_env: None,
+        models: vec![ModelEntry {
+            id: "openrouter/free".into(),
+            context_window: Some(200_000),
+            max_output_tokens: Some(8_192),
+            temperature: Some(0.3),
+            top_p: None,
+            reasoning_effort: None,
+            capabilities: None,
+        }],
+    });
+    cfg.llm.connections.push(ConnectionConfig {
+        id: "ollama".into(),
+        endpoint: "http://127.0.0.1:11434/v1".into(),
+        protocol: Some("chat_completions".into()),
+        provider: None,
+        api_key: None,
+        api_key_env: None,
+        models: vec![ModelEntry {
+            id: "llama3:8b".into(),
+            context_window: Some(32_768),
+            max_output_tokens: None,
+            temperature: None,
+            top_p: None,
+            reasoning_effort: None,
+            capabilities: None,
+        }],
+    });
+    cfg.llm.default_model = Some(DefaultModelSelection {
+        connection: "primary".into(),
+        model: "gpt-4.1".into(),
+    });
+
+    // `-m openrouter/free` resolves to owning connection `"secondary"` with its endpoint, protocol, key, and context window.
+    let opts_bare = CliOptions {
+        model: Some("openrouter/free".into()),
+        ..Default::default()
+    };
+    let route_bare = resolve_route_with_overrides(&cfg, &opts_bare, None).unwrap();
+    assert_eq!(route_bare.connection_id, "secondary");
+    assert_eq!(route_bare.endpoint, "https://openrouter.ai/api/v1");
+    assert_eq!(route_bare.protocol, ModelProtocol::OpenAiChat);
+    assert_eq!(route_bare.model, "openrouter/free");
+    assert_eq!(route_bare.api_key, "sk-secondary");
+    assert_eq!(route_bare.context_window, 200_000);
+    assert_eq!(route_bare.max_output_tokens, Some(8_192));
+
+    // `-m secondary:openrouter/free` resolves to `"secondary"` and strips the connection prefix from `route.model`.
+    let opts_prefixed = CliOptions {
+        model: Some("secondary:openrouter/free".into()),
+        ..Default::default()
+    };
+    let route_prefixed = resolve_route_with_overrides(&cfg, &opts_prefixed, None).unwrap();
+    assert_eq!(route_prefixed.connection_id, "secondary");
+    assert_eq!(route_prefixed.endpoint, "https://openrouter.ai/api/v1");
+    assert_eq!(route_prefixed.protocol, ModelProtocol::OpenAiChat);
+    assert_eq!(route_prefixed.model, "openrouter/free");
+    assert_eq!(route_prefixed.api_key, "sk-secondary");
+    assert_eq!(route_prefixed.context_window, 200_000);
+
+    // Explicit `connection_id` override without `endpoint` honors the requested connection.
+    let ov_conn = HostRunOverrides {
+        connection_id: Some("secondary".into()),
+        model_id: Some("openrouter/free".into()),
+        ..Default::default()
+    };
+    let route_conn = resolve_route_with_overrides(&cfg, &CliOptions::default(), Some(&ov_conn)).unwrap();
+    assert_eq!(route_conn.connection_id, "secondary");
+    assert_eq!(route_conn.endpoint, "https://openrouter.ai/api/v1");
+    assert_eq!(route_conn.model, "openrouter/free");
+
+    // Model IDs containing colons (like `llama3:8b`) are not mis-split when the prefix is not a connection ID.
+    let opts_colon = CliOptions {
+        model: Some("llama3:8b".into()),
+        ..Default::default()
+    };
+    let route_colon = resolve_route_with_overrides(&cfg, &opts_colon, None).unwrap();
+    assert_eq!(route_colon.connection_id, "ollama");
+    assert_eq!(route_colon.endpoint, "http://127.0.0.1:11434/v1");
+    assert_eq!(route_colon.model, "llama3:8b");
+    assert_eq!(route_colon.context_window, 32_768);
+}
+
+#[test]
 fn expert_mentions_host_context_attachments_and_lan_error_formatting_work() {
     let store = Store::open_in_memory().unwrap();
     store

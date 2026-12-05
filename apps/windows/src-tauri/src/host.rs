@@ -51,12 +51,19 @@ fn update_target_for_backend(arch: &str, backend: &str) -> String {
     }
 }
 
-fn wait_for_port_available(port: u16, timeout: Duration) -> Result<(), String> {
+fn wait_for_port_available_until(
+    port: u16,
+    timeout: Duration,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
     if port == 0 {
         return Ok(());
     }
     let deadline = Instant::now() + timeout;
     loop {
+        if is_cancelled() {
+            return Err(crate::native::label("hostPortInUse").into());
+        }
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => {
                 drop(listener);
@@ -73,6 +80,11 @@ fn wait_for_port_available(port: u16, timeout: Duration) -> Result<(), String> {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn wait_for_port_available(port: u16, timeout: Duration) -> Result<(), String> {
+    wait_for_port_available_until(port, timeout, &|| false)
 }
 
 pub fn read_port(path: &Path) -> Result<u16, String> {
@@ -130,12 +142,21 @@ fn select_preferred_port() -> u16 {
     0
 }
 
-fn choose_bind_port(port_file: &Path, timeout: Duration) -> (u16, u16) {
+fn choose_bind_port_until(
+    port_file: &Path,
+    timeout: Duration,
+    is_cancelled: &dyn Fn() -> bool,
+) -> (u16, u16) {
     let saved_port = read_port(port_file).unwrap_or(0);
-    if saved_port != 0 && wait_for_port_available(saved_port, timeout).is_ok() {
+    if saved_port != 0 && wait_for_port_available_until(saved_port, timeout, is_cancelled).is_ok() {
         return (saved_port, saved_port);
     }
     (saved_port, select_preferred_port())
+}
+
+#[cfg(test)]
+fn choose_bind_port(port_file: &Path, timeout: Duration) -> (u16, u16) {
+    choose_bind_port_until(port_file, timeout, &|| false)
 }
 
 fn handshake(data: &[u8], expected: u16) -> Option<Url> {
@@ -164,61 +185,84 @@ fn handshake(data: &[u8], expected: u16) -> Option<Url> {
 }
 
 #[cfg(windows)]
-fn own_tree(child: &Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+fn own_tree(child: &mut Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::JobObjects::*;
-    unsafe {
+    let result = unsafe {
         let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if raw.is_null() {
-            return Err(std::io::Error::last_os_error());
+            Err(std::io::Error::last_os_error())
+        } else {
+            let job = OwnedHandle::from_raw_handle(raw);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            ) == 0
+                || AssignProcessToJobObject(raw, child.as_raw_handle()) == 0
+            {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(job)
+            }
         }
-        let job = OwnedHandle::from_raw_handle(raw);
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if SetInformationJobObject(
-            raw,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        ) == 0
-            || AssignProcessToJobObject(raw, child.as_raw_handle()) == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(job)
+    };
+    if result.is_err() {
+        let _ = child.stdin.take();
+        let _ = child.kill();
+        let _ = child.wait();
     }
+    result
 }
 
-fn signal_graceful_shutdown(pid: u32) {
+fn signal_graceful_shutdown(pid: u32) -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
-        let _ = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
+        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0
     }
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
+        Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     }
 }
 
 fn stop_child_gracefully(child: &mut Child, stdin: &mut Option<ChildStdin>, grace: Duration) {
     // Closing the stdin pipe first signals EOF to cooperative children.
-    drop(stdin.take());
+    let had_stdin = stdin.take().is_some();
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    signal_graceful_shutdown(child.id());
-    let deadline = Instant::now() + grace;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) if Instant::now() >= deadline => break,
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
+    let signaled = signal_graceful_shutdown(child.id());
+    // In a Windows GUI subsystem process with no attached console,
+    // GenerateConsoleCtrlEvent returns 0. Only wait the full graceful timeout
+    // when a console/TERM signal actually succeeded; otherwise bound the wait
+    // to a short stdin-EOF window (or terminate immediately if no stdin pipe).
+    let wait_budget = if signaled {
+        grace
+    } else if had_stdin {
+        grace.min(Duration::from_millis(300))
+    } else {
+        Duration::ZERO
+    };
+    if !wait_budget.is_zero() {
+        let deadline = Instant::now() + wait_budget;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() >= deadline => break,
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+            }
         }
     }
     let _ = child.kill();
@@ -256,26 +300,47 @@ impl Host {
         stop_child_gracefully(&mut self.child, &mut self.stdin, GRACEFUL_STOP_TIMEOUT);
     }
 
-    pub fn start(resources: &Path, data: &Path, workspace: &Path) -> Result<(Self, Url), String> {
+    pub fn start(
+        resources: &Path,
+        data: &Path,
+        workspace: &Path,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<(Self, Url)>, String> {
+        if is_cancelled() {
+            return Ok(None);
+        }
         fs::create_dir_all(data)
             .and_then(|_| fs::create_dir_all(workspace))
             .map_err(|_| crate::native::label("hostStartFailed").to_string())?;
         let port_file = data.join("host-port");
-        let (saved_port, target_port) = choose_bind_port(&port_file, Duration::from_millis(1500));
-        let (host, origin) = match Self::spawn_and_handshake(resources, data, workspace, target_port)
-        {
+        let (saved_port, target_port) =
+            choose_bind_port_until(&port_file, Duration::from_millis(1500), is_cancelled);
+        if is_cancelled() {
+            return Ok(None);
+        }
+        let started = match Self::spawn_and_handshake(
+            resources,
+            data,
+            workspace,
+            target_port,
+            is_cancelled,
+        ) {
             Ok(started) => started,
-            Err(failure) if target_port != 0 && failure.port_bind_error => {
-                Self::spawn_and_handshake(resources, data, workspace, 0).map_err(|e| e.message)?
+            Err(failure) if target_port != 0 && failure.port_bind_error && !is_cancelled() => {
+                Self::spawn_and_handshake(resources, data, workspace, 0, is_cancelled)
+                    .map_err(|e| e.message)?
             }
             Err(failure) => return Err(failure.message),
+        };
+        let Some((host, origin)) = started else {
+            return Ok(None);
         };
         let bound_port = origin.port().unwrap();
         if bound_port != saved_port || read_port(&port_file).ok() != Some(bound_port) {
             write_port_atomic(&port_file, bound_port)
                 .map_err(|_| crate::native::label("hostStartFailed").to_string())?;
         }
-        Ok((host, origin))
+        Ok(Some((host, origin)))
     }
 
     fn spawn_and_handshake(
@@ -283,7 +348,8 @@ impl Host {
         data: &Path,
         workspace: &Path,
         port: u16,
-    ) -> Result<(Self, Url), StartFailure> {
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<(Self, Url)>, StartFailure> {
         let log_path = data.join("host-startup.log");
         // Truncate/create synchronously before any failure recording or background stderr capture.
         let _ = fs::File::create(&log_path);
@@ -364,9 +430,7 @@ impl Host {
                 }
             })?;
         #[cfg(windows)]
-        let job = own_tree(&child).map_err(|e| {
-            let _ = child.kill();
-            let _ = child.wait();
+        let job = own_tree(&mut child).map_err(|e| {
             record_startup_outcome(
                 &log_path,
                 &format!("Startup failed: could not supervise Host ({:?})", e.kind()),
@@ -406,33 +470,15 @@ impl Host {
         let diag_port_bind = Arc::clone(&port_bind_seen);
         let diag_log = log_path.clone();
         thread::spawn(move || capture_diagnostics(stderr, diag_log, diag_complete, diag_port_bind));
-        let origin = match rx.recv_timeout(Duration::from_secs(45)) {
-            Ok(Some(origin)) => {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let origin = loop {
+            if is_cancelled() {
                 startup_complete.store(true, Ordering::Release);
-                origin
+                host.stop();
+                return Ok(None);
             }
-            Ok(None) => {
-                // Give the stderr reader a brief moment to record final bind diagnostics before closing.
-                thread::sleep(Duration::from_millis(50));
-                startup_complete.store(true, Ordering::Release);
-                let outcome = match host.child.try_wait() {
-                    Ok(Some(status)) => match status.code() {
-                        Some(code) => {
-                            format!("Startup failed: Host exited with code {code} before handshake")
-                        }
-                        None => "Startup failed: Host terminated before handshake".to_string(),
-                    },
-                    _ => "Startup failed: Host closed stdout without a valid handshake".to_string(),
-                };
-                record_startup_outcome(&log_path, &outcome);
-                let is_port_err = port_bind_seen.load(Ordering::Acquire)
-                    || log_indicates_port_bind_error(&log_path);
-                return Err(StartFailure {
-                    message: crate::native::label("hostStartFailed").into(),
-                    port_bind_error: is_port_err,
-                });
-            }
-            Err(_) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 startup_complete.store(true, Ordering::Release);
                 record_startup_outcome(
                     &log_path,
@@ -443,8 +489,41 @@ impl Host {
                     port_bind_error: false,
                 });
             }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                Ok(Some(origin)) => {
+                    startup_complete.store(true, Ordering::Release);
+                    break origin;
+                }
+                Ok(None) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // Give the stderr reader a brief moment to record final bind diagnostics before closing.
+                    thread::sleep(Duration::from_millis(50));
+                    startup_complete.store(true, Ordering::Release);
+                    let outcome = match host.child.try_wait() {
+                        Ok(Some(status)) => match status.code() {
+                            Some(code) => {
+                                format!(
+                                    "Startup failed: Host exited with code {code} before handshake"
+                                )
+                            }
+                            None => "Startup failed: Host terminated before handshake".to_string(),
+                        },
+                        _ => {
+                            "Startup failed: Host closed stdout without a valid handshake"
+                                .to_string()
+                        }
+                    };
+                    record_startup_outcome(&log_path, &outcome);
+                    let is_port_err = port_bind_seen.load(Ordering::Acquire)
+                        || log_indicates_port_bind_error(&log_path);
+                    return Err(StartFailure {
+                        message: crate::native::label("hostStartFailed").into(),
+                        port_bind_error: is_port_err,
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            }
         };
-        Ok((host, origin))
+        Ok(Some((host, origin)))
     }
 }
 

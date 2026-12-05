@@ -1717,7 +1717,7 @@ pub(super) fn download_mlx_repo_snapshot(
                 let Some(rel) = entry.get("path").and_then(|v| v.as_str()) else {
                     continue;
                 };
-                if rel.contains("..") || rel.starts_with('/') || !is_mlx_snapshot_file(rel) {
+                if validate_mlx_relative_path(rel).is_err() || !is_mlx_snapshot_file(rel) {
                     continue;
                 }
                 let sz = entry
@@ -1745,12 +1745,15 @@ pub(super) fn download_mlx_repo_snapshot(
         "status": "downloading"
     }));
 
-    for (rel, url, _) in files_to_fetch {
-        let target = snapshot_dir.join(&rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    for (rel, url, sz) in files_to_fetch {
+        if let Some(expected_sz) = sz {
+            if expected_sz > MAX_MLX_SNAPSHOT_FILE_BYTES {
+                return Err(format!(
+                    "MLX file '{rel}' size ({expected_sz} bytes) exceeds maximum allowed ({MAX_MLX_SNAPSHOT_FILE_BYTES} bytes)"
+                ));
+            }
         }
-        let mut resp = client
+        let resp = client
             .get(&url)
             .send()
             .map_err(|e| format!("failed downloading MLX file {rel}: {e}"))?;
@@ -1760,22 +1763,13 @@ pub(super) fn download_mlx_repo_snapshot(
                 resp.status()
             ));
         }
-        let mut file = fs::File::create(&target)
-            .map_err(|e| format!("failed creating {}: {e}", target.display()))?;
-        let mut buf = [0u8; 64 * 1024];
-        let mut file_bytes = 0u64;
-        loop {
-            let n = resp
-                .read(&mut buf)
-                .map_err(|e| format!("failed reading MLX file {rel}: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n])
-                .map_err(|e| format!("failed writing MLX file {rel}: {e}"))?;
-            file_bytes += n as u64;
-            downloaded_total += n as u64;
-        }
+        let file_bytes = write_staged_mlx_file(
+            snapshot_dir,
+            &rel,
+            resp,
+            MAX_MLX_SNAPSHOT_FILE_BYTES,
+        )?;
+        downloaded_total = downloaded_total.saturating_add(file_bytes);
         artifacts.push((rel, file_bytes));
         emit_compact_json_line(&json!({
             "downloadedBytes": downloaded_total,
@@ -1785,6 +1779,117 @@ pub(super) fn download_mlx_repo_snapshot(
     }
 
     Ok((artifacts, downloaded_total))
+}
+
+const MAX_MLX_SNAPSHOT_FILE_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+
+pub(super) fn validate_mlx_relative_path(rel: &str) -> Result<PathBuf, String> {
+    if rel.is_empty() || rel.contains('\0') || rel.contains('\\') || rel.contains(':') {
+        return Err(format!("invalid MLX relative path '{rel}'"));
+    }
+    let mut clean = PathBuf::new();
+    for comp in Path::new(rel).components() {
+        match comp {
+            std::path::Component::Normal(seg) if !seg.is_empty() => clean.push(seg),
+            _ => return Err(format!("invalid MLX relative path component in '{rel}'")),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err("empty MLX relative path".into());
+    }
+    Ok(clean)
+}
+
+fn reject_mlx_symlink_ancestors(root: &Path, clean_rel: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(root) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to write MLX file through symlink '{}'",
+                root.display()
+            ));
+        }
+    }
+    let mut cur = root.to_path_buf();
+    for comp in clean_rel.components() {
+        cur.push(comp.as_os_str());
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to write MLX file through symlink '{}'",
+                    cur.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn write_staged_mlx_file<R: Read>(
+    snapshot_dir: &Path,
+    rel: &str,
+    mut reader: R,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    let clean_rel = validate_mlx_relative_path(rel)?;
+    reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel)?;
+    let target = snapshot_dir.join(&clean_rel);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel)?;
+
+    let parent_dir = target.parent().unwrap_or(snapshot_dir);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("artifact");
+    let part_path = parent_dir.join(format!(".{file_name}.{}.part", nola_types::new_id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part_path)
+        .map_err(|e| format!("failed creating {}: {e}", part_path.display()))?;
+
+    let mut buf = [0u8; 64 * 1024];
+    let mut file_bytes = 0u64;
+    let write_res: Result<(), String> = (|| {
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("failed reading MLX file {rel}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let next_bytes = file_bytes.saturating_add(n as u64);
+            if next_bytes > max_bytes {
+                return Err(format!(
+                    "MLX file '{rel}' exceeded maximum allowed size of {max_bytes} bytes"
+                ));
+            }
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("failed writing MLX file {rel}: {e}"))?;
+            file_bytes = next_bytes;
+        }
+        file.flush()
+            .map_err(|e| format!("failed flushing MLX file {rel}: {e}"))
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&part_path);
+        return Err(err);
+    }
+    if let Err(err) = reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel) {
+        let _ = fs::remove_file(&part_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&part_path, &target) {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!(
+            "failed finalizing MLX file {}: {err}",
+            target.display()
+        ));
+    }
+    Ok(file_bytes)
 }
 
 pub(super) fn perform_text_generation_probe(
@@ -1831,4 +1936,69 @@ pub(super) fn perform_text_generation_probe(
         return Err(nola_llm::LlmError::Wire("no visible text in probe response".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p1_55_mlx_path_validation_symlink_guard_and_staged_cap() {
+        assert!(validate_mlx_relative_path("model.safetensors").is_ok());
+        assert!(validate_mlx_relative_path("subdir/config.json").is_ok());
+        assert!(validate_mlx_relative_path("../escape.safetensors").is_err());
+        assert!(validate_mlx_relative_path("/etc/passwd").is_err());
+        assert!(validate_mlx_relative_path(r"..\escape.safetensors").is_err());
+        assert!(validate_mlx_relative_path(r"C:\Windows\win.ini").is_err());
+        assert!(validate_mlx_relative_path("C:evil.json").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let snap = dir.path().join("snap");
+        fs::create_dir_all(&snap).unwrap();
+
+        // Exceeding byte ceiling fails, cleans up `.part`, and does not create target.
+        let err = write_staged_mlx_file(
+            &snap,
+            "weights/model.safetensors",
+            std::io::Cursor::new(vec![0u8; 32]),
+            16,
+        )
+        .unwrap_err();
+        assert!(err.contains("exceeded maximum allowed size"), "got: {err}");
+        assert!(!snap.join("weights/model.safetensors").exists());
+        let leftover_parts: Vec<_> = fs::read_dir(snap.join("weights"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftover_parts.is_empty(), "leftover .part files found");
+
+        // Valid write succeeds atomically.
+        let written = write_staged_mlx_file(
+            &snap,
+            "config.json",
+            std::io::Cursor::new(b"{}".to_vec()),
+            1024,
+        )
+        .unwrap();
+        assert_eq!(written, 2);
+        assert_eq!(fs::read_to_string(snap.join("config.json")).unwrap(), "{}");
+
+        // Symlinked ancestor or target must be rejected.
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, snap.join("linked_dir")).unwrap();
+            let sym_err = write_staged_mlx_file(
+                &snap,
+                "linked_dir/config.json",
+                std::io::Cursor::new(b"{}".to_vec()),
+                1024,
+            )
+            .unwrap_err();
+            assert!(sym_err.contains("symlink"), "got: {sym_err}");
+            assert!(!outside.join("config.json").exists());
+        }
+    }
 }

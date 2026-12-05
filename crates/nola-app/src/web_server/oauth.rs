@@ -543,34 +543,47 @@ pub(super) fn handle_source_oauth_route(
                     json!({"ok": false, "error": "invalid_oauth_state", "message": "full OAuth CSRF state is required"}),
                 );
             }
-            let mut flows = oauth_flows.lock().unwrap_or_else(|e| e.into_inner());
-            let matched_key = if !request_id.is_empty() && flows.contains_key(&request_id) {
-                Some(request_id.clone())
-            } else {
-                flows
-                    .iter()
-                    .find(|(_, f)| ct_eq(&f.csrf_state, provided_state.trim()))
-                    .map(|(k, _)| k.clone())
+            let mut flow = {
+                let mut flows = oauth_flows.lock().unwrap_or_else(|e| e.into_inner());
+                let matched_key = if !request_id.is_empty() && flows.contains_key(&request_id) {
+                    Some(request_id.clone())
+                } else {
+                    flows
+                        .iter()
+                        .find(|(_, f)| ct_eq(&f.csrf_state, provided_state.trim()))
+                        .map(|(k, _)| k.clone())
+                };
+                let Some(flow_key) = matched_key else {
+                    return (404, json!({"ok": false, "error": "oauth_flow_not_found"}));
+                };
+                let Some(existing) = flows.get(&flow_key) else {
+                    return (404, json!({"ok": false, "error": "oauth_flow_not_found"}));
+                };
+                if now_ms() > existing.expires_at_ms {
+                    flows.remove(&flow_key);
+                    return (
+                        400,
+                        json!({"ok": false, "error": "oauth_flow_expired", "message": "OAuth authorization flow has expired"}),
+                    );
+                }
+                // Always require constant-time full-state verification even when request_id is supplied!
+                if !ct_eq(&existing.csrf_state, provided_state.trim()) {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "invalid_oauth_state", "message": "OAuth CSRF state verification failed"}),
+                    );
+                }
+                if code.trim().is_empty() {
+                    return (
+                        400,
+                        json!({"ok": false, "error": "authorization_code_required"}),
+                    );
+                }
+                let Some(consumed) = flows.remove(&flow_key) else {
+                    return (404, json!({"ok": false, "error": "oauth_flow_not_found"}));
+                };
+                consumed
             };
-            let Some(flow_key) = matched_key else {
-                return (404, json!({"ok": false, "error": "oauth_flow_not_found"}));
-            };
-            let Some(flow) = flows.get_mut(&flow_key) else {
-                return (404, json!({"ok": false, "error": "oauth_flow_not_found"}));
-            };
-            // Always require constant-time full-state verification even when request_id is supplied!
-            if !ct_eq(&flow.csrf_state, provided_state.trim()) {
-                return (
-                    400,
-                    json!({"ok": false, "error": "invalid_oauth_state", "message": "OAuth CSRF state verification failed"}),
-                );
-            }
-            if code.trim().is_empty() {
-                return (
-                    400,
-                    json!({"ok": false, "error": "authorization_code_required"}),
-                );
-            }
             if let Some(ref v) = vault {
                 let _ = v.set_secret(
                     &format!("source_account_token:{}", flow.account_id),

@@ -44,6 +44,7 @@
     let disposed = false;
     let controller: AbortController | null = null;
     let loadToken = 0;
+    let loadedConversationId = '';
 
     // Extract browser URLs & parsed PDF/document attachments observed in the transcript
     const transcriptBrowserPages = $derived.by(() => {
@@ -153,6 +154,11 @@
     $effect(() => {
         const id = conversationId;
         refreshToken;
+        if (id !== loadedConversationId) {
+            loadedConversationId = id;
+            pdfResources = [];
+            error = '';
+        }
         if (id) void load(id);
     });
 
@@ -164,7 +170,7 @@
 
 <div class="browser-pdf-panel">
     {#if error}<p class="bp-error" role="alert">{error}</p>{/if}
-    {#if section === 'browser' && !browserState.nativeConnected}
+    {#if section === 'browser'}
     <section class="bp-section" aria-label={t($locale, 'chatBrowser.title')}>
         <div class="bp-head">
             <h3>{t($locale, 'chatBrowser.title')}</h3>

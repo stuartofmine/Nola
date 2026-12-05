@@ -1419,13 +1419,26 @@ nonisolated final class MacAppleChatConfigurationStore: @unchecked Sendable {
             MacEphemeralModelCredentialVault.shared.write(value, account: account, database: ephemeralCredentialDatabase)
             return
         }
-        let item: [String: Any] = [
+        let data = Data(value.utf8)
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
-            kSecValueData as String: Data(value.utf8),
+        ]
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        guard updateStatus == errSecItemNotFound else {
+            throw ConfigurationError.credentialUnavailable
+        }
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
             throw ConfigurationError.credentialUnavailable
         }

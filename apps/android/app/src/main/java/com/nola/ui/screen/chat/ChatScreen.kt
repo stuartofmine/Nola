@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.verticalScroll
@@ -507,19 +506,21 @@ internal fun ChatScreen(
         composerDraft.setContent(edit.value.text, edit.mentions)
     }
     var undoMention by remember(composerDraft) { mutableStateOf<Pair<MentionEdit, MentionEdit>?>(null) }
-    val resumableExpertMessages by viewModel.resumableExpertMessages.collectAsState()
-    val resumingExpertMessage by viewModel.resumingExpertMessage.collectAsState()
+    val resumableExpertMessages by viewModel.resumableExpertMessages.collectAsStateWithLifecycle()
+    val resumingExpertMessage by viewModel.resumingExpertMessage.collectAsStateWithLifecycle()
     var mentionFocused by remember(state.conversationId) { mutableStateOf(false) }
     var mentionDismissed by remember(state.conversationId) { mutableStateOf<String?>(null) }
     var mentionIndex by remember(state.conversationId) { mutableIntStateOf(0) }
     val queryRange = expertQuery(editorValue, inlineMentions)
     val mentionQuery = queryRange?.text
     var mentionDirectoryReady by remember(composerDraft) { mutableStateOf(false) }
-    val mentionCandidates = availableExperts?.agents.orEmpty().filter {
-        expertSourceAvailable && mentionDirectoryReady &&
-        it.availability == "active" && (it.name.contains(mentionQuery.orEmpty(), ignoreCase = true) ||
-            it.description.contains(mentionQuery.orEmpty(), ignoreCase = true))
-    }.sortedByDescending { it.id in pickerMembers }
+    val mentionCandidates = remember(availableExperts, expertSourceAvailable, mentionDirectoryReady, mentionQuery, pickerMembers) {
+        if (!expertSourceAvailable || !mentionDirectoryReady) emptyList()
+        else availableExperts?.agents.orEmpty().filter {
+            it.availability == "active" && (it.name.contains(mentionQuery.orEmpty(), ignoreCase = true) ||
+                it.description.contains(mentionQuery.orEmpty(), ignoreCase = true))
+        }.sortedByDescending { it.id in pickerMembers }
+    }
     val mentionDetailsById = remember(availableExperts) { mentionDescriptions(availableExperts?.agents.orEmpty()) }
     val mentionsVisible = mentionFocused && mentionQuery != null && mentionDismissed != inputText &&
         (' ' !in mentionQuery || mentionCandidates.isNotEmpty())
@@ -528,15 +529,19 @@ internal fun ChatScreen(
     var commandDismissed by remember(state.conversationId) { mutableStateOf<String?>(null) }
     val commandQuery = ComposerCommand.query(inputText)
     var commandIndex by remember(state.conversationId, commandQuery) { mutableIntStateOf(0) }
-    val commandCandidates = ComposerCommand.entries.filter { commandQuery != null &&
-        (it.name.startsWith(commandQuery) || context.getString(it.label).contains(commandQuery, ignoreCase = true)) }
+    val commandCandidates = remember(commandQuery, context) {
+        if (commandQuery == null) emptyList()
+        else ComposerCommand.entries.filter {
+            it.name.startsWith(commandQuery) || context.getString(it.label).contains(commandQuery, ignoreCase = true)
+        }
+    }
     val commandsVisible = mentionFocused && commandQuery != null && commandDismissed != inputText
     fun openExpertPicker() {
         scope.launch {
             if (viewModel.prepareExpertPicker()) { expertSourceAvailable = true; showExpertManagement = false; showExpertPicker = true }
         }
     }
-    LaunchedEffect(state.conversationId, state.configurationRevision, state.processingState, state.executionHostBinding) {
+    LaunchedEffect(state.conversationId, state.configurationRevision, state.executionHostBinding) {
         expertSourceAvailable = false
         val id = state.conversationId
         if (id == null) { expertSourceAvailable = true; return@LaunchedEffect }
@@ -1869,7 +1874,7 @@ internal fun ChatScreen(
                 placeholderText = hostPlaceholder,
                 topToolbar = {
                     val efforts = remember(state.currentModel) { state.currentModel?.let(viewModel::reasoningEfforts).orEmpty() }
-                    val savingReasoning by viewModel.savingReasoningPreference.collectAsState()
+                    val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2610,7 +2615,7 @@ internal fun ChatTranscript(
         Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("chat-transcript-list").semantics {
-                this[ChatTranscriptMessageIds] = timelineMessages.map { it.id }
+                this[ChatTranscriptMessageIds] = currentTimelineIds
             },
             state = listState,
             contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp),

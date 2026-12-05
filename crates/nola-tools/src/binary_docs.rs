@@ -29,7 +29,120 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 const MAX_SNIFF_READ_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_BINARY_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_OFFICE_XML_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_OFFICE_ZIP_ENTRIES: usize = 4_096;
 const MAX_DOCX_TEXT_CHARS: usize = 200_000;
+
+fn is_zip_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 4
+        && (bytes.starts_with(b"PK\x03\x04")
+            || bytes.starts_with(b"PK\x05\x06")
+            || bytes.starts_with(b"PK\x07\x08"))
+}
+
+fn check_binary_document_size(
+    path: &Path,
+    error_code: &str,
+    label: &str,
+) -> Result<u64, ToolExecutionResult> {
+    let meta = fs::metadata(path).map_err(|e| {
+        ToolExecutionResult::err_structured(error_code, format!("cannot stat {label}: {e}"), None)
+    })?;
+    if meta.len() > MAX_BINARY_DOCUMENT_BYTES {
+        return Err(ToolExecutionResult::err_structured(
+            "document_too_large",
+            format!(
+                "{label} exceeds {} MiB size limit ({} bytes)",
+                MAX_BINARY_DOCUMENT_BYTES / (1024 * 1024),
+                meta.len()
+            ),
+            None,
+        ));
+    }
+    Ok(meta.len())
+}
+
+fn read_zip_entry_bounded<R: Read>(
+    entry: zip::read::ZipFile<'_, R>,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if entry.size() > max_bytes {
+        return Err(format!(
+            "{label} exceeds {} MiB uncompressed limit ({} bytes)",
+            max_bytes / (1024 * 1024),
+            entry.size()
+        ));
+    }
+    let mut buf = Vec::new();
+    entry
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read {label}: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "{label} exceeds {} MiB uncompressed limit",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    Ok(buf)
+}
+
+fn validate_zip_office_entries<R: Read + std::io::Seek>(
+    reader: R,
+    format_label: &str,
+) -> Result<(), String> {
+    let mut archive = zip::ZipArchive::new(reader)
+        .map_err(|e| format!("failed to open {format_label} zip archive: {e}"))?;
+    if archive.len() > MAX_OFFICE_ZIP_ENTRIES {
+        return Err(format!(
+            "{format_label} zip archive exceeds maximum entry limit ({} > {MAX_OFFICE_ZIP_ENTRIES})",
+            archive.len()
+        ));
+    }
+    let mut total_decompressed: u64 = 0;
+    let mut scratch = [0u8; 8192];
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| format!("failed to inspect {format_label} zip entry {i}: {e}"))?;
+        let name = entry.name().to_string();
+        if entry.size() > MAX_OFFICE_XML_ENTRY_BYTES {
+            return Err(format!(
+                "{format_label} entry '{name}' exceeds {} MiB uncompressed limit ({} bytes)",
+                MAX_OFFICE_XML_ENTRY_BYTES / (1024 * 1024),
+                entry.size()
+            ));
+        }
+        let mut limited = entry.take(MAX_OFFICE_XML_ENTRY_BYTES + 1);
+        let mut entry_bytes: u64 = 0;
+        loop {
+            let n = limited
+                .read(&mut scratch)
+                .map_err(|e| format!("failed to decompress {format_label} entry '{name}': {e}"))?;
+            if n == 0 {
+                break;
+            }
+            entry_bytes = entry_bytes.saturating_add(n as u64);
+            if entry_bytes > MAX_OFFICE_XML_ENTRY_BYTES {
+                return Err(format!(
+                    "{format_label} entry '{name}' exceeds {} MiB uncompressed limit",
+                    MAX_OFFICE_XML_ENTRY_BYTES / (1024 * 1024)
+                ));
+            }
+            total_decompressed = total_decompressed.saturating_add(n as u64);
+            if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
+                return Err(format!(
+                    "{format_label} archive exceeds {} MiB total uncompressed limit",
+                    MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BinaryFormat {
@@ -261,6 +374,9 @@ pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) ->
     if bytes.is_empty() {
         return Some(String::new());
     }
+    if bytes.len() as u64 > MAX_BINARY_DOCUMENT_BYTES {
+        return None;
+    }
     let ext = Path::new(name)
         .extension()
         .and_then(|s| s.to_str())
@@ -287,20 +403,16 @@ pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) ->
 
 /// Extract paragraphs and tables from a `.docx` archive (`word/document.xml`).
 pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    const MAX_DOCX_XML_BYTES: u64 = 8 * 1024 * 1024;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("failed to open docx zip archive: {e}"))?;
     let doc_entry = archive
         .by_name("word/document.xml")
         .map_err(|e| format!("docx missing word/document.xml: {e}"))?;
-    let mut xml_bytes = Vec::new();
-    doc_entry
-        .take(MAX_DOCX_XML_BYTES + 1)
-        .read_to_end(&mut xml_bytes)
-        .map_err(|e| format!("failed to read word/document.xml: {e}"))?;
-    if xml_bytes.len() as u64 > MAX_DOCX_XML_BYTES {
-        return Err("word/document.xml exceeds 8 MiB uncompressed limit".into());
-    }
+    let xml_bytes = read_zip_entry_bounded(
+        doc_entry,
+        MAX_OFFICE_XML_ENTRY_BYTES,
+        "word/document.xml",
+    )?;
     let xml = String::from_utf8(xml_bytes)
         .map_err(|e| format!("word/document.xml is not valid UTF-8: {e}"))?;
 
@@ -524,9 +636,14 @@ fn extract_drawingml_text(xml: &str) -> Result<String, String> {
 
 /// Extract slide and speaker-note text from a `.pptx` archive.
 pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    const MAX_SLIDE_XML_BYTES: u64 = 4 * 1024 * 1024;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("failed to open pptx zip archive: {e}"))?;
+    if archive.len() > MAX_OFFICE_ZIP_ENTRIES {
+        return Err(format!(
+            "pptx zip archive exceeds maximum entry limit ({} > {MAX_OFFICE_ZIP_ENTRIES})",
+            archive.len()
+        ));
+    }
 
     let mut slide_entries: Vec<(usize, String)> = Vec::new();
     let mut note_entries: Vec<(usize, String)> = Vec::new();
@@ -545,6 +662,7 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 
     let mut sections: Vec<String> = Vec::new();
     let mut total_chars = 0usize;
+    let mut total_decompressed: u64 = 0;
 
     for (idx, name) in &slide_entries {
         if total_chars >= MAX_DOCX_TEXT_CHARS {
@@ -553,14 +671,13 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
         let Ok(entry) = archive.by_name(name) else {
             continue;
         };
-        let mut xml_bytes = Vec::new();
-        if entry
-            .take(MAX_SLIDE_XML_BYTES + 1)
-            .read_to_end(&mut xml_bytes)
-            .is_err()
-            || xml_bytes.len() as u64 > MAX_SLIDE_XML_BYTES
-        {
-            continue;
+        let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, name)?;
+        total_decompressed = total_decompressed.saturating_add(xml_bytes.len() as u64);
+        if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
+            return Err(format!(
+                "pptx archive exceeds {} MiB total uncompressed limit",
+                MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
+            ));
         }
         let Ok(xml) = String::from_utf8(xml_bytes) else {
             continue;
@@ -581,14 +698,13 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
         let Ok(entry) = archive.by_name(name) else {
             continue;
         };
-        let mut xml_bytes = Vec::new();
-        if entry
-            .take(MAX_SLIDE_XML_BYTES + 1)
-            .read_to_end(&mut xml_bytes)
-            .is_err()
-            || xml_bytes.len() as u64 > MAX_SLIDE_XML_BYTES
-        {
-            continue;
+        let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, name)?;
+        total_decompressed = total_decompressed.saturating_add(xml_bytes.len() as u64);
+        if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
+            return Err(format!(
+                "pptx archive exceeds {} MiB total uncompressed limit",
+                MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
+            ));
         }
         let Ok(xml) = String::from_utf8(xml_bytes) else {
             continue;
@@ -614,20 +730,12 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn extract_odt_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    const MAX_ODT_XML_BYTES: u64 = 8 * 1024 * 1024;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("failed to open odt zip archive: {e}"))?;
     let entry = archive
         .by_name("content.xml")
         .map_err(|e| format!("odt missing content.xml: {e}"))?;
-    let mut xml_bytes = Vec::new();
-    entry
-        .take(MAX_ODT_XML_BYTES + 1)
-        .read_to_end(&mut xml_bytes)
-        .map_err(|e| format!("failed to read content.xml: {e}"))?;
-    if xml_bytes.len() as u64 > MAX_ODT_XML_BYTES {
-        return Err("odt content.xml exceeds 8 MiB uncompressed limit".into());
-    }
+    let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, "odt content.xml")?;
     let xml = String::from_utf8(xml_bytes)
         .map_err(|e| format!("odt content.xml is not valid UTF-8: {e}"))?;
     let mut reader = XmlReader::from_str(&xml);
@@ -815,9 +923,11 @@ fn extract_rich_document_text_from_bytes(name: &str, bytes: &[u8]) -> Result<Str
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    if bytes.starts_with(b"PK\x03\x04") || ext == "odt" {
-        if let Ok(text) = extract_odt_text_from_bytes(bytes) {
-            return Ok(text);
+    if is_zip_magic(bytes) || ext == "odt" {
+        match extract_odt_text_from_bytes(bytes) {
+            Ok(text) => return Ok(text),
+            Err(e) if e.contains("uncompressed limit") => return Err(e),
+            Err(_) => {}
         }
     }
     #[cfg(target_os = "macos")]
@@ -839,6 +949,9 @@ fn extract_rich_document_text_from_bytes(name: &str, bytes: &[u8]) -> Result<Str
 }
 
 fn read_pptx(path: &Path) -> ToolExecutionResult {
+    if let Err(err) = check_binary_document_size(path, "pptx_read_error", "pptx") {
+        return err;
+    }
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) => {
@@ -864,6 +977,9 @@ fn read_pptx(path: &Path) -> ToolExecutionResult {
 }
 
 fn read_rich_document(path: &Path) -> ToolExecutionResult {
+    if let Err(err) = check_binary_document_size(path, "doc_read_error", "document") {
+        return err;
+    }
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) => {
@@ -1050,6 +1166,16 @@ if (!doc || doc.isNil()) {
 }
 
 fn extract_spreadsheet_text_from_bytes(bytes: &[u8], max_rows: usize) -> Result<String, String> {
+    if bytes.len() as u64 > MAX_BINARY_DOCUMENT_BYTES {
+        return Err(format!(
+            "spreadsheet exceeds {} MiB size limit ({} bytes)",
+            MAX_BINARY_DOCUMENT_BYTES / (1024 * 1024),
+            bytes.len()
+        ));
+    }
+    if is_zip_magic(bytes) {
+        validate_zip_office_entries(Cursor::new(bytes), "spreadsheet")?;
+    }
     let mut wb = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| format!("failed to open spreadsheet: {e}"))?;
     let names = wb.sheet_names().to_vec();
@@ -1072,6 +1198,9 @@ fn extract_spreadsheet_text_from_bytes(bytes: &[u8], max_rows: usize) -> Result<
 }
 
 fn read_docx(path: &Path) -> ToolExecutionResult {
+    if let Err(err) = check_binary_document_size(path, "docx_read_error", "docx") {
+        return err;
+    }
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) => {
@@ -1107,6 +1236,29 @@ fn read_docx(path: &Path) -> ToolExecutionResult {
 }
 
 fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
+    if let Err(err) = check_binary_document_size(path, "spreadsheet_read_error", "spreadsheet") {
+        return err;
+    }
+    let mut header = [0u8; 4];
+    let header_len = fs::File::open(path)
+        .ok()
+        .and_then(|mut f| f.read(&mut header).ok())
+        .unwrap_or(0);
+    if is_zip_magic(&header[..header_len]) {
+        let file = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) => {
+                return ToolExecutionResult::err_structured(
+                    "spreadsheet_read_error",
+                    format!("failed to open spreadsheet: {e}"),
+                    None,
+                )
+            }
+        };
+        if let Err(e) = validate_zip_office_entries(file, "spreadsheet") {
+            return ToolExecutionResult::err_structured("spreadsheet_read_error", e, None);
+        }
+    }
     let mut wb = match open_workbook_auto(path) {
         Ok(w) => w,
         Err(e) => {
@@ -1146,6 +1298,9 @@ fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
 }
 
 fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
+    if let Err(err) = check_binary_document_size(path, "pdf_read_error", "pdf") {
+        return err;
+    }
     let (mut total_pages, mut page_numbers, mut pages_text) = match lopdf::Document::load(path) {
         Ok(doc) => {
             let total = doc.get_pages().len();
@@ -1521,5 +1676,159 @@ mod binary_docs_office_tests {
         assert!(rtf_text.contains("Hello"));
         assert!(rtf_text.contains("Second line"));
         assert!(!rtf_text.contains("\\fonttbl"));
+    }
+
+    fn build_deflated_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in entries {
+                writer.start_file(*name, options).expect("start_file");
+                writer.write_all(data).expect("write_all");
+            }
+            writer.finish().expect("finish");
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn rejects_oversized_binary_documents_before_reading() {
+        let dir = std::env::temp_dir().join(format!("nola-bin-oversize-{}", nola_types::new_id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cases = [
+            ("huge.pdf", b"%PDF-1.7\n".as_slice()),
+            ("huge.docx", b"PK\x03\x04".as_slice()),
+            ("huge.pptx", b"PK\x03\x04".as_slice()),
+            ("huge.xlsx", b"PK\x03\x04".as_slice()),
+            ("huge.rtf", b"{\\rtf1".as_slice()),
+        ];
+
+        for (filename, header) in cases {
+            let path = dir.join(filename);
+            let mut f = fs::File::create(&path).expect("create sparse file");
+            f.write_all(header).expect("write header");
+            f.set_len(MAX_BINARY_DOCUMENT_BYTES + 1)
+                .expect("extend sparse file beyond 50 MiB limit");
+            drop(f);
+
+            let res = try_read_binary_document(&path, None, 50)
+                .expect("should dispatch binary format");
+            assert!(
+                res.is_error,
+                "{filename} exceeding 50 MiB must be rejected as error"
+            );
+            let model_str = res.payload.to_model_string();
+            assert!(
+                model_str.contains("document_too_large") && model_str.contains("50 MiB"),
+                "expected document_too_large 50 MiB error for {filename}, got: {model_str}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_zip_bomb_office_xml_entries() {
+        // 17 MiB of spaces compresses to ~17 KiB with Deflate, exceeding the 16 MiB XML entry cap.
+        let oversized_len = (MAX_OFFICE_XML_ENTRY_BYTES as usize) + 64 * 1024;
+        let mut bomb_xml = Vec::with_capacity(oversized_len + 32);
+        bomb_xml.extend_from_slice(b"<root>");
+        bomb_xml.resize(oversized_len, b' ');
+        bomb_xml.extend_from_slice(b"</root>");
+
+        // 1. DOCX ZIP bomb
+        let docx_bomb = build_deflated_zip(&[("word/document.xml", &bomb_xml)]);
+        assert!(docx_bomb.len() < 100 * 1024, "compressed bomb should be tiny");
+        let docx_err = extract_docx_text_from_bytes(&docx_bomb)
+            .expect_err("docx ZIP bomb must be rejected");
+        assert!(
+            docx_err.contains("uncompressed limit"),
+            "unexpected docx error: {docx_err}"
+        );
+
+        // 2. PPTX ZIP bomb
+        let pptx_bomb = build_deflated_zip(&[
+            ("ppt/presentation.xml", b"<p:presentation/>"),
+            ("ppt/slides/slide1.xml", &bomb_xml),
+        ]);
+        let pptx_err = extract_pptx_text_from_bytes(&pptx_bomb)
+            .expect_err("pptx ZIP bomb must be rejected");
+        assert!(
+            pptx_err.contains("uncompressed limit"),
+            "unexpected pptx error: {pptx_err}"
+        );
+
+        // 3. ODT ZIP bomb
+        let odt_bomb = build_deflated_zip(&[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            ("content.xml", &bomb_xml),
+        ]);
+        let odt_err = extract_rich_document_text_from_bytes("bomb.odt", &odt_bomb)
+            .expect_err("odt ZIP bomb must be rejected");
+        assert!(
+            odt_err.contains("uncompressed limit"),
+            "unexpected odt error: {odt_err}"
+        );
+
+        // 4. XLSX ZIP bomb (both in-memory and file-based read_spreadsheet)
+        let xlsx_bomb = build_deflated_zip(&[
+            ("xl/workbook.xml", b"<workbook/>"),
+            ("xl/worksheets/sheet1.xml", &bomb_xml),
+        ]);
+        let xlsx_err = extract_spreadsheet_text_from_bytes(&xlsx_bomb, 50)
+            .expect_err("xlsx ZIP bomb must be rejected");
+        assert!(
+            xlsx_err.contains("uncompressed limit"),
+            "unexpected xlsx error: {xlsx_err}"
+        );
+
+        let dir = std::env::temp_dir().join(format!("nola-xlsx-bomb-{}", nola_types::new_id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let xlsx_path = dir.join("bomb.xlsx");
+        fs::write(&xlsx_path, &xlsx_bomb).expect("write bomb.xlsx");
+        let sheet_res = read_spreadsheet(&xlsx_path, 50);
+        assert!(sheet_res.is_error, "read_spreadsheet must reject ZIP bomb");
+        assert!(
+            sheet_res.payload.to_model_string().contains("uncompressed limit"),
+            "unexpected read_spreadsheet error: {}",
+            sheet_res.payload.to_model_string()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_corrupted_pdf_and_xlsx_gracefully() {
+        let dir = std::env::temp_dir().join(format!("nola-bin-corrupt-{}", nola_types::new_id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        let corrupt_pdf = dir.join("corrupt.pdf");
+        fs::write(&corrupt_pdf, b"%PDF-1.7\n\x00\xFFnot-a-valid-xref-table%%EOF")
+            .expect("write corrupt.pdf");
+        let pdf_res = read_pdf(&corrupt_pdf, None);
+        assert!(pdf_res.is_error, "corrupted PDF must return structured error");
+        assert!(
+            pdf_res.payload.to_model_string().contains("pdf_read_error"),
+            "expected pdf_read_error, got: {}",
+            pdf_res.payload.to_model_string()
+        );
+
+        let corrupt_xlsx = dir.join("corrupt.xlsx");
+        fs::write(&corrupt_xlsx, b"PK\x03\x04corrupted_zip_central_directory")
+            .expect("write corrupt.xlsx");
+        let xlsx_res = read_spreadsheet(&corrupt_xlsx, 50);
+        assert!(xlsx_res.is_error, "corrupted XLSX must return structured error");
+        assert!(
+            xlsx_res
+                .payload
+                .to_model_string()
+                .contains("spreadsheet_read_error"),
+            "expected spreadsheet_read_error, got: {}",
+            xlsx_res.payload.to_model_string()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

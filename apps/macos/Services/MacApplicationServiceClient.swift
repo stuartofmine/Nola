@@ -340,19 +340,73 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         }
         let isProjectionQuery: Bool
         switch commandType {
+        case "agent_room":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["child_history", "peer_exchanges", "child_conversations", "role_templates", "directory", "read", "list", "for_conversation", "submission", "submissions", "execution_intent", "list_rooms", "list_experts", "list_role_templates", "list_templates", "get_room"].contains(operation ?? "")
+        case "runtime_task":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["get", "list", "list_all", "read_owned_cancellation"].contains(operation ?? "")
+        case "auxiliary_invocation":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = operation == "inspect" || operation == "inspect_source"
         case "data_source":
             let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["get", "list", "get_conversation_override", "resolve_for_conversation", "list_usage"].contains(operation ?? "")
+            isProjectionQuery = ["get", "list", "get_conversation_override", "resolve_for_conversation", "resolve_sources", "list_usage"].contains(operation ?? "")
+        case "context":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["count_checkpoints", "prepare_compaction", "prepare_maintenance", "load_checkpoint"].contains(operation ?? "")
+        case "conversation_plan":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = command["plan"] == nil && ["get", "history", "diff"].contains(operation ?? "")
+        case "model":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["get_profile", "list_profiles", "get_runtime", "get_connection", "list_connections", "get_account", "list_accounts", "list_gateway_attempts"].contains(operation ?? "")
         case "skill":
             let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["list", "list_editors", "get", "get_editor", "github_search"].contains(operation ?? "")
+            isProjectionQuery = ["list", "list_editors", "get", "get_editor", "load_catalog", "github_search"].contains(operation ?? "")
+        case "mcp":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["list", "get"].contains(operation ?? "")
+        case "memory":
+            let operation = (command["command"] as? [String: Any])?["type"] as? String
+            isProjectionQuery = ["list", "get", "get_many", "usage_stats", "recall", "search"].contains(operation ?? "")
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
              "conversation_runtime_snapshot", "conversation_control_get", "get_conversation_system_sources", "get_conversation_access",
-             "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting",
-             "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile", "query_automation_occurrences", "resolve_chat_model", "canonical_run_terminal", "active_run", "inspect_run_recovery", "load_exact_run_invocation", "read_permission_configuration", "inspect_unknown_effect_recovery",
+             "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting", "get_sync_cursor", "pending_sync_changes", "load_checkpoint",
+             "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile", "query_automation_occurrences", "resolve_chat_model", "admit_host_output",
+             "canonical_run_terminal", "active_run", "current_run", "inspect_run_recovery", "validate_run_recovery_authority", "validate_mobile_run_recovery_authority",
+             "encode_host_worker_identity", "inspect_cancellation_process_owners", "validate_cancellation_process_observations",
+             "inspect_run_process_owners", "validate_run_process_observations", "inspect_owned_task_recovery", "inspect_unknown_effect_recovery",
+             "load_exact_run_invocation", "load_exact_run_trace_replay", "read_permission_configuration", "effective_permission_grants",
+             "load_conversation", "list_conversations", "list_root_conversations", "load_conversation_settings", "load_conversation_metadata",
+             "load_conversation_export_page", "read_conversation_export_range",
+             "load_conversation_projection_v1", "load_conversation_projection_page_v1", "load_conversation_source_owner",
              "load_conversation_projection_window_v1", "load_conversation_projection_window_update_v1",
-             "read_conversation_text_range",
-             "list_activity", "load_activity_detail", "load_today_facts", "load_prepared_edited_resend", "load_conversation_context_usage_v1", "load_conversation_permission_projection_v1":
+             "load_conversation_tail_snapshot_v1", "load_conversation_context_usage_v1",
+             "load_conversation_permission_projection_v1", "load_conversation_task_projection_v1",
+             "read_conversation_text_range", "search_conversation_text",
+             "read_conversation_resource", "list_conversation_resources", "read_conversation_tool_sources", "read_conversation_tool_source_range", "read_conversation_part_derivation",
+             "list_activity", "load_activity_detail", "load_today_facts", "load_prepared_in_place_resend", "load_prepared_edited_resend",
+             "list_recoverable_runs", "list_open_user_input_waits", "list_owned_task_user_input_waits", "load_user_input_wait",
+             "load_session_projection", "load_session_goal_projection", "load_goal_control_observation", "load_goal_execution_owner",
+             "load_run_identity", "load_run_delivery_ownership", "load_run_cancellation_delivery_facts",
+             "load_committed_host_requests", "load_runtime_effect_work_schedule", "load_host_execution_state",
+             "read_expert_exchange_capability", "preview_ui_surface", "read_ui_authority", "read_ui_capability",
+             "read_ui_surface", "read_ui_surface_revision", "read_ui_surface_changes", "list_ui_surfaces",
+             "peek_agent_command", "load_task_guidance_receipt", "load_task_child_conversation_window",
+             "load_mobile_task_child_configuration", "load_mobile_task_wake_plan",
+             "inspect_mobile_permission_request", "inspect_mobile_mcp_request",
+             "query_claimable_memory_jobs", "build_memory_worker_plan",
+             "read_remote_submission_intent", "read_admitted_remote_run_identity", "read_remote_submission_request",
+             "local_assistant_run_terminal_seal", "local_assistant_journal_head", "local_run_assistant_journal_heads",
+             "local_run_context_usage", "read_assistant_journal", "read_assistant_journal_range", "read_assistant_journal_parts",
+             "read_assistant_journal_part_changes", "read_assistant_journal_manifest", "read_assistant_journal_chunk",
+             "read_assistant_journal_record_chunk", "next_assistant_journal_content", "read_historical_part",
+             "local_run_message_admission_head", "read_run_message_admissions",
+             "read_local_assistant_run_terminal_manifest", "run_message_admission_reception_state", "assistant_journal_reception_state",
+             "trace_events_after", "trace_runs_for_conversation", "latest_trace_id",
+             "step_compaction_summary", "evaluate_compaction_maintenance",
+             "load_auxiliary_source_slot", "load_auxiliary_operation", "list_conversation_auxiliary_sources":
             isProjectionQuery = true
         default:
             isProjectionQuery = false

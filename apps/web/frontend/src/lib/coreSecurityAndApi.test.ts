@@ -257,6 +257,45 @@ test('XSS and link safety: dangerous HTML, links, code, and math are escaped or 
     assert.deepEqual(streamingCache.update(sample).blocks, parseMarkdown(sample));
 });
 
+test('StreamingMarkdownCache exposes split stableBlocks/tailBlocks without rebuilding stable array per token (#79)', () => {
+    const cache = new StreamingMarkdownCache();
+    const base = '# Heading\n\nFirst paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth paragraph ';
+    const snap1 = cache.update(base);
+    assert.ok(snap1.stableBlocks.length >= 2);
+    assert.equal(snap1.stableBlocks.length, snap1.stableBlockCount);
+    assert.ok(snap1.tailBlocks.length >= 1);
+    assert.deepEqual([...snap1.stableBlocks, ...snap1.tailBlocks], snap1.blocks);
+
+    // Appending tokens within the same tail paragraph keeps the exact same stableBlocks reference
+    const snap2 = cache.update(base + 'growing');
+    assert.strictEqual(snap2.stableBlocks, snap1.stableBlocks);
+    assert.equal(snap2.stableTextLength, snap1.stableTextLength);
+    assert.ok(snap2.tailText.endsWith('growing'));
+    assert.deepEqual([...snap2.stableBlocks, ...snap2.tailBlocks], parseMarkdown(base + 'growing'));
+    assert.ok(snap2.text.endsWith('growing'));
+});
+
+test('mathInlineExtension bails out early when no closing $ exists before newline (#79)', () => {
+    // Unclosed $ on a long line and many single-$ lines should parse in linear time without O(K^2) stalls
+    const lines = Array.from({ length: 400 }, (_, i) => `Price item ${i}: $100 and more text without closing dollar`).join('\n');
+    const unclosedLongLine = '$' + 'a'.repeat(4000) + ' and no closing dollar on this line\nThen valid $x^2 + y^2$ math.';
+    const start = performance.now();
+    const parsedLines = parseMarkdown(lines);
+    const parsedMixed = parseMarkdown(unclosedLongLine);
+    const elapsedMs = performance.now() - start;
+
+    assert.ok(parsedLines.length > 0);
+    assert.ok(parsedMixed.length > 0);
+    // Ensure valid inline math on the following line still parses properly
+    const mixedParagraph = parsedMixed[0];
+    assert.equal(mixedParagraph.kind, 'paragraph');
+    const hasMathNode = mixedParagraph.children.some(
+        node => node.kind === 'math' && node.text === 'x^2 + y^2',
+    );
+    assert.equal(hasMathNode, true);
+    assert.ok(elapsedMs < 1500, `Expected fast linear parse, took ${elapsedMs.toFixed(1)}ms`);
+});
+
 test('isInlineReferenceLink matches only compact citation links, not regular web links', () => {
     assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: '[1]' }]), true);
     assert.equal(isInlineReferenceLink('https://example.com', [{ kind: 'text', text: '12' }]), true);

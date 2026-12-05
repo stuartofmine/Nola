@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! SSRF / same-origin / LAN URL guards and real upstream model connection probing.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use nola_llm::is_loopback_url;
@@ -56,7 +56,7 @@ pub(super) fn is_disallowed_probe_ip(ip: IpAddr) -> bool {
     }
 }
 
-pub(super) fn validate_probe_url_ssrf(raw_url: &str) -> Result<Url, String> {
+pub(super) fn validate_probe_url_ssrf(raw_url: &str) -> Result<(Url, Vec<SocketAddr>), String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("invalid probe URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("probe URL must use http:// or https://".into());
@@ -71,9 +71,20 @@ pub(super) fn validate_probe_url_ssrf(raw_url: &str) -> Result<Url, String> {
     ) {
         return Err("probe target rejected: cloud metadata host is blocked".into());
     }
+    let port = parsed.port_or_known_default().unwrap_or(80);
     let clean_host = host.trim_start_matches('[').trim_end_matches(']');
     if clean_host.eq_ignore_ascii_case("localhost") {
-        return Ok(parsed);
+        let mut addrs: Vec<SocketAddr> = (clean_host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.filter(|sock| sock.ip().is_loopback()).collect())
+            .unwrap_or_default();
+        if addrs.is_empty() {
+            addrs = vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            ];
+        }
+        return Ok((parsed, addrs));
     }
     if let Ok(ip) = clean_host.parse::<IpAddr>() {
         if is_disallowed_probe_ip(ip) {
@@ -81,20 +92,26 @@ pub(super) fn validate_probe_url_ssrf(raw_url: &str) -> Result<Url, String> {
                 "probe target rejected: private or link-local IP {ip} is blocked"
             ));
         }
-        return Ok(parsed);
+        return Ok((parsed, vec![SocketAddr::new(ip, port)]));
     }
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    if let Ok(addrs) = (clean_host, port).to_socket_addrs() {
-        for sock in addrs {
-            if is_disallowed_probe_ip(sock.ip()) {
-                return Err(format!(
-                    "probe target rejected: host resolves to private or link-local IP {}",
-                    sock.ip()
-                ));
-            }
+    let addrs: Vec<SocketAddr> = (clean_host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("probe target rejected: DNS resolution failed for '{clean_host}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!(
+            "probe target rejected: DNS resolution returned no addresses for '{clean_host}'"
+        ));
+    }
+    for sock in &addrs {
+        if is_disallowed_probe_ip(sock.ip()) {
+            return Err(format!(
+                "probe target rejected: host resolves to private or link-local IP {}",
+                sock.ip()
+            ));
         }
     }
-    Ok(parsed)
+    Ok((parsed, addrs))
 }
 
 fn is_disallowed_configured_endpoint_ip(ip: IpAddr) -> bool {
@@ -148,7 +165,9 @@ pub(super) fn is_local_or_lan_url(raw_url: &str) -> bool {
 /// Validates a user-configured saved model endpoint URL: still blocks cloud metadata
 /// (`169.254.169.254`, `metadata.google.internal`), link-local, unspecified, multicast,
 /// and broadcast addresses, while allowing owner-configured LAN endpoints (RFC1918 / ULA).
-pub(super) fn validate_configured_endpoint_url(raw_url: &str) -> Result<Url, String> {
+pub(super) fn validate_configured_endpoint_url(
+    raw_url: &str,
+) -> Result<(Url, Vec<SocketAddr>), String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("invalid probe URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("probe URL must use http:// or https://".into());
@@ -163,9 +182,20 @@ pub(super) fn validate_configured_endpoint_url(raw_url: &str) -> Result<Url, Str
     ) {
         return Err("probe target rejected: cloud metadata host is blocked".into());
     }
+    let port = parsed.port_or_known_default().unwrap_or(80);
     let clean_host = host.trim_start_matches('[').trim_end_matches(']');
     if clean_host.eq_ignore_ascii_case("localhost") {
-        return Ok(parsed);
+        let mut addrs: Vec<SocketAddr> = (clean_host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.filter(|sock| sock.ip().is_loopback()).collect())
+            .unwrap_or_default();
+        if addrs.is_empty() {
+            addrs = vec![
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            ];
+        }
+        return Ok((parsed, addrs));
     }
     if let Ok(ip) = clean_host.parse::<IpAddr>() {
         if is_disallowed_configured_endpoint_ip(ip) {
@@ -173,20 +203,26 @@ pub(super) fn validate_configured_endpoint_url(raw_url: &str) -> Result<Url, Str
                 "probe target rejected: link-local or invalid IP {ip} is blocked"
             ));
         }
-        return Ok(parsed);
+        return Ok((parsed, vec![SocketAddr::new(ip, port)]));
     }
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    if let Ok(addrs) = (clean_host, port).to_socket_addrs() {
-        for sock in addrs {
-            if is_disallowed_configured_endpoint_ip(sock.ip()) {
-                return Err(format!(
-                    "probe target rejected: host resolves to link-local or invalid IP {}",
-                    sock.ip()
-                ));
-            }
+    let addrs: Vec<SocketAddr> = (clean_host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("probe target rejected: DNS resolution failed for '{clean_host}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!(
+            "probe target rejected: DNS resolution returned no addresses for '{clean_host}'"
+        ));
+    }
+    for sock in &addrs {
+        if is_disallowed_configured_endpoint_ip(sock.ip()) {
+            return Err(format!(
+                "probe target rejected: host resolves to link-local or invalid IP {}",
+                sock.ip()
+            ));
         }
     }
-    Ok(parsed)
+    Ok((parsed, addrs))
 }
 
 pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Value {
@@ -270,28 +306,37 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
     } else {
         validate_probe_url_ssrf(&probe_url)
     };
-    if let Err(ssrf_err) = ssrf_check {
-        return json!({
-            "ok": false,
-            "reachable": false,
-            "httpStatus": Value::Null,
-            "latencyMs": start.elapsed().as_millis() as u64,
-            "error": ssrf_err,
-            "profile_id": profile_id,
-            "capabilities": {
-                "toolCalls": caps.tool_calls,
-                "imageInput": caps.image_input,
-                "reasoning": caps.reasoning,
-                "samplingParameters": caps.sampling_parameters
-            }
-        });
-    }
+    let (validated_url, pinned_addrs) = match ssrf_check {
+        Ok(pair) => pair,
+        Err(ssrf_err) => {
+            return json!({
+                "ok": false,
+                "reachable": false,
+                "httpStatus": Value::Null,
+                "latencyMs": start.elapsed().as_millis() as u64,
+                "error": ssrf_err,
+                "profile_id": profile_id,
+                "capabilities": {
+                    "toolCalls": caps.tool_calls,
+                    "imageInput": caps.image_input,
+                    "reasoning": caps.reasoning,
+                    "samplingParameters": caps.sampling_parameters
+                }
+            });
+        }
+    };
 
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     if is_loopback_url(&probe_url) {
         builder = builder.no_proxy();
+    }
+    if let Some(host) = validated_url.host_str() {
+        let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+        if !pinned_addrs.is_empty() && clean_host.parse::<IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(host, &pinned_addrs);
+        }
     }
     let client = match builder.build() {
         Ok(c) => c,

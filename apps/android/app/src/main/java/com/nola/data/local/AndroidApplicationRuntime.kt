@@ -436,7 +436,11 @@ class AndroidApplicationRuntime(
         requireCurrentEnvelope(request)
         val response = try {
             AgentCoreNative.nativeApplicationSubmit(handle, request.toString().encodeToByteArray())
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (readOnly) {
+                runCatching { android.util.Log.e("AndroidApplicationRuntime", "Read-only JNI submit failed", error) }
+                throw error
+            }
             throw PendingMutation(request.getValue("request_id").jsonPrimitive.content)
         }
         return try {

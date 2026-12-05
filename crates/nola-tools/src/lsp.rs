@@ -27,8 +27,23 @@ use crate::{ToolContext, ToolHandler};
 
 const LSP_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_LSP_POOL_SESSIONS: usize = 8;
+const MAX_PUBLISHED_DIAGNOSTIC_URIS: usize = 256;
 pub(crate) const MAX_LSP_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_LSP_HEADER_BYTES: usize = 8 * 1024;
+
+fn record_published_diagnostics(
+    cache: &mut BTreeMap<String, Vec<Value>>,
+    uri: String,
+    diagnostics: Vec<Value>,
+    max_uris: usize,
+) {
+    if !cache.contains_key(&uri) && cache.len() >= max_uris {
+        if let Some(evict_key) = cache.keys().next().cloned() {
+            cache.remove(&evict_key);
+        }
+    }
+    cache.insert(uri, diagnostics);
+}
 
 #[derive(Debug, Clone)]
 struct LspServerSpec {
@@ -392,7 +407,12 @@ impl LspSession {
                                     .and_then(|v| v.as_array())
                                     .cloned()
                                     .unwrap_or_default();
-                                diags_bg.lock().unwrap().insert(uri.to_string(), list);
+                                record_published_diagnostics(
+                                    &mut diags_bg.lock().unwrap(),
+                                    uri.to_string(),
+                                    list,
+                                    MAX_PUBLISHED_DIAGNOSTIC_URIS,
+                                );
                             }
                         }
                     }
@@ -524,8 +544,13 @@ impl LspSession {
                 path.display()
             ));
         }
+        let (_, raw_bytes) = crate::file_pipeline::read_regular_file_bounded(
+            path,
+            crate::file_pipeline::MAX_READ_TEXT_BYTES,
+        )
+        .map_err(|e| e.into_message())?;
+        let text = String::from_utf8(raw_bytes).map_err(|e| e.to_string())?;
         let uri = path_to_uri(path);
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let current_ver = self
             .opened_docs
             .lock()
@@ -632,6 +657,7 @@ type LspPoolKey = (String, PathBuf, String);
 #[derive(Default)]
 pub struct LspPool {
     sessions: Mutex<BTreeMap<LspPoolKey, Arc<LspSession>>>,
+    spawn_locks: Mutex<BTreeMap<LspPoolKey, Arc<Mutex<()>>>>,
 }
 
 impl LspPool {
@@ -669,25 +695,53 @@ impl LspPool {
                 return Ok(existing);
             }
         }
+
+        // Single-flight guard per (session_id, workspace_root, language_id) so concurrent callers
+        // do not spawn duplicate LSP servers for the same key.
+        let key_lock = {
+            let mut locks = self.spawn_locks.lock().unwrap_or_else(|e| e.into_inner());
+            locks
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _single_flight = key_lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        if let Some(existing) = self.sessions.lock().unwrap().get(&key).cloned() {
+            if existing.is_healthy() {
+                existing.touch();
+                return Ok(existing);
+            }
+        }
+
         let session = Arc::new(LspSession::spawn(spec, workspace_root)?);
-        let mut guard = self.sessions.lock().unwrap();
-        guard.retain(|_, s| s.is_healthy());
-        guard.insert(key, Arc::clone(&session));
-        while guard.len() > MAX_LSP_POOL_SESSIONS {
-            let victim = guard
-                .iter()
-                .filter(|(_, s)| s.is_idle())
-                .min_by_key(|(_, s)| s.last_used_ms.load(Ordering::Relaxed))
-                .or_else(|| {
-                    guard
-                        .iter()
-                        .min_by_key(|(_, s)| s.last_used_ms.load(Ordering::Relaxed))
-                })
-                .map(|(k, _)| k.clone());
-            if let Some(k) = victim {
-                guard.remove(&k);
-            } else {
-                break;
+        {
+            let mut guard = self.sessions.lock().unwrap();
+            guard.retain(|_, s| s.is_healthy());
+            guard.insert(key, Arc::clone(&session));
+            while guard.len() > MAX_LSP_POOL_SESSIONS {
+                let victim = guard
+                    .iter()
+                    .filter(|(_, s)| s.is_idle())
+                    .min_by_key(|(_, s)| s.last_used_ms.load(Ordering::Relaxed))
+                    .or_else(|| {
+                        guard
+                            .iter()
+                            .min_by_key(|(_, s)| s.last_used_ms.load(Ordering::Relaxed))
+                    })
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = victim {
+                    guard.remove(&k);
+                } else {
+                    break;
+                }
+            }
+        }
+        drop(_single_flight);
+        drop(key_lock);
+        if let Ok(mut locks) = self.spawn_locks.lock() {
+            if locks.len() > MAX_LSP_POOL_SESSIONS * 2 {
+                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
             }
         }
         Ok(session)
@@ -906,5 +960,116 @@ impl ToolHandler for LspDiagnosticsTool {
                 })),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p2_37_published_diagnostics_cache_is_capped_at_max_uris() {
+        let mut cache: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for i in 0..(MAX_PUBLISHED_DIAGNOSTIC_URIS + 12) {
+            record_published_diagnostics(
+                &mut cache,
+                format!("file:///workspace/file_{i:04}.rs"),
+                vec![json!({"message": format!("diag_{i}")})],
+                MAX_PUBLISHED_DIAGNOSTIC_URIS,
+            );
+        }
+        assert_eq!(cache.len(), MAX_PUBLISHED_DIAGNOSTIC_URIS);
+
+        // Updating an existing URI does not shrink or grow the cache
+        let existing_key = cache.keys().next().unwrap().clone();
+        record_published_diagnostics(
+            &mut cache,
+            existing_key.clone(),
+            vec![json!({"message": "updated"})],
+            MAX_PUBLISHED_DIAGNOSTIC_URIS,
+        );
+        assert_eq!(cache.len(), MAX_PUBLISHED_DIAGNOSTIC_URIS);
+        assert_eq!(cache[&existing_key][0]["message"], "updated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p2_37_lsp_pool_single_flight_spawns_only_one_server_per_key() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let spawn_log = dir.path().join("spawns.log");
+        let mock_lsp = dir.path().join("mock_lsp.py");
+        std::fs::write(
+            &mock_lsp,
+            format!(
+                r#"import json, os, sys, time
+with open({log_path:?}, "a") as f:
+    f.write(f"{{os.getpid()}}\n")
+time.sleep(0.08)
+stdin = sys.stdin.buffer
+stdout = sys.stdout.buffer
+while True:
+    length = 0
+    while True:
+        line = stdin.readline()
+        if not line:
+            sys.exit(0)
+        if line in (b"\r\n", b"\n"):
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":", 1)[1].strip())
+    body = stdin.read(length)
+    if not body:
+        sys.exit(0)
+    msg = json.loads(body.decode("utf-8"))
+    if msg.get("method") == "initialize" and "id" in msg:
+        resp = json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"capabilities": {{}}}}}}).encode("utf-8")
+        stdout.write(f"Content-Length: {{len(resp)}}\r\n\r\n".encode("ascii") + resp)
+        stdout.flush()
+"#,
+                log_path = spawn_log.to_string_lossy().to_string()
+            ),
+        )
+        .unwrap();
+
+        let spec = LspServerSpec {
+            language_id: "mock".into(),
+            bin: "python3".into(),
+            args: vec![mock_lsp.to_string_lossy().into_owned()],
+            extensions: vec!["mock".into()],
+            source: "test",
+        };
+        let pool = Arc::new(LspPool::default());
+        let barrier = Arc::new(Barrier::new(4));
+        let workspace = dir.path().to_path_buf();
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let pool = Arc::clone(&pool);
+                let barrier = Arc::clone(&barrier);
+                let workspace = workspace.clone();
+                let spec = spec.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    pool.get_or_spawn("sess-1", &workspace, &spec).unwrap()
+                })
+            })
+            .collect();
+
+        let sessions: Vec<Arc<LspSession>> =
+            handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for s in &sessions[1..] {
+            assert!(
+                Arc::ptr_eq(&sessions[0], s),
+                "concurrent get_or_spawn calls for the same key must share a single LspSession"
+            );
+        }
+        let log_contents = std::fs::read_to_string(&spawn_log).unwrap();
+        let spawn_count = log_contents.lines().filter(|l| !l.trim().is_empty()).count();
+        assert_eq!(
+            spawn_count, 1,
+            "single-flight guard must spawn exactly 1 LSP process (got {spawn_count})"
+        );
     }
 }

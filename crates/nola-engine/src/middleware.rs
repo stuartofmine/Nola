@@ -123,7 +123,12 @@ impl ToolExecutionMiddleware {
         // Bounded to 3 rounds so mutually-modifying hooks cannot loop indefinitely.
         for round in 0..3 {
             let mut modified_this_round = false;
-            let pre_decisions = self.hooks.run_event(HookEvent::PreToolUse, tool_name, &args);
+            let pre_decisions = self.hooks.run_event_cancellable(
+                HookEvent::PreToolUse,
+                tool_name,
+                &args,
+                ctx.cancel.as_deref(),
+            );
             for dec in pre_decisions {
                 match dec {
                     HookDecision::Allow => {}
@@ -202,10 +207,12 @@ impl ToolExecutionMiddleware {
             "summary": result.payload.ui_summary(),
             "effects": result.effects,
         });
-        for dec in self
-            .hooks
-            .run_event(HookEvent::PostToolUse, tool_name, &post_payload)
-        {
+        for dec in self.hooks.run_event_cancellable(
+            HookEvent::PostToolUse,
+            tool_name,
+            &post_payload,
+            ctx.cancel.as_deref(),
+        ) {
             if let HookDecision::InjectContext { text } = dec {
                 reminders.push(RuntimeReminder {
                     tag: "post_hook".into(),

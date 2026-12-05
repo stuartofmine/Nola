@@ -1898,3 +1898,255 @@ fn gemini_sse_rejects_premature_eof_without_finish_reason_and_accepts_valid_stre
     assert_eq!(streamed, "hello world");
     assert_eq!(resp.stop_reason, ModelStopReason::Stop);
 }
+
+#[test]
+fn p1_08_privacy_redactor_redacts_reasoning_siblings_while_preserving_encrypted_content() {
+    let fake_openai_key = format!("sk-proj-{}", "1234567890abcdefghijklmnop");
+    let fake_gh_token = format!("ghp_{}", "123456789012345678901234567890123456");
+    let opaque_blob = format!("gAAAAABencrypted_secret_{fake_openai_key}_blob==");
+    let req = StructuredModelRequest {
+        frozen_system_prefix: vec![],
+        prefix_stable_tools: vec![],
+        history: vec![HistoryMessage::Assistant {
+            content: "done".into(),
+            reasoning: None,
+            tool_calls: vec![],
+            continuation: Some(ProviderContinuation {
+                protocol: ModelProtocol::OpenAiResponses,
+                model: "gpt-5".into(),
+                response_id: Some("resp_1".into()),
+                items: vec![json!({
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "encrypted_content": opaque_blob,
+                    "summary": [
+                        {
+                            "type": "summary_text",
+                            "text": format!("Found key {fake_openai_key} in config")
+                        }
+                    ],
+                    "content": format!("Contact alice@example.com with {fake_gh_token}")
+                })],
+            }),
+        }],
+        ephemeral_tail_reminders: vec![],
+        max_output_tokens: 1024,
+        json_schema: None,
+    };
+
+    let redacted =
+        PrivacyRedactor::sanitize_request("https://api.openai.com/v1/responses", &req);
+    let cont = match &redacted.history[0] {
+        HistoryMessage::Assistant { continuation, .. } => continuation.as_ref().unwrap(),
+        _ => panic!("expected assistant message"),
+    };
+    let item = &cont.items[0];
+    assert_eq!(
+        item["encrypted_content"].as_str(),
+        Some(opaque_blob.as_str()),
+        "encrypted_content must remain untouched"
+    );
+    let summary_text = item["summary"][0]["text"].as_str().unwrap();
+    assert!(
+        !summary_text.contains(&fake_openai_key),
+        "summary sibling must be redacted: {summary_text}"
+    );
+    let content_text = item["content"].as_str().unwrap();
+    assert!(
+        !content_text.contains(&fake_gh_token),
+        "content sibling secret must be redacted: {content_text}"
+    );
+    assert!(
+        !content_text.contains("alice@example.com"),
+        "content sibling email must be redacted for external endpoint: {content_text}"
+    );
+}
+
+#[test]
+fn p1_10_siwc_responses_stream_bypasses_total_timeout_and_sse_io_timeout_honors_cap() {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    // Part A: SiwcResponses with stream=false still sends an SSE stream that spans > request_timeout
+    // total wall time (while each chunk arrives within request_timeout idle limit).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = std::io::Read::read(&mut sock, &mut buf);
+        let _ = sock.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+        );
+        let chunks = [
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"A\"}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"B\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}\n\n",
+        ];
+        for c in chunks {
+            std::thread::sleep(Duration::from_millis(80));
+            let frame = format!("{:x}\r\n{}\r\n", c.len(), c);
+            let _ = sock.write_all(frame.as_bytes());
+            let _ = sock.flush();
+        }
+        let _ = sock.write_all(b"0\r\n\r\n");
+        let _ = sock.flush();
+    });
+
+    let client = LlmClient::new_with_timeouts(
+        Duration::from_millis(150),
+        Duration::from_millis(160),
+    )
+    .unwrap()
+    .with_max_retries(0);
+    let mut route = sample_route(ModelProtocol::SiwcResponses);
+    route.endpoint = format!("http://{addr}");
+    route.api_key = "test-siwc-token".into();
+    let resp = client
+        .complete(&route, &sample_request(false), false, &mut |_| {})
+        .expect("SiwcResponses SSE stream must not fail due to total-body request_timeout");
+    assert_eq!(resp.content, "AB");
+    server.join().unwrap();
+
+    // Part B: SSE chunk idle timeout inside LlmError::Io must honor max_timeout_retries (default 1),
+    // not retry up to max_retries (e.g., 4).
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_srv = Arc::clone(&attempts);
+    let timeout_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let timeout_addr = timeout_listener.local_addr().unwrap();
+    let timeout_server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut sock, _)) = timeout_listener.accept() else {
+                break;
+            };
+            attempts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut sock, &mut buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+            );
+            let _ = sock.flush();
+            // Hold connection open past idle timeout so ResponseReader returns WaitError::Timeout.
+            std::thread::sleep(Duration::from_millis(350));
+        }
+    });
+
+    let retry_client = LlmClient::new_with_timeouts(
+        Duration::from_millis(100),
+        Duration::from_millis(120),
+    )
+    .unwrap()
+    .with_max_retries(4);
+    let mut timeout_route = sample_route(ModelProtocol::OpenAiResponses);
+    timeout_route.endpoint = format!("http://{timeout_addr}");
+    let err = retry_client
+        .complete(&timeout_route, &sample_request(false), true, &mut |_| {})
+        .expect_err("stalled SSE stream must time out");
+    assert!(matches!(err, LlmError::Io(_)), "expected Io timeout, got {err:?}");
+    // 1 initial attempt + max_timeout_retries (1) = 2 total attempts, NOT 5 (1 + max_retries=4).
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "SSE WaitError::Timeout inside LlmError::Io must respect max_timeout_retries"
+    );
+    drop(timeout_server);
+}
+
+#[test]
+fn p1_14_openai_responses_sse_preserves_arrival_order_unique_ids_and_streamed_content() {
+    let adapter = adapter_for(ModelProtocol::OpenAiResponses);
+    let route = sample_route(ModelProtocol::OpenAiResponses);
+
+    // 1) Arrival order (z_call before a_call) + multiple missing call_ids get unique call_0/call_1.
+    let sse_calls = concat!(
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"z_call\",\"name\":\"first_tool\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"call_id\":\"z_call\",\"delta\":\"{\\\"n\\\":1}\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"a_call\",\"name\":\"second_tool\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"call_id\":\"a_call\",\"delta\":\"{\\\"n\\\":2}\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"third_tool\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"n\\\":3}\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"fourth_tool\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"n\\\":4}\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_calls\",\"status\":\"completed\",\"output\":[]}}\n\n"
+    );
+    let mut cursor = std::io::Cursor::new(sse_calls.as_bytes());
+    let resp = adapter
+        .parse_sse_stream(&route, &mut cursor, &mut |_| {})
+        .expect("responses SSE calls must parse");
+    let names: Vec<&str> = resp.tool_calls.iter().map(|c| c.name.as_str()).collect();
+    let ids: Vec<&str> = resp.tool_calls.iter().map(|c| c.call_id.as_str()).collect();
+    assert_eq!(names, vec!["first_tool", "second_tool", "third_tool", "fourth_tool"]);
+    assert_eq!(ids, vec!["z_call", "a_call", "call_2", "call_3"]);
+    assert_eq!(resp.tool_calls[2].arguments, json!({"n": 3}));
+    assert_eq!(resp.tool_calls[3].arguments, json!({"n": 4}));
+
+    // 2) Preserve streamed text when final response.completed has output items (e.g. reasoning only)
+    //    whose decoded.content is empty.
+    let sse_streamed_content = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"streamed answer\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_text\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[]}]}}\n\n"
+    );
+    let mut cursor2 = std::io::Cursor::new(sse_streamed_content.as_bytes());
+    let resp2 = adapter
+        .parse_sse_stream(&route, &mut cursor2, &mut |_| {})
+        .expect("responses SSE must preserve streamed content");
+    assert_eq!(resp2.content, "streamed answer");
+}
+
+#[test]
+fn p1_15_anthropic_sse_seeds_content_block_start_and_updates_all_message_delta_usage() {
+    let adapter = adapter_for(ModelProtocol::AnthropicMessages);
+    let route = sample_route(ModelProtocol::AnthropicMessages);
+
+    let sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"seed thought \",\"signature\":\"sig_seed_\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"more thought\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"tail\"}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"Hello \"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"world\"}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"opaque_data\"}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":42,\"cache_read_input_tokens\":1200,\"cache_creation_input_tokens\":300,\"output_tokens\":88}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+
+    let mut cursor = std::io::Cursor::new(sse.as_bytes());
+    let mut streamed_text = String::new();
+    let mut streamed_reasoning = String::new();
+    let resp = adapter
+        .parse_sse_stream(&route, &mut cursor, &mut |d| match d {
+            ModelStreamDelta::Text(t) => streamed_text.push_str(&t),
+            ModelStreamDelta::Reasoning(r) => streamed_reasoning.push_str(&r),
+            _ => {}
+        })
+        .expect("anthropic SSE must parse");
+
+    assert_eq!(resp.content, "Hello world");
+    assert_eq!(streamed_text, "Hello world");
+    assert_eq!(resp.reasoning.as_deref(), Some("seed thought more thought"));
+    assert_eq!(streamed_reasoning, "seed thought more thought");
+    assert_eq!(resp.usage.input_tokens, 42);
+    assert_eq!(resp.usage.cache_read_tokens, 1200);
+    assert_eq!(resp.usage.cache_write_tokens, 300);
+    assert_eq!(resp.usage.output_tokens, 88);
+
+    let cont = resp.continuation.expect("expected anthropic continuation");
+    assert_eq!(cont.items[0]["type"], "thinking");
+    assert_eq!(cont.items[0]["thinking"], "seed thought more thought");
+    assert_eq!(cont.items[0]["signature"], "sig_seed_tail");
+    assert_eq!(cont.items[1]["type"], "text");
+    assert_eq!(cont.items[1]["text"], "Hello world");
+    assert_eq!(cont.items[2]["type"], "redacted_thinking");
+    assert_eq!(cont.items[2]["data"], "opaque_data");
+}

@@ -93,6 +93,12 @@ test('ExpertRoomManager omits bubble color picker and legacy Rooms tab', () => {
     assert.equal(source.includes('role="tablist"'), false);
 });
 
+test('InspectorBrowserPdfPanel keeps browser section visible when native browser is connected (#67)', () => {
+    const source = readFileSync(new URL('../components/InspectorBrowserPdfPanel.svelte', import.meta.url), 'utf8');
+    assert.equal(source.includes("section === 'browser' && !browserState.nativeConnected"), false);
+    assert.equal(source.includes("{#if section === 'browser'}"), true);
+});
+
 test('parseMarkdown converts <br> variants inside 8KB+ tables to br nodes while preserving inline code and escaping arbitrary HTML', () => {
     const rows: string[] = [];
     for (let i = 0; i < 45; i++) {

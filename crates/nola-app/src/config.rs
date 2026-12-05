@@ -1052,8 +1052,26 @@ pub(crate) fn resolve_requested_model_selection(
     None
 }
 
+static SHARED_LLM_CLIENT_300: std::sync::OnceLock<nola_llm::LlmClient> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn shared_llm_client(timeout: u64) -> Result<nola_llm::LlmClient, nola_llm::LlmError> {
+    if timeout == 300 {
+        if let Some(client) = SHARED_LLM_CLIENT_300.get() {
+            return Ok(client.clone());
+        }
+        let client = nola_llm::LlmClient::new(timeout)?;
+        let _ = SHARED_LLM_CLIENT_300.set(client.clone());
+        return Ok(SHARED_LLM_CLIENT_300.get().cloned().unwrap_or(client));
+    }
+    nola_llm::LlmClient::new(timeout)
+}
+
 pub(crate) fn http_model_caller(timeout: u64) -> Result<nola_engine::HttpModelCaller, nola_llm::LlmError> {
-    Ok(nola_engine::HttpModelCaller::new(timeout)?.with_expert_route_resolver(resolve_expert_route))
+    Ok(
+        nola_engine::HttpModelCaller::from_client(shared_llm_client(timeout)?)
+            .with_expert_route_resolver(resolve_expert_route),
+    )
 }
 
 fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {

@@ -27,8 +27,10 @@ after(async () => { await server.close(); });
 
 const {
     attachV2ConversationToRoom,
+    deduplicateSeededDelta,
     dispatchV2StreamFrame,
     extractPendingInteractionsFromSnapshot,
+    formatPermissionSummary,
     messageRenderKey,
     normalizeSubagentTaskStatus,
     parseRuntimeSnapshot,
@@ -1221,4 +1223,51 @@ test('capabilities builtin and restoredSkill recognize isBuiltIn and built-in', 
     assert.equal(restoredByFlag.content, 'original');
     const restoredBySource = restoredSkill({ source: 'built-in', content: 'edited', default_content: 'default' });
     assert.equal(restoredBySource.content, 'default');
+});
+
+test('formatPermissionSummary safely renders undefined and non-JSON-serializable argument values (#70)', () => {
+    const summary = formatPermissionSummary({
+        requestId: 'req-undef-1',
+        tool: 'custom_tool',
+        arguments: {
+            missing: undefined,
+            fn: () => 'noop',
+            count: 42,
+        } as Record<string, unknown>,
+    });
+    assert.equal(summary.headline, 'custom_tool');
+    assert.equal(summary.target, 'missing: undefined · fn: undefined · count: 42');
+});
+
+test('deduplicateSeededDelta avoids duplicating replayed live_turn text and reasoning (#65)', () => {
+    // 1. Multi-chunk prefix replay followed by fresh suffix
+    let seeded = 'Hello world';
+    let acc = seeded;
+    for (const chunk of ['Hello', ' world', '!']) {
+        const res = deduplicateSeededDelta(seeded, chunk);
+        seeded = res.remainingSeeded;
+        acc += res.append;
+    }
+    assert.equal(acc, 'Hello world!');
+    assert.equal(seeded, '');
+
+    // 2. Single-chunk superset replay
+    const superset = deduplicateSeededDelta('Thinking step 1', 'Thinking step 1 -> step 2');
+    assert.equal(superset.append, ' -> step 2');
+    assert.equal(superset.remainingSeeded, '');
+
+    // 3. Partial suffix/prefix overlap
+    const overlap = deduplicateSeededDelta('Hello wor', 'world!');
+    assert.equal(overlap.append, 'ld!');
+    assert.equal(overlap.remainingSeeded, '');
+
+    // 4. Fresh non-overlapping delta does not drop short coincidental chars
+    const fresh = deduplicateSeededDelta('Hello ', ' next');
+    assert.equal(fresh.append, ' next');
+    assert.equal(fresh.remainingSeeded, '');
+
+    // 5. Empty seeded passes through untouched
+    const passthrough = deduplicateSeededDelta('', 'delta');
+    assert.equal(passthrough.append, 'delta');
+    assert.equal(passthrough.remainingSeeded, '');
 });
