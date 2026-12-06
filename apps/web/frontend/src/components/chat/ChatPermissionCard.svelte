@@ -4,7 +4,7 @@
     import type {
         formatPermissionSummary,
         V2PermissionPrompt,
-        V2PermissionScope,
+        V2PermissionResolution,
     } from '../../lib/v2Chat';
 
     let {
@@ -18,11 +18,14 @@
         summary: ReturnType<typeof formatPermissionSummary>;
         queueCount: number;
         submitting: boolean;
-        ondecision: (allow: boolean, scope?: V2PermissionScope) => void;
+        ondecision: (decision: V2PermissionResolution) => void;
     } = $props();
 
     const isHighRiskPermission = $derived(prompt.riskLevel === 'high');
-    const allowSessionGrant = $derived(prompt.allowSessionGrant === true);
+    const allowSessionGrant = $derived(prompt.allowSessionGrant !== false);
+    const suggestedPrefix = $derived(
+        typeof prompt.suggestedPrefix === 'string' ? prompt.suggestedPrefix.trim() : '',
+    );
     const effectiveTarget = $derived(prompt.targetPreview || summary.target);
 </script>
 
@@ -89,7 +92,7 @@
             type="button"
             class="danger-outline"
             disabled={submitting}
-            onclick={() => ondecision(false)}
+            onclick={() => ondecision('deny')}
         >
             {t($locale, 'chatPermission.deny')}
         </button>
@@ -99,7 +102,17 @@
                     type="button"
                     class="choice-action-btn"
                     disabled={submitting}
-                    onclick={() => ondecision(true, 'session')}
+                    onclick={() => ondecision('allow_always')}
+                >
+                    {suggestedPrefix
+                        ? t($locale, 'chatPermission.allowAlwaysPrefix', { prefix: suggestedPrefix })
+                        : t($locale, 'chatPermission.allowAlways')}
+                </button>
+                <button
+                    type="button"
+                    class="choice-action-btn"
+                    disabled={submitting}
+                    onclick={() => ondecision('allow_session')}
                 >
                     {t($locale, 'chatPermission.allowConversation')}
                 </button>
@@ -108,7 +121,7 @@
                 type="button"
                 class="primary"
                 disabled={submitting}
-                onclick={() => ondecision(true, 'once')}
+                onclick={() => ondecision('allow_once')}
             >
                 {t($locale, 'chatPermission.allowOnce')}
             </button>

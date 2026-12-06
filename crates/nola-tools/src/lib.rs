@@ -100,7 +100,7 @@ impl ToolContext {
             lsp: Arc::new(LspPool::default()),
             network_allowed: true,
             interactive_user_input: false,
-            permission_profile: PermissionProfile::Cautious,
+            permission_profile: PermissionProfile::WorkspaceAuto,
             sandbox_mode: SandboxMode::Auto,
             code_mode_dispatcher: None,
             available_tool_names: Vec::new(),

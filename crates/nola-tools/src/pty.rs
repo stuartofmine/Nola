@@ -880,7 +880,8 @@ impl ToolHandler for PtyExecTool {
                         "rows": { "type": "integer", "description": "Terminal rows (default 36; used by exec and resize)" },
                         "offset": { "type": "integer", "description": "Optional non-destructive byte offset into the PTY output log" },
                         "max_bytes": { "type": "integer", "description": "Maximum bytes to return from the PTY output log (default 8192)" },
-                        "yield_ms": { "type": "integer", "description": "Wait ms before capturing VT100 screen (default 500)" }
+                        "yield_ms": { "type": "integer", "description": "Wait ms before capturing VT100 screen (default 500)" },
+                        "require_escalated": { "type": "boolean", "description": "Request running outside the workspace OS sandbox (triggers user approval)" }
                     }
                 }),
             },

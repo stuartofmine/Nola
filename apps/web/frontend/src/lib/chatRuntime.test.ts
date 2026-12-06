@@ -33,6 +33,7 @@ const {
     formatPermissionSummary,
     messageRenderKey,
     normalizeSubagentTaskStatus,
+    normalizeV2PermissionProfile,
     parseRuntimeSnapshot,
     parseSubagentTask,
     parseV2ToolCalls,
@@ -100,6 +101,7 @@ test('ConversationRuntimeSnapshot adapter hydrates control state and preserves F
                 conversation_id: 'conv-1',
                 tool_name: 'bash',
                 reason: 'Run tests',
+                suggested_prefix: 'cargo test',
                 arguments: { command: 'cargo test' },
             },
             {
@@ -143,10 +145,33 @@ test('ConversationRuntimeSnapshot adapter hydrates control state and preserves F
         extracted.permissions.map((p: { requestId: string }) => p.requestId),
         ['zzz-first', 'aaa-second'],
     );
+    assert.equal(extracted.permissions[0]?.suggestedPrefix, 'cargo test');
+    assert.equal(extracted.permissions[1]?.suggestedPrefix, undefined);
     assert.deepEqual(extracted.questions, [
         { requestId: 'q-1', question: 'Choose target', options: ['macOS', 'Web'] },
     ]);
     assert.deepEqual(snap.background_tasks, []);
+
+    assert.equal(normalizeV2PermissionProfile('workspace_auto'), 'workspace_auto');
+    assert.equal(normalizeV2PermissionProfile('cautious'), 'cautious');
+    assert.equal(normalizeV2PermissionProfile('allow_all'), 'allow_all');
+    assert.equal(normalizeV2PermissionProfile(undefined), 'workspace_auto');
+
+    let streamPrompt: { requestId: string; suggestedPrefix?: string | null } | undefined;
+    dispatchV2StreamFrame(
+        `data: ${JSON.stringify({
+            type: 'permission_requested',
+            request_id: 'perm-stream-1',
+            tool: 'bash',
+            reason: 'Run git status',
+            suggested_prefix: 'git status',
+            allow_session_grant: true,
+            arguments: { command: 'git status -s' },
+        })}`,
+        { onPermissionRequested: prompt => { streamPrompt = prompt; } },
+    );
+    assert.equal(streamPrompt?.requestId, 'perm-stream-1');
+    assert.equal(streamPrompt?.suggestedPrefix, 'git status');
 });
 
 test('ConversationRuntimeSnapshot parses background_tasks with schema_version = 1 compatibility', () => {

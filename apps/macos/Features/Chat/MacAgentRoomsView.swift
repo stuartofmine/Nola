@@ -76,6 +76,7 @@ private struct MacRoomOwnerControls: View {
                 MacHostPermissionCard(request: request,
                     allowOnce: { model.resolvePermission(allow: true, scope: .once, requestID: request.id, expectedRequest: request) },
                     allowConversation: { model.resolvePermission(allow: true, scope: .conversation, requestID: request.id, expectedRequest: request) },
+                    allowAlways: { model.resolvePermission(allow: true, scope: .always, requestID: request.id, expectedRequest: request) },
                     deny: { model.resolvePermission(allow: false, requestID: request.id, expectedRequest: request) },
                     isResolving: model.isResolvingPermission,
                     provideInstruction: { try await model.providePermissionInstruction($0, requestID: request.id, expectedRequest: request) },

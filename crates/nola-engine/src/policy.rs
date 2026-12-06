@@ -183,6 +183,37 @@ pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
     is_hard_sensitive_path(path).or_else(|| is_generic_sensitive_name(path))
 }
 
+/// Returns a concise reason if `path` targets protected workspace metadata inside `workspace_root`
+/// (`.git/hooks`, `.git/config`, `.git/info/attributes`, or `.nola`).
+pub fn is_protected_workspace_meta_path(path: &Path, workspace_root: &Path) -> Option<&'static str> {
+    let ws_canon = canonicalize_nearest_ancestor(workspace_root);
+    let target_canon = if path.is_absolute() {
+        canonicalize_nearest_ancestor(path)
+    } else {
+        canonicalize_nearest_ancestor(&workspace_root.join(path))
+    };
+    let rel = target_canon.strip_prefix(&ws_canon).ok()?;
+    let comps: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(os) => Some(os.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    match comps.first().map(String::as_str) {
+        Some(".nola") => Some(".nola"),
+        Some(".git") => match comps.get(1).map(String::as_str) {
+            Some("hooks") => Some(".git/hooks"),
+            Some("config") => Some(".git/config"),
+            Some("info") if comps.get(2).map(String::as_str) == Some("attributes") => {
+                Some(".git/info/attributes")
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Workspace-aware sensitivity check:
 /// - True system/secret markers (`.ssh`, `.env`, `.aws`, `.gnupg`, `id_rsa`, `.pem`, `.key`,
 ///   `vault.enc`, `.nola`, `/etc/shadow`, `Library/Keychains`, Nola DB/state) are ALWAYS checked
@@ -387,6 +418,7 @@ fn dangerous_argv_reason(tokens: &[String], depth: usize) -> Option<&'static str
 
     match cmd_base {
         "rm" if rm_args_include_force_option(args) => Some("forced_rm"),
+        "git" => git_args_dangerous_reason(args),
         "sudo" => {
             let mut i = 0;
             while let Some(a) = args.get(i) {
@@ -462,6 +494,257 @@ fn rm_args_include_force_option(args: &[String]) -> bool {
                     .strip_prefix('-')
                     .is_some_and(|flags| !flags.starts_with('-') && flags.contains('f'))
         })
+}
+
+fn git_args_dangerous_reason(args: &[String]) -> Option<&'static str> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if !a.starts_with('-') {
+            break;
+        }
+        if matches!(
+            a,
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+        ) {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    let subcmd = args.get(i)?.as_str();
+    let sub_args = &args[i + 1..];
+    match subcmd {
+        "push" => {
+            if sub_args.iter().take_while(|a| a.as_str() != "--").any(|a| {
+                a == "--force"
+                    || a == "--force-with-lease"
+                    || a.starts_with("--force-with-lease=")
+                    || a == "--force-if-includes"
+                    || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
+            }) {
+                Some("git_force_push")
+            } else {
+                None
+            }
+        }
+        "reset" => {
+            if sub_args
+                .iter()
+                .take_while(|a| a.as_str() != "--")
+                .any(|a| a == "--hard")
+            {
+                Some("git_hard_reset")
+            } else {
+                None
+            }
+        }
+        "clean" => {
+            if sub_args.iter().take_while(|a| a.as_str() != "--").any(|a| {
+                a == "--force"
+                    || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
+            }) {
+                Some("git_force_clean")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Extract a safe, non-chaining command prefix suitable for a persistent `bash_prefix:` allow rule
+/// (e.g. `"cargo test"`, `"npm run build"`, `"git commit"`, `"pytest"`).
+/// Returns `None` for empty, chained, redirected, subshell, sensitive, dangerous, wrapper, or
+/// unrecognized commands.
+pub fn suggest_command_prefix(command: &str) -> Option<String> {
+    let cmd = command.trim();
+    if cmd.is_empty() || cmd.contains('\0') {
+        return None;
+    }
+    if cmd.contains('\n') || cmd.contains('\r') || cmd.contains('`') || cmd.contains("$(") {
+        return None;
+    }
+    // Reject unquoted chaining, redirection, subshell, or unclosed quotes.
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                }
+            }
+            Some('"') => {
+                if ch == '\\' {
+                    chars.next()?;
+                } else if ch == '"' {
+                    quote = None;
+                } else if ch == '`' || (ch == '$' && chars.peek() == Some(&'(')) {
+                    return None;
+                }
+            }
+            Some(_) => unreachable!(),
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '\\' => {
+                    chars.next()?;
+                }
+                ';' | '|' | '&' | '>' | '<' | '(' | ')' | '`' => return None,
+                '$' if chars.peek() == Some(&'(') => return None,
+                _ => {}
+            },
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if bash_command_sensitive_reason(cmd).is_some()
+        || dangerous_shell_command_reason(cmd).is_some()
+    {
+        return None;
+    }
+    let tokens = tokenize_readonly_segment(cmd)?;
+    let raw_bin = tokens.first()?.as_str();
+    if raw_bin.is_empty() || is_env_assignment(raw_bin) {
+        return None;
+    }
+    let bin = if raw_bin == "./gradlew" {
+        "./gradlew"
+    } else {
+        normalize_readonly_executable(raw_bin)?
+    };
+    // Always reject shell / privilege / eval / meta wrappers.
+    if matches!(
+        bin,
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "eval"
+            | "exec"
+            | "sudo"
+            | "su"
+            | "doas"
+            | "env"
+            | "xargs"
+    ) {
+        return None;
+    }
+    // Reject scripting interpreters invoking inline code (and interpreters in general are not in allowlist).
+    if matches!(bin, "python" | "python3" | "node" | "ruby" | "perl" | "php") {
+        return None;
+    }
+
+    let is_safe_ident = |s: &str| -> bool {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+    };
+
+    // 3-token compound dev commands: `npm/pnpm/yarn/bun run <script>` and `cargo nextest run`.
+    if matches!(bin, "npm" | "pnpm" | "yarn" | "bun")
+        && tokens.get(1).map(String::as_str) == Some("run")
+    {
+        let script = tokens.get(2)?.as_str();
+        if is_safe_ident(script) {
+            return Some(format!("{bin} run {script}"));
+        }
+        return None;
+    }
+    if bin == "cargo"
+        && tokens.get(1).map(String::as_str) == Some("nextest")
+        && tokens.get(2).map(String::as_str) == Some("run")
+    {
+        return Some("cargo nextest run".to_string());
+    }
+
+    // 2-token subcommand families.
+    if matches!(
+        bin,
+        "cargo"
+            | "git"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "bun"
+            | "gh"
+            | "docker"
+            | "kubectl"
+            | "uv"
+            | "pip"
+            | "pip3"
+            | "go"
+            | "dotnet"
+            | "make"
+            | "gradle"
+            | "./gradlew"
+            | "brew"
+            | "apt"
+            | "systemctl"
+            | "terraform"
+            | "helm"
+    ) {
+        let subcmd = tokens.get(1)?.as_str();
+        if !is_safe_ident(subcmd) {
+            return None;
+        }
+        let sub_lc = subcmd.to_ascii_lowercase();
+        if matches!(
+            sub_lc.as_str(),
+            "rm" | "remove"
+                | "delete"
+                | "destroy"
+                | "uninstall"
+                | "purge"
+                | "prune"
+                | "clean"
+                | "reset"
+                | "wipe"
+        ) {
+            return None;
+        }
+        if bin == "git"
+            && sub_lc == "push"
+            && tokens[2..].iter().any(|a| {
+                a == "--force"
+                    || a == "-f"
+                    || a == "--force-with-lease"
+                    || a.starts_with("--force-with-lease=")
+                    || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
+            })
+        {
+            return None;
+        }
+        return Some(format!("{bin} {subcmd}"));
+    }
+
+    // 1-token safe tools.
+    if matches!(
+        bin,
+        "pytest"
+            | "vitest"
+            | "jest"
+            | "eslint"
+            | "prettier"
+            | "ruff"
+            | "mypy"
+            | "tsc"
+            | "swift"
+            | "xcodebuild"
+            | "ninja"
+            | "cmake"
+            | "mvn"
+            | "rspec"
+            | "phpunit"
+            | "black"
+            | "flake8"
+    ) {
+        return Some(bin.to_string());
+    }
+
+    None
 }
 
 fn extract_shell_c_script(args: &[String]) -> Option<&str> {
@@ -2598,7 +2881,10 @@ pub fn persist_session_target_approval(
     }
     if extract_file_paths(tool, args, workspace)
         .iter()
-        .any(|p| is_sensitive_path_in_workspace(p, workspace, tool).is_some())
+        .any(|p| {
+            is_sensitive_path_in_workspace(p, workspace, tool).is_some()
+                || is_protected_workspace_meta_path(Path::new(p), workspace).is_some()
+        })
     {
         return Ok(());
     }
@@ -2657,7 +2943,7 @@ pub struct EffectivePolicy {
 impl Default for EffectivePolicy {
     fn default() -> Self {
         Self {
-            profile: PermissionProfile::Cautious,
+            profile: PermissionProfile::WorkspaceAuto,
             workspace_trusted: false,
             network_allowed: true,
             rules: Vec::new(),
@@ -2696,7 +2982,7 @@ impl EffectivePolicy {
         cli_profile: Option<PermissionProfile>,
         network_allowed: bool,
     ) -> (Self, Vec<String>) {
-        let mut profile = PermissionProfile::Cautious;
+        let mut profile = PermissionProfile::WorkspaceAuto;
         let mut rules: Vec<PermissionRule> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
@@ -2855,8 +3141,23 @@ impl EffectivePolicy {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("exec")
                     .eq_ignore_ascii_case("exec"));
+        let require_escalated = matches!(tool_name, "bash" | "pty_exec")
+            && args
+                .get("require_escalated")
+                .or_else(|| args.get("escalate"))
+                .and_then(|v| v.as_bool())
+                == Some(true);
+        let dangerous_shell_reason = if matches!(tool_name, "bash" | "pty_exec") {
+            args.get("command")
+                .and_then(|v| v.as_str())
+                .and_then(dangerous_shell_command_reason)
+        } else {
+            None
+        };
         let is_readonly_safe_shell = is_pty_exec_action
+            && !require_escalated
             && sensitive_reason.is_none()
+            && dangerous_shell_reason.is_none()
             && cwd_within_workspace
             && args
                 .get("command")
@@ -2899,6 +3200,9 @@ impl EffectivePolicy {
         } else {
             Vec::new()
         };
+        let protected_meta_reason = write_paths
+            .iter()
+            .find_map(|p| is_protected_workspace_meta_path(p, workspace_root));
 
         if tool_name == "set_workspace" {
             let raw = args
@@ -3084,7 +3388,11 @@ impl EffectivePolicy {
         if let Some((scope, pat)) = multi_resource_allow {
             let project_allow_blocked_by_guard = !matches!(scope, RuleScope::User | RuleScope::CliOverride)
                 && self.profile != PermissionProfile::AllowAll
-                && (sensitive_reason.is_some() || external_send);
+                && (sensitive_reason.is_some()
+                    || protected_meta_reason.is_some()
+                    || dangerous_shell_reason.is_some()
+                    || require_escalated
+                    || external_send);
             if !project_allow_blocked_by_guard {
                 return PermissionDecision {
                     action: PermissionAction::Allow,
@@ -3098,11 +3406,30 @@ impl EffectivePolicy {
             let project_allow_blocked_by_guard = rule.action == PermissionAction::Allow
                 && !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride)
                 && self.profile != PermissionProfile::AllowAll
-                && (sensitive_reason.is_some() || external_send);
+                && (sensitive_reason.is_some()
+                    || protected_meta_reason.is_some()
+                    || dangerous_shell_reason.is_some()
+                    || require_escalated
+                    || external_send);
             if !project_allow_blocked_by_guard {
                 return PermissionDecision {
                     action: rule.action,
                     reason: format!("matched {:?} rule for '{}'", rule.scope, rule.tool_pattern),
+                    domain,
+                };
+            }
+        }
+
+        // Protected workspace metadata guard: modifying `.git/hooks`, `.git/config`,
+        // `.git/info/attributes`, or `.nola` ALWAYS requires approval unless AllowAll
+        // or an explicit User/CliOverride Allow rule matched above.
+        if let Some(reason) = protected_meta_reason {
+            if self.profile != PermissionProfile::AllowAll {
+                return PermissionDecision {
+                    action: PermissionAction::Ask,
+                    reason: format!(
+                        "modifying protected workspace metadata '{reason}' requires approval"
+                    ),
                     domain,
                 };
             }
@@ -3126,11 +3453,32 @@ impl EffectivePolicy {
             }
         }
 
-        // Outbound external-send guard: NEVER auto-allow outbound send/POST under Cautious.
+        // Outbound external-send guard: NEVER auto-allow outbound send/POST under non-AllowAll.
         if external_send && self.profile != PermissionProfile::AllowAll {
             return PermissionDecision {
                 action: PermissionAction::Ask,
                 reason: format!("outbound external send via '{tool_name}' requires confirmation"),
+                domain,
+            };
+        }
+
+        // Dangerous shell command guard: forced rm, force-push, hard-reset, force-clean, etc.
+        // require explicit approval unless AllowAll or User/CliOverride Allow rule matched above.
+        if let Some(reason) = dangerous_shell_reason {
+            if self.profile != PermissionProfile::AllowAll {
+                return PermissionDecision {
+                    action: PermissionAction::Ask,
+                    reason: format!("dangerous shell command ({reason}) requires approval"),
+                    domain,
+                };
+            }
+        }
+
+        // Explicit sandbox escalation request (`require_escalated: true` / `escalate: true`).
+        if require_escalated && self.profile != PermissionProfile::AllowAll {
+            return PermissionDecision {
+                action: PermissionAction::Ask,
+                reason: "command requested execution outside workspace sandbox".into(),
                 domain,
             };
         }
@@ -3206,6 +3554,120 @@ impl EffectivePolicy {
                 PermissionDecision {
                     action: PermissionAction::Ask,
                     reason,
+                    domain,
+                }
+            }
+            PermissionProfile::WorkspaceAuto => {
+                // Destructive, desktop-control, external-cwd, or mutating MCP tools always ask.
+                if tool_name == "delete_file" {
+                    return PermissionDecision {
+                        action: PermissionAction::Ask,
+                        reason: "workspace_auto profile requires approval for delete_file".into(),
+                        domain,
+                    };
+                }
+                if tool_name == "computer" {
+                    return PermissionDecision {
+                        action: PermissionAction::Ask,
+                        reason: "workspace_auto profile requires approval for desktop control via computer".into(),
+                        domain,
+                    };
+                }
+                if matches!(tool_name, "bash" | "pty_exec") && !cwd_within_workspace {
+                    return PermissionDecision {
+                        action: PermissionAction::Ask,
+                        reason: format!(
+                            "workspace_auto profile requires approval for {tool_name} outside workspace"
+                        ),
+                        domain,
+                    };
+                }
+                if domain == CapabilityDomain::Mcp
+                    || tool_name.starts_with("mcp__")
+                    || tool_name.starts_with("mcp_")
+                {
+                    return PermissionDecision {
+                        action: PermissionAction::Ask,
+                        reason: format!(
+                            "workspace_auto profile requires approval for mutating MCP tool {tool_name}"
+                        ),
+                        domain,
+                    };
+                }
+                if domain == CapabilityDomain::Network {
+                    return PermissionDecision {
+                        action: PermissionAction::Ask,
+                        reason: format!(
+                            "workspace_auto profile requires approval for network tool {tool_name}"
+                        ),
+                        domain,
+                    };
+                }
+                // In-workspace file edits & reversible workspace operations (already verified
+                // inside workspace boundary, non-sensitive, and non-protected-meta-path above).
+                if matches!(
+                    tool_name,
+                    "write_file"
+                        | "edit_file"
+                        | "apply_patch"
+                        | "append_file"
+                        | "move_file"
+                        | "notebook"
+                        | "workspace_checkpoint"
+                ) {
+                    return PermissionDecision {
+                        action: PermissionAction::Allow,
+                        reason: format!(
+                            "workspace_auto profile allows in-workspace edit via {tool_name}"
+                        ),
+                        domain,
+                    };
+                }
+                // In-workspace sandboxed shell/PTY commands (already verified in-workspace cwd,
+                // non-sensitive, non-dangerous, and not require_escalated above).
+                if matches!(tool_name, "bash" | "pty_exec") {
+                    return PermissionDecision {
+                        action: PermissionAction::Allow,
+                        reason: format!(
+                            "workspace_auto profile allows sandboxed shell execution via {tool_name}"
+                        ),
+                        domain,
+                    };
+                }
+                // Native git tool: allow non-force/non-destructive in-workspace actions;
+                // ask on force / reset --hard / clean -fd / push.
+                if tool_name == "git" {
+                    let action = args
+                        .get("action")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let hard = args.get("hard").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if force
+                        || hard
+                        || matches!(action.as_str(), "push" | "reset" | "clean")
+                    {
+                        return PermissionDecision {
+                            action: PermissionAction::Ask,
+                            reason: format!(
+                                "workspace_auto profile requires approval for destructive git action '{action}'"
+                            ),
+                            domain,
+                        };
+                    }
+                    return PermissionDecision {
+                        action: PermissionAction::Allow,
+                        reason: format!(
+                            "workspace_auto profile allows in-workspace git action '{action}'"
+                        ),
+                        domain,
+                    };
+                }
+                PermissionDecision {
+                    action: PermissionAction::Ask,
+                    reason: format!("workspace_auto profile requires approval for {tool_name}"),
                     domain,
                 }
             }
@@ -4035,6 +4497,9 @@ pub struct ApprovalMetadata {
     /// Concise scannable target preview (command, path, URL, or endpoint).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_preview: Option<String>,
+    /// Safe non-chaining command prefix suggested for an "Always allow `<prefix>`" rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_prefix: Option<String>,
 }
 
 /// Classify an approval request's risk level, session-grant eligibility, and primary target preview.
@@ -4108,8 +4573,25 @@ pub fn classify_approval_metadata(
             .and_then(dangerous_shell_command_reason)
             .is_some();
 
+    let path_mentions_protected_meta = |p: &str| {
+        let norm = p.replace('\\', "/").to_ascii_lowercase();
+        norm.contains(".git/hooks")
+            || norm.ends_with(".git/config")
+            || norm.contains(".git/config/")
+            || norm.contains(".git/info/attributes")
+    };
+    let is_protected_meta = reason_lc.contains("protected workspace metadata")
+        || reason_lc.contains(".git/hooks")
+        || reason_lc.contains(".git/config")
+        || reason_lc.contains(".git/info/attributes")
+        || patch_paths.iter().any(|p| path_mentions_protected_meta(p))
+        || target_preview
+            .as_deref()
+            .is_some_and(|p| patch_paths.is_empty() && path_mentions_protected_meta(p));
+
     let is_sensitive = target_is_sensitive || reason_is_sensitive;
     let is_destructive_or_outbound = is_dangerous_shell
+        || is_protected_meta
         || matches!(
             tool_lc.as_str(),
             "delete_file" | "messaging_manage"
@@ -4127,10 +4609,21 @@ pub fn classify_approval_metadata(
         "normal".to_string()
     };
 
+    let allow_session_grant = !is_sensitive && !is_dangerous_shell && !is_protected_meta;
+    let suggested_prefix = if allow_session_grant && matches!(tool_lc.as_str(), "bash" | "pty_exec")
+    {
+        args.get("command")
+            .and_then(|v| v.as_str())
+            .and_then(suggest_command_prefix)
+    } else {
+        None
+    };
+
     ApprovalMetadata {
         risk_level,
-        allow_session_grant: !is_sensitive && !is_dangerous_shell,
+        allow_session_grant,
         target_preview: target_preview.map(|text| nola_llm::PrivacyRedactor::redact_text(&text)),
+        suggested_prefix,
     }
 }
 
@@ -4490,7 +4983,10 @@ mod codex_compat_tests {
         let ws = tempfile::tempdir().unwrap();
         let ws_path = ws.path();
         let patch_spec = make_spec("apply_patch", CapabilityDomain::FilesWrite, false);
-        let policy = EffectivePolicy::default();
+        let policy = EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            ..Default::default()
+        };
 
         // Whitespace-padded *** Update File: /etc/hosts MUST still be extracted and Denied!
         let padded_escape =
@@ -4587,8 +5083,14 @@ mod codex_compat_tests {
     fn comprehensive_readonly_policy_audit_fixes_and_pty_write_security_guard() {
         let ws = tempfile::tempdir().unwrap();
         let ws_path = ws.path();
-        let policy = EffectivePolicy::default();
-        let mut plan_policy = EffectivePolicy::default();
+        let policy = EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            ..Default::default()
+        };
+        let mut plan_policy = EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            ..Default::default()
+        };
         plan_policy.plan_mode = true;
 
         // 1. CRITICAL security invariant: `pty_exec` with `action: "write"` MUST NEVER bypass

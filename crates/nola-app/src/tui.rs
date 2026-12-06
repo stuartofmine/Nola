@@ -447,7 +447,7 @@ fn complete_composer_input(
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
-            "/allow" => ["cautious", "allow_all"]
+            "/allow" => ["workspace_auto", "cautious", "allow_all"]
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
@@ -1865,6 +1865,7 @@ fn read_clipboard_payload() -> Result<ClipboardPayload, String> {
 enum ApprovalChoice {
     AllowOnce,
     AllowForTargetInSession,
+    AllowAlways,
     AllowAllInSession,
     ReturnToInput,
     Deny,
@@ -2225,6 +2226,29 @@ impl TuiApp {
                                 guard.insert(exact_key);
                                 guard.insert(prefix_key);
                             }
+                            let _ = nola_engine::policy::persist_session_target_approval(
+                                &store_for_grant,
+                                &sid_for_grant,
+                                &ws_for_grant,
+                                &spec.schema.name,
+                                args,
+                            );
+                        }
+                        true
+                    }
+                    ApprovalChoice::AllowAlways => {
+                        if approval_meta.allow_session_grant {
+                            {
+                                let mut guard = grants.lock().unwrap();
+                                guard.insert(exact_key);
+                                guard.insert(prefix_key);
+                            }
+                            crate::web_api::persist_always_allow_rule(
+                                &store_for_grant,
+                                &ws_for_grant,
+                                &spec.schema.name,
+                                args,
+                            );
                             let _ = nola_engine::policy::persist_session_target_approval(
                                 &store_for_grant,
                                 &sid_for_grant,
@@ -2893,10 +2917,8 @@ impl TuiApp {
         self.session_usage = load_session_usage(&self.store, &self.session_id);
         self.focused_task_id = None;
 
-        // Restore saved permission profile from session_state unless CLI explicitly overrode it.
-        if keep_permission {
-            let _ = persist_session_profile(&self.store, &sess.id, self.permission_profile);
-        } else {
+        // Restore saved permission profile from session_state unless caller asked to keep current profile.
+        if !keep_permission {
             self.permission_profile = stored_permission_profile(&self.store, &sess.id).unwrap_or(Some(PermissionProfile::Cautious)).unwrap_or_else(|| self
                 .store
                 .get_kv(&format!("session_state:{}", sess.id))
@@ -4679,6 +4701,21 @@ impl TuiApp {
                 let cur = self.permission_profile.as_canonical_str();
                 let items = vec![
                     PickerItem {
+                        value: "workspace_auto".to_string(),
+                        label: self
+                            .locale
+                            .t("workspace_auto", "工作区自主 (workspace_auto)")
+                            .to_string(),
+                        detail: self
+                            .locale
+                            .t(
+                                "Auto-approve in-workspace edits & sandboxed commands",
+                                "自动放行工作区编辑与沙盒命令，高风险操作需确认",
+                            )
+                            .to_string(),
+                        is_current: cur == "workspace_auto",
+                    },
+                    PickerItem {
                         value: "cautious".to_string(),
                         label: self.locale.t("cautious", "谨慎模式 (cautious)").to_string(),
                         detail: self
@@ -4719,10 +4756,10 @@ impl TuiApp {
             }
             let perm_label = self.locale.permission_label(self.permission_profile);
             self.push_system(if self.locale == TuiLocale::ZhHans {
-                format!("当前权限模式：{perm_label}（可用 `/allow cautious` 或 `/allow allow_all` 切换）")
+                format!("当前权限模式：{perm_label}（可用 `/allow workspace_auto`、`/allow cautious` 或 `/allow allow_all` 切换）")
             } else {
                 format!(
-                    "Active permission profile: {} (use `/allow cautious` or `/allow allow_all`)",
+                    "Active permission profile: {} (use `/allow workspace_auto`, `/allow cautious`, or `/allow allow_all`)",
                     self.permission_profile.as_canonical_str()
                 )
             });
@@ -6557,6 +6594,7 @@ impl TuiApp {
         let content_w = width.saturating_sub(6).max(24);
         let route = self.route_snapshot();
         let perm_label = match self.permission_profile {
+            PermissionProfile::WorkspaceAuto => self.locale.t("workspace_auto", "工作区自主"),
             PermissionProfile::Cautious => self.locale.t("cautious", "谨慎模式"),
             PermissionProfile::AllowAll => self.locale.t("allow_all", "全部允许"),
         };
@@ -8305,9 +8343,9 @@ pub fn run_tui(
         network_allowed,
     );
     crate::web_api::apply_store_user_permission_rules(&store, &mut base_policy);
-    if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::Cautious {
+    if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::default() {
         let global_default = crate::web_api::global_default_permission_profile(&store);
-        if global_default != PermissionProfile::Cautious {
+        if global_default != PermissionProfile::default() {
             base_policy.profile = global_default;
         }
     }
@@ -8491,6 +8529,9 @@ pub fn run_tui(
     if !first_turn {
         if let Some(sess) = resumed_session {
             app.resume_session(&sess, launch.model.is_some(), explicit_cli_profile.is_some());
+            if explicit_cli_profile.is_some() {
+                let _ = persist_session_profile(&app.store, &sess.id, app.permission_profile);
+            }
             if let Some(endpoint) = launch.endpoint {
                 let mut resumed = app.route_snapshot();
                 resumed.endpoint = endpoint;
@@ -8909,7 +8950,8 @@ fn prompt_approval_line_mode(
     }
     match ans.trim().to_ascii_lowercase().as_str() {
         "1" | "y" | "yes" => ApprovalChoice::AllowOnce,
-        "2" | "a" | "always" => ApprovalChoice::AllowForTargetInSession,
+        "2" | "a" | "session" => ApprovalChoice::AllowForTargetInSession,
+        "always" | "allow_always" => ApprovalChoice::AllowAlways,
         "3" | "r" | "return" => ApprovalChoice::ReturnToInput,
         "5" | "s" | "all" => ApprovalChoice::AllowAllInSession,
         _ => ApprovalChoice::Deny,
@@ -8978,6 +9020,29 @@ pub(crate) fn build_line_mode_approval_callback(
                             guard.insert(exact_key);
                             guard.insert(prefix_key);
                         }
+                        let _ = nola_engine::policy::persist_session_target_approval(
+                            &store,
+                            &session_id,
+                            &live_workspace,
+                            &spec.schema.name,
+                            args,
+                        );
+                    }
+                    true
+                }
+                ApprovalChoice::AllowAlways => {
+                    if approval_meta.allow_session_grant {
+                        {
+                            let mut guard = grants.lock().unwrap();
+                            guard.insert(exact_key);
+                            guard.insert(prefix_key);
+                        }
+                        crate::web_api::persist_always_allow_rule(
+                            &store,
+                            &live_workspace,
+                            &spec.schema.name,
+                            args,
+                        );
                         let _ = nola_engine::policy::persist_session_target_approval(
                             &store,
                             &session_id,

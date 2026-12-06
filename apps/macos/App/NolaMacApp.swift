@@ -901,7 +901,7 @@ struct MacSettingsView: View {
     private let hostConfigurationStore: MacRemoteHostConfigurationStore
     @AppStorage(MacManagedNolaServer.enabledKey) private var managedServerEnabled = false
     @AppStorage(MacManagedNolaServer.permissionProfileKey)
-    private var managedServerPermissionProfile = MacPermissionMode.cautious.permissionProfile
+    private var managedServerPermissionProfile = MacPermissionMode.workspaceAuto.permissionProfile
     @AppStorage(MacManagedNolaServer.tailcatEnabledKey) private var managedServerTailcatEnabled = false
     @AppStorage(MacManagedNolaServer.tailcatHelperPathKey) private var managedServerTailcatHelperPath = ""
     @AppStorage(MacManagedNolaServer.tailcatHelperSHA256Key) private var managedServerTailcatHelperSHA256 = ""

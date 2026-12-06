@@ -2300,12 +2300,12 @@ public actor DeviceAgentCoordinator {
     nonisolated static func permissionRules(
         enabledTools: [AgentCoreResolvedTool],
         scopedGrants: [AgentCoreScopedGrant],
-        permissionMode: IOSPermissionMode = .cautious,
+        permissionMode: IOSPermissionMode = .workspaceAuto,
         isAutomated: Bool = false
     ) -> AgentCoreJSONValue {
         var rules: [AgentCoreJSONValue] = []
         switch permissionMode {
-        case .cautious:
+        case .cautious, .workspaceAuto:
             rules.append(.object([
                 "capability_pattern": .string("*"),
                 "resource_pattern": .string("*"),

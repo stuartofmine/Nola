@@ -1,4 +1,4 @@
-export const permissionProfiles = ['cautious', 'allow_all'] as const;
+export const permissionProfiles = ['workspace_auto', 'cautious', 'allow_all'] as const;
 export type AgentAccessSnapshot = {
     permission_profile: string;
     custom_system_prompt: string;

@@ -1340,7 +1340,8 @@ pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'stati
     {
         match decision.trim().to_ascii_lowercase().as_str() {
             "allow_once" | "approve_once" => return Some((true, "once")),
-            "allow_conversation" | "allow_session" | "allow_always" => return Some((true, "session")),
+            "allow_conversation" | "allow_session" => return Some((true, "session")),
+            "allow_always" => return Some((true, "always")),
             "deny" | "reject" => return Some((false, "once")),
             _ => return None,
         }
@@ -1355,7 +1356,8 @@ pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'stati
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
     {
-        Some("session") | Some("conversation") | Some("always") => "session",
+        Some("always") | Some("allow_always") => "always",
+        Some("session") | Some("conversation") => "session",
         Some("once") | None => "once",
         _ => return None,
     };

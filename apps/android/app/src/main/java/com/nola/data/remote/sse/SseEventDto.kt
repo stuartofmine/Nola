@@ -36,6 +36,7 @@ data class SseEventDto(
     @SerialName("reason_code") val reasonCode: String? = null,
     @SerialName("safe_review_text") val safeReviewText: String? = null,
     @SerialName("supports_intervention") val supportsIntervention: Boolean = false,
+    @SerialName("suggested_prefix") val suggestedPrefix: String? = null,
     val nonce: String? = null,
     @SerialName("host_id") val hostId: String? = null,
     @SerialName("client_id") val clientId: String? = null,
@@ -104,7 +105,8 @@ data class SseEventDto(
                 sessionId = sessionId,
                 taskId = taskId?.takeIf { it.isNotBlank() },
                 expiresAt = expiresAt,
-                protocolVersion = protocolVersion
+                protocolVersion = protocolVersion,
+                suggestedPrefix = suggestedPrefix?.trim()?.takeIf { it.isNotEmpty() },
             )
             "device_tool_request" -> com.nola.data.remote.sse.SseEvent.DeviceToolRequest(
                 id = id ?: requestId ?: "",

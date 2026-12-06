@@ -698,6 +698,8 @@
     <string name="permission_action_create_calendar">Termin erstellen</string>
     <string name="permission_action_allow_once">Einmal erlauben</string>
     <string name="permission_action_allow_conversation">In dieser Unterhaltung erlauben</string>
+    <string name="permission_allow_always">Immer erlauben</string>
+    <string name="permission_allow_always_prefix">„%1$s“ immer erlauben</string>
     <string name="chat_host_pairing_identity">Gekoppelter Host</string>
     <string name="chat_host_pairing_forget">Host-Kopplung aufheben</string>
     <string name="chat_host_pairing_forget_confirm_title">Kopplung mit diesem Host aufheben?</string>
@@ -1081,6 +1083,8 @@
     <string name="chat_permission_mode_cautious_detail">Löschen, Überschreiben, sensible Daten, ausgehende Inhalte und neue Verbindungen bestätigen. Normales Lesen und neue Dateien sind erlaubt.</string>
     <string name="chat_permission_mode_accept_edits_detail">Dateibearbeitungen im Arbeitsbereich automatisch zulassen. Shell-Befehle, Schreibvorgänge außerhalb, ausgehende Inhalte und neue Verbindungen bestätigen.</string>
     <string name="chat_permission_mode_allow_all_detail">Keine Nola-Bestätigungen in diesem Gespräch. Systemberechtigungen gelten weiterhin.</string>
+    <string name="permission_mode_workspace_auto">Workspace Auto</string>
+    <string name="permission_mode_workspace_auto_desc">In der Workspace-Sandbox automatisch erlauben; bei sensiblen Pfaden, destruktiven Befehlen oder Aktionen außerhalb des Workspaces fragen.</string>
     <string name="models_inference_test">Modell testen</string>
     <string name="models_inference_test_hint">Eine einzelne Anfrage mit den gespeicherten Parametern dieses Modells ausführen. Das aktive Chatmodell und die Unterhaltung bleiben unverändert.</string>
     <string name="models_inference_test_prompt">Testanfrage</string>

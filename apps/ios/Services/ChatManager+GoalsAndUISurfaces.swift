@@ -144,7 +144,7 @@ extension ChatManager {
                 guard let self else { throw IOSApplicationRuntimeError.applicationUnavailable }
                 return try await self.expertTaskTargetConfiguration(material)
             })
-        let policy = try container.conversationStore?.getConversation(conversationId: owner)?.permissionMode ?? .cautious
+        let policy = try container.conversationStore?.getConversation(conversationId: owner)?.permissionMode ?? .workspaceAuto
         return try await coordinator.prepareHostConfiguration(sessionID: session,
             config: .init(platform: .ios, executionMode: .deviceLocal, hostId: "ios-local", model: model.modelName,
                 maxIterations: 0, contextWindowTokens: model.parameters.maxContextLength,

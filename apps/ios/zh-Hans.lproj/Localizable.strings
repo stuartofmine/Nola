@@ -1743,6 +1743,8 @@
 "chat.host_tool.screenshot_warning" = "截图保存提示：%@";
 "chat.host_tool.permission.allow_once" = "允许本次操作";
 "chat.host_tool.permission.allow_conversation" = "本对话中允许";
+"chat.host_tool.permission.allow_always" = "始终允许";
+"chat.host_tool.permission.allow_always_prefix" = "始终允许“%@”";
 "chat.host_tool.permission.args_prefix" = "参数：";
 "chat.host_tool.permission.hint" = "这会在 Web 宿主机上执行真实工具；涉及登录、授权、凭据或删除等敏感动作时，只允许本次确认。";
 "chat.host_tool.permission.match_prefix" = "匹配范围：";
@@ -2706,6 +2708,8 @@
 "permission.mode.cautious.detail" = "删除、覆盖、敏感数据访问、外发内容和新连接先确认；普通读取与新建直接执行。";
 "permission.mode.accept_edits.detail" = "工作区内文件编辑自动放行；Shell 命令、工作区外写入、外发内容和新连接仍需确认。";
 "permission.mode.allow_all.detail" = "此会话内无需 Nola 确认，系统权限仍然生效。";
+"permission.mode.workspace_auto" = "工作区自主";
+"permission.mode.workspace_auto.detail" = "工作区沙箱内自动放行；涉及敏感路径、破坏性命令或工作区外操作时先确认。";
 "chat.compaction.show_sources_format" = "查看原始上下文（%d 项）";
 "model.parameters.invalid_values" = "请检查参数是否处于标注范围内；随机种子必须是整数。";
 "chat.style.inherit_model" = "继承模型默认";

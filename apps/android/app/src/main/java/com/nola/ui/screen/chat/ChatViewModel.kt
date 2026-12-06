@@ -148,9 +148,10 @@ internal fun conversationPermissionMode(
     default: com.nola.core.AndroidAgentPermissionMode,
 ): com.nola.core.AndroidAgentPermissionMode = when (stored) {
     null -> default
+    "workspace_auto" -> com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto
     "cautious" -> com.nola.core.AndroidAgentPermissionMode.Cautious
     "allow_all" -> com.nola.core.AndroidAgentPermissionMode.AllowAll
-    else -> throw IllegalArgumentException("Permission profile must be cautious or allow_all")
+    else -> throw IllegalArgumentException("Permission profile must be workspace_auto, cautious, or allow_all")
 }
 
 private val CHAT_ATTACHMENT_BLOCK = Regex(
@@ -1711,7 +1712,7 @@ class ChatViewModel @Inject constructor(
         agentRoomPresentation.requireRecipient(displayedState.value.conversationId)
         sendMessage(text)
     }
-    private var defaultPermissionMode = com.nola.core.AndroidAgentPermissionMode.Cautious
+    private var defaultPermissionMode = com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto
 
     private val conversationLoads = ConversationLoadCoordinator()
     private val turnRuntime get() = executionSession.runtime
@@ -5939,6 +5940,7 @@ class ChatViewModel @Inject constructor(
                     sessionId = _uiState.value.v2SessionId?.takeIf { it.isNotBlank() } ?: convId,
                     safeReviewText = safeReviewText,
                     supportsIntervention = event.supportsIntervention,
+                    suggestedPrefix = event.suggestedPrefix,
                 )
                 v2PermissionRequestIds.add(requestId)
                 permissionSession.enqueueHostRequest(request)
@@ -6217,9 +6219,16 @@ class ChatViewModel @Inject constructor(
             com.nola.core.AndroidAgentPermissionUserDecision.ProvideInstruction, instruction = text))
     }
 
-    fun resolvePermission(requestId: String, allow: Boolean, rememberForConversation: Boolean = false) {
+    fun resolvePermission(
+        requestId: String,
+        allow: Boolean,
+        rememberForConversation: Boolean = false,
+        allowAlways: Boolean = false,
+    ) {
         if (runRegistry.current == null) {
-            runRegistry.find(composerDrafts.ownerKey(displayedState.value.conversationId))?.let { runRegistry.enter(it) { resolvePermission(requestId, allow, rememberForConversation) } }
+            runRegistry.find(composerDrafts.ownerKey(displayedState.value.conversationId))?.let {
+                runRegistry.enter(it) { resolvePermission(requestId, allow, rememberForConversation, allowAlways) }
+            }
             return
         }
         val request = permissionSession.findHostRequest(requestId) ?: return
@@ -6313,12 +6322,17 @@ class ChatViewModel @Inject constructor(
                         conversationId = targetConversationId,
                         requestId = request.id,
                         allow = allow,
-                        scope = if (rememberForConversation) "session" else "once",
+                        scope = when {
+                            !allow -> "once"
+                            allowAlways -> "always"
+                            rememberForConversation -> "session"
+                            else -> "once"
+                        },
                         configuration = configuration,
                     )
                 } else {
                     webAgentProvider.submitHostPermissionDecision(
-                        hostPermissionDecisionPayload(request, allow, rememberForConversation), configuration,
+                        hostPermissionDecisionPayload(request, allow, rememberForConversation, allowAlways), configuration,
                     )
                 }
                 traceCoordinator.permissionResolved(request.id, request.toolName, allow)?.let { applyTraceEvent(it) }

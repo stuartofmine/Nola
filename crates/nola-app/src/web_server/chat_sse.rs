@@ -339,7 +339,7 @@ pub(super) fn handle_sse_chat_turn(
     let candidate = body.get("permissionProfile").or_else(|| body.get("permission_profile"))
         .or_else(|| settings.get("permission_profile"));
     let initial_profile = match candidate.map(|v| PermissionProfile::parse_strict(v.as_str().unwrap_or(""))).transpose() {
-        Ok(value) => value.unwrap_or(PermissionProfile::Cautious),
+        Ok(value) => value.unwrap_or(PermissionProfile::WorkspaceAuto),
         Err(error) => {
             let _ = respond_api_json(req, 400, &json!({"error":"invalid_permission_profile","message":error}), crypto_tok.as_deref());
             return;
@@ -822,6 +822,7 @@ pub(super) fn handle_sse_chat_turn(
             "risk_level": approval_meta.risk_level,
             "allow_session_grant": approval_meta.allow_session_grant,
             "target_preview": approval_meta.target_preview,
+            "suggested_prefix": approval_meta.suggested_prefix,
             "safe_review_text": format!("{tool_name} {review_args}"),
             "supports_intervention": false,
             "arguments": review_args

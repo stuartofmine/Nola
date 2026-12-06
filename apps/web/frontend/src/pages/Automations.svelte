@@ -17,7 +17,7 @@
     import { locale, t } from '../lib/i18n';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { automationFormats, automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript, automationApprovalRequest, sameAutomationRevision, automationKnown, automationCanRun, automationHistoryLink, automationWeekday, automationCapabilities, automationCanApprove } from '../lib/automations';
+    import { automationFormats, automationPermissionProfiles, automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript, automationApprovalRequest, sameAutomationRevision, automationKnown, automationCanRun, automationHistoryLink, automationWeekday, automationCapabilities, automationCanApprove } from '../lib/automations';
     import { automationRunIntent, parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink } from '../lib/automations';
     import type { Automation, AutomationRunIntent } from '../lib/automations';
     let confirmation: ConfirmationHandle;
@@ -64,7 +64,7 @@
                   ...newAutomationDraft(),
                   ...(hostDefaultWorkspace ? { workspaceRoot: hostDefaultWorkspace } : {}),
                   ...(initialName ? { name: initialName } : {}),
-                  permissionProfile: 'cautious',
+                  permissionProfile: 'workspace_auto',
               };
         draftBaseline = JSON.stringify(draft);
         creating = true; error = ''; workspaceInvalid = false; revisionConflict = false;
@@ -248,7 +248,7 @@
                 <label>{t($locale, 'automation.workspaceRoot')}<input bind:this={workspaceInput} bind:value={draft.workspaceRoot} oninput={() => workspaceInvalid = false}
                     aria-invalid={workspaceInvalid || undefined} aria-describedby={workspaceInvalid ? workspaceHintId : undefined} required /></label>
                 {#if workspaceInvalid}<p id={workspaceHintId} role="alert" class="error">{t($locale, 'automation.workspacePathHint')}</p>{/if}
-                <label>{t($locale, 'automation.permissionProfile')}<select bind:value={draft.permissionProfile} required><option value="" disabled>{t($locale, 'automation.selectPermission')}</option>{#each ['cautious', 'allow_all'] as profile}<option value={profile}>{t($locale, `automation.permission.${profile}`)}</option>{/each}</select></label>
+                <label>{t($locale, 'automation.permissionProfile')}<select bind:value={draft.permissionProfile} required><option value="" disabled>{t($locale, 'automation.selectPermission')}</option>{#each automationPermissionProfiles as profile}<option value={profile}>{t($locale, `automation.permission.${profile}`)}</option>{/each}</select></label>
                 <div class="readonly-field"><span class="field-label">{t($locale, 'automation.modelSelection')}</span><span class="readonly-value">{t($locale, 'automation.currentDefault')}</span></div>
                 <details class="skill-picker" open={skillsFailed || undefined}>
                     <summary>{t($locale, 'automation.skills')}{#if draft.skillIds.length} · {draft.skillIds.length}{/if}</summary>

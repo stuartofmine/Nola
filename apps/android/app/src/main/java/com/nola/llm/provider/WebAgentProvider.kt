@@ -148,7 +148,7 @@ class WebAgentProvider @Inject constructor(
         require(result["conversation_id"]?.jsonPrimitive?.content == owner.conversationId)
         val revision = result["configuration_revision"]?.jsonPrimitive?.content?.toLongOrNull() ?: error("Host configuration revision is missing")
         require(revision > 0)
-        require(result["permission_profile"]?.jsonPrimitive?.content in setOf("null", "cautious", "allow_all"))
+        require(result["permission_profile"]?.jsonPrimitive?.content in setOf("null", "workspace_auto", "cautious", "allow_all"))
         val activeRun = result["active_run_id"]?.jsonPrimitive?.content?.takeUnless { it == "null" }
         require(activeRun == null || activeRun == owner.runId)
         require(result["state"]?.jsonPrimitive?.content in setOf("inactive", "pending", "active"))
@@ -171,7 +171,7 @@ class WebAgentProvider @Inject constructor(
         require(policy != null || result["active_policy"] == kotlinx.serialization.json.JsonNull)
         if (policy != null) require(policy["run_id"]?.jsonPrimitive?.content == owner.runId && activeRun == owner.runId &&
             (policy["configuration_revision"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0) in 1..revision &&
-            policy["profile"]?.jsonPrimitive?.content in setOf("cautious", "allow_all"))
+            policy["profile"]?.jsonPrimitive?.content in setOf("workspace_auto", "cautious", "allow_all"))
         if (profile != null) require(result["permission_profile"]?.jsonPrimitive?.content == profile.wireValue && revision == checkNotNull(expectedRevision) + 1)
         return result
     }
@@ -448,7 +448,7 @@ class WebAgentProvider @Inject constructor(
         input: ModelInput,
         conversationId: String? = null,
         agentMode: Boolean = true,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
         responseStyle: String = "casual",
         customSystemPrompt: String = "",
         nativeAppHostId: String = "",
@@ -536,7 +536,7 @@ class WebAgentProvider @Inject constructor(
         conversationId: String?,
         hybridDeviceToolsEnabled: Boolean,
         hybridDeviceCapabilities: Set<String>,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
         configuration: Config? = config,
     ): List<JsonElement> {
         if (!hybridDeviceToolsEnabled) return emptyList()

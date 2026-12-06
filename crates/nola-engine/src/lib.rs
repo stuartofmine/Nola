@@ -44,8 +44,9 @@ pub use planning::{
 };
 pub use policy::{
     approval_target_key_for_workspace, classify_approval_metadata, is_external_send,
-    is_readonly_safe_shell_command, is_sensitive_path, load_active_permission_grants,
-    persist_permission_grant, ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,
+    is_protected_workspace_meta_path, is_readonly_safe_shell_command, is_sensitive_path,
+    load_active_permission_grants, persist_permission_grant, suggest_command_prefix,
+    ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,
 };
 pub use runtime::{
     ApprovalResolution, BackgroundTaskSummary, CompletedTurnArtifact, ConversationControlState,

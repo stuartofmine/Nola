@@ -244,7 +244,7 @@ fn gate5_security_trust_hooks_modify_input_recheck_and_resume_policy() {
 
     // Untrusted workspace MUST ignore `.nola/settings.json`!
     let untrusted = EffectivePolicy::load(dir.path(), None, false, None, true);
-    assert_eq!(untrusted.profile, PermissionProfile::Cautious);
+    assert_eq!(untrusted.profile, PermissionProfile::WorkspaceAuto);
 
     // Trusted workspace loads `.nola/settings.json`
     let trusted = EffectivePolicy::load(dir.path(), None, true, None, true);
@@ -1021,7 +1021,7 @@ fn policy_sensitive_path_read_elevation_external_send_and_malformed_settings() {
     std::fs::write(nola_dir.join("settings.json"), "{ invalid json").unwrap();
     let (loaded, warnings) =
         EffectivePolicy::load_with_warnings(ws.path(), None, true, None, true);
-    assert_eq!(loaded.profile, PermissionProfile::Cautious);
+    assert_eq!(loaded.profile, PermissionProfile::WorkspaceAuto);
     assert!(
         warnings.iter().any(|w| w.contains("malformed settings JSON")),
         "expected malformed settings warning, got {warnings:?}"
@@ -1912,7 +1912,10 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
     let approval_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let approval_calls_cb = Arc::clone(&approval_calls);
     let mw = crate::ToolExecutionMiddleware::new(
-        EffectivePolicy::default(), // Cautious
+        EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            ..Default::default()
+        }, // Cautious
         HookRunner::default(),
         Some(Arc::new(move |_spec, _args, _reason| {
             approval_calls_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1941,8 +1944,11 @@ fn cancellation_fallbacks_code_mode_dispatcher_and_plan_mode_durable_grants() {
     assert!(crate::load_active_permission_grants(&store, "sess_grant_test", &ctx.workspace_root).is_empty());
     crate::policy::persist_session_target_approval(&store, "sess_grant_test", &ctx.workspace_root, "write_file", &args).unwrap();
 
-    // Reload grants into a fresh EffectivePolicy with NO approval callback -> must be Allowed!
-    let mut reloaded_policy = EffectivePolicy::default();
+    // Reload grants into a fresh EffectivePolicy (Cautious) with NO approval callback -> must be Allowed!
+    let mut reloaded_policy = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
     reloaded_policy.apply_durable_grants(&store, "sess_grant_test", &ctx.workspace_root);
     let mw2 = crate::ToolExecutionMiddleware::new(reloaded_policy, HookRunner::default(), None);
     let out2 = mw2.execute(
@@ -4417,7 +4423,10 @@ fn p0_policy_mcp_wildcard_boundary_redos_guard_bash_symlink_and_hook_truncation(
     );
 
     // 2. Excess-wildcard ReDoS guard finishes instantly without pathological backtracking!
-    let mut redos_pol = EffectivePolicy::default();
+    let mut redos_pol = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
     redos_pol.add_rule(PermissionRule {
         scope: RuleScope::User,
         action: PermissionAction::Allow,
@@ -5178,7 +5187,10 @@ fn cautious_policy_allows_new_files_and_reversible_actions_while_asking_on_overw
     let ws = tempfile::tempdir().unwrap();
     std::fs::write(ws.path().join("existing.txt"), "original\n").unwrap();
     let reg = ToolRegistry::with_builtin_tools();
-    let cautious = EffectivePolicy::default();
+    let cautious = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
 
     let write_spec = reg.get("write_file").unwrap().spec();
     let append_spec = reg.get("append_file").unwrap().spec();
@@ -5741,8 +5753,15 @@ fn permission_audit_readonly_safe_shell_command_and_cautious_plan_mode_wiring() 
 
     let reg = ToolRegistry::with_builtin_tools();
     let bash_spec = reg.get("bash").unwrap().spec();
-    let cautious = EffectivePolicy::default();
-    let plan_mode = EffectivePolicy::default().with_plan_mode(true);
+    let cautious = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
+    let plan_mode = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    }
+    .with_plan_mode(true);
 
     // Cautious auto-allows read-only safe bash inside workspace
     assert_eq!(
@@ -6087,7 +6106,10 @@ fn batch1_apply_patch_and_bash_cwd_session_grants_and_exact_matching() {
     assert!(meta.allow_session_grant);
 
     persist_session_target_approval(&store, sid, ws, "apply_patch", &patch_args).unwrap();
-    let mut reloaded = EffectivePolicy::default();
+    let mut reloaded = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
     reloaded.apply_durable_grants(&store, sid, ws);
     assert_eq!(
         reloaded
@@ -6101,7 +6123,10 @@ fn batch1_apply_patch_and_bash_cwd_session_grants_and_exact_matching() {
     let multi_patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-fn a() {}\n+fn a() { 3; }\n*** Update File: src/b.rs\n@@\n-fn b() {}\n+fn b() { 3; }\n*** End Patch";
     let multi_args = json!({"patch": multi_patch});
     persist_session_target_approval(&store, sid, ws, "apply_patch", &multi_args).unwrap();
-    let mut reloaded_multi = EffectivePolicy::default();
+    let mut reloaded_multi = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
     reloaded_multi.apply_durable_grants(&store, sid, ws);
     assert_eq!(
         reloaded_multi.evaluate(&patch_spec, &multi_args, ws).action,
@@ -6130,7 +6155,10 @@ fn batch1_apply_patch_and_bash_cwd_session_grants_and_exact_matching() {
         "bash with in-workspace cwd must produce primary_resource_pattern"
     );
     persist_session_target_approval(&store, sid, ws, "bash", &bash_args).unwrap();
-    let mut reloaded_bash = EffectivePolicy::default();
+    let mut reloaded_bash = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
     reloaded_bash.apply_durable_grants(&store, sid, ws);
     assert_eq!(
         reloaded_bash.evaluate(&bash_spec, &bash_args, ws).action,
@@ -6139,7 +6167,10 @@ fn batch1_apply_patch_and_bash_cwd_session_grants_and_exact_matching() {
     );
 
     // 4. `bash_prefix:` safe non-chaining rule allows prefix + args, rejects chaining!
-    let mut prefix_policy = EffectivePolicy::default();
+    let mut prefix_policy = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
     prefix_policy.add_rule(PermissionRule {
         scope: RuleScope::User,
         action: PermissionAction::Allow,
@@ -6198,7 +6229,10 @@ fn batch1_workspace_ancestor_secrets_service_and_readonly_shell_and_benign_auto_
     let bash_ctrl_spec = reg.get("bash_control").unwrap().spec();
     let pty_spec = reg.get("pty_exec").unwrap().spec();
 
-    let cautious = EffectivePolicy::default();
+    let cautious = EffectivePolicy {
+        profile: PermissionProfile::Cautious,
+        ..Default::default()
+    };
 
     // Workspace ancestor named `secrets-service` MUST NOT cause false-positive prompts!
     assert_eq!(
@@ -6437,4 +6471,457 @@ fn batch1_middleware_post_approval_external_bash_and_subagent_parent_inheritance
         "subagent must inherit parent live conv_meta allow_all profile, got: {:?}",
         prof_out.result.payload
     );
+}
+
+#[test]
+fn workspace_auto_allows_in_workspace_edits_and_sandboxed_shell_while_asking_on_guards() {
+    use nola_tools::ToolHandler;
+    use nola_types::{CapabilityDomain, ToolSchema, ToolSpec, ToolTier};
+
+    let ws = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let ws_path = ws.path();
+    std::fs::create_dir_all(ws_path.join(".git/hooks")).unwrap();
+    std::fs::create_dir_all(ws_path.join(".git/info")).unwrap();
+    std::fs::create_dir_all(ws_path.join(".nola")).unwrap();
+    std::fs::write(ws_path.join("existing.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(ws_path.join(".env"), "API_KEY=secret\n").unwrap();
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let policy = EffectivePolicy::default();
+    assert_eq!(policy.profile, PermissionProfile::WorkspaceAuto);
+
+    let write_spec = reg.get("write_file").unwrap().spec();
+    let edit_spec = reg.get("edit_file").unwrap().spec();
+    let patch_spec = reg.get("apply_patch").unwrap().spec();
+    let append_spec = reg.get("append_file").unwrap().spec();
+    let move_spec = reg.get("move_file").unwrap().spec();
+    let delete_spec = reg.get("delete_file").unwrap().spec();
+    let bash_spec = reg.get("bash").unwrap().spec();
+    let git_spec = reg.get("git").unwrap().spec();
+    let web_fetch_spec = reg.get("web_fetch").unwrap().spec();
+    let set_ws_spec = nola_tools::SetWorkspaceTool.spec();
+
+    // 1. In-workspace edits, patches, moves, non-destructive git, and sandboxed shell -> ALLOW!
+    assert_eq!(
+        policy
+            .evaluate(
+                &write_spec,
+                &json!({"path": "existing.rs", "content": "fn main() { println!(\"hi\"); }\n"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                &edit_spec,
+                &json!({"path": "existing.rs", "old_str": "fn main", "new_str": "pub fn main"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                &patch_spec,
+                &json!({"patch": "*** Begin Patch\n*** Update File: existing.rs\n@@\n-a\n+b\n*** End Patch"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                &append_spec,
+                &json!({"path": "existing.rs", "content": "// tail\n"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                &move_spec,
+                &json!({"source": "existing.rs", "destination": "moved.rs"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        policy
+            .evaluate(&bash_spec, &json!({"command": "cargo test --lib"}), ws_path)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        policy
+            .evaluate(&git_spec, &json!({"action": "commit", "message": "wip"}), ws_path)
+            .action,
+        PermissionAction::Allow
+    );
+
+    // 2. Protected workspace meta-paths MUST Ask (and classify as high risk, no session grant).
+    for meta_path in [
+        ".git/hooks/pre-commit",
+        ".git/config",
+        ".git/info/attributes",
+        ".nola/settings.json",
+    ] {
+        let dec = policy.evaluate(
+            &write_spec,
+            &json!({"path": meta_path, "content": "evil"}),
+            ws_path,
+        );
+        assert_eq!(
+            dec.action,
+            PermissionAction::Ask,
+            "writing protected meta path '{meta_path}' must Ask under WorkspaceAuto"
+        );
+        assert!(
+            dec.reason.contains("protected workspace metadata"),
+            "unexpected reason for {meta_path}: {}",
+            dec.reason
+        );
+        let meta = crate::classify_approval_metadata(
+            "write_file",
+            &json!({"path": meta_path}),
+            &dec.reason,
+        );
+        assert_eq!(meta.risk_level, "high");
+        assert!(!meta.allow_session_grant);
+    }
+
+    // 3. Sensitive paths (.env), dangerous shell commands (rm -rf, git push --force, reset --hard, clean -fd),
+    //    delete_file, external sends, set_workspace escape, and require_escalated: true MUST Ask!
+    assert_eq!(
+        policy
+            .evaluate(&write_spec, &json!({"path": ".env", "content": "K=V"}), ws_path)
+            .action,
+        PermissionAction::Ask
+    );
+    for dangerous in [
+        "rm -rf target",
+        "git push --force origin main",
+        "git reset --hard HEAD~1",
+        "git clean -fd",
+    ] {
+        let dec = policy.evaluate(&bash_spec, &json!({"command": dangerous}), ws_path);
+        assert_eq!(
+            dec.action,
+            PermissionAction::Ask,
+            "dangerous command '{dangerous}' must Ask under WorkspaceAuto"
+        );
+    }
+    assert_eq!(
+        policy
+            .evaluate(&delete_spec, &json!({"path": "existing.rs"}), ws_path)
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                &web_fetch_spec,
+                &json!({"url": "https://api.example.com", "method": "POST"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        policy
+            .evaluate(
+                &set_ws_spec,
+                &json!({"path": outside.path().display().to_string()}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    let esc_dec = policy.evaluate(
+        &bash_spec,
+        &json!({"command": "cargo build", "require_escalated": true}),
+        ws_path,
+    );
+    assert_eq!(esc_dec.action, PermissionAction::Ask);
+    assert!(esc_dec.reason.contains("outside workspace sandbox"));
+
+    // Mutating MCP tools and non-read-only computer actions Ask under WorkspaceAuto.
+    let mcp_mut_spec = ToolSpec {
+        schema: ToolSchema {
+            name: "mcp__github__create_issue".into(),
+            description: "mutating mcp".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::Mcp,
+        read_only: false,
+    };
+    assert_eq!(
+        policy.evaluate(&mcp_mut_spec, &json!({}), ws_path).action,
+        PermissionAction::Ask
+    );
+    let computer_spec = ToolSpec {
+        schema: ToolSchema {
+            name: "computer".into(),
+            description: "desktop".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::System,
+        read_only: false,
+    };
+    assert_eq!(
+        policy
+            .evaluate(&computer_spec, &json!({"action": "click", "x": 1, "y": 2}), ws_path)
+            .action,
+        PermissionAction::Ask
+    );
+
+    // 4. Write outside workspace is still DENIED under WorkspaceAuto!
+    assert_eq!(
+        policy
+            .evaluate(
+                &write_spec,
+                &json!({"path": outside.path().join("escape.txt").display().to_string(), "content": "x"}),
+                ws_path
+            )
+            .action,
+        PermissionAction::Deny
+    );
+}
+
+#[test]
+fn suggest_command_prefix_and_allow_always_interaction_hub() {
+    use crate::policy::suggest_command_prefix;
+    use crate::runtime::{ApprovalResolution, InteractionHub, PendingInteractionView};
+
+    // Safe 3-token, 2-token, and 1-token prefixes
+    assert_eq!(
+        suggest_command_prefix("cargo test -p nola-engine --lib"),
+        Some("cargo test".into())
+    );
+    assert_eq!(
+        suggest_command_prefix("cargo nextest run -E 'test(foo)'"),
+        Some("cargo nextest run".into())
+    );
+    assert_eq!(
+        suggest_command_prefix("npm run build -- --mode production"),
+        Some("npm run build".into())
+    );
+    assert_eq!(
+        suggest_command_prefix("pnpm run lint"),
+        Some("pnpm run lint".into())
+    );
+    assert_eq!(
+        suggest_command_prefix("git commit -m \"feat: add tier\""),
+        Some("git commit".into())
+    );
+    assert_eq!(
+        suggest_command_prefix("pytest -q tests/test_api.py"),
+        Some("pytest".into())
+    );
+    assert_eq!(
+        suggest_command_prefix("./gradlew assembleDebug"),
+        Some("./gradlew assembleDebug".into())
+    );
+
+    // Chained, redirected, subshell, sensitive, dangerous, wrapper, or destructive commands rejected
+    for rejected in [
+        "",
+        "cargo test && rm -rf /",
+        "cargo test || echo fail",
+        "cargo test; id",
+        "cargo test | tee out.log",
+        "cargo test > out.log",
+        "cargo test < in.txt",
+        "cargo test $(whoami)",
+        "cargo test `whoami`",
+        "cargo test\nid",
+        "cat .env",
+        "rm -rf target",
+        "git push --force origin main",
+        "git reset --hard",
+        "git clean -fd",
+        "docker rm container1",
+        "kubectl delete pod foo",
+        "terraform destroy",
+        "brew uninstall foo",
+        "sudo cargo test",
+        "bash -c 'cargo test'",
+        "sh -c 'pytest'",
+        "python3 -c 'import os'",
+        "node -e 'process.exit(0)'",
+        "env FOO=1 cargo test",
+        "FOO=1 cargo test",
+        "xargs cargo test",
+        "curl https://example.com",
+    ] {
+        assert_eq!(
+            suggest_command_prefix(rejected),
+            None,
+            "suggest_command_prefix must reject '{rejected}'"
+        );
+    }
+
+    // ApprovalMetadata & PendingInteractionView propagate suggested_prefix;
+    // AllowAlways records session grant and auto-approves matching queued peers while enforcing allow_session_grant.
+    let meta = crate::classify_approval_metadata(
+        "bash",
+        &json!({"command": "cargo test --lib"}),
+        "cautious",
+    );
+    assert_eq!(meta.suggested_prefix.as_deref(), Some("cargo test"));
+    assert!(meta.allow_session_grant);
+
+    let hub = InteractionHub::new();
+    let rx1 = hub.register_approval(
+        "req_1".into(),
+        "conv_1".into(),
+        "bash".into(),
+        "command:cargo test --lib".into(),
+        "cautious".into(),
+        json!({"command": "cargo test --lib"}),
+        nola_types::now_ms() + 60_000,
+    );
+    let rx2 = hub.register_approval(
+        "req_2".into(),
+        "conv_1".into(),
+        "bash".into(),
+        "command:cargo test --lib".into(),
+        "cautious".into(),
+        json!({"command": "cargo test --lib"}),
+        nola_types::now_ms() + 60_000,
+    );
+    let pending = hub.pending_for_conversation("conv_1");
+    assert!(matches!(
+        &pending[0],
+        PendingInteractionView::Approval { suggested_prefix: Some(p), .. } if p == "cargo test"
+    ));
+
+    assert!(hub.resolve_approval("conv_1", "req_1", ApprovalResolution::AllowAlways));
+    assert_eq!(rx1.try_recv().unwrap(), true);
+    assert_eq!(rx2.try_recv().unwrap(), true);
+    assert!(hub.has_session_grant("conv_1", "bash", "command:cargo test --lib"));
+
+    // AllowAlways MUST be rejected when allow_session_grant == false (e.g. sensitive .env or .git/hooks)
+    let _rx_sens = hub.register_approval(
+        "req_sens".into(),
+        "conv_1".into(),
+        "write_file".into(),
+        "path:.git/hooks/pre-commit".into(),
+        "modifying protected workspace metadata '.git/hooks' requires approval".into(),
+        json!({"path": ".git/hooks/pre-commit"}),
+        nola_types::now_ms() + 60_000,
+    );
+    assert!(!hub.resolve_approval("conv_1", "req_sens", ApprovalResolution::AllowAlways));
+    assert!(hub.resolve_approval("conv_1", "req_sens", ApprovalResolution::AllowOnce));
+}
+
+#[test]
+fn sandbox_first_failure_escalation_prompts_and_retries_unsandboxed_when_approved() {
+    use nola_tools::{SandboxMode, ToolHandler};
+    use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
+    use serde_json::Value;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Fake `bash` tool that fails with `Read-only file system` when sandboxed and succeeds when escalated.
+    struct SandboxSimBash {
+        calls: Arc<AtomicUsize>,
+    }
+    impl ToolHandler for SandboxSimBash {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                schema: ToolSchema {
+                    name: "bash".into(),
+                    description: "sim bash".into(),
+                    parameters: json!({"type": "object"}),
+                },
+                tier: ToolTier::Core,
+                domain: CapabilityDomain::Process,
+                read_only: false,
+            }
+        }
+        fn execute(&self, ctx: &ToolContext, _args: Value) -> ToolExecutionResult {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if ctx.sandbox_mode == SandboxMode::Disabled
+                && ctx.permission_profile == PermissionProfile::AllowAll
+            {
+                ToolExecutionResult::ok_structured(
+                    json!({"exit_code": 0, "stdout": "escalated-ok", "stderr": ""}),
+                    "Shell exited with status 0",
+                )
+            } else {
+                let mut res = ToolExecutionResult::ok_structured(
+                    json!({
+                        "exit_code": 1,
+                        "stdout": "",
+                        "stderr": "touch: /opt/tool.lock: Read-only file system"
+                    }),
+                    "Shell exited with status 1: Read-only file system",
+                );
+                res.is_error = true;
+                res
+            }
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let ctx = ToolContext::new(ws.path());
+    assert_eq!(ctx.permission_profile, PermissionProfile::WorkspaceAuto);
+
+    // Only run the middleware escalation assertion when the host OS sandbox backend would apply
+    // (on Linux with bwrap or macOS with Seatbelt).
+    if !nola_tools::sandbox::os_sandbox_would_apply(ctx.sandbox_mode, ctx.permission_profile) {
+        return;
+    }
+
+    // 1. Approved escalation: first attempt runs sandboxed, fails with Read-only file system,
+    //    triggers approval callback with hint, and retries unsandboxed -> succeeds!
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut reg = ToolRegistry::default();
+    reg.register(Arc::new(SandboxSimBash {
+        calls: Arc::clone(&calls),
+    }));
+    let prompt_reasons = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let reasons_cb = Arc::clone(&prompt_reasons);
+    let mw_approve = crate::ToolExecutionMiddleware::new(
+        EffectivePolicy::default(),
+        HookRunner::default(),
+        Some(Arc::new(move |_spec, _args, reason| {
+            reasons_cb.lock().unwrap().push(reason.to_string());
+            true
+        })),
+    );
+    let out = mw_approve.execute(&reg, &ctx, "bash", json!({"command": "touch /opt/tool.lock"}));
+    assert!(!out.result.is_error, "expected escalated retry to succeed: {:?}", out.result.payload);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "expected sandboxed try + escalated retry");
+    let reasons = prompt_reasons.lock().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert!(
+        reasons[0].contains("read-only file system") && reasons[0].contains("Run outside sandbox?"),
+        "unexpected escalation prompt reason: {}",
+        reasons[0]
+    );
+
+    // 2. Denied escalation: stays failed and does NOT retry!
+    let calls_deny = Arc::new(AtomicUsize::new(0));
+    let mut reg_deny = ToolRegistry::default();
+    reg_deny.register(Arc::new(SandboxSimBash {
+        calls: Arc::clone(&calls_deny),
+    }));
+    let mw_deny = crate::ToolExecutionMiddleware::new(
+        EffectivePolicy::default(),
+        HookRunner::default(),
+        Some(Arc::new(|_spec, _args, _reason| false)),
+    );
+    let out_deny = mw_deny.execute(&reg_deny, &ctx, "bash", json!({"command": "touch /opt/tool.lock"}));
+    assert!(out_deny.result.is_error);
+    assert_eq!(calls_deny.load(Ordering::SeqCst), 1);
 }

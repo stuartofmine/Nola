@@ -557,7 +557,7 @@ pub(super) fn dispatch_context_command(
 
 pub(super) fn read_permission_state(store: &Store, conv_id: Option<&str>) -> (String, i64) {
     let Some(id) = conv_id.filter(|s| !s.trim().is_empty()) else {
-        return ("cautious".into(), 1);
+        return ("workspace_auto".into(), 1);
     };
     let perm = store
         .get_kv(&format!("conv_perm:{id}"))
@@ -566,7 +566,7 @@ pub(super) fn read_permission_state(store: &Store, conv_id: Option<&str>) -> (St
         .and_then(|v| v.as_str().map(ToString::to_string))
         .and_then(|s| PermissionProfile::parse_strict(&s).ok())
         .map(|p| p.as_canonical_str().to_string())
-        .unwrap_or_else(|| "cautious".into());
+        .unwrap_or_else(|| "workspace_auto".into());
     let rev = store
         .get_kv(&crate::web_api::session_meta_key(id))
         .ok()

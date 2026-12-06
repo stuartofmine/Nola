@@ -1734,7 +1734,7 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     .unwrap();
     assert_eq!(
         jt_reqs["requests"][0]["payload"]["permission_profile"],
-        "cautious"
+        "workspace_auto"
     );
     let jt_id = jt_reqs["requests"][0]["request_id"]
         .as_str()
@@ -4032,6 +4032,16 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
     assert_eq!(r_allow["status"], "committed");
     assert_eq!(r_allow["permission_profile"], "allow_all");
 
+    let r_ws_auto = dispatch_command(
+        &store,
+        &suite,
+        "set_conversation_permission",
+        &json!({"conversation_id": conv_id, "permission_profile": "workspace_auto"}),
+    )
+    .unwrap();
+    assert_eq!(r_ws_auto["status"], "committed");
+    assert_eq!(r_ws_auto["permission_profile"], "workspace_auto");
+
     let r_cautious = dispatch_command(
         &store,
         &suite,
@@ -4083,7 +4093,7 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
     )
     .unwrap();
 
-    // 3. Stale/corrupted KV value `"accept_edits"` normalizes strictly to `"cautious"` on read!
+    // 3. Stale/corrupted KV value `"accept_edits"` normalizes strictly to `"workspace_auto"` on read!
     store
         .set_kv(&format!("conv_perm:{conv_id}"), &json!("accept_edits"))
         .unwrap();
@@ -4094,15 +4104,17 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
         &json!({"conversation_id": conv_id}),
     )
     .unwrap();
-    assert_eq!(proj["permission_profile"], "cautious");
+    assert_eq!(proj["permission_profile"], "workspace_auto");
 
     // Delivery must respect both the admitted plan and the latest conversation setting.
     for (case, cfg_profile, stored_profile, expected_wire) in [
         ("compatible", "allow_all", Value::Null, "allow_all"),
+        ("workspace_auto_plan", "workspace_auto", Value::Null, "workspace_auto"),
         ("revoked", "allow_all", json!("cautious"), "cautious"),
+        ("tightened_ws", "allow_all", json!("workspace_auto"), "workspace_auto"),
         ("corrupt", "allow_all", json!("accept_edits"), "cautious"),
         ("narrow_plan", "cautious", json!("allow_all"), "cautious"),
-        ("old_plan", "accept_edits", Value::Null, "cautious"),
+        ("old_plan", "accept_edits", Value::Null, "workspace_auto"),
     ] {
         let run_id = format!("run-perm-{case}");
         let _ = dispatch_command(

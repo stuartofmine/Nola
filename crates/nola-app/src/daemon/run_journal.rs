@@ -688,8 +688,8 @@ fn enqueue_approved_tool(
     let profile = run
         .pointer("/core_config/permission_profile")
         .and_then(Value::as_str)
-        .filter(|s| matches!(*s, "cautious" | "allow_all"))
-        .unwrap_or("cautious");
+        .filter(|s| matches!(*s, "workspace_auto" | "cautious" | "allow_all"))
+        .unwrap_or("workspace_auto");
     let request = json!({
         "request_id":new_id(), "attempt_id":new_id(), "effect_id":new_id(),
         "delegated_invocation_id":null, "host_id":run["host_id"], "lease_id":null,
@@ -783,6 +783,24 @@ fn resolve_tool_permission(
         return Ok(None);
     }
     enqueue_approved_tool(run, call, name, &pending["arguments"], &resolution["grant"])?;
+    if decision_lc.as_deref() == Some("allow_always") {
+        let conv_id = run["conversation_id"].as_str().unwrap_or_default();
+        let ws = store
+            .get_session(conv_id)
+            .ok()
+            .flatten()
+            .map(|s| std::path::PathBuf::from(&s.workspace_root))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        crate::web_api::persist_always_allow_rule(store, &ws, name, &pending["arguments"]);
+        let _ = nola_engine::policy::persist_session_target_approval(
+            store,
+            conv_id,
+            &ws,
+            name,
+            &pending["arguments"],
+        );
+    }
     let is_session_scope = matches!(
         decision_lc.as_deref(),
         Some("allow_conversation" | "allow_session" | "allow_always")
@@ -2439,8 +2457,16 @@ fn reduce_host_response(
                         run["turn_status"] = json!("awaiting_permission");
                         let rationale = format!("Permission required for {name}");
                         let perm_domain_str = perm_domain.unwrap_or(&name);
+                        let approval_meta = nola_engine::classify_approval_metadata(
+                            &name,
+                            &arguments,
+                            &rationale,
+                        );
                         let pending_entry = json!({
-                            "allow_conversation": true,
+                            "allow_conversation": approval_meta.allow_session_grant,
+                            "allow_session_grant": approval_meta.allow_session_grant,
+                            "risk_level": approval_meta.risk_level,
+                            "suggested_prefix": approval_meta.suggested_prefix,
                             "request_id": perm_req_id,
                             "permission_request_id": perm_req_id,
                             "host_request_id": host_req_id,
@@ -2482,7 +2508,10 @@ fn reduce_host_response(
                                 "capability_id": name,
                                 "resource": resource,
                                 "reason": format!("Permission required for {name}"),
-                                "allow_conversation": true,
+                                "allow_conversation": approval_meta.allow_session_grant,
+                                "allow_session_grant": approval_meta.allow_session_grant,
+                                "risk_level": approval_meta.risk_level,
+                                "suggested_prefix": approval_meta.suggested_prefix,
                                 "permission_instructions": [],
                                 "call_id": call_id,
                                 "arguments": arguments
@@ -2534,8 +2563,8 @@ fn reduce_host_response(
                         let perm_profile = run
                             .pointer("/core_config/permission_profile")
                             .and_then(|v| v.as_str())
-                            .filter(|s| matches!(*s, "cautious" | "allow_all"))
-                            .unwrap_or("cautious")
+                            .filter(|s| matches!(*s, "workspace_auto" | "cautious" | "allow_all"))
+                            .unwrap_or("workspace_auto")
                             .to_string();
                         let host_req = json!({
                             "request_id": new_id(),

@@ -39,6 +39,7 @@ internal fun acceptHostPermissionEvent(
         message = event.message, nonce = event.nonce, hostId = event.hostId,
         safeReviewText = fallbackSafeReviewText,
         supportsIntervention = event.supportsIntervention,
+        suggestedPrefix = event.suggestedPrefix?.trim()?.takeIf { it.isNotEmpty() },
         clientId = event.clientId, sessionId = event.sessionId,
         taskId = event.taskId,
         expiresAt = event.expiresAt, protocolVersion = event.protocolVersion,

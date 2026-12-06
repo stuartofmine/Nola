@@ -888,9 +888,13 @@ class WebHostApiServiceImpl @Inject constructor(
         val decisionStr = payload["decision"]?.toString()?.lowercase() ?: resolutionDecision
         val allow = (payload["allow"] as? Boolean)
             ?: (payload["approved"] as? Boolean)
-            ?: (decisionStr == "allow" || decisionStr == "approve" || decisionStr == "allow_once" || decisionStr == "allow_conversation")
+            ?: (decisionStr == "allow" || decisionStr == "approve" || decisionStr == "allow_once" || decisionStr == "allow_conversation" || decisionStr == "allow_always")
         val scope = payload["scope"]?.toString()?.takeIf { it.isNotBlank() }
-            ?: if (decisionStr == "allow_conversation" || payload["remember_for_conversation"] == true) "session" else "once"
+            ?: when {
+                decisionStr == "allow_always" -> "always"
+                decisionStr == "allow_conversation" || payload["remember_for_conversation"] == true -> "session"
+                else -> "once"
+            }
         v2RespondPermission(
             hostBaseUrl = hostBaseUrl,
             token = token,
@@ -1323,7 +1327,7 @@ internal fun buildWebHostAgentRequestBody(
     timezone: String,
     language: String,
     agentMode: Boolean,
-    permissionProfile: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+    permissionProfile: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
     responseStyle: String,
     customSystemPrompt: String,
     nativeAppHostId: String,

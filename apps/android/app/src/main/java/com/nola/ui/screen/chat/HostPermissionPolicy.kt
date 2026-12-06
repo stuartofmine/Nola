@@ -18,6 +18,7 @@ internal fun hostPermissionDecisionPayload(
     request: HostAgentPermissionRequest,
     allow: Boolean,
     rememberForConversation: Boolean = false,
+    allowAlways: Boolean = false,
 ): Map<String, Any> = buildMap {
     put("id", request.id)
     put("request_id", request.id)
@@ -27,6 +28,7 @@ internal fun hostPermissionDecisionPayload(
         "type" to "authorization",
         "decision" to when {
             !allow -> "deny"
+            allowAlways -> "allow_always"
             rememberForConversation -> "allow_conversation"
             else -> "allow_once"
         },

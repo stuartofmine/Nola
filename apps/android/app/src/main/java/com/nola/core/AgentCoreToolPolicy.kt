@@ -236,7 +236,7 @@ data class AgentCoreAndroidToolPlan(
     val identity: AgentCoreRuntimeIdentity = AgentCoreRuntimeIdentity(),
     val planId: String = policyDigest,
     val originalIntent: AgentCoreToolPolicyInput? = null,
-    val permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+    val permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
 ) {
     fun receiptIsValid(nowMs: Long = System.currentTimeMillis()): Boolean =
         policyDigest.isNotBlank() && manifestDigest.isNotBlank() &&
@@ -495,7 +495,7 @@ internal object AndroidAgentToolPolicyPlanner {
 
     internal fun plan(
         executionMode: AndroidAgentExecutionMode,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
         snapshot: AndroidAgentPermissionSnapshot,
         handlerCapabilities: Set<String>,
         handlerIds: Set<String>,

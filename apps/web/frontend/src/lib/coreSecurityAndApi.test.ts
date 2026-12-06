@@ -57,6 +57,7 @@ import {
     automationCreateRequest,
     automationEditDraft,
     automationEditRequest,
+    automationExecutionSpec,
     automationHistoryLink,
     automationRunConversationLink,
     automationRunIntent,
@@ -674,6 +675,8 @@ test('agent access settings enforce canonical fields, sparse patches, and allow_
         assert.throws(() => agentAccessPatch(unknownSnap, agentAccessDraft(unknownSnap)), /agentAccess.unknownProfile/);
     }
 
+    assert.deepEqual([...permissionProfiles], ['workspace_auto', 'cautious', 'allow_all']);
+    assert.equal(knownPermissionProfile('workspace_auto'), true);
     for (const profile of permissionProfiles) {
         const nextDraft = { ...agentAccessDraft(snapshot), permissionProfile: profile };
         assert.equal(requiresAllowAllConfirmation(snapshot, nextDraft), profile === 'allow_all');
@@ -809,11 +812,15 @@ test('automations enforce canonical format, explicit authority, revision binding
         latestResult: null,
     };
 
-    const agentDraft = { ...newAutomationDraft(), name: 'Review', prompt: 'Review the workspace', workspaceRoot: '/tmp', permissionProfile: 'cautious' };
+    const agentDraft = { ...newAutomationDraft(), name: 'Review', prompt: 'Review the workspace', workspaceRoot: '/tmp', permissionProfile: 'workspace_auto' };
     const agentBody = automationCreateRequest(agentDraft);
     assert.equal(agentBody.format, 'agent');
     assert.equal(agentBody.script, undefined);
     assert.equal(automationCanRun({ ...action, format: 'agent', enabled: true }), true);
+    assert.deepEqual(
+        automationExecutionSpec({ ...action, executionSpec: agentBody.executionSpec }),
+        { prompt: 'Review the workspace', root: '/tmp', permission: 'workspace_auto' },
+    );
 
     const scriptDraft = { ...newAutomationDraft(), workspaceRoot: '/tmp/task', permissionProfile: 'cautious', prompt: 'Inspect', name: ' task ', format: 'script', script: 'echo hi', cwd: '/tmp', frequency: 'weekly', weekday: 7 };
     const created = automationCreateRequest(scriptDraft);

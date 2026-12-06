@@ -974,7 +974,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                       Set(policy.keys) == ["run_id", "configuration_revision", "profile"],
                       policy["run_id"] == turn,
                       let policyRevision = policy.iosUInt64("configuration_revision"), policyRevision > 0,
-                      let profile = policy.iosString("profile"), ["cautious", "allow_all"].contains(profile) else {
+                      let profile = policy.iosString("profile"), ["workspace_auto", "cautious", "allow_all"].contains(profile) else {
                     throw IOSCanonicalAgentApplicationError.invalidResult("Active permission policy has another Run owner or invalid configuration")
                 }
             }

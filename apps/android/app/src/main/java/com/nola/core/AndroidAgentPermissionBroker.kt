@@ -122,7 +122,7 @@ class AndroidAgentPermissionBroker(private val context: Context) {
     }
 
     fun runtimePolicySnapshot(
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
     ): AndroidAgentPermissionSnapshot {
         val capturedAtMs = System.currentTimeMillis()
         val persisted = context.contentResolver.persistedUriPermissions
