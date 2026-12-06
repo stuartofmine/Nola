@@ -19,4 +19,4 @@
 
 假设同时安装了「研究工作台」和一个终端状态插件，集合里可以直接看到工作台的「任务看板」「参考资料」两个页面，以及状态插件的包名。侧栏只增加工作台实际提供的两个入口。DSH 设置插槽与 Pi 自绘 TUI 仍在各自运行时使用。已部署的外部站点显示目的域名，让用户在离开 Nola 前就能辨认。
 
-[交互原型](../prototype/scenarios.html?scene=harness-plugins&platform=mac&state=both-installed) · [页面声明和加载规则](../../architecture/模块/11-Skill插件与MCP/HARNESS_PLUGINS.md)
+[页面声明和加载规则](../../architecture/模块/11-Skill插件与MCP/HARNESS_PLUGINS.md)

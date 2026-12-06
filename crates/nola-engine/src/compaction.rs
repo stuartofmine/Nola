@@ -443,35 +443,27 @@ fn summarized_history(
     result
 }
 
+fn is_reasoning_continuation_item(item: &Value) -> bool {
+    let t = item.get("type").and_then(Value::as_str).unwrap_or("");
+    matches!(t, "thinking" | "redacted_thinking" | "reasoning")
+        || item.get("thought").and_then(Value::as_bool).unwrap_or(false)
+}
+
 fn has_continuation_reasoning(cont: &nola_types::ProviderContinuation) -> bool {
-    cont.items.iter().any(|item| {
-        let t = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        let is_thought = item
-            .get("thought")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        matches!(t, "thinking" | "redacted_thinking" | "reasoning") || is_thought
-    })
+    cont.items.iter().any(is_reasoning_continuation_item)
 }
 
 fn strip_continuation_reasoning(continuation: &mut Option<nola_types::ProviderContinuation>) {
     if let Some(cont) = continuation {
-        // Responses item IDs refer to a specific provider-side reasoning chain.
-        // Prune that replay as a unit. Normalized tool calls and call_ids remain in history.
-        if matches!(cont.protocol, nola_types::ModelProtocol::OpenAiResponses | nola_types::ModelProtocol::SiwcResponses)
-            && has_continuation_reasoning(cont)
+        if matches!(
+            cont.protocol,
+            nola_types::ModelProtocol::OpenAiResponses | nola_types::ModelProtocol::SiwcResponses
+        ) && has_continuation_reasoning(cont)
         {
             *continuation = None;
             return;
         }
-        cont.items.retain(|item| {
-            let t = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            let is_thought = item
-                .get("thought")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            !matches!(t, "thinking" | "redacted_thinking" | "reasoning") && !is_thought
-        });
+        cont.items.retain(|item| !is_reasoning_continuation_item(item));
         if cont.items.is_empty() {
             *continuation = None;
         }
@@ -875,33 +867,17 @@ fn format_merged_working_state_summary(
     if !ledger.constraints.is_empty() {
         sections.push(format!("Constraints: {}", ledger.constraints.join(" | ")));
     }
-    if !ledger.files_modified.is_empty() {
-        let list: Vec<&str> = ledger
-            .files_modified
-            .iter()
-            .take(24)
-            .map(String::as_str)
-            .collect();
-        sections.push(format!("Files Modified: {}", list.join(", ")));
+    let push_set_section = |sections: &mut Vec<String>, label: &str, set: &BTreeSet<String>, cap: usize| {
+        if !set.is_empty() {
+            let list: Vec<&str> = set.iter().take(cap).map(String::as_str).collect();
+            sections.push(format!("{label}: {}", list.join(", ")));
+        }
+    };
+    push_set_section(&mut sections, "Files Modified", &ledger.files_modified, 24);
+    if !has_llm {
+        push_set_section(&mut sections, "Files Read", &ledger.files_read, 20);
     }
-    if !has_llm && !ledger.files_read.is_empty() {
-        let list: Vec<&str> = ledger
-            .files_read
-            .iter()
-            .take(20)
-            .map(String::as_str)
-            .collect();
-        sections.push(format!("Files Read: {}", list.join(", ")));
-    }
-    if !ledger.output_ids.is_empty() {
-        let list: Vec<&str> = ledger
-            .output_ids
-            .iter()
-            .take(12)
-            .map(String::as_str)
-            .collect();
-        sections.push(format!("Spilled Output IDs: {}", list.join(", ")));
-    }
+    push_set_section(&mut sections, "Spilled Output IDs", &ledger.output_ids, 12);
     if !has_llm {
         if !ledger.commands.is_empty() {
             sections.push(format!("Recent Commands: {}", ledger.commands.join(" ; ")));
@@ -942,29 +918,39 @@ fn format_merged_working_state_summary(
 #[cfg(test)]
 mod compaction_pairing_tests {
     use super::*;
+    use crate::test_support::*;
     use nola_types::ModelToolCall;
 
-    fn make_tool_call(call_id: &str, name: &str, path: &str) -> ModelToolCall {
-        ModelToolCall {
-            call_id: call_id.into(),
-            name: name.into(),
-            arguments: json!({ "path": path }),
-        }
+    fn path_call(call_id: &str, name: &str, path: &str) -> ModelToolCall {
+        tool_call(call_id, name, json!({ "path": path }))
     }
 
-    fn make_tool_result(call_id: &str, name: &str, body: String) -> HistoryMessage {
-        HistoryMessage::Tool {
-            call_id: call_id.into(),
-            tool_name: name.into(),
-            payload: ToolModelPayload::text(body),
-            is_error: false,
-            media: vec![],
-        }
+    fn paginated_read_msg(
+        call_id: &str,
+        path: &str,
+        start_line: u64,
+        end_line: u64,
+        total_lines: u64,
+        truncated: bool,
+        content: String,
+    ) -> HistoryMessage {
+        tool_msg(
+            call_id,
+            "read_file",
+            ToolModelPayload::structured(
+                json!({
+                    "path": path,
+                    "start_line": start_line,
+                    "end_line": end_line,
+                    "total_lines": total_lines,
+                    "truncated": truncated,
+                    "content": content,
+                }),
+                format!("Read {path} {start_line}-{end_line}"),
+            ),
+        )
     }
 
-    /// Strict invariant check: every `Assistant` with `tool_calls` must be immediately
-    /// followed by matching `Tool` messages covering all declared `call_id`s, and NO
-    /// orphaned `Tool` message may exist anywhere in the compacted history.
     fn assert_valid_tool_call_pairing(history: &[HistoryMessage]) {
         let mut expected_call_ids: BTreeSet<String> = BTreeSet::new();
         for (idx, msg) in history.iter().enumerate() {
@@ -982,9 +968,7 @@ mod compaction_pairing_tests {
                         "unmatched assistant tool_calls {:?} before next Assistant at index {idx}",
                         expected_call_ids
                     );
-                    for tc in tool_calls {
-                        expected_call_ids.insert(tc.call_id.clone());
-                    }
+                    expected_call_ids.extend(tool_calls.iter().map(|tc| tc.call_id.clone()));
                 }
                 HistoryMessage::Tool { call_id, .. } => {
                     assert!(
@@ -1003,44 +987,35 @@ mod compaction_pairing_tests {
 
     #[test]
     fn tier3_mid_tool_batch_compaction_preserves_assistant_tool_pairing() {
-        // Construct a history of length 8 where:
-        // - Tier 2 (keep_recent=6) lands at split_idx=2 (Tool c1) -> walks back to split_idx=1 (< 2, skipped!)
-        // - Tier 3C (cut = len - 2 = 6) lands right in the middle of the 3-call tool batch [c3, c4, c5]!
-        // Heavy assistant content ensures `current_tokens > hard_limit` even after Tier 3A/3B shrink tool payloads.
         let mut history = vec![
-            HistoryMessage::User {
-                content: "Inspect all modules and summarize issues".into(),
-                media: vec![],
-            },
+            user_msg("Inspect all modules and summarize issues"),
             HistoryMessage::Assistant {
                 content: "Batch 1 analysis: ".to_string() + &"alpha ".repeat(1_500),
                 reasoning: Some("old reasoning ".repeat(200)),
                 tool_calls: vec![
-                    make_tool_call("c1", "read_file", "src/a.rs"),
-                    make_tool_call("c2", "read_file", "src/b.rs"),
+                    path_call("c1", "read_file", "src/a.rs"),
+                    path_call("c2", "read_file", "src/b.rs"),
                 ],
                 continuation: None,
             },
-            make_tool_result("c1", "read_file", "a_content ".repeat(400)),
-            make_tool_result("c2", "read_file", "b_content ".repeat(400)),
+            tool_text_msg("c1", "read_file", "a_content ".repeat(400)),
+            tool_text_msg("c2", "read_file", "b_content ".repeat(400)),
             HistoryMessage::Assistant {
                 content: "Batch 2 analysis: ".to_string() + &"beta ".repeat(1_500),
                 reasoning: Some("recent reasoning ".repeat(200)),
                 tool_calls: vec![
-                    make_tool_call("c3", "read_file", "src/c.rs"),
-                    make_tool_call("c4", "read_file", "src/d.rs"),
-                    make_tool_call("c5", "read_file", "src/e.rs"),
+                    path_call("c3", "read_file", "src/c.rs"),
+                    path_call("c4", "read_file", "src/d.rs"),
+                    path_call("c5", "read_file", "src/e.rs"),
                 ],
                 continuation: None,
             },
-            make_tool_result("c3", "read_file", "c_content ".repeat(400)),
-            make_tool_result("c4", "read_file", "d_content ".repeat(400)),
-            make_tool_result("c5", "read_file", "e_content ".repeat(400)),
+            tool_text_msg("c3", "read_file", "c_content ".repeat(400)),
+            tool_text_msg("c4", "read_file", "d_content ".repeat(400)),
+            tool_text_msg("c5", "read_file", "e_content ".repeat(400)),
         ];
 
         assert_valid_tool_call_pairing(&history);
-
-        // Tight budget forces Tier 3C hard-limit truncation (hard_limit ~ 1_500 tokens).
         let budget = ContextBudget::for_window(4_096, false);
         let report = compact_history(&mut history, budget, 1_500, None);
         assert!(
@@ -1048,10 +1023,8 @@ mod compaction_pairing_tests {
             "expected Tier 3C to compact earlier batch (got {})",
             report.summary_compacted_messages
         );
-
         assert_valid_tool_call_pairing(&history);
 
-        // The retained multi-tool batch [c3, c4, c5] must be completely intact.
         let retained_tool_ids: Vec<&str> = history
             .iter()
             .filter_map(|m| match m {
@@ -1061,49 +1034,35 @@ mod compaction_pairing_tests {
             .collect();
         assert_eq!(retained_tool_ids, vec!["c3", "c4", "c5"]);
 
-        // Now force-compact again when the cut boundary lands inside the retained [c3, c4, c5] batch.
         let _forced = compact_history_force(&mut history, budget, 1_500, None);
         assert_valid_tool_call_pairing(&history);
     }
 
     #[test]
     fn tier3_mid_tool_batch_with_trailing_assistant_preserves_pairing() {
-        // History of length 9 where Tier 3C cut = 7 lands on Tool(c5) right before a trailing Assistant message.
         let mut history = vec![
-            HistoryMessage::User {
-                content: "Audit repository".into(),
-                media: vec![],
-            },
-            HistoryMessage::Assistant {
-                content: "Step 1 ".to_string() + &"lorem ".repeat(1_200),
-                reasoning: None,
-                tool_calls: vec![
-                    make_tool_call("c1", "read_file", "src/1.rs"),
-                    make_tool_call("c2", "read_file", "src/2.rs"),
+            user_msg("Audit repository"),
+            assistant_msg(
+                "Step 1 ".to_string() + &"lorem ".repeat(1_200),
+                vec![
+                    path_call("c1", "read_file", "src/1.rs"),
+                    path_call("c2", "read_file", "src/2.rs"),
                 ],
-                continuation: None,
-            },
-            make_tool_result("c1", "read_file", "res1 ".repeat(300)),
-            make_tool_result("c2", "read_file", "res2 ".repeat(300)),
-            HistoryMessage::Assistant {
-                content: "Step 2 ".to_string() + &"ipsum ".repeat(1_200),
-                reasoning: None,
-                tool_calls: vec![
-                    make_tool_call("c3", "read_file", "src/3.rs"),
-                    make_tool_call("c4", "read_file", "src/4.rs"),
-                    make_tool_call("c5", "read_file", "src/5.rs"),
+            ),
+            tool_text_msg("c1", "read_file", "res1 ".repeat(300)),
+            tool_text_msg("c2", "read_file", "res2 ".repeat(300)),
+            assistant_msg(
+                "Step 2 ".to_string() + &"ipsum ".repeat(1_200),
+                vec![
+                    path_call("c3", "read_file", "src/3.rs"),
+                    path_call("c4", "read_file", "src/4.rs"),
+                    path_call("c5", "read_file", "src/5.rs"),
                 ],
-                continuation: None,
-            },
-            make_tool_result("c3", "read_file", "res3 ".repeat(300)),
-            make_tool_result("c4", "read_file", "res4 ".repeat(300)),
-            make_tool_result("c5", "read_file", "res5 ".repeat(300)),
-            HistoryMessage::Assistant {
-                content: "Final summary after reading all files.".into(),
-                reasoning: None,
-                tool_calls: vec![],
-                continuation: None,
-            },
+            ),
+            tool_text_msg("c3", "read_file", "res3 ".repeat(300)),
+            tool_text_msg("c4", "read_file", "res4 ".repeat(300)),
+            tool_text_msg("c5", "read_file", "res5 ".repeat(300)),
+            assistant_msg("Final summary after reading all files.", vec![]),
         ];
 
         assert_valid_tool_call_pairing(&history);
@@ -1114,116 +1073,21 @@ mod compaction_pairing_tests {
 
     #[test]
     fn p1_13_tier1a2_preserves_disjoint_paginated_reads_and_dedups_supersets_or_mutations() {
-        let big_chunk = "line content ".repeat(100); // > 300 bytes
+        let big_chunk = "line content ".repeat(100);
         let mut history = vec![
-            HistoryMessage::User {
-                content: "Inspect paginated file".into(),
-                media: vec![],
-            },
-            // Read 1: lines 1-100 of paginated.rs (disjoint from later 101-200 -> MUST survive)
-            HistoryMessage::Tool {
-                call_id: "r1".into(),
-                tool_name: "read_file".into(),
-                is_error: false,
-                payload: ToolModelPayload::structured(
-                    json!({
-                        "path": "paginated.rs",
-                        "start_line": 1,
-                        "end_line": 100,
-                        "total_lines": 200,
-                        "truncated": true,
-                        "content": format!("PAGE_1 {big_chunk}"),
-                    }),
-                    "Read paginated.rs 1-100",
-                ),
-                media: vec![],
-            },
-            // Read 2: lines 101-200 of paginated.rs
-            HistoryMessage::Tool {
-                call_id: "r2".into(),
-                tool_name: "read_file".into(),
-                is_error: false,
-                payload: ToolModelPayload::structured(
-                    json!({
-                        "path": "paginated.rs",
-                        "start_line": 101,
-                        "end_line": 200,
-                        "total_lines": 200,
-                        "truncated": false,
-                        "content": format!("PAGE_2 {big_chunk}"),
-                    }),
-                    "Read paginated.rs 101-200",
-                ),
-                media: vec![],
-            },
-            // Read 3: lines 10-50 of superset.rs (covered by later 1-100 -> MUST collapse)
-            HistoryMessage::Tool {
-                call_id: "r3".into(),
-                tool_name: "read_file".into(),
-                is_error: false,
-                payload: ToolModelPayload::structured(
-                    json!({
-                        "path": "superset.rs",
-                        "start_line": 10,
-                        "end_line": 50,
-                        "total_lines": 200,
-                        "truncated": true,
-                        "content": format!("SUB_RANGE {big_chunk}"),
-                    }),
-                    "Read superset.rs 10-50",
-                ),
-                media: vec![],
-            },
-            // Read 4: lines 1-100 of superset.rs
-            HistoryMessage::Tool {
-                call_id: "r4".into(),
-                tool_name: "read_file".into(),
-                is_error: false,
-                payload: ToolModelPayload::structured(
-                    json!({
-                        "path": "superset.rs",
-                        "start_line": 1,
-                        "end_line": 100,
-                        "total_lines": 200,
-                        "truncated": true,
-                        "content": format!("SUPER_RANGE {big_chunk}"),
-                    }),
-                    "Read superset.rs 1-100",
-                ),
-                media: vec![],
-            },
-            // Read 5: lines 1-50 of mutated.rs (followed by edit_file -> MUST collapse)
-            HistoryMessage::Tool {
-                call_id: "r5".into(),
-                tool_name: "read_file".into(),
-                is_error: false,
-                payload: ToolModelPayload::structured(
-                    json!({
-                        "path": "mutated.rs",
-                        "start_line": 1,
-                        "end_line": 50,
-                        "total_lines": 50,
-                        "truncated": false,
-                        "content": format!("BEFORE_EDIT {big_chunk}"),
-                    }),
-                    "Read mutated.rs 1-50",
-                ),
-                media: vec![],
-            },
-            // Mutate mutated.rs
-            HistoryMessage::Tool {
-                call_id: "e1".into(),
-                tool_name: "edit_file".into(),
-                is_error: false,
-                payload: ToolModelPayload::structured(
-                    json!({"path": "mutated.rs", "edited": true}),
-                    "Edited mutated.rs",
-                ),
-                media: vec![],
-            },
+            user_msg("Inspect paginated file"),
+            paginated_read_msg("r1", "paginated.rs", 1, 100, 200, true, format!("PAGE_1 {big_chunk}")),
+            paginated_read_msg("r2", "paginated.rs", 101, 200, 200, false, format!("PAGE_2 {big_chunk}")),
+            paginated_read_msg("r3", "superset.rs", 10, 50, 200, true, format!("SUB_RANGE {big_chunk}")),
+            paginated_read_msg("r4", "superset.rs", 1, 100, 200, true, format!("SUPER_RANGE {big_chunk}")),
+            paginated_read_msg("r5", "mutated.rs", 1, 50, 50, false, format!("BEFORE_EDIT {big_chunk}")),
+            tool_msg(
+                "e1",
+                "edit_file",
+                ToolModelPayload::structured(json!({"path": "mutated.rs", "edited": true}), "Edited mutated.rs"),
+            ),
         ];
 
-        // Trigger Tier 1 cleanly so it returns right after Tier 1 without hitting Tier 2/3.
         let tokens_before = estimate_history_tokens(&history);
         let budget = ContextBudget::for_window(4_096, false);
         let overhead = budget.auto_compact_threshold().saturating_sub(tokens_before) + 20;
@@ -1234,83 +1098,43 @@ mod compaction_pairing_tests {
             history
                 .iter()
                 .find_map(|m| match m {
-                    HistoryMessage::Tool { call_id, payload, .. } if call_id == id => {
-                        Some(payload.to_model_value())
-                    }
+                    HistoryMessage::Tool { call_id, payload, .. } if call_id == id => Some(payload.to_model_value()),
                     _ => None,
                 })
                 .expect("tool message should exist")
         };
 
-        assert!(
-            by_id("r1").get("compacted").is_none(),
-            "disjoint earlier paginated read (1-100) must NOT be wiped by later (101-200): {:?}",
-            by_id("r1")
-        );
+        assert!(by_id("r1").get("compacted").is_none(), "disjoint earlier paginated read (1-100) must NOT be wiped by later (101-200): {:?}", by_id("r1"));
         assert!(by_id("r2").get("compacted").is_none());
-        assert_eq!(
-            by_id("r3").get("reason").and_then(Value::as_str),
-            Some("superseded_by_newer_read_or_edit"),
-            "sub-range read (10-50) must be superseded by later superset read (1-100)"
-        );
+        assert_eq!(by_id("r3").get("reason").and_then(Value::as_str), Some("superseded_by_newer_read_or_edit"), "sub-range read (10-50) must be superseded by later superset read (1-100)");
         assert!(by_id("r4").get("compacted").is_none());
-        assert_eq!(
-            by_id("r5").get("reason").and_then(Value::as_str),
-            Some("superseded_by_newer_read_or_edit"),
-            "earlier read must be superseded by later edit_file"
-        );
+        assert_eq!(by_id("r5").get("reason").and_then(Value::as_str), Some("superseded_by_newer_read_or_edit"), "earlier read must be superseded by later edit_file");
     }
 
     #[test]
     fn multi_round_compaction_preserves_working_state_goal_constraints_files_and_fires_flush() {
         let mut history = vec![
-            HistoryMessage::User {
-                content: "Refactor payment gateway with zero downtime".into(),
-                media: vec![],
-            },
-            HistoryMessage::User {
-                content: "记住：必须保持向后兼容，不要破坏 v1 API 契约。".into(),
-                media: vec![],
-            },
-            HistoryMessage::Assistant {
-                content: "Editing core module ".to_string() + &"details ".repeat(900),
-                reasoning: None,
-                tool_calls: vec![make_tool_call("c1", "edit_file", "src/payments/gateway.rs")],
-                continuation: None,
-            },
-            HistoryMessage::Tool {
-                call_id: "c1".into(),
-                tool_name: "edit_file".into(),
-                payload: ToolModelPayload::structured(
+            user_msg("Refactor payment gateway with zero downtime"),
+            user_msg("记住：必须保持向后兼容，不要破坏 v1 API 契约。"),
+            assistant_msg(
+                "Editing core module ".to_string() + &"details ".repeat(900),
+                vec![path_call("c1", "edit_file", "src/payments/gateway.rs")],
+            ),
+            tool_msg(
+                "c1",
+                "edit_file",
+                ToolModelPayload::structured(
                     json!({"path": "src/payments/gateway.rs", "output_id": "out-pay-01"}),
                     "Edited gateway.rs",
                 ),
-                is_error: false,
-                media: vec![],
-            },
-            HistoryMessage::Assistant {
-                content: "Adding tests ".to_string() + &"analysis ".repeat(900),
-                reasoning: None,
-                tool_calls: vec![make_tool_call("c2", "write_file", "src/payments/tests.rs")],
-                continuation: None,
-            },
-            HistoryMessage::Tool {
-                call_id: "c2".into(),
-                tool_name: "write_file".into(),
-                payload: ToolModelPayload::text("ok"),
-                is_error: false,
-                media: vec![],
-            },
-            HistoryMessage::User {
-                content: "Now verify latency benchmarks".into(),
-                media: vec![],
-            },
-            HistoryMessage::Assistant {
-                content: "Running benchmarks now.".into(),
-                reasoning: None,
-                tool_calls: vec![],
-                continuation: None,
-            },
+            ),
+            assistant_msg(
+                "Adding tests ".to_string() + &"analysis ".repeat(900),
+                vec![path_call("c2", "write_file", "src/payments/tests.rs")],
+            ),
+            tool_text_msg("c2", "write_file", "ok"),
+            user_msg("Now verify latency benchmarks"),
+            assistant_msg("Running benchmarks now.", vec![]),
         ];
 
         let flushed_count = std::sync::atomic::AtomicUsize::new(0);
@@ -1330,18 +1154,9 @@ mod compaction_pairing_tests {
         assert!(flushed_count.load(std::sync::atomic::Ordering::SeqCst) > 0);
         assert_valid_tool_call_pairing(&history);
 
-        // Append more turns and trigger a SECOND compaction (simulating long multi-compaction session)
         for i in 0..4 {
-            history.push(HistoryMessage::User {
-                content: format!("Follow-up step {i}: {}", "benchmark log ".repeat(350)),
-                media: vec![],
-            });
-            history.push(HistoryMessage::Assistant {
-                content: format!("Completed step {i}."),
-                reasoning: None,
-                tool_calls: vec![],
-                continuation: None,
-            });
+            history.push(user_msg(format!("Follow-up step {i}: {}", "benchmark log ".repeat(350))));
+            history.push(assistant_msg(format!("Completed step {i}."), vec![]));
         }
         let r2 = compact_history_with_flush(
             &mut history,
@@ -1357,21 +1172,9 @@ mod compaction_pairing_tests {
         let HistoryMessage::User { content: summary_text, .. } = &history[0] else {
             panic!("first message after compaction must be summary");
         };
-        assert!(
-            summary_text.contains("Refactor payment gateway with zero downtime"),
-            "original goal MUST survive 2nd compaction: {summary_text}"
-        );
-        assert!(
-            summary_text.contains("向后兼容"),
-            "explicit Chinese constraint MUST survive 2nd compaction: {summary_text}"
-        );
-        assert!(
-            summary_text.contains("src/payments/gateway.rs"),
-            "modified file path MUST survive 2nd compaction: {summary_text}"
-        );
-        assert!(
-            summary_text.contains("out-pay-01"),
-            "spilled output_id MUST survive 2nd compaction: {summary_text}"
-        );
+        assert!(summary_text.contains("Refactor payment gateway with zero downtime"), "original goal MUST survive 2nd compaction: {summary_text}");
+        assert!(summary_text.contains("向后兼容"), "explicit Chinese constraint MUST survive 2nd compaction: {summary_text}");
+        assert!(summary_text.contains("src/payments/gateway.rs"), "modified file path MUST survive 2nd compaction: {summary_text}");
+        assert!(summary_text.contains("out-pay-01"), "spilled output_id MUST survive 2nd compaction: {summary_text}");
     }
 }

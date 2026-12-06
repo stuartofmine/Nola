@@ -1,11 +1,8 @@
 <script lang="ts">
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
-    import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { onDestroy } from 'svelte';
     import { api as unscopedApi, ApiError } from '../lib/api';
     import { credentialPath, credentialRequest, credentialSnapshot, isValidCredentialToken } from '../lib/endpointCredentials';
@@ -91,8 +88,7 @@
                 : 'credential.unconfirmed';
         } finally { busy = false; onBusyChange(false); }
     }
-    function beforeUnload(event: BeforeUnloadEvent) {
-        if (!acceptsWorkspaceUnload(event)) return; if (secret || busy) { event.preventDefault(); event.returnValue = ''; } }
+    const beforeUnload = workspaceBeforeUnload(() => Boolean(secret || busy));
     onDestroy(() => { controller?.abort(); secret = ''; });
 </script>
 

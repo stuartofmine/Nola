@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Model endpoint discovery, credential inventory, and managed local model file lifecycle.
 
+use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -129,14 +130,9 @@ pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<St
 
     let mut models: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+    if let Some(arr) = val.arr_any(&["data"]) {
         for item in arr {
-            if let Some(id) = item
-                .get("id")
-                .or_else(|| item.get("name"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(id) = item.str_non_empty(&["id", "name"])
             {
                 let clean = id.strip_prefix("models/").unwrap_or(id).to_string();
                 if seen.insert(clean.clone()) {
@@ -145,14 +141,9 @@ pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<St
             }
         }
     }
-    if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+    if let Some(arr) = val.arr_any(&["models"]) {
         for item in arr {
-            if let Some(raw_name) = item
-                .get("name")
-                .or_else(|| item.get("id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(raw_name) = item.str_non_empty(&["name", "id"])
             {
                 let clean = raw_name
                     .strip_prefix("models/")
@@ -199,13 +190,11 @@ pub(super) fn build_endpoint_credential_response(store: &Store, ep_id: &str) -> 
         .unwrap_or(1);
     let mut expected_revs = serde_json::Map::new();
     let profiles_resp = build_model_profiles_response(store);
-    if let Some(arr) = profiles_resp.get("profiles").and_then(|v| v.as_array()) {
+    if let Some(arr) = profiles_resp.arr_any(&["profiles"]) {
         for p in arr {
             if p.pointer("/endpoint/id").and_then(|v| v.as_str()) == Some(ep_id) {
-                if let Some(pid) = p.get("id").and_then(|v| v.as_str()) {
-                    let prev = p
-                        .get("revision")
-                        .and_then(|v| v.as_i64())
+                if let Some(pid) = p.str_any(&["id"]) {
+                    let prev = p.i64_any(&["revision"])
                         .unwrap_or(1)
                         .max(0);
                     expected_revs.insert(pid.to_string(), json!(prev));
@@ -349,24 +338,18 @@ pub(super) fn enrich_download_status_json(store: &Store, status: &mut Value) {
 }
 
 pub(super) fn build_vllm_recommend_candidates(hardware: &Value) -> Vec<Value> {
-    let unified = hardware
-        .get("unifiedMemory")
-        .and_then(|v| v.as_bool())
+    let unified = hardware.bool_any(&["unifiedMemory"])
         .unwrap_or(false);
     let budget_bytes = if unified {
-        hardware.get("memoryBytes").and_then(|v| v.as_u64())
+        hardware.u64_any(&["memoryBytes"])
     } else {
-        hardware
-            .get("gpuMemoryBytes")
-            .and_then(|v| v.as_u64())
-            .or_else(|| hardware.get("memoryBytes").and_then(|v| v.as_u64()))
+        hardware.u64_any(&["gpuMemoryBytes"])
+            .or_else(|| hardware.u64_any(&["memoryBytes"]))
     }
     .unwrap_or(16 * 1024 * 1024 * 1024);
     let device = if unified {
         "unified"
-    } else if hardware
-        .get("gpuMemoryBytes")
-        .and_then(|v| v.as_u64())
+    } else if hardware.u64_any(&["gpuMemoryBytes"])
         .is_some()
     {
         "gpu"
@@ -467,7 +450,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             .get_kv(&format!("model_conn_selections:{}", conn.id))
             .ok()
             .flatten()
-            .and_then(|v| v.get("enabled").and_then(|a| a.as_array()).cloned())
+            .and_then(|v| v.arr_any(&["enabled"]).cloned())
             .map(|arr| {
                 arr.into_iter()
                     .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -531,11 +514,11 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             if user_override.is_some() || evidence.is_some() {
                 let assess_proto = override_kv
                     .as_ref()
-                    .and_then(|v| v.get("protocol").and_then(|s| s.as_str()))
+                    .and_then(|v| v.str_any(&["protocol"]))
                     .or_else(|| {
                         probe_kv
                             .as_ref()
-                            .and_then(|v| v.get("protocol").and_then(|s| s.as_str()))
+                            .and_then(|v| v.str_any(&["protocol"]))
                     })
                     .unwrap_or(wire_proto);
                 seen_assess.insert(format!("{assess_proto}:{}", m.id));
@@ -555,10 +538,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
                 .and_then(|v| v.as_array())
             {
                 for rm in rec_models {
-                    let Some(mid) = rm
-                        .get("model_id")
-                        .or_else(|| rm.get("id"))
-                        .and_then(|v| v.as_str())
+                    let Some(mid) = rm.str_any(&["model_id", "id"])
                         .filter(|s| !s.is_empty())
                     else {
                         continue;
@@ -566,9 +546,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
                     if !seen_models.insert(mid.to_string()) {
                         continue;
                     }
-                    let m_proto = rm
-                        .get("protocol")
-                        .and_then(|v| v.as_str())
+                    let m_proto = rm.str_any(&["protocol"])
                         .unwrap_or(wire_proto);
                     let ckey = format!("{m_proto}:{mid}");
                     let is_enabled = match saved_sel_enabled.as_ref() {
@@ -590,10 +568,8 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
                 .and_then(|v| v.as_array())
             {
                 for a in rec_assess {
-                    let mid = a.get("model_id").and_then(|v| v.as_str()).unwrap_or("");
-                    let proto = a
-                        .get("protocol")
-                        .and_then(|v| v.as_str())
+                    let mid = a.str_or(&["model_id"], "");
+                    let proto = a.str_any(&["protocol"])
                         .unwrap_or(wire_proto);
                     if !mid.is_empty() && seen_assess.insert(format!("{proto}:{mid}")) {
                         capability_assessments.push(a.clone());
@@ -602,7 +578,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             }
         }
         let rec_rev = rec_opt
-            .and_then(|r| r.get("revision").and_then(|v| v.as_i64()))
+            .and_then(|r| r.i64_any(&["revision"]))
             .unwrap_or(1);
         let rec_display = rec_opt
             .and_then(|r| {
@@ -683,9 +659,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
         if seen_ids.contains(id) {
             continue;
         }
-        let base_url = rec
-            .get("base_url")
-            .or_else(|| rec.get("endpoint"))
+        let base_url = rec.val_any(&["base_url", "endpoint"])
             .or_else(|| rec.pointer("/connection/base_url"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
@@ -701,17 +675,14 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             })
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| {
-                vec![rec
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("chat_completions")
+                vec![rec.str_or(&["protocol"], "chat_completions")
                     .to_string()]
             });
         let primary_proto = protocols
             .first()
             .map(String::as_str)
             .unwrap_or("chat_completions");
-        let revision = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+        let revision = rec.i64_any(&["revision"]).unwrap_or(1);
         let account_id_val = rec
             .get("account_id")
             .or_else(|| rec.pointer("/connection/account_id"))
@@ -748,7 +719,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             .get_kv(&format!("model_conn_selections:{id}"))
             .ok()
             .flatten()
-            .and_then(|v| v.get("enabled").and_then(|a| a.as_array()).cloned())
+            .and_then(|v| v.arr_any(&["enabled"]).cloned())
             .map(|arr| {
                 arr.into_iter()
                     .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -765,10 +736,8 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
         let mut seen_assess: HashSet<String> = capability_assessments
             .iter()
             .filter_map(|a| {
-                let mid = a.get("model_id").and_then(|v| v.as_str())?;
-                let p = a
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
+                let mid = a.str_any(&["model_id"])?;
+                let p = a.str_any(&["protocol"])
                     .unwrap_or(primary_proto);
                 Some(format!("{p}:{mid}"))
             })
@@ -780,18 +749,13 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             .and_then(|v| v.as_array())
         {
             for rm in raw_models {
-                let Some(mid) = rm
-                    .get("model_id")
-                    .or_else(|| rm.get("id"))
-                    .and_then(|v| v.as_str())
+                let Some(mid) = rm.str_any(&["model_id", "id"])
                     .or_else(|| rm.as_str())
                     .filter(|s| !s.is_empty())
                 else {
                     continue;
                 };
-                let m_proto = rm
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
+                let m_proto = rm.str_any(&["protocol"])
                     .unwrap_or(primary_proto);
                 let caps = infer_model_capabilities(mid, None);
                 let mut modalities = vec!["text".to_string()];
@@ -927,37 +891,25 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
     let mut seen_account_ids: HashSet<String> = HashSet::new();
     for kind in ["model_account", "source_account"] {
         for rec in suite.list_records::<Value>(kind).unwrap_or_default() {
-            let Some(id) = rec
-                .get("id")
-                .or_else(|| rec.get("account_id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let Some(id) = rec.str_non_empty(&["id", "account_id"])
             else {
                 continue;
             };
             if !seen_account_ids.insert(id.to_string()) {
                 continue;
             }
-            let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
-            let display_name = rec
-                .get("display_name")
-                .or_else(|| rec.get("name"))
-                .and_then(|v| v.as_str())
+            let rev = rec.i64_any(&["revision"]).unwrap_or(1);
+            let display_name = rec.str_any(&["display_name", "name"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(id);
-            let source = rec
-                .get("source")
-                .or_else(|| rec.get("provider"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("custom");
+            let source = rec.str_or(&["source", "provider"], "custom");
             accounts.push(json!({
                 "revision": rev,
                 "account": {
                     "id": id,
                     "display_name": display_name,
                     "source": source,
-                    "state": rec.get("state").and_then(|v| v.as_str()).unwrap_or("connected")
+                    "state": rec.str_or(&["state"], "connected")
                 }
             }));
         }
@@ -1016,7 +968,7 @@ pub(super) fn delete_local_model_installation(
 ) -> bool {
     let _ = LocalModelProcessManager::global().stop_local_model(id);
     if let Ok(Some(rec)) = suite.get_record::<Value>("local_model", id) {
-        if let Some(path_str) = rec.get("path").and_then(|v| v.as_str()) {
+        if let Some(path_str) = rec.str_any(&["path"]) {
             remove_managed_local_model_files(path_str, models_dir);
         }
     }
@@ -1057,14 +1009,9 @@ pub(super) fn update_local_model_configuration(
             }),
         ));
     };
-    let prev_rev = existing
-        .get("configurationRevision")
-        .and_then(|v| v.as_i64())
+    let prev_rev = existing.i64_any(&["configurationRevision"])
         .unwrap_or(1);
-    let expected_rev = body
-        .get("expectedRevision")
-        .or_else(|| body.get("expected_revision"))
-        .and_then(|v| v.as_i64());
+    let expected_rev = body.i64_any(&["expectedRevision", "expected_revision"]);
     if let Some(exp) = expected_rev {
         if exp != prev_rev {
             return Err((

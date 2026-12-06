@@ -22,6 +22,7 @@ pub mod file_pipeline;
 pub mod git;
 pub mod lsp;
 pub mod output_store;
+mod process_util;
 pub mod pty;
 pub mod sandbox;
 pub mod search;

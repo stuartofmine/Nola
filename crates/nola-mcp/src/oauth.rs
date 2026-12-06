@@ -4,9 +4,8 @@
 //! token refresh wired directly to `nola-store::Vault`.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, ToSocketAddrs};
-use std::sync::{Arc, Mutex};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,13 +13,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use nola_store::Vault;
 use nola_types::now_ms;
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use crate::transport::is_loopback_url;
+use crate::common::{
+    is_loopback_url, non_empty_str, parse_http_request_line, read_bounded_json, read_error_snippet,
+    read_http_header_block, trim_non_empty, write_http_response, KeyedLocks,
+};
 use crate::McpError;
 
 /// Default maximum time to wait for the user's browser to hit the loopback OAuth callback.
@@ -110,6 +112,59 @@ fn is_disallowed_oauth_ip(ip: IpAddr, allow_loopback: bool) -> bool {
     }
 }
 
+fn parse_validated_url(
+    raw_url: &str,
+    label: &str,
+    allow_loopback: bool,
+    forbid_shell_meta: bool,
+) -> Result<Url, McpError> {
+    let has_forbidden_char = raw_url.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || (forbid_shell_meta
+                && matches!(
+                    c,
+                    '"' | '\'' | '`' | '$' | '|' | ';' | '<' | '>' | '\\' | '^' | '!'
+                ))
+    });
+    if (forbid_shell_meta && raw_url.is_empty()) || has_forbidden_char {
+        return Err(McpError::OAuth(format!(
+            "{label} contains forbidden whitespace, control, or shell-meta characters"
+        )));
+    }
+    let parsed = Url::parse(raw_url)
+        .map_err(|e| McpError::OAuth(format!("invalid {label} '{raw_url}': {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(McpError::OAuth(format!(
+            "{label} must not embed credentials"
+        )));
+    }
+    if parsed.fragment().is_some() {
+        return Err(McpError::OAuth(format!(
+            "{label} must not include a fragment"
+        )));
+    }
+    let target_is_loopback = is_loopback_url(raw_url);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if allow_loopback && target_is_loopback => {}
+        "http" => {
+            return Err(McpError::OAuth(format!(
+                "{label} '{raw_url}' must use https"
+            )));
+        }
+        other => {
+            return Err(McpError::OAuth(format!(
+                "{label} scheme '{other}' is forbidden"
+            )));
+        }
+    }
+    if parsed.host_str().is_none() {
+        return Err(McpError::OAuth(format!("{label} missing host")));
+    }
+    Ok(parsed)
+}
+
 /// Validate an OAuth endpoint URL against SSRF targets and return DNS-pinned socket addresses.
 /// Remote (non-loopback) targets require HTTPS and block loopback, private, link-local,
 /// CGNAT, and cloud metadata addresses. Loopback targets are only allowed when `allow_loopback`
@@ -118,38 +173,7 @@ fn validate_oauth_url(
     raw_url: &str,
     allow_loopback: bool,
 ) -> Result<(Url, String, Vec<SocketAddr>), McpError> {
-    if raw_url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(McpError::OAuth(
-            "oauth url must not contain control characters or whitespace".into(),
-        ));
-    }
-    let parsed = Url::parse(raw_url)
-        .map_err(|e| McpError::OAuth(format!("invalid oauth url '{raw_url}': {e}")))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(McpError::OAuth(
-            "oauth url must not embed credentials".into(),
-        ));
-    }
-    if parsed.fragment().is_some() {
-        return Err(McpError::OAuth(
-            "oauth url must not include a fragment".into(),
-        ));
-    }
-    let target_is_loopback = is_loopback_url(raw_url);
-    match parsed.scheme() {
-        "https" => {}
-        "http" if allow_loopback && target_is_loopback => {}
-        "http" => {
-            return Err(McpError::OAuth(format!(
-                "oauth endpoint '{raw_url}' must use https"
-            )));
-        }
-        other => {
-            return Err(McpError::OAuth(format!(
-                "unsupported oauth url scheme '{other}'"
-            )));
-        }
-    }
+    let parsed = parse_validated_url(raw_url, "oauth endpoint", allow_loopback, false)?;
     let host_str = parsed
         .host_str()
         .ok_or_else(|| McpError::OAuth("oauth url missing host".into()))?;
@@ -197,42 +221,7 @@ fn validate_oauth_url(
 /// characters (`"`, `'`, `` ` ``, `$`, `|`, `;`, `<`, `>`, `\`, `^`, `!`), defending against
 /// browser-launcher command injection (e.g. Windows/WSL shell-expanded OAuth URLs).
 pub fn validate_browser_launch_url(raw_url: &str) -> Result<Url, McpError> {
-    if raw_url.is_empty()
-        || raw_url
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '$' | '|' | ';' | '<' | '>' | '\\' | '^' | '!'))
-    {
-        return Err(McpError::OAuth(
-            "browser launch url contains forbidden whitespace, control, or shell-meta characters"
-                .into(),
-        ));
-    }
-    let parsed = Url::parse(raw_url)
-        .map_err(|e| McpError::OAuth(format!("invalid browser launch url: {e}")))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(McpError::OAuth(
-            "browser launch url must not embed credentials".into(),
-        ));
-    }
-    if parsed.fragment().is_some() {
-        return Err(McpError::OAuth(
-            "browser launch url must not include a fragment".into(),
-        ));
-    }
-    let loopback = is_loopback_url(raw_url);
-    match parsed.scheme() {
-        "https" => {}
-        "http" if loopback => {}
-        other => {
-            return Err(McpError::OAuth(format!(
-                "browser launch url scheme '{other}' is forbidden (only https or loopback http allowed)"
-            )));
-        }
-    }
-    if parsed.host_str().is_none() {
-        return Err(McpError::OAuth("browser launch url missing host".into()));
-    }
-    Ok(parsed)
+    parse_validated_url(raw_url, "browser launch url", true, true)
 }
 
 fn build_pinned_oauth_client(
@@ -253,22 +242,19 @@ fn build_pinned_oauth_client(
     Ok((client, parsed))
 }
 
-fn read_bounded_json(resp: reqwest::blocking::Response) -> Result<Value, McpError> {
-    let mut body = Vec::new();
-    resp.take(MAX_OAUTH_RESPONSE_BYTES + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| McpError::OAuth(format!("failed reading oauth response body: {e}")))?;
-    if body.len() as u64 > MAX_OAUTH_RESPONSE_BYTES {
-        return Err(McpError::OAuth("oauth response exceeded 256 KiB limit".into()));
+fn send_oauth_json_request(req: RequestBuilder, op: &str) -> Result<Value, McpError> {
+    let resp = req
+        .header("accept", "application/json")
+        .send()
+        .map_err(|e| McpError::OAuth(format!("{op} failed: {e}")))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let snippet = read_error_snippet(resp, MAX_OAUTH_RESPONSE_BYTES, 240);
+        return Err(McpError::OAuth(format!(
+            "{op} returned HTTP {status}: {snippet}"
+        )));
     }
-    serde_json::from_slice(&body)
-        .map_err(|e| McpError::OAuth(format!("invalid oauth json response: {e}")))
-}
-
-fn read_bounded_error_text(resp: reqwest::blocking::Response) -> String {
-    let mut body = Vec::new();
-    let _ = resp.take(MAX_OAUTH_RESPONSE_BYTES).read_to_end(&mut body);
-    String::from_utf8_lossy(&body).into_owned()
+    read_bounded_json(resp, MAX_OAUTH_RESPONSE_BYTES, "oauth", McpError::OAuth)
 }
 
 fn origin_of(url: &Url) -> Result<String, McpError> {
@@ -322,7 +308,12 @@ fn fetch_well_known_json(
             )));
             continue;
         }
-        return Ok(Some(read_bounded_json(resp)?));
+        return Ok(Some(read_bounded_json(
+            resp,
+            MAX_OAUTH_RESPONSE_BYTES,
+            "oauth",
+            McpError::OAuth,
+        )?));
     }
     if let Some(err) = last_err {
         return Err(err);
@@ -335,17 +326,9 @@ fn string_list(val: &Value, key: &str) -> Vec<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .filter_map(|v| trim_non_empty(v.as_str()))
         .map(ToString::to_string)
         .collect()
-}
-
-fn non_empty_str(val: &Value, key: &str) -> Option<String> {
-    val.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
 }
 
 /// Discover OAuth 2.1 metadata for an MCP server by probing
@@ -359,20 +342,17 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
     let prm_candidates = well_known_candidates(&parsed_server, "oauth-protected-resource")?;
     let prm = fetch_well_known_json(&prm_candidates, allow_loopback)?;
 
-    let mut prm_scopes = Vec::new();
-    let mut prm_resource = None;
-    let auth_server_url = if let Some(prm_val) = prm.as_ref() {
-        prm_scopes = string_list(prm_val, "scopes_supported");
-        prm_resource = non_empty_str(prm_val, "resource");
-        if let Some(first_as) = string_list(prm_val, "authorization_servers").into_iter().next() {
-            let (as_parsed, _, _) = validate_oauth_url(&first_as, allow_loopback)?;
-            as_parsed
-        } else {
-            Url::parse(&origin_of(&parsed_server)?)
-                .map_err(|e| McpError::OAuth(e.to_string()))?
-        }
-    } else {
-        Url::parse(&origin_of(&parsed_server)?).map_err(|e| McpError::OAuth(e.to_string()))?
+    let prm_scopes = prm
+        .as_ref()
+        .map(|v| string_list(v, "scopes_supported"))
+        .unwrap_or_default();
+    let prm_resource = prm.as_ref().and_then(|v| non_empty_str(v, "resource"));
+    let first_as = prm
+        .as_ref()
+        .and_then(|v| string_list(v, "authorization_servers").into_iter().next());
+    let auth_server_url = match first_as {
+        Some(url) => validate_oauth_url(&url, allow_loopback)?.0,
+        None => Url::parse(&origin_of(&parsed_server)?).map_err(|e| McpError::OAuth(e.to_string()))?,
     };
 
     // Step 2: RFC 8414 Authorization Server Metadata
@@ -430,22 +410,13 @@ pub fn register_dynamic_client(
         "response_types": ["code"],
         "token_endpoint_auth_method": "none"
     });
-    let resp = client
-        .post(parsed)
-        .header("content-type", "application/json")
-        .header("accept", "application/json")
-        .json(&body)
-        .send()
-        .map_err(|e| McpError::OAuth(format!("dynamic client registration failed: {e}")))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let err_body = read_bounded_error_text(resp);
-        return Err(McpError::OAuth(format!(
-            "dynamic client registration returned HTTP {status}: {}",
-            err_body.chars().take(240).collect::<String>()
-        )));
-    }
-    let json_val = read_bounded_json(resp)?;
+    let json_val = send_oauth_json_request(
+        client
+            .post(parsed)
+            .header("content-type", "application/json")
+            .json(&body),
+        "dynamic client registration",
+    )?;
     let client_id = non_empty_str(&json_val, "client_id")
         .ok_or_else(|| McpError::OAuth("DCR response missing non-empty client_id".into()))?;
     Ok(DynamicClientRegistration {
@@ -455,6 +426,42 @@ pub fn register_dynamic_client(
         client_secret_expires_at: json_val
             .get("client_secret_expires_at")
             .and_then(Value::as_i64),
+    })
+}
+
+fn request_token_set<'a>(
+    token_endpoint: &str,
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    mut form: Vec<(&'a str, &'a str)>,
+    fallback_refresh_token: Option<String>,
+    allow_loopback: bool,
+    op: &str,
+) -> Result<OAuthTokenSet, McpError> {
+    let request_started_ms = now_ms();
+    let (client, parsed) = build_pinned_oauth_client(token_endpoint, allow_loopback)?;
+    let cleaned_secret = trim_non_empty(client_secret);
+    form.push(("client_id", client_id));
+    if let Some(secret) = cleaned_secret {
+        form.push(("client_secret", secret));
+    }
+    let body = send_oauth_json_request(client.post(parsed).form(&form), op)?;
+    let access_token = non_empty_str(&body, "access_token")
+        .ok_or_else(|| McpError::OAuth(format!("{op} response missing non-empty access_token")))?;
+    let refresh_token = non_empty_str(&body, "refresh_token").or(fallback_refresh_token);
+    let expires_at_ms = body
+        .get("expires_in")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+        .filter(|&secs| secs > 0)
+        .map(|secs| request_started_ms.saturating_add(secs.saturating_mul(1000)));
+    Ok(OAuthTokenSet {
+        access_token,
+        refresh_token,
+        token_endpoint: token_endpoint.to_string(),
+        client_id: client_id.to_string(),
+        client_secret: cleaned_secret.map(ToString::to_string),
+        expires_at_ms,
+        allow_loopback,
     })
 }
 
@@ -468,61 +475,23 @@ pub fn exchange_authorization_code(
     redirect_uri: &str,
     allow_loopback: bool,
 ) -> Result<OAuthTokenSet, McpError> {
-    let request_started_ms = now_ms();
-    let (client, parsed) = build_pinned_oauth_client(token_endpoint, allow_loopback)?;
-
-    let mut form: Vec<(&str, &str)> = vec![
-        ("grant_type", "authorization_code"),
-        ("code", code),
-        ("code_verifier", code_verifier),
-        ("redirect_uri", redirect_uri),
-        ("client_id", client_id),
-    ];
-    if let Some(secret) = client_secret.map(str::trim).filter(|s| !s.is_empty()) {
-        form.push(("client_secret", secret));
-    }
-
-    let resp = client
-        .post(parsed)
-        .header("accept", "application/json")
-        .form(&form)
-        .send()
-        .map_err(|e| McpError::OAuth(format!("authorization code exchange failed: {e}")))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let err_body = read_bounded_error_text(resp);
-        return Err(McpError::OAuth(format!(
-            "token endpoint returned HTTP {status}: {}",
-            err_body.chars().take(240).collect::<String>()
-        )));
-    }
-    let body = read_bounded_json(resp)?;
-    let access_token = non_empty_str(&body, "access_token")
-        .ok_or_else(|| McpError::OAuth("token response missing non-empty access_token".into()))?;
-    let refresh_token = non_empty_str(&body, "refresh_token");
-    let expires_at_ms = body
-        .get("expires_in")
-        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-        .filter(|&secs| secs > 0)
-        .map(|secs| request_started_ms.saturating_add(secs.saturating_mul(1000)));
-
-    let stored_client_secret = client_secret
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    Ok(OAuthTokenSet {
-        access_token,
-        refresh_token,
-        token_endpoint: token_endpoint.to_string(),
-        client_id: client_id.to_string(),
-        client_secret: stored_client_secret,
-        expires_at_ms,
+    request_token_set(
+        token_endpoint,
+        client_id,
+        client_secret,
+        vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("code_verifier", code_verifier),
+            ("redirect_uri", redirect_uri),
+        ],
+        None,
         allow_loopback,
-    })
+        "token endpoint",
+    )
 }
 
-fn generate_random_state() -> Result<String, McpError> {
+fn generate_random_b64url() -> Result<String, McpError> {
     let mut raw = [0u8; 32];
     getrandom::getrandom(&mut raw).map_err(|e| McpError::OAuth(e.to_string()))?;
     Ok(URL_SAFE_NO_PAD.encode(raw))
@@ -538,13 +507,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0 && a.len() == b.len()
 }
 
-fn send_http_html(stream: &mut std::net::TcpStream, status_line: &str, body: &str) {
-    let resp = format!(
-        "HTTP/1.1 {status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.flush();
+fn send_http_html(stream: &mut TcpStream, status_line: &str, body: &str) {
+    write_http_response(stream, status_line, "text/html; charset=utf-8", body);
 }
 
 /// Run an interactive OAuth 2.1 Authorization Code + PKCE flow against `server_url`:
@@ -593,10 +557,7 @@ where
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
-    let (resolved_client_id, client_secret) = match client_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let (resolved_client_id, client_secret) = match trim_non_empty(client_id) {
         Some(cid) => (cid.to_string(), None),
         None => {
             let reg_ep = metadata.registration_endpoint.as_deref().ok_or_else(|| {
@@ -611,7 +572,7 @@ where
     };
 
     let pkce = McpOAuthManager::generate_pkce()?;
-    let expected_state = generate_random_state()?;
+    let expected_state = generate_random_b64url()?;
 
     let mut auth_url = Url::parse(&metadata.authorization_endpoint)
         .map_err(|e| McpError::OAuth(format!("invalid authorization_endpoint: {e}")))?;
@@ -623,14 +584,10 @@ where
         qp.append_pair("code_challenge", &pkce.challenge);
         qp.append_pair("code_challenge_method", &pkce.method);
         qp.append_pair("state", &expected_state);
-        let effective_scopes: Vec<&str> = if !scopes.is_empty() {
-            scopes.iter().map(String::as_str).collect()
+        let effective_scopes = if !scopes.is_empty() {
+            scopes
         } else {
-            metadata
-                .scopes_supported
-                .iter()
-                .map(String::as_str)
-                .collect()
+            &metadata.scopes_supported
         };
         if !effective_scopes.is_empty() {
             qp.append_pair("scope", &effective_scopes.join(" "));
@@ -656,50 +613,22 @@ where
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                let mut buf = Vec::with_capacity(1024);
-                let mut chunk = [0u8; 1024];
-                let mut header_too_large = false;
-                loop {
-                    match stream.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let remaining = MAX_OAUTH_CALLBACK_HEADER_BYTES.saturating_sub(buf.len());
-                            if n > remaining {
-                                buf.extend_from_slice(&chunk[..remaining]);
-                                if !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    header_too_large = true;
-                                }
-                                break;
-                            }
-                            buf.extend_from_slice(&chunk[..n]);
-                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                                break;
-                            }
-                            if buf.len() >= MAX_OAUTH_CALLBACK_HEADER_BYTES {
-                                header_too_large = true;
-                                break;
-                            }
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
+                let (buf, _) = match read_http_header_block(&mut stream, MAX_OAUTH_CALLBACK_HEADER_BYTES) {
+                    Ok(res) => res,
+                    Err(()) => {
+                        send_http_html(
+                            &mut stream,
+                            "431 Request Header Fields Too Large",
+                            "Request headers too large",
+                        );
+                        continue;
                     }
-                }
-                if header_too_large {
-                    send_http_html(
-                        &mut stream,
-                        "431 Request Header Fields Too Large",
-                        "Request headers too large",
-                    );
-                    continue;
-                }
+                };
                 if buf.is_empty() {
                     continue;
                 }
                 let req_text = String::from_utf8_lossy(&buf);
-                let first_line = req_text.lines().next().unwrap_or("");
-                let mut parts = first_line.split_whitespace();
-                let method = parts.next().unwrap_or("");
-                let target = parts.next().unwrap_or("");
+                let (method, target) = parse_http_request_line(&req_text);
                 if !method.eq_ignore_ascii_case("GET") {
                     send_http_html(&mut stream, "405 Method Not Allowed", "Method Not Allowed");
                     continue;
@@ -745,10 +674,7 @@ where
                     )));
                 }
 
-                let Some(auth_code) = params
-                    .get("code")
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
+                let Some(auth_code) = trim_non_empty(params.get("code").map(String::as_str))
                     .map(ToString::to_string)
                 else {
                     send_http_html(
@@ -792,21 +718,19 @@ where
 /// Manages PKCE generation, encrypted vault persistence, and single-flight token refresh.
 pub struct McpOAuthManager {
     vault: Arc<Vault>,
-    refresh_locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    refresh_locks: KeyedLocks,
 }
 
 impl McpOAuthManager {
     pub fn new(vault: Arc<Vault>) -> Self {
         Self {
             vault,
-            refresh_locks: Mutex::new(BTreeMap::new()),
+            refresh_locks: KeyedLocks::new(),
         }
     }
 
     pub fn generate_pkce() -> Result<PkceChallenge, McpError> {
-        let mut raw = [0u8; 32];
-        getrandom::getrandom(&mut raw).map_err(|e| McpError::OAuth(e.to_string()))?;
-        let verifier = URL_SAFE_NO_PAD.encode(raw);
+        let verifier = generate_random_b64url()?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         Ok(PkceChallenge {
             verifier,
@@ -819,13 +743,11 @@ impl McpOAuthManager {
         format!("mcp_oauth:{server_id}")
     }
 
-    fn server_lock(&self, server_id: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.refresh_locks.lock().unwrap();
-        Arc::clone(
-            locks
-                .entry(server_id.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
+    fn is_expiring(tokens: &OAuthTokenSet) -> bool {
+        tokens
+            .expires_at_ms
+            .map(|exp| now_ms().saturating_add(60_000) >= exp)
+            .unwrap_or(false)
     }
 
     fn store_tokens_unlocked(&self, server_id: &str, tokens: &OAuthTokenSet) -> Result<(), McpError> {
@@ -836,7 +758,7 @@ impl McpOAuthManager {
     }
 
     pub fn store_tokens(&self, server_id: &str, tokens: &OAuthTokenSet) -> Result<(), McpError> {
-        let server_lock = self.server_lock(server_id);
+        let server_lock = self.refresh_locks.lock_for(server_id);
         let _guard = server_lock.lock().unwrap();
         self.store_tokens_unlocked(server_id, tokens)
     }
@@ -866,28 +788,19 @@ impl McpOAuthManager {
         let Some(tokens) = self.load_tokens(server_id)? else {
             return Ok(None);
         };
-        let expiring = tokens
-            .expires_at_ms
-            .map(|exp| now_ms().saturating_add(60_000) >= exp)
-            .unwrap_or(false);
-        if !expiring {
+        if !Self::is_expiring(&tokens) {
             return Ok(Some(tokens.access_token));
         }
 
         // Single-flight per-server lock so concurrent requests never double-spend a refresh token.
-        let server_lock = self.server_lock(server_id);
+        let server_lock = self.refresh_locks.lock_for(server_id);
         let _guard = server_lock.lock().unwrap();
 
         // Re-check after acquiring lock in case another caller just refreshed!
-        let latest = match self.load_tokens(server_id)? {
-            Some(t) => t,
-            None => return Ok(None),
+        let Some(latest) = self.load_tokens(server_id)? else {
+            return Ok(None);
         };
-        let still_expiring = latest
-            .expires_at_ms
-            .map(|exp| now_ms().saturating_add(60_000) >= exp)
-            .unwrap_or(false);
-        if !still_expiring {
+        if !Self::is_expiring(&latest) {
             return Ok(Some(latest.access_token));
         }
 
@@ -904,128 +817,77 @@ impl McpOAuthManager {
             return Ok(Some(latest.access_token));
         };
         let allow_loopback = allow_loopback_override.unwrap_or(latest.allow_loopback);
-        let refreshed = self.refresh_access_token(&latest, refresh_token, allow_loopback)?;
+        let refreshed = request_token_set(
+            &latest.token_endpoint,
+            &latest.client_id,
+            latest.client_secret.as_deref(),
+            vec![
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+            ],
+            latest.refresh_token.clone(),
+            allow_loopback,
+            "token refresh",
+        )?;
         self.store_tokens_unlocked(server_id, &refreshed)?;
         Ok(Some(refreshed.access_token))
-    }
-
-    fn refresh_access_token(
-        &self,
-        existing: &OAuthTokenSet,
-        refresh_token: &str,
-        allow_loopback: bool,
-    ) -> Result<OAuthTokenSet, McpError> {
-        let request_started_ms = now_ms();
-        let (client, parsed) = build_pinned_oauth_client(&existing.token_endpoint, allow_loopback)?;
-        let mut form: Vec<(&str, &str)> = vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", existing.client_id.as_str()),
-        ];
-        if let Some(secret) = existing
-            .client_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            form.push(("client_secret", secret));
-        }
-        let resp = client
-            .post(parsed)
-            .form(&form)
-            .send()
-            .map_err(|e| McpError::OAuth(format!("token refresh request failed: {e}")))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_body = read_bounded_error_text(resp);
-            return Err(McpError::OAuth(format!(
-                "token refresh returned HTTP {status}: {}",
-                err_body.chars().take(240).collect::<String>()
-            )));
-        }
-        let body = read_bounded_json(resp)?;
-        let access_token = non_empty_str(&body, "access_token").ok_or_else(|| {
-            McpError::OAuth("refresh response missing non-empty access_token".into())
-        })?;
-        let new_refresh = non_empty_str(&body, "refresh_token")
-            .or_else(|| existing.refresh_token.clone());
-        let expires_at_ms = body
-            .get("expires_in")
-            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-            .filter(|&secs| secs > 0)
-            .map(|secs| request_started_ms.saturating_add(secs.saturating_mul(1000)));
-        Ok(OAuthTokenSet {
-            access_token,
-            refresh_token: new_refresh,
-            token_endpoint: existing.token_endpoint.clone(),
-            client_id: existing.client_id.clone(),
-            client_secret: existing.client_secret.clone(),
-            expires_at_ms,
-            allow_loopback,
-        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::test_support::{
+        spawn_mock_http_server, write_empty_http, write_json_http,
+    };
+    use std::io::{Read, Write};
 
-    fn read_raw_http(stream: &mut std::net::TcpStream) -> (String, String, String) {
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
-        let header_end = loop {
-            let n = stream.read(&mut tmp).unwrap();
-            if n == 0 {
-                break buf.len();
-            }
-            buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
-            }
-        };
-        let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
-        let first_line = header_str.lines().next().unwrap_or("");
-        let mut parts = first_line.split_whitespace();
-        let method = parts.next().unwrap_or("").to_string();
-        let path = parts.next().unwrap_or("").to_string();
-        let content_len = header_str
-            .lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.eq_ignore_ascii_case("content-length")
-                    .then(|| v.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0);
-        while buf.len() < header_end + content_len {
-            let n = stream.read(&mut tmp).unwrap();
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&tmp[..n]);
-        }
-        let body = if content_len > 0 {
-            String::from_utf8_lossy(&buf[header_end..header_end + content_len]).to_string()
-        } else {
-            String::new()
-        };
-        (method, path, body)
+    fn open_test_vault() -> (tempfile::TempDir, Arc<Vault>) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Vault::open(dir.path().join("vault.json")).unwrap());
+        (dir, vault)
     }
 
-    fn write_json_http(stream: &mut std::net::TcpStream, status: &str, body: &Value) {
-        let s = body.to_string();
-        let resp = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{s}",
-            s.len()
-        );
-        let _ = stream.write_all(resp.as_bytes());
-        let _ = stream.flush();
+    fn parse_query_params(url_str: &str) -> BTreeMap<String, String> {
+        Url::parse(url_str)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect()
+    }
+
+    fn spawn_basic_oauth_server(
+        requests: usize,
+        access_token: Option<&'static str>,
+    ) -> (String, thread::JoinHandle<()>) {
+        spawn_mock_http_server(requests, move |stream, req, base| {
+            match req.path.as_str() {
+                "/.well-known/oauth-protected-resource" => write_empty_http(stream, "404 Not Found"),
+                "/.well-known/oauth-authorization-server" => write_json_http(
+                    stream,
+                    "200 OK",
+                    &json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/authorize"),
+                        "token_endpoint": format!("{base}/token")
+                    }),
+                ),
+                "/token" => {
+                    let tok = access_token.expect("unexpected /token request");
+                    write_json_http(
+                        stream,
+                        "200 OK",
+                        &json!({ "access_token": tok, "expires_in": 3600 }),
+                    );
+                }
+                other => panic!("unexpected path: {other}"),
+            }
+        })
     }
 
     #[test]
     fn pkce_and_vault_token_storage_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Arc::new(Vault::open(dir.path().join("vault.json")).unwrap());
+        let (_dir, vault) = open_test_vault();
         let mgr = McpOAuthManager::new(vault);
         let pkce = McpOAuthManager::generate_pkce().unwrap();
         assert_eq!(pkce.method, "S256");
@@ -1062,43 +924,28 @@ mod tests {
 
     #[test]
     fn discover_oauth_metadata_rfc9728_and_rfc8414_plus_ssrf_rejection() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-        let base_srv = base.clone();
-
-        let server = thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
-                let mut stream = stream.unwrap();
-                let (_method, path, _body) = read_raw_http(&mut stream);
-                match path.as_str() {
-                    "/.well-known/oauth-protected-resource/mcp" => {
-                        write_json_http(
-                            &mut stream,
-                            "200 OK",
-                            &json!({
-                                "resource": format!("{base_srv}/mcp"),
-                                "authorization_servers": [format!("{base_srv}/auth")],
-                                "scopes_supported": ["mcp:read", "mcp:write"]
-                            }),
-                        );
-                    }
-                    "/.well-known/oauth-authorization-server/auth" => {
-                        write_json_http(
-                            &mut stream,
-                            "200 OK",
-                            &json!({
-                                "issuer": format!("{base_srv}/auth"),
-                                "authorization_endpoint": format!("{base_srv}/auth/authorize"),
-                                "token_endpoint": format!("{base_srv}/auth/token"),
-                                "registration_endpoint": format!("{base_srv}/auth/register"),
-                                "code_challenge_methods_supported": ["S256"]
-                            }),
-                        );
-                    }
-                    other => panic!("unexpected path: {other}"),
-                }
-            }
+        let (base, server) = spawn_mock_http_server(2, |stream, req, base_srv| match req.path.as_str() {
+            "/.well-known/oauth-protected-resource/mcp" => write_json_http(
+                stream,
+                "200 OK",
+                &json!({
+                    "resource": format!("{base_srv}/mcp"),
+                    "authorization_servers": [format!("{base_srv}/auth")],
+                    "scopes_supported": ["mcp:read", "mcp:write"]
+                }),
+            ),
+            "/.well-known/oauth-authorization-server/auth" => write_json_http(
+                stream,
+                "200 OK",
+                &json!({
+                    "issuer": format!("{base_srv}/auth"),
+                    "authorization_endpoint": format!("{base_srv}/auth/authorize"),
+                    "token_endpoint": format!("{base_srv}/auth/token"),
+                    "registration_endpoint": format!("{base_srv}/auth/register"),
+                    "code_challenge_methods_supported": ["S256"]
+                }),
+            ),
+            other => panic!("unexpected path: {other}"),
         });
 
         let meta = discover_oauth_metadata(&format!("{base}/mcp")).unwrap();
@@ -1114,73 +961,60 @@ mod tests {
         server.join().unwrap();
 
         // Malicious protected resource metadata pointing to AWS metadata IP must be blocked
-        let bad_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let bad_addr = bad_listener.local_addr().unwrap();
-        let bad_server = thread::spawn(move || {
-            if let Ok((mut stream, _)) = bad_listener.accept() {
-                let _ = read_raw_http(&mut stream);
-                write_json_http(
-                    &mut stream,
-                    "200 OK",
-                    &json!({
-                        "authorization_servers": ["http://169.254.169.254/latest/meta-data"]
-                    }),
-                );
-            }
+        let (bad_base, bad_server) = spawn_mock_http_server(1, |stream, _req, _base| {
+            write_json_http(
+                stream,
+                "200 OK",
+                &json!({
+                    "authorization_servers": ["http://169.254.169.254/latest/meta-data"]
+                }),
+            );
         });
-        let err = discover_oauth_metadata(&format!("http://{bad_addr}/")).unwrap_err();
+        let err = discover_oauth_metadata(&format!("{bad_base}/")).unwrap_err();
         assert!(err.to_string().contains("SSRF") || err.to_string().contains("https"));
         bad_server.join().unwrap();
     }
 
     #[test]
     fn register_dynamic_client_and_exchange_authorization_code() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-
-        let server = thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
-                let mut stream = stream.unwrap();
-                let (method, path, body) = read_raw_http(&mut stream);
-                assert_eq!(method, "POST");
-                match path.as_str() {
-                    "/register" => {
-                        let req: Value = serde_json::from_str(&body).unwrap();
-                        assert_eq!(req["client_name"], "Nola");
-                        assert_eq!(req["redirect_uris"][0], "http://127.0.0.1:9999/callback");
-                        write_json_http(
-                            &mut stream,
-                            "201 Created",
-                            &json!({
-                                "client_id": "dcr_client_42",
-                                "client_secret": "dcr_secret_99",
-                                "client_id_issued_at": 1700000000
-                            }),
-                        );
-                    }
-                    "/token" => {
-                        let parsed: BTreeMap<String, String> =
-                            url::form_urlencoded::parse(body.as_bytes())
-                                .into_owned()
-                                .collect();
-                        assert_eq!(parsed.get("grant_type").map(String::as_str), Some("authorization_code"));
-                        assert_eq!(parsed.get("code").map(String::as_str), Some("auth_code_xyz"));
-                        assert_eq!(parsed.get("code_verifier").map(String::as_str), Some("verifier_abc"));
-                        assert_eq!(parsed.get("client_id").map(String::as_str), Some("dcr_client_42"));
-                        assert_eq!(parsed.get("client_secret").map(String::as_str), Some("dcr_secret_99"));
-                        write_json_http(
-                            &mut stream,
-                            "200 OK",
-                            &json!({
-                                "access_token": "acc_live_777",
-                                "refresh_token": "ref_live_888",
-                                "expires_in": 3600
-                            }),
-                        );
-                    }
-                    other => panic!("unexpected path: {other}"),
+        let (base, server) = spawn_mock_http_server(2, |stream, req, _base| {
+            assert_eq!(req.method, "POST");
+            match req.path.as_str() {
+                "/register" => {
+                    let body = req.json_body();
+                    assert_eq!(body["client_name"], "Nola");
+                    assert_eq!(body["redirect_uris"][0], "http://127.0.0.1:9999/callback");
+                    write_json_http(
+                        stream,
+                        "201 Created",
+                        &json!({
+                            "client_id": "dcr_client_42",
+                            "client_secret": "dcr_secret_99",
+                            "client_id_issued_at": 1700000000
+                        }),
+                    );
                 }
+                "/token" => {
+                    let parsed: BTreeMap<String, String> =
+                        url::form_urlencoded::parse(req.body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    assert_eq!(parsed.get("grant_type").map(String::as_str), Some("authorization_code"));
+                    assert_eq!(parsed.get("code").map(String::as_str), Some("auth_code_xyz"));
+                    assert_eq!(parsed.get("code_verifier").map(String::as_str), Some("verifier_abc"));
+                    assert_eq!(parsed.get("client_id").map(String::as_str), Some("dcr_client_42"));
+                    assert_eq!(parsed.get("client_secret").map(String::as_str), Some("dcr_secret_99"));
+                    write_json_http(
+                        stream,
+                        "200 OK",
+                        &json!({
+                            "access_token": "acc_live_777",
+                            "refresh_token": "ref_live_888",
+                            "expires_in": 3600
+                        }),
+                    );
+                }
+                other => panic!("unexpected path: {other}"),
             }
         });
 
@@ -1213,76 +1047,55 @@ mod tests {
     #[test]
     fn interactive_oauth_flow_persists_tokens_and_enforces_state_and_timeout() {
         // 1. Happy path: discovery -> DCR -> callback -> token exchange -> Vault persistence
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-        let base_srv = base.clone();
-
-        let server = thread::spawn(move || {
-            for stream in listener.incoming().take(4) {
-                let mut stream = stream.unwrap();
-                let (_method, path, body) = read_raw_http(&mut stream);
-                match path.as_str() {
-                    "/.well-known/oauth-protected-resource" => {
-                        write_json_http(
-                            &mut stream,
-                            "200 OK",
-                            &json!({
-                                "authorization_servers": [base_srv]
-                            }),
-                        );
-                    }
-                    "/.well-known/oauth-authorization-server" => {
-                        write_json_http(
-                            &mut stream,
-                            "200 OK",
-                            &json!({
-                                "issuer": base_srv,
-                                "authorization_endpoint": format!("{base_srv}/authorize"),
-                                "token_endpoint": format!("{base_srv}/token"),
-                                "registration_endpoint": format!("{base_srv}/register")
-                            }),
-                        );
-                    }
-                    "/register" => {
-                        write_json_http(
-                            &mut stream,
-                            "201 Created",
-                            &json!({ "client_id": "flow_client_1" }),
-                        );
-                    }
-                    "/token" => {
-                        let form: BTreeMap<String, String> =
-                            url::form_urlencoded::parse(body.as_bytes())
-                                .into_owned()
-                                .collect();
-                        assert_eq!(form.get("code").map(String::as_str), Some("code_ok_1"));
-                        assert_eq!(form.get("client_id").map(String::as_str), Some("flow_client_1"));
-                        assert!(!form.get("code_verifier").unwrap().is_empty());
-                        write_json_http(
-                            &mut stream,
-                            "200 OK",
-                            &json!({
-                                "access_token": "vault_saved_tok",
-                                "refresh_token": "vault_saved_ref",
-                                "expires_in": 7200
-                            }),
-                        );
-                    }
-                    other => panic!("unexpected path: {other}"),
-                }
+        let (base, server) = spawn_mock_http_server(4, |stream, req, base_srv| match req.path.as_str() {
+            "/.well-known/oauth-protected-resource" => write_json_http(
+                stream,
+                "200 OK",
+                &json!({ "authorization_servers": [base_srv] }),
+            ),
+            "/.well-known/oauth-authorization-server" => write_json_http(
+                stream,
+                "200 OK",
+                &json!({
+                    "issuer": base_srv,
+                    "authorization_endpoint": format!("{base_srv}/authorize"),
+                    "token_endpoint": format!("{base_srv}/token"),
+                    "registration_endpoint": format!("{base_srv}/register")
+                }),
+            ),
+            "/register" => write_json_http(
+                stream,
+                "201 Created",
+                &json!({ "client_id": "flow_client_1" }),
+            ),
+            "/token" => {
+                let form: BTreeMap<String, String> =
+                    url::form_urlencoded::parse(req.body.as_bytes())
+                        .into_owned()
+                        .collect();
+                assert_eq!(form.get("code").map(String::as_str), Some("code_ok_1"));
+                assert_eq!(form.get("client_id").map(String::as_str), Some("flow_client_1"));
+                assert!(!form.get("code_verifier").unwrap().is_empty());
+                write_json_http(
+                    stream,
+                    "200 OK",
+                    &json!({
+                        "access_token": "vault_saved_tok",
+                        "refresh_token": "vault_saved_ref",
+                        "expires_in": 7200
+                    }),
+                );
             }
+            other => panic!("unexpected path: {other}"),
         });
 
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Arc::new(Vault::open(dir.path().join("vault.json")).unwrap());
+        let (_dir, vault) = open_test_vault();
         let tokens = run_interactive_oauth_flow(
             "linear",
             &base,
             Arc::clone(&vault),
             |auth_url| {
-                let parsed = Url::parse(auth_url).unwrap();
-                let params: BTreeMap<String, String> = parsed.query_pairs().into_owned().collect();
+                let params = parse_query_params(auth_url);
                 let redirect_uri = params.get("redirect_uri").unwrap().clone();
                 let state = params.get("state").unwrap().clone();
                 assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
@@ -1305,40 +1118,7 @@ mod tests {
         server.join().unwrap();
 
         // 2. Tampered state must return HTTP 400 and keep waiting for the legitimate callback!
-        let bad_state_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let bad_addr = bad_state_listener.local_addr().unwrap();
-        let bad_base = format!("http://{bad_addr}");
-        let bad_base_srv = bad_base.clone();
-        let srv2 = thread::spawn(move || {
-            for stream in bad_state_listener.incoming().take(3) {
-                let mut stream = stream.unwrap();
-                let (_m, path, _b) = read_raw_http(&mut stream);
-                if path == "/.well-known/oauth-protected-resource" {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                } else if path == "/.well-known/oauth-authorization-server" {
-                    write_json_http(
-                        &mut stream,
-                        "200 OK",
-                        &json!({
-                            "issuer": bad_base_srv,
-                            "authorization_endpoint": format!("{bad_base_srv}/authorize"),
-                            "token_endpoint": format!("{bad_base_srv}/token")
-                        }),
-                    );
-                } else if path == "/token" {
-                    write_json_http(
-                        &mut stream,
-                        "200 OK",
-                        &json!({
-                            "access_token": "tok_after_bad_state",
-                            "expires_in": 3600
-                        }),
-                    );
-                }
-            }
-        });
+        let (bad_base, srv2) = spawn_basic_oauth_server(3, Some("tok_after_bad_state"));
         let recovered = run_interactive_oauth_flow_with_options(
             "badstate",
             &bad_base,
@@ -1347,25 +1127,21 @@ mod tests {
             &[],
             Duration::from_secs(5),
             |auth_url| {
-                let parsed = Url::parse(auth_url).unwrap();
-                let params: BTreeMap<String, String> = parsed.query_pairs().into_owned().collect();
+                let params = parse_query_params(auth_url);
                 let redirect_uri = params.get("redirect_uri").unwrap().clone();
                 let expected_state = params.get("state").unwrap().clone();
                 thread::spawn(move || {
                     let client = Client::builder().no_proxy().build().unwrap();
                     let bad_cb = format!("{redirect_uri}?code=evil&state=tampered_state");
-                    let resp = client.get(&bad_cb).send().unwrap();
-                    assert_eq!(resp.status().as_u16(), 400);
+                    assert_eq!(client.get(&bad_cb).send().unwrap().status().as_u16(), 400);
 
                     // Missing state also returns 400 without aborting listener
                     let missing_cb = format!("{redirect_uri}?code=evil");
-                    let resp2 = client.get(&missing_cb).send().unwrap();
-                    assert_eq!(resp2.status().as_u16(), 400);
+                    assert_eq!(client.get(&missing_cb).send().unwrap().status().as_u16(), 400);
 
                     // Real callback with valid state still succeeds
                     let good_cb = format!("{redirect_uri}?code=good_code&state={expected_state}");
-                    let resp3 = client.get(&good_cb).send().unwrap();
-                    assert_eq!(resp3.status().as_u16(), 200);
+                    assert_eq!(client.get(&good_cb).send().unwrap().status().as_u16(), 200);
                 });
             },
         )
@@ -1374,31 +1150,7 @@ mod tests {
         srv2.join().unwrap();
 
         // 3. Timeout must trigger cleanly
-        let to_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let to_addr = to_listener.local_addr().unwrap();
-        let to_base = format!("http://{to_addr}");
-        let to_base_srv = to_base.clone();
-        let srv3 = thread::spawn(move || {
-            for stream in to_listener.incoming().take(2) {
-                let mut stream = stream.unwrap();
-                let (_m, path, _b) = read_raw_http(&mut stream);
-                if path == "/.well-known/oauth-protected-resource" {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                } else {
-                    write_json_http(
-                        &mut stream,
-                        "200 OK",
-                        &json!({
-                            "issuer": to_base_srv,
-                            "authorization_endpoint": format!("{to_base_srv}/authorize"),
-                            "token_endpoint": format!("{to_base_srv}/token")
-                        }),
-                    );
-                }
-            }
-        });
+        let (to_base, srv3) = spawn_basic_oauth_server(2, None);
         let err = run_interactive_oauth_flow_with_options(
             "timeout_srv",
             &to_base,
@@ -1468,8 +1220,7 @@ mod tests {
         )
         .is_err());
 
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Arc::new(Vault::open(dir.path().join("vault.json")).unwrap());
+        let (_dir, vault) = open_test_vault();
         let mgr = McpOAuthManager::new(vault);
         let expired_tokens = OAuthTokenSet {
             access_token: "old_tok".into(),
@@ -1493,21 +1244,12 @@ mod tests {
     #[test]
     fn p1_31_and_32_fragmented_callback_and_bounded_oauth_error_body() {
         // 1. Bounded OAuth error body (> 256 KiB error response must still fail cleanly)
-        let err_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let err_addr = err_listener.local_addr().unwrap();
-        let err_srv = thread::spawn(move || {
-            let (mut stream, _) = err_listener.accept().unwrap();
-            let _ = read_raw_http(&mut stream);
+        let (err_base, err_srv) = spawn_mock_http_server(1, |stream, _req, _base| {
             let big_err = "E".repeat(300 * 1024);
-            let resp = format!(
-                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                big_err.len(),
-                big_err
-            );
-            let _ = stream.write_all(resp.as_bytes());
+            write_http_response(stream, "500 Internal Server Error", "text/plain", &big_err);
         });
         let reg_err = register_dynamic_client(
-            &format!("http://{err_addr}/register"),
+            &format!("{err_base}/register"),
             "http://127.0.0.1:9999/callback",
             "Nola",
             true,
@@ -1517,39 +1259,8 @@ mod tests {
         err_srv.join().unwrap();
 
         // 2. Fragmented HTTP callback headers across multiple TCP writes succeed cleanly
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-        let base_srv = base.clone();
-        let srv = thread::spawn(move || {
-            for stream in listener.incoming().take(3) {
-                let mut stream = stream.unwrap();
-                let (_m, path, _b) = read_raw_http(&mut stream);
-                if path == "/.well-known/oauth-protected-resource" {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                } else if path == "/.well-known/oauth-authorization-server" {
-                    write_json_http(
-                        &mut stream,
-                        "200 OK",
-                        &json!({
-                            "issuer": base_srv,
-                            "authorization_endpoint": format!("{base_srv}/authorize"),
-                            "token_endpoint": format!("{base_srv}/token")
-                        }),
-                    );
-                } else if path == "/token" {
-                    write_json_http(
-                        &mut stream,
-                        "200 OK",
-                        &json!({ "access_token": "frag_tok", "expires_in": 3600 }),
-                    );
-                }
-            }
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Arc::new(Vault::open(dir.path().join("vault.json")).unwrap());
+        let (base, srv) = spawn_basic_oauth_server(3, Some("frag_tok"));
+        let (_dir, vault) = open_test_vault();
         let tok = run_interactive_oauth_flow_with_options(
             "frag",
             &base,
@@ -1558,13 +1269,12 @@ mod tests {
             &[],
             Duration::from_secs(5),
             |auth_url| {
-                let parsed = Url::parse(auth_url).unwrap();
-                let params: BTreeMap<String, String> = parsed.query_pairs().into_owned().collect();
+                let params = parse_query_params(auth_url);
                 let redirect_uri = Url::parse(params.get("redirect_uri").unwrap()).unwrap();
                 let port = redirect_uri.port().unwrap();
                 let state = params.get("state").unwrap().clone();
                 thread::spawn(move || {
-                    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
                     let req = format!(
                         "GET /callback?code=frag_code&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
                     );

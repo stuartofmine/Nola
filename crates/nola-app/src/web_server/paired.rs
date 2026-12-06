@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Paired mobile/remote host protocol helpers, task cancellation/guidance, resources, and tool plans.
 
+use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,8 +20,7 @@ use super::interactions::PendingInteractions;
 use super::auth::{base64_decode, base64_encode};
 
 pub(super) fn has_expected_host_id(body: &Value) -> bool {
-    body.get("expected_host_id")
-        .and_then(|v| v.as_str())
+    body.str_any(&["expected_host_id"])
         .is_some_and(|s| !s.trim().is_empty())
 }
 
@@ -49,10 +49,7 @@ pub(super) fn is_read_only_post(body: &Value) -> bool {
     if obj.is_empty() {
         return true;
     }
-    if let Some(op) = obj
-        .get("operation")
-        .or_else(|| obj.get("action"))
-        .and_then(|v| v.as_str())
+    if let Some(op) = obj.str_any(&["operation", "action"])
     {
         if matches!(
             op.to_ascii_lowercase().as_str(),
@@ -87,10 +84,7 @@ pub(super) fn is_conversations_list_read_post(body: &Value) -> bool {
     let Some(obj) = body.as_object() else {
         return false;
     };
-    let explicit_op = obj
-        .get("operation")
-        .or_else(|| obj.get("action"))
-        .and_then(|v| v.as_str())
+    let explicit_op = obj.str_any(&["operation", "action"])
         .map(|s| s.trim().to_ascii_lowercase());
     if let Some(ref op) = explicit_op {
         if matches!(
@@ -112,9 +106,7 @@ pub(super) fn is_conversations_list_read_post(body: &Value) -> bool {
         return true;
     }
     if has_expected_host_id(body) {
-        let has_create_title = obj
-            .get("title")
-            .and_then(|v| v.as_str())
+        let has_create_title = obj.str_any(&["title"])
             .is_some_and(|s| !s.trim().is_empty());
         return !has_create_title;
     }
@@ -130,10 +122,7 @@ pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool)
     let Some(obj) = body.as_object() else {
         return true;
     };
-    if let Some(op) = obj
-        .get("operation")
-        .or_else(|| obj.get("action"))
-        .and_then(|v| v.as_str())
+    if let Some(op) = obj.str_any(&["operation", "action"])
     {
         if matches!(
             op.to_ascii_lowercase().as_str(),
@@ -144,9 +133,7 @@ pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool)
     }
     // macOS remote chat sends `messages: [...]`; iOS `resumeObservedRun` sends `expected_run_id`
     // with `Accept: text/event-stream`. Neither should be hijacked into JSON history reads!
-    if obj
-        .get("messages")
-        .and_then(|v| v.as_array())
+    if obj.arr_any(&["messages"])
         .is_some_and(|a| !a.is_empty())
     {
         return false;
@@ -161,13 +148,9 @@ pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool)
                 .and_then(|v| v.as_str())
                 .is_some_and(|s| !s.trim().is_empty())
         });
-    let has_parts = obj
-        .get("parts")
-        .and_then(|v| v.as_array())
+    let has_parts = obj.arr_any(&["parts"])
         .is_some_and(|a| !a.is_empty());
-    let has_attachments = obj
-        .get("attachments")
-        .and_then(|v| v.as_array())
+    let has_attachments = obj.arr_any(&["attachments"])
         .is_some_and(|a| !a.is_empty());
     if has_text || has_parts || has_attachments {
         return false;
@@ -185,7 +168,7 @@ pub(super) fn wrap_paired_envelope(store: &Store, host_id: &str, result: Value) 
 }
 
 pub(super) fn is_assistant_journal_operation(body: &Value) -> bool {
-    let Some(op) = body.get("operation").and_then(|v| v.as_str()) else {
+    let Some(op) = body.str_any(&["operation"]) else {
         return false;
     };
     match op {
@@ -201,7 +184,7 @@ pub(super) fn is_paired_journal_operation(body: &Value) -> bool {
     if is_assistant_journal_operation(body) {
         return true;
     }
-    let Some(op) = body.get("operation").and_then(|v| v.as_str()) else {
+    let Some(op) = body.str_any(&["operation"]) else {
         return false;
     };
     if op == "task_child_window" {
@@ -218,7 +201,7 @@ pub(super) fn handle_assistant_journal_http(
     body: &Value,
     is_mobile: bool,
 ) -> Result<Value, (&'static str, String)> {
-    let op = body.get("operation").and_then(|v| v.as_str()).unwrap_or("");
+    let op = body.str_or(&["operation"], "");
     let daemon_cmd = match op {
         "open_snapshot" => "open_assistant_journal_snapshot",
         "release_snapshot" => "release_assistant_journal_snapshot",
@@ -252,10 +235,7 @@ pub(super) fn is_paired_task_cancellation_body(body: &Value) -> bool {
     let Some(obj) = body.as_object() else {
         return false;
     };
-    let has_task = obj
-        .get("taskId")
-        .or_else(|| obj.get("task_id"))
-        .and_then(|v| v.as_str())
+    let has_task = obj.str_any(&["taskId", "task_id"])
         .is_some_and(|s| !s.trim().is_empty());
     let has_paired_field = obj.contains_key("hostId")
         || obj.contains_key("expected_host_id")
@@ -277,39 +257,23 @@ pub(super) fn handle_paired_task_cancellation(
     url_task_id: Option<&str>,
     body: &Value,
 ) -> (u16, Value) {
-    let req_host_id = body
-        .get("hostId")
-        .or_else(|| body.get("expected_host_id"))
-        .and_then(|v| v.as_str())
+    let req_host_id = body.str_any(&["hostId", "expected_host_id"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(host_id);
     let task_id = url_task_id
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            body.get("taskId")
-                .or_else(|| body.get("task_id"))
-                .and_then(|v| v.as_str())
+            body.str_any(&["taskId", "task_id"])
         })
         .unwrap_or("default");
-    let parent_run_id = body
-        .get("parentRunId")
-        .or_else(|| body.get("parent_run_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let receipt_only = body
-        .get("receipt_only")
-        .or_else(|| body.get("receiptOnly"))
-        .and_then(|v| v.as_bool())
+    let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
+    let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"])
         .unwrap_or(false);
 
     if req_host_id != host_id
-        || body
-            .get("conversationId")
-            .and_then(Value::as_str)
+        || body.str_any(&["conversationId"])
             .is_some_and(|id| id != conv_id)
-        || body
-            .get("taskId")
-            .and_then(Value::as_str)
+        || body.str_any(&["taskId"])
             .is_some_and(|id| id != task_id)
     {
         return (409, json!({"error": "task_owner_mismatch"}));
@@ -321,7 +285,7 @@ pub(super) fn handle_paired_task_cancellation(
             // `(conversation_id, task_id)` ownership via `parent_session_id == conv_id`.
             match store.get_module_record::<Value>("durable_task", task_id) {
                 Ok(Some(mut durable)) => {
-                    let owner = durable.get("parent_session_id").and_then(Value::as_str);
+                    let owner = durable.str_any(&["parent_session_id"]);
                     if owner != Some(conv_id) {
                         return (409, json!({"error": "task_owner_mismatch"}));
                     }
@@ -332,10 +296,7 @@ pub(super) fn handle_paired_task_cancellation(
                             .as_ref()
                             .is_some_and(|mgr| mgr.stop_or_mark_cancelled(task_id).is_ok());
                         if !stopped_via_mgr {
-                            let current_status = durable
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
+                            let current_status = durable.str_or(&["status"], "")
                                 .to_ascii_lowercase();
                             if current_status == "running" {
                                 durable["status"] = json!("stopped");
@@ -372,11 +333,7 @@ pub(super) fn handle_paired_task_cancellation(
         }
         Err(err) => return (500, json!({"error": err.to_string()})),
     };
-    let owner = task
-        .get("parent_conversation_id")
-        .or_else(|| task.get("owner_session_id"))
-        .or_else(|| task.get("conversation_id"))
-        .and_then(Value::as_str);
+    let owner = task.str_any(&["parent_conversation_id", "owner_session_id", "conversation_id"]);
     let run = task
         .get("parent_run_id")
         .or_else(|| task.pointer("/parent_invocation/run_id"))
@@ -386,10 +343,7 @@ pub(super) fn handle_paired_task_cancellation(
     {
         return (409, json!({"error": "task_owner_mismatch"}));
     }
-    let state = match task
-        .get("status")
-        .or_else(|| task.get("state"))
-        .and_then(Value::as_str)
+    let state = match task.str_any(&["status", "state"])
     {
         Some("completed" | "sealed") => "sealed",
         Some("failed" | "error") => "failed",
@@ -407,10 +361,7 @@ pub(super) fn handle_paired_task_cancellation(
     .to_owned();
     let terminal = matches!(state.as_str(), "sealed" | "failed" | "cancelled");
     if !receipt_only && !terminal {
-        let child = task
-            .get("child_session_id")
-            .or_else(|| task.get("child_conversation_id"))
-            .and_then(Value::as_str)
+        let child = task.str_any(&["child_session_id", "child_conversation_id"])
             .unwrap_or(task_id);
         if child == conv_id {
             return (409, json!({"error": "task_owner_mismatch"}));
@@ -463,10 +414,7 @@ pub(super) fn is_task_guidance_post(body: &Value, accepts_sse: bool) -> bool {
     let Some(obj) = body.as_object() else {
         return false;
     };
-    let has_task = obj
-        .get("taskId")
-        .or_else(|| obj.get("task_id"))
-        .and_then(|v| v.as_str())
+    let has_task = obj.str_any(&["taskId", "task_id"])
         .is_some_and(|s| !s.trim().is_empty());
     let has_guidance_shape = obj.contains_key("guidance")
         || obj.contains_key("messageId")
@@ -483,40 +431,18 @@ pub(super) fn handle_task_guidance_http(
     body: &Value,
     receipt_only: bool,
 ) -> Value {
-    let req_host_id = body
-        .get("hostId")
-        .or_else(|| body.get("expected_host_id"))
-        .and_then(|v| v.as_str())
+    let req_host_id = body.str_any(&["hostId", "expected_host_id"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(host_id);
-    let task_id = body
-        .get("taskId")
-        .or_else(|| body.get("task_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let message_id = body
-        .get("messageId")
-        .or_else(|| body.get("message_id"))
-        .and_then(|v| v.as_str())
+    let task_id = body.str_or(&["taskId", "task_id"], "");
+    let message_id = body.str_any(&["messageId", "message_id"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let parent_run_id = body
-        .get("parentRunId")
-        .or_else(|| body.get("parent_run_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let submitted_at_ms = body
-        .get("submittedAtMs")
-        .or_else(|| body.get("submitted_at_ms"))
-        .and_then(|v| v.as_i64())
+    let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
+    let submitted_at_ms = body.i64_any(&["submittedAtMs", "submitted_at_ms"])
         .unwrap_or_else(now_ms);
-    let content = body
-        .get("message")
-        .or_else(|| body.get("guidance"))
-        .or_else(|| body.get("content"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let content = body.str_or(&["message", "guidance", "content"], "");
 
     let key = format!("task_guidance_receipt:{task_id}:{message_id}");
     let existing = store.get_kv(&key).ok().flatten();
@@ -556,19 +482,10 @@ pub(super) fn handle_remote_submission_reconciliation(
     conv_id: &str,
     body: &Value,
 ) -> Value {
-    let op = body
-        .get("operation")
-        .and_then(|v| v.as_str())
-        .unwrap_or("observe");
+    let op = body.str_or(&["operation"], "observe");
     let identity = body.get("identity").cloned().unwrap_or_else(|| json!({}));
-    let raw_digest = body
-        .get("request_digest")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let sub_id = identity
-        .get("submission_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
+    let raw_digest = body.str_or(&["request_digest"], "");
+    let sub_id = identity.str_or(&["submission_id"], "default");
     let key = format!("remote_sub_server_receipt:{conv_id}:{sub_id}");
 
     if !matches!(op, "prepare" | "observe" | "cancel")
@@ -903,7 +820,7 @@ pub(super) fn reconcile_orphaned_paired_workers(store: &Store) -> usize {
             .ok()
             .flatten()
             .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
-            .and_then(|a| a.get("created_at_ms").and_then(Value::as_i64))
+            .and_then(|a| a.i64_any(&["created_at_ms"]))
             .unwrap_or_else(now_ms);
         let turn = PairedTurnJournal::new_internal(
             json!({
@@ -921,7 +838,7 @@ pub(super) fn reconcile_orphaned_paired_workers(store: &Store) -> usize {
         let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
         let last_is_assistant = msgs
             .last()
-            .and_then(|m| m.get("role").and_then(Value::as_str))
+            .and_then(|m| m.str_any(&["role"]))
             == Some("assistant");
         if !last_is_assistant {
             let ce = nola_types::CanonicalError::from_code(
@@ -966,12 +883,7 @@ pub(super) fn percent_encode_path_segment(input: &str) -> String {
 }
 
 pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
-    if let Some(b64) = res
-        .get("data_base64")
-        .or_else(|| res.get("dataBase64"))
-        .or_else(|| res.get("content_base64"))
-        .or_else(|| res.get("data"))
-        .and_then(|v| v.as_str())
+    if let Some(b64) = res.str_any(&["data_base64", "dataBase64", "content_base64", "data"])
         .filter(|s| !s.trim().is_empty())
     {
         let cleaned = b64.split_once(",").map(|(_, rest)| rest).unwrap_or(b64);
@@ -979,10 +891,7 @@ pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
             return Some(bytes);
         }
     }
-    if let Some(data_url) = res
-        .get("dataUrl")
-        .or_else(|| res.get("data_url"))
-        .and_then(|v| v.as_str())
+    if let Some(data_url) = res.str_any(&["dataUrl", "data_url"])
         .filter(|s| !s.trim().is_empty())
     {
         if let Some((_, b64)) = data_url.split_once(",") {
@@ -991,11 +900,7 @@ pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
             }
         }
     }
-    if let Some(text) = res
-        .get("extracted_text")
-        .or_else(|| res.get("text"))
-        .or_else(|| res.get("content"))
-        .and_then(|v| v.as_str())
+    if let Some(text) = res.str_any(&["extracted_text", "text", "content"])
         .filter(|s| !s.is_empty())
     {
         return Some(text.as_bytes().to_vec());
@@ -1009,19 +914,10 @@ pub(super) fn normalize_canonical_resource(
     raw: &Value,
     include_data: bool,
 ) -> Value {
-    let display_name = raw
-        .get("displayName")
-        .or_else(|| raw.get("filename"))
-        .or_else(|| raw.get("name"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let display_name = raw.str_non_empty(&["displayName", "filename", "name"])
         .unwrap_or("document.pdf");
     let display_name: String = display_name.chars().take(256).collect();
-    let mime_type = raw
-        .get("mimeType")
-        .or_else(|| raw.get("mime_type"))
-        .and_then(|v| v.as_str())
+    let mime_type = raw.str_any(&["mimeType", "mime_type"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
             if display_name.to_ascii_lowercase().ends_with(".pdf") {
@@ -1031,17 +927,11 @@ pub(super) fn normalize_canonical_resource(
             }
         });
     let raw_bytes = extract_resource_raw_bytes(raw);
-    let byte_count = raw
-        .get("byteCount")
-        .or_else(|| raw.get("size_bytes"))
-        .or_else(|| raw.get("size"))
-        .and_then(|v| v.as_u64())
+    let byte_count = raw.u64_any(&["byteCount", "size_bytes", "size"])
         .filter(|&n| n > 0)
         .or_else(|| raw_bytes.as_ref().map(|b| b.len() as u64))
         .unwrap_or(1);
-    let sha256 = raw
-        .get("sha256")
-        .and_then(|v| v.as_str())
+    let sha256 = raw.str_any(&["sha256"])
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(ToString::to_string)
         .unwrap_or_else(|| {
@@ -1082,38 +972,19 @@ pub(super) fn store_conversation_resource_upload(
     conv_id: &str,
     body: &Value,
 ) -> Result<Value, String> {
-    let display_name = body
-        .get("displayName")
-        .or_else(|| body.get("filename"))
-        .or_else(|| body.get("name"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let display_name = body.str_non_empty(&["displayName", "filename", "name"])
         .unwrap_or("document.pdf");
-    let b64 = body
-        .get("dataBase64")
-        .or_else(|| body.get("data_base64"))
-        .or_else(|| body.get("content_base64"))
-        .or_else(|| body.get("base64"))
-        .or_else(|| body.get("data"))
-        .and_then(|v| v.as_str())
+    let b64 = body.str_any(&["dataBase64", "data_base64", "content_base64", "base64", "data"])
         .ok_or_else(|| "missing dataBase64".to_string())?;
     let bytes = base64_decode(b64)?;
     if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
         return Err("resource size must be between 1 byte and 8 MiB".into());
     }
-    let resource_id = body
-        .get("resourceId")
-        .or_else(|| body.get("resource_id"))
-        .or_else(|| body.get("id"))
-        .and_then(|v| v.as_str())
+    let resource_id = body.str_any(&["resourceId", "resource_id", "id"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let mime_type = body
-        .get("mimeType")
-        .or_else(|| body.get("mime_type"))
-        .and_then(|v| v.as_str())
+    let mime_type = body.str_any(&["mimeType", "mime_type"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("application/pdf");
     let digest = nola_types::sha256_hex(&bytes);
@@ -1161,19 +1032,12 @@ pub(super) fn collect_conversation_resources_inner(
 
     if let Ok(module_recs) = store.list_module_records::<Value>("conversation_resource") {
         for (idx, res) in module_recs.into_iter().enumerate() {
-            let matches_conv = res
-                .get("conversation_id")
-                .or_else(|| res.get("conversationId"))
-                .and_then(|v| v.as_str())
+            let matches_conv = res.str_any(&["conversation_id", "conversationId"])
                 == Some(conv_id);
             if !matches_conv {
                 continue;
             }
-            let rid = res
-                .get("resourceId")
-                .or_else(|| res.get("resource_id"))
-                .or_else(|| res.get("id"))
-                .and_then(|v| v.as_str())
+            let rid = res.str_any(&["resourceId", "resource_id", "id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("mod-res-{idx}"));
@@ -1190,11 +1054,7 @@ pub(super) fn collect_conversation_resources_inner(
 
     if let Ok(Some(Value::Array(saved))) = store.get_kv(&format!("conv_resources:{conv_id}")) {
         for (idx, res) in saved.into_iter().enumerate() {
-            let rid = res
-                .get("resourceId")
-                .or_else(|| res.get("id"))
-                .or_else(|| res.get("resource_id"))
-                .and_then(|v| v.as_str())
+            let rid = res.str_any(&["resourceId", "id", "resource_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("kv-res-{idx}"));
@@ -1211,13 +1071,9 @@ pub(super) fn collect_conversation_resources_inner(
 
     if let Ok(EventPage::Events(events)) = store.events_after(conv_id, 0, 2000) {
         for ev in events {
-            if let Some(attachments) = ev.payload.get("attachments").and_then(|v| v.as_array()) {
+            if let Some(attachments) = ev.payload.arr_any(&["attachments"]) {
                 for (idx, att) in attachments.iter().enumerate() {
-                    let rid = att
-                        .get("resourceId")
-                        .or_else(|| att.get("id"))
-                        .or_else(|| att.get("resource_id"))
-                        .and_then(|v| v.as_str())
+                    let rid = att.str_any(&["resourceId", "id", "resource_id"])
                         .filter(|s| !s.trim().is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(|| format!("res-{}-{idx}", ev.seq));
@@ -1237,11 +1093,7 @@ pub(super) fn collect_conversation_resources_inner(
                 }
             }
             if let Some(res) = ev.payload.get("resource").filter(|v| v.is_object()) {
-                let rid = res
-                    .get("resourceId")
-                    .or_else(|| res.get("id"))
-                    .or_else(|| res.get("resource_id"))
-                    .and_then(|v| v.as_str())
+                let rid = res.str_any(&["resourceId", "id", "resource_id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("res-{}", ev.seq));
@@ -1278,17 +1130,12 @@ pub(super) fn build_paired_tool_plan(
     let specs = reg.all_specs();
     let issued_at_ms = now_ms();
     let expires_at_ms = issued_at_ms.saturating_add(300_000);
-    let client_id = body
-        .get("client_id")
-        .or_else(|| body.get("clientId"))
+    let client_id = body.val_any(&["client_id", "clientId"])
         .or_else(|| body.pointer("/reference/client_id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("nola-client");
-    let session_id = body
-        .get("session_id")
-        .or_else(|| body.get("sessionId"))
-        .or_else(|| body.get("conversation_id"))
+    let session_id = body.val_any(&["session_id", "sessionId", "conversation_id"])
         .or_else(|| body.pointer("/reference/session_id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
@@ -1346,13 +1193,8 @@ pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'stati
             _ => return None,
         }
     }
-    let allow = body
-        .get("allow")
-        .or_else(|| body.get("approved"))
-        .and_then(|v| v.as_bool())?;
-    let scope = match body
-        .get("scope")
-        .and_then(|v| v.as_str())
+    let allow = body.bool_any(&["allow", "approved"])?;
+    let scope = match body.str_any(&["scope"])
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
     {

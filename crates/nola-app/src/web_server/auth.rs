@@ -816,6 +816,24 @@ pub(super) fn respond_api_error(
     respond_api_json(req, err.default_http_status(), &payload, encrypt_for_token)
 }
 
+pub(super) fn reply_ok(req: Request, value: &Value, tok: Option<&str>) {
+    let _ = respond_api_json(req, 200, value, tok);
+}
+
+pub(super) fn reply_err(req: Request, status: u16, code: &str, tok: Option<&str>) {
+    let _ = respond_api_json(req, status, &json!({"error": code}), tok);
+}
+
+pub(super) fn reply_err_msg(
+    req: Request,
+    status: u16,
+    code: &str,
+    msg: impl Into<Value>,
+    tok: Option<&str>,
+) {
+    let _ = respond_api_json(req, status, &json!({"error": code, "message": msg.into()}), tok);
+}
+
 pub(super) fn respond_api_json(
     req: Request,
     status: u16,

@@ -6,6 +6,7 @@
 //! parsing with `Last-Event-ID` reconnect, UDP LAN discovery, and 5-field cron/recurrence
 //! scheduling into a single Rust Core implementation shared by all platforms.
 
+use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
@@ -76,23 +77,13 @@ fn build_headers(req: &Value, is_sse: bool) -> HeaderMap {
     } else {
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     }
-    if let Some(token) = req
-        .get("access_token")
-        .or_else(|| req.get("bearer_token"))
-        .or_else(|| req.get("token"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(token) = req.str_non_empty(&["access_token", "bearer_token", "token"])
     {
         if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {token}")) {
             headers.insert(AUTHORIZATION, hv);
         }
     }
-    if let Some(last_id) = req
-        .get("last_event_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(last_id) = req.str_non_empty(&["last_event_id"])
     {
         if let Ok(hv) = HeaderValue::from_str(last_id) {
             headers.insert(HeaderName::from_static("last-event-id"), hv);
@@ -135,12 +126,8 @@ pub fn remote_host_request_json(req: &Value) -> Value {
             "canonical_error": classify_provider_error_json(None, "invalid request JSON", None),
         });
     };
-    let base_url = obj
-        .get("base_url")
-        .or_else(|| obj.get("origin"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let base_url = obj.str_or(&["base_url", "origin"], "");
+    let path = obj.str_or(&["path"], "");
     let query = obj.get("query").and_then(|v| v.as_object());
     let url = match build_remote_host_url(base_url, path, query) {
         Ok(u) => u,
@@ -154,10 +141,7 @@ pub fn remote_host_request_json(req: &Value) -> Value {
         }
     };
 
-    let method_str = obj
-        .get("method")
-        .and_then(|v| v.as_str())
-        .unwrap_or("GET")
+    let method_str = obj.str_or(&["method"], "GET")
         .trim()
         .to_ascii_uppercase();
     let method = match Method::from_bytes(method_str.as_bytes()) {
@@ -173,14 +157,10 @@ pub fn remote_host_request_json(req: &Value) -> Value {
         }
     };
 
-    let timeout_secs = obj
-        .get("timeout_secs")
-        .and_then(|v| v.as_u64())
+    let timeout_secs = obj.u64_any(&["timeout_secs"])
         .unwrap_or(30)
         .clamp(2, 300);
-    let allow_redirects = obj
-        .get("allow_redirects")
-        .and_then(|v| v.as_bool())
+    let allow_redirects = obj.bool_any(&["allow_redirects"])
         .unwrap_or(false);
     let client = match build_http_client(timeout_secs, allow_redirects) {
         Ok(c) => c,
@@ -269,38 +249,23 @@ impl CoreRemoteHostStream {
         let obj = req_json
             .as_object()
             .ok_or_else(|| "remote host stream request must be a JSON object".to_string())?;
-        let base_url = obj
-            .get("base_url")
-            .or_else(|| obj.get("origin"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let path = obj.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let base_url = obj.str_or(&["base_url", "origin"], "");
+        let path = obj.str_or(&["path"], "");
         let query = obj.get("query").and_then(|v| v.as_object());
         let url = build_remote_host_url(base_url, path, query)?;
-        let method_str = obj
-            .get("method")
-            .and_then(|v| v.as_str())
-            .unwrap_or("GET")
+        let method_str = obj.str_or(&["method"], "GET")
             .trim()
             .to_ascii_uppercase();
         let method = Method::from_bytes(method_str.as_bytes())
             .map_err(|_| format!("invalid HTTP method '{method_str}'"))?;
         let headers = build_headers(req_json, true);
         let body = obj.get("body").cloned().filter(|v| !v.is_null());
-        let auto_reconnect = obj
-            .get("auto_reconnect")
-            .and_then(|v| v.as_bool())
+        let auto_reconnect = obj.bool_any(&["auto_reconnect"])
             .unwrap_or(false);
-        let max_reconnects = obj
-            .get("max_reconnects")
-            .and_then(|v| v.as_u64())
+        let max_reconnects = obj.u64_any(&["max_reconnects"])
             .unwrap_or(5)
             .min(50) as u32;
-        let last_event_id = obj
-            .get("last_event_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let last_event_id = obj.str_non_empty(&["last_event_id"])
             .map(ToString::to_string);
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -610,16 +575,10 @@ fn sleep_cancellable(delay_ms: u64, cancel: &AtomicBool) {
 /// Core-owned LAN host discovery wrapper reusing `crate::lan_discovery`.
 /// Input JSON: `{"timeout_ms": 800, "target_addr": null}`.
 pub fn lan_discover_json(req: &Value) -> Value {
-    let timeout_ms = req
-        .get("timeout_ms")
-        .and_then(|v| v.as_u64())
+    let timeout_ms = req.u64_any(&["timeout_ms"])
         .unwrap_or(800)
         .clamp(50, 5_000);
-    let hosts = if let Some(target_str) = req
-        .get("target_addr")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let hosts = if let Some(target_str) = req.str_non_empty(&["target_addr"])
     {
         match target_str.parse::<SocketAddr>() {
             Ok(addr) => lan_discovery::discover_lan_hosts_on_port(addr, timeout_ms),
@@ -651,22 +610,16 @@ pub fn lan_discover_json(req: &Value) -> Value {
 ///   (or `{"frequency": "weekdays", "time": "09:00", "weekday": 1}`)
 /// - Batch evaluation: `{"automations": [...], "now_ms": ..., "timezone_offset_secs": ...}`
 pub fn automation_plan_json(req: &Value) -> Value {
-    let now_ms = req
-        .get("now_ms")
-        .and_then(|v| v.as_i64())
+    let now_ms = req.i64_any(&["now_ms"])
         .unwrap_or_else(nola_types::now_ms);
-    let tz_offset = req
-        .get("timezone_offset_secs")
-        .and_then(|v| v.as_i64())
+    let tz_offset = req.i64_any(&["timezone_offset_secs"])
         .and_then(|s| i32::try_from(s).ok())
         .and_then(FixedOffset::east_opt);
-    let count = req
-        .get("count")
-        .and_then(|v| v.as_u64())
+    let count = req.u64_any(&["count"])
         .unwrap_or(1)
         .clamp(1, 20) as usize;
 
-    if let Some(arr) = req.get("automations").and_then(|v| v.as_array()) {
+    if let Some(arr) = req.arr_any(&["automations"]) {
         let mut items = Vec::with_capacity(arr.len());
         let mut due_ids = Vec::new();
         let mut earliest_next_ms: Option<i64> = None;
@@ -715,30 +668,19 @@ pub fn automation_plan_json(req: &Value) -> Value {
         });
     }
 
-    let cron = if let Some(explicit) = req
-        .get("schedule")
-        .or_else(|| req.get("cron"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let cron = if let Some(explicit) = req.str_non_empty(&["schedule", "cron"])
     {
         explicit.to_string()
     } else {
-        let freq = req
-            .get("frequency")
-            .and_then(|v| v.as_str())
-            .unwrap_or("daily");
+        let freq = req.str_or(&["frequency"], "daily");
         nola_modules::scheduler::derive_cron_from_frequency(
             freq,
-            req.get("time").and_then(|v| v.as_str()),
+            req.str_any(&["time"]),
             req.get("weekday"),
         )
     };
 
-    let last_run_ms = req
-        .get("last_run_ms")
-        .or_else(|| req.get("lastRunMs"))
-        .and_then(|v| v.as_i64());
+    let last_run_ms = req.i64_any(&["last_run_ms", "lastRunMs"]);
     let upcoming = compute_upcoming_runs(&cron, now_ms, tz_offset, count);
     let next_ms = upcoming.first().copied();
     let is_due = is_automation_due(&cron, last_run_ms, now_ms, tz_offset);

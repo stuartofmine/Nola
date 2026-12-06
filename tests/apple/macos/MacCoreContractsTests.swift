@@ -3,7 +3,6 @@
 // - Purpose: High-signal macOS NolaCore FFI & MacApplicationPort contract tests against isolated temp SQLite stores.
 
 import AppKit
-import AVFoundation
 import Foundation
 import Quartz
 import SQLite3
@@ -1448,29 +1447,6 @@ final class MacCoreContractsTests: XCTestCase {
         XCTAssertEqual(wm.selectedConversationID, convB.id)
         XCTAssertEqual(wm.selectedPendingRemotePermission?.id, "perm-b")
         XCTAssertEqual(wm.pendingRemotePermission?.id, "perm-b")
-    }
-
-    func testVoiceInputRejectsUnusableAudioFormatWithoutCrash() {
-        var zeroASBD = AudioStreamBasicDescription(
-            mSampleRate: 0,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat,
-            mBytesPerPacket: 4,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 4,
-            mChannelsPerFrame: 0,
-            mBitsPerChannel: 32,
-            mReserved: 0
-        )
-        if let zeroFormat = AVAudioFormat(streamDescription: &zeroASBD) {
-            XCTAssertFalse(MacVoiceInputService.isUsableInputFormat(zeroFormat))
-        }
-        let validFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)
-        XCTAssertNotNil(validFormat)
-        if let validFormat {
-            XCTAssertTrue(MacVoiceInputService.isUsableInputFormat(validFormat))
-        }
-        XCTAssertFalse((MacVoiceInputError.microphoneUnavailable.errorDescription ?? "").isEmpty)
     }
 
     func testRunCaptureDoesNotBlockAgentHostRuntimeActor() async throws {

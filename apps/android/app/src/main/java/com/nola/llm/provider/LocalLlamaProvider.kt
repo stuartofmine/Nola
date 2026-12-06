@@ -1,5 +1,6 @@
 package com.nola.llm.provider
 
+import com.nola.core.NolaJson
 import android.content.Context
 import com.arm.aichat.AiChat
 import com.arm.aichat.InferenceEngine
@@ -33,7 +34,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.Json
 
 sealed interface LocalModelRuntimeState {
     data object Stopped : LocalModelRuntimeState
@@ -49,7 +49,7 @@ class LocalLlamaProvider @Inject constructor(
     private val modelStore: DeviceModelStore,
 ) : LlmClient {
     private val engine: InferenceEngine = AiChat.getInferenceEngine(context)
-    private val json = Json { prettyPrint = false }
+    private val json = NolaJson.Strict
     private val engineOperation = Mutex()
     private val stopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loadGeneration = AtomicLong(0L)

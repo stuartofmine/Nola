@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::ensure_parent_dir;
 use crate::vault::atomic_write_restricted;
 use crate::StoreError;
 
@@ -151,11 +152,7 @@ pub struct ServiceLock {
 impl ServiceLock {
     /// Acquire non-blocking exclusive lock on `<db_path>.lock` and publish `<db_path>.service.json`.
     pub fn acquire(db_path: &Path, socket_path: &Path) -> Result<Self, StoreError> {
-        if let Some(parent) = db_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
+        ensure_parent_dir(db_path)?;
         let lock_path = PathBuf::from(format!("{}.lock", db_path.display()));
         let mut open_opts = OpenOptions::new();
         open_opts.create(true).read(true).write(true);
@@ -276,11 +273,16 @@ impl Drop for ServiceLock {
 mod tests {
     use super::*;
 
-    #[test]
-    fn service_lock_prevents_concurrent_writers_and_publishes_discovery() {
+    fn test_paths() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("nola.db");
         let sock = default_socket_path(&db);
+        (dir, db, sock)
+    }
+
+    #[test]
+    fn service_lock_prevents_concurrent_writers_and_publishes_discovery() {
+        let (_dir, db, sock) = test_paths();
 
         let guard = ServiceLock::acquire(&db, &sock).unwrap();
         let loaded = read_discovery(&db).unwrap().unwrap();
@@ -301,9 +303,7 @@ mod tests {
     fn service_lock_rejects_symlink_and_enforces_0600_mode() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("nola.db");
-        let sock = default_socket_path(&db);
+        let (dir, db, sock) = test_paths();
 
         // Normal lock file must be created with mode 0600
         let guard = ServiceLock::acquire(&db, &sock).unwrap();
@@ -324,9 +324,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn read_discovery_rejects_pid_overflow_and_zero() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("nola.db");
-        let sock = default_socket_path(&db);
+        let (_dir, db, sock) = test_paths();
         let disc_file = discovery_path(&db);
         let euid = unsafe { libc::geteuid() };
 

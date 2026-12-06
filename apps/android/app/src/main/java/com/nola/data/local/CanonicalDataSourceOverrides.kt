@@ -1,5 +1,6 @@
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -19,7 +20,7 @@ internal enum class CanonicalDataSourceOverride {
 internal class CanonicalDataSourceOverrides(
     private val execute: (JsonElement) -> JsonElement
 ) {
-    private val projectionJson = Json { ignoreUnknownKeys = true }
+    private val projectionJson = NolaJson.Default
 
     fun resolve(conversationId: String, nowMs: Long, disclosesToCloud: Boolean = false): List<CanonicalDataSourceSelection> {
         require(conversationId.isNotBlank())

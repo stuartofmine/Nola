@@ -174,14 +174,23 @@ fn sleep_interruptible(duration: Duration, cancel: Option<&Arc<AtomicBool>>) -> 
     }
 }
 
+fn retry_backoff_ms(attempt: usize) -> u64 {
+    250u64.saturating_mul(1u64 << attempt.min(4))
+}
+
 fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
+}
+
+fn is_premature_sse_eof(err: &LlmError) -> bool {
+    matches!(err, LlmError::Wire(msg) if msg.contains("SSE stream ended prematurely"))
 }
 
 fn should_try_fallback(err: &LlmError) -> bool {
     match err {
         LlmError::Status { status, .. } => is_retryable_status(*status),
         LlmError::Http(_) | LlmError::Io(_) => true,
+        err if is_premature_sse_eof(err) => true,
         LlmError::Cancelled
         | LlmError::RepetitiveReasoning
         | LlmError::Media(_)
@@ -285,24 +294,17 @@ impl LlmClient {
     /// Select the proxy-bypassing client for loopback URLs (`127.0.0.1`, `localhost`, `::1`),
     /// and the standard system-proxy client for remote URLs.
     pub fn client_for_url(&self, url: &str) -> &Client {
-        if is_loopback_url(url) {
-            self.http_loopback.get_or_init(|| {
-                Client::builder()
-                    .connect_timeout(self.connect_timeout)
-                    .timeout(self.request_timeout)
-                    .no_proxy()
-                    .build()
-                    .expect("failed to build loopback blocking HTTP client")
-            })
-        } else {
-            self.http.get_or_init(|| {
-                Client::builder()
-                    .connect_timeout(self.connect_timeout)
-                    .timeout(self.request_timeout)
-                    .build()
-                    .expect("failed to build blocking HTTP client")
-            })
-        }
+        let loopback = is_loopback_url(url);
+        let slot = if loopback { &self.http_loopback } else { &self.http };
+        slot.get_or_init(|| {
+            let mut b = Client::builder()
+                .connect_timeout(self.connect_timeout)
+                .timeout(self.request_timeout);
+            if loopback {
+                b = b.no_proxy();
+            }
+            b.build().expect("failed to build blocking HTTP client")
+        })
     }
 
     pub fn with_privacy_redaction(mut self, enabled: bool) -> Self {
@@ -582,7 +584,9 @@ impl LlmClient {
                                     continue;
                                 }
                                 Err(err)
-                                    if !emitted_text_delta
+                                    if (!emitted_text_delta
+                                        || (is_premature_sse_eof(&err)
+                                            && call_params.on_stream_reset.is_some()))
                                         && attempt < self.max_retries
                                         && match &err {
                                             LlmError::Io(io_err) => {
@@ -600,7 +604,7 @@ impl LlmClient {
                                             LlmError::Status { status, .. } => {
                                                 is_retryable_status(*status)
                                             }
-                                            _ => false,
+                                            other => is_premature_sse_eof(other),
                                         } =>
                                 {
                                     if matches!(&err, LlmError::Io(io_err) if is_io_timeout(io_err))
@@ -611,23 +615,13 @@ impl LlmClient {
                                         LlmError::Status { status, .. } => Some(*status),
                                         _ => None,
                                     };
-                                    let delay_ms = 250u64.saturating_mul(1u64 << attempt.min(4));
+                                    let delay_ms = retry_backoff_ms(attempt);
                                     let reason = err.to_string();
                                     last_err = Some(err);
                                     if let Some(reset_cb) = &call_params.on_stream_reset {
                                         reset_cb();
                                     }
-                                    if let Some(retry_cb) = &call_params.on_retry {
-                                        retry_cb(RetryNotice {
-                                            status,
-                                            delay_ms,
-                                            attempt: attempt + 1,
-                                            max_retries: self.max_retries,
-                                            model: route.model.clone(),
-                                            reason,
-                                        });
-                                    }
-                                    sleep_interruptible(Duration::from_millis(delay_ms), cancel)?;
+                                    self.notify_and_sleep_retry(call_params, route, attempt, status, delay_ms, reason)?;
                                     continue;
                                 }
                                 Err(err) => return Err(err),
@@ -657,18 +651,8 @@ impl LlmClient {
                     }
                     let delay_ms = retry_after_secs
                         .map(|s| s.saturating_mul(1000))
-                        .unwrap_or_else(|| 250u64.saturating_mul(1u64 << attempt.min(4)));
-                    if let Some(retry_cb) = &call_params.on_retry {
-                        retry_cb(RetryNotice {
-                            status: Some(status),
-                            delay_ms,
-                            attempt: attempt + 1,
-                            max_retries: self.max_retries,
-                            model: route.model.clone(),
-                            reason: String::new(),
-                        });
-                    }
-                    sleep_interruptible(Duration::from_millis(delay_ms), cancel)?;
+                        .unwrap_or_else(|| retry_backoff_ms(attempt));
+                    self.notify_and_sleep_retry(call_params, route, attempt, Some(status), delay_ms, String::new())?;
                     continue;
                 }
                 Err(err) => {
@@ -697,26 +681,39 @@ impl LlmClient {
                     }
                 }
             }
-            let backoff_ms = 250u64.saturating_mul(1u64 << attempt.min(4));
-            if let Some(retry_cb) = &call_params.on_retry {
-                retry_cb(RetryNotice {
-                    status: None,
-                    delay_ms: backoff_ms,
-                    attempt: attempt + 1,
-                    max_retries: self.max_retries,
-                    model: route.model.clone(),
-                    reason: format!(
-                        "Network error on {} — retrying in {}ms ({}/{})",
-                        route.model,
-                        backoff_ms,
-                        attempt + 1,
-                        self.max_retries
-                    ),
-                });
-            }
-            sleep_interruptible(Duration::from_millis(backoff_ms), cancel)?;
+            let backoff_ms = retry_backoff_ms(attempt);
+            let reason = format!(
+                "Network error on {} — retrying in {}ms ({}/{})",
+                route.model,
+                backoff_ms,
+                attempt + 1,
+                self.max_retries
+            );
+            self.notify_and_sleep_retry(call_params, route, attempt, None, backoff_ms, reason)?;
         }
         Err(last_err.unwrap_or_else(|| LlmError::Http("unknown llm request failure".into())))
+    }
+
+    fn notify_and_sleep_retry(
+        &self,
+        call_params: &CallParams,
+        route: &ModelRouteConfig,
+        attempt: usize,
+        status: Option<u16>,
+        delay_ms: u64,
+        reason: String,
+    ) -> Result<(), LlmError> {
+        if let Some(retry_cb) = &call_params.on_retry {
+            retry_cb(RetryNotice {
+                status,
+                delay_ms,
+                attempt: attempt + 1,
+                max_retries: self.max_retries,
+                model: route.model.clone(),
+                reason,
+            });
+        }
+        sleep_interruptible(Duration::from_millis(delay_ms), call_params.cancel.as_ref())
     }
 
     fn write_audit_snapshot(&self, url: &str, body: &Value) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Domain command dispatchers (skills, data sources, memory, MCP, automations, goals, etc.).
 
+use crate::json_args::{JsonValueExt, StorageErrExt, pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64};
 use chrono::Utc;
 use nola_modules::{effective_mcp_servers, ModulesSuite};
 use nola_store::Store;
@@ -17,17 +18,15 @@ fn canonical_skill_editor_envelope(
 ) -> Value {
     let rec = raw.get("record").unwrap_or(raw);
     let ts = now_ms();
-    let id = rec
-        .get("id")
-        .or_else(|| rec.get("name"))
+    let id = rec.val_any(&["id", "name"])
         .or_else(|| raw.get("id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .or(fallback_id)
         .unwrap_or("skill")
         .to_string();
-    let path_str = rec.get("path").and_then(|v| v.as_str()).unwrap_or("");
-    let raw_source = rec.get("source").and_then(|v| v.as_str()).unwrap_or(
+    let path_str = rec.str_or(&["path"], "");
+    let raw_source = rec.str_any(&["source"]).unwrap_or(
         if path_str.starts_with("builtin://") {
             "built_in"
         } else {
@@ -45,56 +44,31 @@ fn canonical_skill_editor_envelope(
             }
         }
     };
-    let display_name = rec
-        .get("display_name")
-        .or_else(|| rec.get("name"))
-        .and_then(|v| v.as_str())
+    let display_name = rec.str_any(&["display_name", "name"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&id)
         .to_string();
-    let summary = rec
-        .get("summary")
-        .or_else(|| rec.get("description"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let summary = rec.str_or(&["summary", "description"], "")
         .to_string();
-    let category = rec
-        .get("category")
-        .and_then(|v| v.as_str())
+    let category = rec.str_any(&["category"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("general")
         .to_string();
-    let instructions_ref = rec
-        .get("instructions_ref")
-        .or_else(|| rec.get("path"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let instructions_ref = rec.str_or(&["instructions_ref", "path"], "")
         .to_string();
-    let instructions_text = rec
-        .get("instructions_text")
-        .or_else(|| rec.get("body"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let instructions_text = rec.str_or(&["instructions_text", "body"], "")
         .to_string();
-    let required_tools = rec
-        .get("required_tools")
-        .and_then(|v| v.as_array())
+    let required_tools = rec.arr_any(&["required_tools"])
         .cloned()
         .unwrap_or_default();
-    let version = rec
-        .get("version")
-        .and_then(|v| v.as_str())
+    let version = rec.str_any(&["version"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("1.0.0")
         .to_string();
-    let enabled = rec.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let updated_at_ms = rec
-        .get("updated_at_ms")
-        .and_then(|v| v.as_i64())
+    let enabled = rec.bool_any(&["enabled"]).unwrap_or(true);
+    let updated_at_ms = rec.i64_any(&["updated_at_ms"])
         .unwrap_or(ts);
-    let created_at_ms = rec
-        .get("created_at_ms")
-        .and_then(|v| v.as_i64())
+    let created_at_ms = rec.i64_any(&["created_at_ms"])
         .unwrap_or(updated_at_ms);
     let default_mode = rec.get("default_mode").cloned().unwrap_or(Value::Null);
     let deleted_at_ms = rec.get("deleted_at_ms").cloned().unwrap_or(Value::Null);
@@ -131,22 +105,16 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
     let Some(obj) = rec.as_object_mut() else {
         return json!({});
     };
-    let id = obj
-        .get("id")
-        .and_then(|v| v.as_str())
+    let id = obj.str_any(&["id"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .or_else(|| fallback_id.map(ToString::to_string))
         .unwrap_or_else(new_id);
     obj.insert("id".into(), json!(id));
-    if obj
-        .get("name")
-        .and_then(|v| v.as_str())
+    if obj.str_any(&["name"])
         .is_none_or(|s| s.is_empty())
     {
-        let fallback_name = obj
-            .get("title")
-            .and_then(|v| v.as_str())
+        let fallback_name = obj.str_any(&["title"])
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&id)
             .to_string();
@@ -232,10 +200,7 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
                 "allow_stale_fallback": true
             })
         });
-    let default_en = obj
-        .get("default_enabled")
-        .or_else(|| obj.get("enabled"))
-        .and_then(|v| v.as_bool())
+    let default_en = obj.bool_any(&["default_enabled", "enabled"])
         .unwrap_or(false);
     obj.insert("default_enabled".into(), json!(default_en));
     obj.entry("lifecycle".to_string())
@@ -244,9 +209,7 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
         .or_insert_with(|| json!([]));
     obj.entry("privacy".to_string())
         .or_insert_with(|| json!("local"));
-    let rev = obj
-        .get("revision")
-        .and_then(|v| v.as_i64())
+    let rev = obj.i64_any(&["revision"])
         .unwrap_or(1)
         .max(1);
     obj.insert("revision".into(), json!(rev));
@@ -347,23 +310,16 @@ pub(super) fn parse_memory_item(payload: &Value) -> MemoryItem {
         .and_then(|v| {
             v.as_str().map(ToString::to_string).or_else(|| {
                 v.as_object().and_then(|obj| {
-                    obj.get("name")
-                        .and_then(|n| n.as_str())
+                    obj.str_any(&["name"])
                         .filter(|s| !s.trim().is_empty())
-                        .or_else(|| obj.get("kind").and_then(|k| k.as_str()))
+                        .or_else(|| obj.str_any(&["kind"]))
                         .map(ToString::to_string)
                 })
             })
         })
         .unwrap_or_else(|| {
-            let scope = rec
-                .get("scope")
-                .and_then(|v| v.as_str())
-                .unwrap_or("global");
-            let kind = rec
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("default");
+            let scope = rec.str_or(&["scope"], "global");
+            let kind = rec.str_or(&["kind"], "default");
             if scope == "global" && kind == "default" {
                 "default".to_string()
             } else {
@@ -371,40 +327,23 @@ pub(super) fn parse_memory_item(payload: &Value) -> MemoryItem {
             }
         });
     MemoryItem {
-        id: rec
-            .get("id")
-            .or_else(|| input.get("id"))
-            .or_else(|| payload.get("id"))
-            .and_then(|v| v.as_str())
+        id: pick_str(&[rec, input, payload], &["id"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(new_id),
         namespace,
-        title: rec
-            .get("title")
-            .or_else(|| rec.get("summary"))
-            .or_else(|| rec.get("kind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("Memory")
+        title: rec.str_or(&["title", "summary", "kind"], "Memory")
             .to_string(),
-        content: rec
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        content: rec.str_or(&["content"], "")
             .to_string(),
-        tags: rec
-            .get("tags")
-            .and_then(|v| v.as_array())
+        tags: rec.arr_any(&["tags"])
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(ToString::to_string))
                     .collect()
             })
             .unwrap_or_default(),
-        created_at_ms: input
-            .get("created_at_ms")
-            .or_else(|| rec.get("created_at_ms"))
-            .and_then(|v| v.as_i64())
+        created_at_ms: pick_i64(&[input, rec], &["created_at_ms"])
             .unwrap_or(ts),
         updated_at_ms: input
             .get("updated_at_ms")
@@ -415,12 +354,13 @@ pub(super) fn parse_memory_item(payload: &Value) -> MemoryItem {
     }
 }
 
-fn parse_mcp_server_config(payload: &Value) -> Result<McpServerConfig, (&'static str, String)> {
+pub(crate) fn parse_mcp_server_config_ext(
+    payload: &Value,
+    path_id: Option<&str>,
+    strict_transport: bool,
+) -> Result<McpServerConfig, (&'static str, String)> {
     let raw_inner = payload
-        .get("input")
-        .or_else(|| payload.get("server"))
-        .or_else(|| payload.get("config"))
-        .or_else(|| payload.get("record"))
+        .val_any(&["input", "server", "config", "record"])
         .unwrap_or(payload);
     // Merge optional `configuration_json` object/string into the config map so all fields are visible.
     let mut merged = serde_json::Map::new();
@@ -445,99 +385,78 @@ fn parse_mcp_server_config(payload: &Value) -> Result<McpServerConfig, (&'static
         }
     }
     let cfg_val = &Value::Object(merged);
-    if let Ok(parsed) = serde_json::from_value::<McpServerConfig>(cfg_val.clone()) {
-        if parsed.id.trim().is_empty() {
-            return Err((
-                "invalid_argument",
-                "MCP server 'id' must not be empty".into(),
-            ));
+    if path_id.is_none() && strict_transport {
+        if let Ok(parsed) = serde_json::from_value::<McpServerConfig>(cfg_val.clone()) {
+            if parsed.id.trim().is_empty() {
+                return Err(("invalid_argument", "MCP server 'id' must not be empty".into()));
+            }
+            return Ok(parsed);
         }
-        return Ok(parsed);
     }
-    let id = cfg_val
-        .get("id")
-        .or_else(|| cfg_val.get("server_id"))
-        .or_else(|| payload.get("id"))
-        .or_else(|| payload.get("server_id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+    let id = path_id
         .map(ToString::to_string)
+        .or_else(|| pick_str_non_empty(&[cfg_val, payload], &["id", "server_id"]).map(ToString::to_string))
         .unwrap_or_else(new_id);
     let name = cfg_val
-        .get("name")
-        .or_else(|| cfg_val.get("display_name"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+        .str_non_empty(&["name", "display_name"])
         .unwrap_or(&id)
         .to_string();
-    let transport_raw = cfg_val
-        .get("transport")
-        .and_then(|v| v.as_str())
-        .unwrap_or_else(|| {
-            if cfg_val.get("command").and_then(|v| v.as_str()).is_some() {
-                "stdio"
-            } else {
-                "streamable_http"
-            }
-        });
+    let url = cfg_val.str_non_empty(&["url", "endpoint"]).map(ToString::to_string);
+    // Support BOTH string-form `"command": "npx"` AND array-form `"command": ["npx", "-y", "pkg"]`.
+    let mut cmd_args_from_array: Vec<String> = Vec::new();
+    let command = match cfg_val.get("command") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(Value::Array(arr)) => {
+            let mut it = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(ToString::to_string));
+            let first = it.next().filter(|s| !s.trim().is_empty());
+            cmd_args_from_array = it.collect();
+            first
+        }
+        _ => None,
+    };
+    let transport_raw = cfg_val.str_any(&["transport"]).unwrap_or_else(|| {
+        if strict_transport {
+            if command.is_some() { "stdio" } else { "streamable_http" }
+        } else if url.is_some() {
+            "streamable_http"
+        } else {
+            "stdio"
+        }
+    });
     let transport = match transport_raw.trim().to_ascii_lowercase().as_str() {
         "stdio" => McpTransport::Stdio,
         "http" | "streamable_http" | "streamable-http" => McpTransport::StreamableHttp,
         "sse" | "server_sent_events" | "server-sent-events" => McpTransport::ServerSentEvents,
-        other => {
-            return Err((
-                "invalid_argument",
-                format!("unsupported MCP transport '{other}'"),
-            ));
+        other if strict_transport => {
+            return Err(("invalid_argument", format!("unsupported MCP transport '{other}'")));
         }
+        _ => McpTransport::Stdio,
     };
-    let enabled = cfg_val
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let command = cfg_val
-        .get("command")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-    let args = cfg_val
-        .get("args")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let env = cfg_val
-        .get("env")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let url = cfg_val
-        .get("url")
-        .or_else(|| cfg_val.get("endpoint"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-    let headers = cfg_val
-        .get("headers")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let enabled = cfg_val.bool_any(&["enabled"]).unwrap_or(true);
+    let mut args = cmd_args_from_array;
+    if let Some(arr) = cfg_val.arr_any(&["args"]) {
+        args.extend(arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)));
+    }
+    let string_map = |key: &str| -> BTreeMap<String, String> {
+        cfg_val
+            .get(key)
+            .and_then(Value::as_object)
+            .map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let env = string_map("env");
+    let headers = string_map("headers");
     let oauth_client_id = cfg_val
-        .get("oauth_client_id")
-        .and_then(|v| v.as_str())
+        .str_non_empty(&["oauth_client_id"])
         .map(ToString::to_string);
     let oauth_scopes = cfg_val
-        .get("oauth_scopes")
-        .and_then(|v| v.as_array())
+        .arr_any(&["oauth_scopes"])
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(ToString::to_string))
@@ -557,6 +476,50 @@ fn parse_mcp_server_config(payload: &Value) -> Result<McpServerConfig, (&'static
         oauth_client_id,
         oauth_scopes,
     })
+}
+
+fn parse_mcp_server_config(payload: &Value) -> Result<McpServerConfig, (&'static str, String)> {
+    parse_mcp_server_config_ext(payload, None, true)
+}
+
+pub(crate) fn github_skills_search(
+    store: &Store,
+    query: &str,
+    limit: Option<usize>,
+) -> Result<Value, (&'static str, String)> {
+    if crate::config::load_active_config(store)
+        .network_policy
+        .as_deref()
+        .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
+    {
+        return Err(("network_denied", "github_skill blocked by network policy".into()));
+    }
+    let results = nola_modules::search_github_skills(query, limit)?;
+    let count = results.len();
+    Ok(json!({ "ok": true, "query": query, "count": count, "results": results }))
+}
+
+pub(crate) fn github_skills_install(
+    store: &Store,
+    suite: &ModulesSuite,
+    source: &str,
+    skill_path: Option<&str>,
+    git_ref: Option<&str>,
+    name: Option<&str>,
+) -> Result<Value, (&'static str, String)> {
+    let skills_dir = suite.workspace_root.join(".nola/skills");
+    let _ = nola_modules::resolve_github_skill_install_spec(
+        source, skill_path, git_ref, name, &skills_dir,
+    )?;
+    if crate::config::load_active_config(store)
+        .network_policy
+        .as_deref()
+        .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
+    {
+        return Err(("network_denied", "github_skill blocked by network policy".into()));
+    }
+    let installed = nola_modules::install_github_skill(suite, source, skill_path, git_ref, name)?;
+    Ok(json!({ "ok": true, "installed": installed }))
 }
 
 pub(crate) fn normalize_wire_protocol(raw: &str) -> String {
@@ -584,68 +547,38 @@ pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str)
         }));
     }
     let obj = raw.as_object()?;
-    let model_id = obj
-        .get("model_id")
-        .or_else(|| obj.get("modelId"))
-        .or_else(|| obj.get("id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
+    let model_id = obj.str_non_empty(&["model_id", "modelId", "id"])?
         .to_string();
-    let display_name = obj
-        .get("display_name")
-        .or_else(|| obj.get("displayName"))
-        .or_else(|| obj.get("name"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let display_name = obj.str_non_empty(&["display_name", "displayName", "name"])
         .unwrap_or(&model_id)
         .to_string();
-    let protocol = obj
-        .get("protocol")
-        .and_then(|v| v.as_str())
+    let protocol = obj.str_any(&["protocol"])
         .map(normalize_wire_protocol)
         .unwrap_or(default_proto);
-    let context_window = obj
-        .get("context_window")
-        .or_else(|| obj.get("contextWindow"))
-        .and_then(|v| v.as_u64())
+    let context_window = obj.u64_any(&["context_window", "contextWindow"])
         .map(|n| json!(n))
         .unwrap_or(Value::Null);
-    let output_limit = obj
-        .get("output_limit")
-        .or_else(|| obj.get("outputLimit"))
-        .and_then(|v| v.as_u64())
+    let output_limit = obj.u64_any(&["output_limit", "outputLimit"])
         .map(|n| json!(n))
         .unwrap_or(Value::Null);
-    let modalities: Vec<String> = obj
-        .get("modalities")
-        .and_then(|v| v.as_array())
+    let modalities: Vec<String> = obj.arr_any(&["modalities"])
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(ToString::to_string))
                 .collect()
         })
         .unwrap_or_else(|| vec!["text".to_string()]);
-    let reasoning_levels: Vec<String> = obj
-        .get("reasoning_levels")
-        .or_else(|| obj.get("reasoningLevels"))
-        .and_then(|v| v.as_array())
+    let reasoning_levels: Vec<String> = obj.arr_any(&["reasoning_levels", "reasoningLevels"])
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(ToString::to_string))
                 .collect()
         })
         .unwrap_or_default();
-    let summary_supported = obj
-        .get("summary_supported")
-        .or_else(|| obj.get("summarySupported"))
-        .and_then(|v| v.as_bool())
+    let summary_supported = obj.bool_any(&["summary_supported", "summarySupported"])
         .map(|b| json!(b))
         .unwrap_or(Value::Null);
-    let execution_capabilities = obj
-        .get("execution_capabilities")
-        .or_else(|| obj.get("executionCapabilities"))
+    let execution_capabilities = obj.val_any(&["execution_capabilities", "executionCapabilities"])
         .cloned()
         .unwrap_or(Value::Null);
     Some(json!({
@@ -662,8 +595,8 @@ pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str)
 }
 
 pub(crate) fn build_connection_snapshot(rec: &Value) -> Value {
-    let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+    let id = rec.str_or(&["id"], "");
+    let rev = rec.i64_any(&["revision"]).unwrap_or(1);
     let catalog = rec.get("catalog").cloned().unwrap_or(Value::Null);
     let assessments = rec
         .get("capability_assessments")
@@ -757,29 +690,15 @@ fn configured_connection_record(cfg: &crate::config::AppliedConfig, id: &str) ->
 fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &str) -> Value {
     if let Some(obj) = raw.and_then(|v| v.as_object()) {
         let inferred = crate::web_api::infer_model_capabilities(model_id, None);
-        let tool_calls = obj
-            .get("toolCalls")
-            .or_else(|| obj.get("tool_calls"))
-            .and_then(|v| v.as_bool())
+        let tool_calls = obj.bool_any(&["toolCalls", "tool_calls"])
             .unwrap_or(inferred.tool_calls);
-        let image_input = obj
-            .get("imageInput")
-            .or_else(|| obj.get("image_input"))
-            .and_then(|v| v.as_bool())
+        let image_input = obj.bool_any(&["imageInput", "image_input"])
             .unwrap_or(inferred.image_input);
-        let reasoning = obj
-            .get("reasoning")
-            .and_then(|v| v.as_bool())
+        let reasoning = obj.bool_any(&["reasoning"])
             .unwrap_or(inferred.reasoning);
-        let sampling_parameters = obj
-            .get("samplingParameters")
-            .or_else(|| obj.get("sampling_parameters"))
-            .and_then(|v| v.as_bool())
+        let sampling_parameters = obj.bool_any(&["samplingParameters", "sampling_parameters"])
             .unwrap_or(inferred.sampling_parameters);
-        let sampling_requires_no_reasoning = obj
-            .get("samplingRequiresNoReasoning")
-            .or_else(|| obj.get("sampling_requires_no_reasoning"))
-            .and_then(|v| v.as_bool())
+        let sampling_requires_no_reasoning = obj.bool_any(&["samplingRequiresNoReasoning", "sampling_requires_no_reasoning"])
             .unwrap_or(false)
             && sampling_parameters
             && reasoning;
@@ -791,10 +710,7 @@ fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &str) -> Valu
         if sampling_requires_no_reasoning {
             out.insert("samplingRequiresNoReasoning".into(), json!(true));
         }
-        if let Some(field) = obj
-            .get("chatOutputTokenField")
-            .or_else(|| obj.get("chat_output_token_field"))
-            .and_then(|v| v.as_str())
+        if let Some(field) = obj.str_any(&["chatOutputTokenField", "chat_output_token_field"])
         {
             if matches!(field, "auto" | "max_tokens" | "max_completion_tokens") {
                 out.insert("chatOutputTokenField".into(), json!(field));
@@ -844,38 +760,23 @@ pub(crate) fn sync_connection_model_profiles(
     selected_key: Option<&str>,
     ts: i64,
 ) -> Result<(), (&'static str, String)> {
-    let conn_id = conn_rec
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let conn_id = conn_rec.str_or(&["id"], "")
         .trim();
     if conn_id.is_empty() {
         return Ok(());
     }
-    let display_name = conn_rec
-        .get("display_name")
-        .and_then(|v| v.as_str())
+    let display_name = conn_rec.str_any(&["display_name"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(conn_id);
-    let base_url = conn_rec
-        .get("base_url")
-        .or_else(|| conn_rec.get("endpoint"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let default_protocol = conn_rec
-        .get("protocols")
-        .and_then(|v| v.as_array())
+    let base_url = conn_rec.str_or(&["base_url", "endpoint"], "");
+    let default_protocol = conn_rec.arr_any(&["protocols"])
         .and_then(|a| a.first())
         .and_then(|v| v.as_str())
-        .or_else(|| conn_rec.get("protocol").and_then(|v| v.as_str()))
+        .or_else(|| conn_rec.str_any(&["protocol"]))
         .unwrap_or("chat_completions");
-    let conn_enabled = conn_rec
-        .get("enabled")
-        .and_then(|v| v.as_bool())
+    let conn_enabled = conn_rec.bool_any(&["enabled"])
         .unwrap_or(true);
-    let account_id = conn_rec
-        .get("account_id")
-        .and_then(|v| v.as_str())
+    let account_id = conn_rec.str_any(&["account_id"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string);
     let credential_account = account_id.as_deref().and_then(|aid| {
@@ -884,8 +785,7 @@ pub(crate) fn sync_connection_model_profiles(
             .ok()
             .flatten()
             .and_then(|a| {
-                a.get("credential_ref")
-                    .and_then(|v| v.as_str())
+                a.str_any(&["credential_ref"])
                     .map(ToString::to_string)
             })
     });
@@ -895,9 +795,7 @@ pub(crate) fn sync_connection_model_profiles(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let assessments: Vec<Value> = conn_rec
-        .get("capability_assessments")
-        .and_then(|v| v.as_array())
+    let assessments: Vec<Value> = conn_rec.arr_any(&["capability_assessments"])
         .cloned()
         .unwrap_or_default();
 
@@ -919,44 +817,35 @@ pub(crate) fn sync_connection_model_profiles(
 
     let existing_profiles = suite
         .list_records::<Value>("model")
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .storage_err()?;
     let mut existing_by_catalog_key: std::collections::HashMap<String, Value> =
         std::collections::HashMap::new();
     for prof in existing_profiles {
-        let Some(src_str) = prof.get("source_json").and_then(|v| v.as_str()) else {
+        let Some(src_str) = prof.str_any(&["source_json"]) else {
             continue;
         };
         let Ok(src_val) = serde_json::from_str::<Value>(src_str) else {
             continue;
         };
-        if src_val.get("connectionID").and_then(|v| v.as_str()) != Some(conn_id) {
+        if src_val.str_any(&["connectionID"]) != Some(conn_id) {
             continue;
         }
-        let ckey = src_val
-            .get("catalogKey")
-            .and_then(|v| v.as_str())
+        let ckey = src_val.str_any(&["catalogKey"])
             .map(ToString::to_string)
             .unwrap_or_else(|| {
-                let proto = src_val
-                    .get("wireProtocol")
-                    .and_then(|v| v.as_str())
+                let proto = src_val.str_any(&["wireProtocol"])
                     .unwrap_or(default_protocol);
-                let mid = prof
-                    .get("model_name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let mid = prof.str_or(&["model_name"], "");
                 format!("{}:{mid}", normalize_wire_protocol(proto))
             });
         if !desired_keys.contains(&ckey) {
             // Soft-delete models that were disabled for this connection.
             if prof.get("deleted_at_ms").is_none_or(|v| v.is_null()) {
-                if let Some(pid) = prof
-                    .get("id")
-                    .and_then(|v| v.as_str())
+                if let Some(pid) = prof.str_any(&["id"])
                     .map(ToString::to_string)
                 {
                     let mut tomb = prof.clone();
-                    let prev_rev = tomb.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                    let prev_rev = tomb.i64_any(&["revision"]).unwrap_or(1);
                     if let Some(obj) = tomb.as_object_mut() {
                         obj.insert("enabled".into(), json!(false));
                         obj.insert("selected".into(), json!(false));
@@ -966,7 +855,7 @@ pub(crate) fn sync_connection_model_profiles(
                     }
                     suite
                         .upsert_record("model", &pid, &tomb)
-                        .map_err(|e| ("storage_error", e.to_string()))?;
+                        .storage_err()?;
                 }
             }
         } else {
@@ -978,9 +867,8 @@ pub(crate) fn sync_connection_model_profiles(
         let cat_entry = catalog_models
             .iter()
             .find(|m| {
-                m.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str())
-                    && m.get("protocol")
-                        .and_then(|v| v.as_str())
+                m.str_any(&["model_id"]) == Some(model_id.as_str())
+                    && m.str_any(&["protocol"])
                         .map(normalize_wire_protocol)
                         .as_deref()
                         == Some(wire_protocol.as_str())
@@ -988,19 +876,18 @@ pub(crate) fn sync_connection_model_profiles(
             .or_else(|| {
                 catalog_models
                     .iter()
-                    .find(|m| m.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str()))
+                    .find(|m| m.str_any(&["model_id"]) == Some(model_id.as_str()))
             });
 
         let model_display_name = cat_entry
-            .and_then(|m| m.get("display_name").and_then(|v| v.as_str()))
+            .and_then(|m| m.str_any(&["display_name"]))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(model_id.as_str());
         let override_caps = assessments
             .iter()
             .find(|a| {
-                a.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str())
-                    && a.get("protocol")
-                        .and_then(|v| v.as_str())
+                a.str_any(&["model_id"]) == Some(model_id.as_str())
+                    && a.str_any(&["protocol"])
                         .map(normalize_wire_protocol)
                         .as_deref()
                         == Some(wire_protocol.as_str())
@@ -1040,7 +927,7 @@ pub(crate) fn sync_connection_model_profiles(
                     .collect()
             })
             .unwrap_or_default();
-        let reasoning_json = if exec_caps.get("reasoning").and_then(|v| v.as_bool()) == Some(true) {
+        let reasoning_json = if exec_caps.bool_any(&["reasoning"]) == Some(true) {
             let effective_levels = if reasoning_levels.is_empty() {
                 vec![
                     "none".to_string(),
@@ -1062,19 +949,19 @@ pub(crate) fn sync_connection_model_profiles(
 
         let existing = existing_by_catalog_key.get(catalog_key);
         let profile_id = existing
-            .and_then(|p| p.get("id").and_then(|v| v.as_str()))
+            .and_then(|p| p.str_any(&["id"]))
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("conn:{conn_id}:{catalog_key}"));
         let prev_rev = existing
-            .and_then(|p| p.get("revision").and_then(|v| v.as_i64()))
+            .and_then(|p| p.i64_any(&["revision"]))
             .unwrap_or(0);
         let created_at = existing
-            .and_then(|p| p.get("created_at_ms").and_then(|v| v.as_i64()))
+            .and_then(|p| p.i64_any(&["created_at_ms"]))
             .unwrap_or(ts);
         let is_selected = selected_catalog_key.as_deref() == Some(catalog_key.as_str())
             || existing
-                .and_then(|p| p.get("selected").and_then(|v| v.as_bool()))
+                .and_then(|p| p.bool_any(&["selected"]))
                 .unwrap_or(false);
 
         let mut source_obj = serde_json::Map::new();
@@ -1108,20 +995,20 @@ pub(crate) fn sync_connection_model_profiles(
             source_obj.insert("credentialAccount".into(), json!(cred_acc));
         }
         let source_json_str = serde_json::to_string(&Value::Object(source_obj))
-            .map_err(|e| ("storage_error", e.to_string()))?;
+            .storage_err()?;
 
         let mut params_obj = serde_json::Map::new();
-        if let Some(ctx) = cat_entry.and_then(|m| m.get("context_window").and_then(|v| v.as_u64()))
+        if let Some(ctx) = cat_entry.and_then(|m| m.u64_any(&["context_window"]))
         {
             params_obj.insert("maxContextLength".into(), json!(ctx));
         }
         if let Some(out_lim) =
-            cat_entry.and_then(|m| m.get("output_limit").and_then(|v| v.as_u64()))
+            cat_entry.and_then(|m| m.u64_any(&["output_limit"]))
         {
             params_obj.insert("maxTokens".into(), json!(out_lim));
         }
         let parameters_json_str = existing
-            .and_then(|p| p.get("parameters_json").and_then(|v| v.as_str()))
+            .and_then(|p| p.str_any(&["parameters_json"]))
             .filter(|s| !s.trim().is_empty() && s.trim() != "{}")
             .map(ToString::to_string)
             .unwrap_or_else(|| {
@@ -1151,60 +1038,53 @@ pub(crate) fn sync_connection_model_profiles(
         });
         suite
             .upsert_record("model", &profile_id, &profile_record)
-            .map_err(|e| ("storage_error", e.to_string()))?;
+            .storage_err()?;
     }
     Ok(())
 }
 
 fn sync_connection_metadata_to_profiles(suite: &ModulesSuite, conn_rec: &Value, ts: i64) {
-    let Some(conn_id) = conn_rec
-        .get("id")
-        .and_then(|v| v.as_str())
+    let Some(conn_id) = conn_rec.str_any(&["id"])
         .filter(|s| !s.is_empty())
     else {
         return;
     };
-    let conn_enabled = conn_rec
-        .get("enabled")
-        .and_then(|v| v.as_bool())
+    let conn_enabled = conn_rec.bool_any(&["enabled"])
         .unwrap_or(true);
-    let display_name = conn_rec
-        .get("display_name")
-        .and_then(|v| v.as_str())
+    let display_name = conn_rec.str_any(&["display_name"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(conn_id);
     for mut prof in suite.list_records::<Value>("model").unwrap_or_default() {
         if prof.get("deleted_at_ms").is_some_and(|v| !v.is_null()) {
             continue;
         }
-        let Some(src_str) = prof.get("source_json").and_then(|v| v.as_str()) else {
+        let Some(src_str) = prof.str_any(&["source_json"]) else {
             continue;
         };
         let Ok(mut src_val) = serde_json::from_str::<Value>(src_str) else {
             continue;
         };
-        if src_val.get("connectionID").and_then(|v| v.as_str()) != Some(conn_id) {
+        if src_val.str_any(&["connectionID"]) != Some(conn_id) {
             continue;
         }
         let mut changed = false;
         if let Some(sobj) = src_val.as_object_mut() {
-            if sobj.get("endpointEnabled").and_then(|v| v.as_bool()) != Some(conn_enabled) {
+            if sobj.bool_any(&["endpointEnabled"]) != Some(conn_enabled) {
                 sobj.insert("endpointEnabled".into(), json!(conn_enabled));
                 changed = true;
             }
-            if sobj.get("endpointName").and_then(|v| v.as_str()) != Some(display_name) {
+            if sobj.str_any(&["endpointName"]) != Some(display_name) {
                 sobj.insert("endpointName".into(), json!(display_name));
                 changed = true;
             }
         }
         if changed {
             if let (Some(pid), Ok(new_src)) = (
-                prof.get("id")
-                    .and_then(|v| v.as_str())
+                prof.str_any(&["id"])
                     .map(ToString::to_string),
                 serde_json::to_string(&src_val),
             ) {
-                let prev_rev = prof.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                let prev_rev = prof.i64_any(&["revision"]).unwrap_or(1);
                 if let Some(obj) = prof.as_object_mut() {
                     obj.insert("source_json".into(), json!(new_src));
                     obj.insert("revision".into(), json!(prev_rev + 1));
@@ -1223,15 +1103,13 @@ fn overlay_connection_catalog_on_profile(
     profile: &mut Value,
     connections_by_id: &HashMap<String, Value>,
 ) {
-    let Some(src_str) = profile.get("source_json").and_then(|v| v.as_str()) else {
+    let Some(src_str) = profile.str_any(&["source_json"]) else {
         return;
     };
     let Ok(mut src_val) = serde_json::from_str::<Value>(src_str) else {
         return;
     };
-    let Some(conn_id) = src_val
-        .get("connectionID")
-        .and_then(|v| v.as_str())
+    let Some(conn_id) = src_val.str_any(&["connectionID"])
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
     else {
@@ -1240,25 +1118,16 @@ fn overlay_connection_catalog_on_profile(
     let Some(conn) = connections_by_id.get(&conn_id) else {
         return;
     };
-    let model_id = profile
-        .get("model_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let model_id = profile.str_or(&["model_name"], "")
         .to_string();
-    let wire_protocol = src_val
-        .get("wireProtocol")
-        .and_then(|v| v.as_str())
+    let wire_protocol = src_val.str_any(&["wireProtocol"])
         .map(normalize_wire_protocol)
         .unwrap_or_else(|| "chat_completions".to_string());
-    let catalog_key = src_val
-        .get("catalogKey")
-        .and_then(|v| v.as_str())
+    let catalog_key = src_val.str_any(&["catalogKey"])
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("{wire_protocol}:{model_id}"));
 
-    let default_proto = conn
-        .get("protocols")
-        .and_then(|v| v.as_array())
+    let default_proto = conn.arr_any(&["protocols"])
         .and_then(|a| a.first())
         .and_then(|v| v.as_str())
         .map(normalize_wire_protocol)
@@ -1269,13 +1138,8 @@ fn overlay_connection_catalog_on_profile(
         .and_then(|v| v.as_array())
         .and_then(|arr| {
             arr.iter().find(|m| {
-                let m_id = m
-                    .get("model_id")
-                    .or_else(|| m.get("id"))
-                    .and_then(|v| v.as_str());
-                let m_proto = m
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
+                let m_id = m.str_any(&["model_id", "id"]);
+                let m_proto = m.str_any(&["protocol"])
                     .map(normalize_wire_protocol)
                     .unwrap_or_else(|| default_proto.clone());
                 m_id.is_some_and(|mid| format!("{m_proto}:{mid}") == catalog_key || mid == model_id)
@@ -1285,14 +1149,11 @@ fn overlay_connection_catalog_on_profile(
         return;
     };
 
-    let override_caps = conn
-        .get("capability_assessments")
-        .and_then(|v| v.as_array())
+    let override_caps = conn.arr_any(&["capability_assessments"])
         .and_then(|arr| {
             arr.iter().find(|a| {
-                a.get("model_id").and_then(|v| v.as_str()) == Some(model_id.as_str())
-                    && a.get("protocol")
-                        .and_then(|v| v.as_str())
+                a.str_any(&["model_id"]) == Some(model_id.as_str())
+                    && a.str_any(&["protocol"])
                         .map(normalize_wire_protocol)
                         .as_deref()
                         == Some(wire_protocol.as_str())
@@ -1315,28 +1176,22 @@ fn overlay_connection_catalog_on_profile(
             .filter(|v| v.is_object())
     });
     let exec_caps = normalize_execution_capabilities(raw_caps, &model_id);
-    let profile_updated = profile
-        .get("updated_at_ms")
-        .and_then(|v| v.as_i64())
+    let profile_updated = profile.i64_any(&["updated_at_ms"])
         .unwrap_or(0);
-    let conn_updated = conn
-        .get("updated_at_ms")
-        .and_then(|v| v.as_i64())
+    let conn_updated = conn.i64_any(&["updated_at_ms"])
         .unwrap_or(0);
     let catalog_observed = conn
         .pointer("/catalog/observed_at_ms")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let missing_reasoning = exec_caps.get("reasoning").and_then(|v| v.as_bool()) == Some(true)
+    let missing_reasoning = exec_caps.bool_any(&["reasoning"]) == Some(true)
         && src_val.get("reasoning").is_none_or(|v| v.is_null());
     if conn_updated <= profile_updated && catalog_observed <= profile_updated && !missing_reasoning
     {
         return;
     }
 
-    let reasoning_levels: Vec<String> = cat_entry
-        .get("reasoning_levels")
-        .and_then(|v| v.as_array())
+    let reasoning_levels: Vec<String> = cat_entry.arr_any(&["reasoning_levels"])
         .map(|a| {
             a.iter()
                 .filter_map(|v| v.as_str().map(ToString::to_string))
@@ -1352,7 +1207,7 @@ fn overlay_connection_catalog_on_profile(
 
     if let Some(sobj) = src_val.as_object_mut() {
         sobj.insert("executionCapabilities".into(), exec_caps.clone());
-        if exec_caps.get("reasoning").and_then(|v| v.as_bool()) == Some(true) {
+        if exec_caps.bool_any(&["reasoning"]) == Some(true) {
             let effective_levels = if reasoning_levels.is_empty() {
                 vec![
                     "none".to_string(),
@@ -1374,7 +1229,7 @@ fn overlay_connection_catalog_on_profile(
         } else {
             sobj.remove("reasoning");
         }
-        if let Some(ss) = cat_entry.get("summary_supported").and_then(|v| v.as_bool()) {
+        if let Some(ss) = cat_entry.bool_any(&["summary_supported"]) {
             sobj.insert("reasoningSummarySupported".into(), json!(ss));
         }
     }
@@ -1384,18 +1239,18 @@ fn overlay_connection_catalog_on_profile(
         }
     }
 
-    if let Some(params_str) = profile.get("parameters_json").and_then(|v| v.as_str()) {
+    if let Some(params_str) = profile.str_any(&["parameters_json"]) {
         if let Ok(mut params_val) = serde_json::from_str::<Value>(params_str) {
             let mut params_changed = false;
             if let Some(pobj) = params_val.as_object_mut() {
                 if pobj.get("maxContextLength").is_none() {
-                    if let Some(cw) = cat_entry.get("context_window").and_then(|v| v.as_i64()) {
+                    if let Some(cw) = cat_entry.i64_any(&["context_window"]) {
                         pobj.insert("maxContextLength".into(), json!(cw));
                         params_changed = true;
                     }
                 }
                 if pobj.get("maxOutputTokens").is_none() {
-                    if let Some(ol) = cat_entry.get("output_limit").and_then(|v| v.as_i64()) {
+                    if let Some(ol) = cat_entry.i64_any(&["output_limit"]) {
                         pobj.insert("maxOutputTokens".into(), json!(ol));
                         params_changed = true;
                     }
@@ -1432,13 +1287,13 @@ pub(super) fn dispatch_domain_command(
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|c| {
-                    let id = c.get("id").and_then(|v| v.as_str())?.to_string();
+                    let id = c.str_any(&["id"])?.to_string();
                     Some((id, c))
                 })
                 .collect();
             let items: Vec<Value> = suite
                 .list_records::<Value>("model")
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .map(|mut r| {
@@ -1451,7 +1306,7 @@ pub(super) fn dispatch_domain_command(
         ("model", "list") => {
             let all_records = suite
                 .list_records::<Value>("model")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let had_canonical = !all_records.is_empty();
             let mut items: Vec<Value> = all_records
                 .into_iter()
@@ -1468,24 +1323,19 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"kind": "model", "items": items, "profiles": items}))
         }
         ("model", "get" | "get_profile") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("profile_id"))
+            let id = payload.val_any(&["id", "profile_id"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let mut found = suite
                 .get_record::<Value>("model", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()));
             if let Some(ref mut rec) = found {
-                if let Some(conn_id) = rec
-                    .get("source_json")
-                    .and_then(|v| v.as_str())
+                if let Some(conn_id) = rec.str_any(&["source_json"])
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .and_then(|v| {
-                        v.get("connectionID")
-                            .and_then(|x| x.as_str())
+                        v.str_any(&["connectionID"])
                             .map(ToString::to_string)
                     })
                 {
@@ -1507,7 +1357,7 @@ pub(super) fn dispatch_domain_command(
                 .list_records::<Value>("model_connection")
                 .unwrap_or_default()
             {
-                if let Some(id) = rec.get("id").and_then(|v| v.as_str()) {
+                if let Some(id) = rec.str_any(&["id"]) {
                     seen_ids.insert(id.to_string());
                 }
                 list.push(build_connection_snapshot(&rec));
@@ -1526,7 +1376,7 @@ pub(super) fn dispatch_domain_command(
                 .list_records::<Value>("model_account")
                 .unwrap_or_default()
             {
-                let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                let rev = rec.i64_any(&["revision"]).unwrap_or(1);
                 list.push(json!({
                     "revision": rev,
                     "account": rec
@@ -1535,9 +1385,7 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"accounts": list}))
         }
         ("model", "get_connection") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("connection_id"))
+            let id = payload.val_any(&["id", "connection_id"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
@@ -1550,14 +1398,12 @@ pub(super) fn dispatch_domain_command(
             Ok(found.unwrap_or(Value::Null))
         }
         ("model", "get_account") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("account_id"))
+            let id = payload.val_any(&["id", "account_id"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             if let Ok(Some(rec)) = suite.get_record::<Value>("model_account", id) {
-                let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                let rev = rec.i64_any(&["revision"]).unwrap_or(1);
                 return Ok(json!({
                     "revision": rev,
                     "account": rec
@@ -1566,9 +1412,7 @@ pub(super) fn dispatch_domain_command(
             Ok(Value::Null)
         }
         ("model", "save_account") => {
-            let input = payload
-                .get("input")
-                .or_else(|| payload.get("account"))
+            let input = payload.val_any(&["input", "account"])
                 .unwrap_or(payload);
             let id = input
                 .get("id")
@@ -1582,16 +1426,10 @@ pub(super) fn dispatch_domain_command(
                 .get_record::<Value>("model_account", &id)
                 .ok()
                 .flatten()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_i64()))
+                .and_then(|v| v.i64_any(&["revision"]))
                 .unwrap_or(0);
             let next_rev = prev_rev + 1;
-            if let Some(secret) = input
-                .get("api_key")
-                .or_else(|| input.get("apiKey"))
-                .or_else(|| input.get("token"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(secret) = input.str_non_empty(&["api_key", "apiKey", "token"])
             {
                 if let Ok(vault) =
                     nola_store::Vault::open(crate::config::resolve_vault_path_for_store(store))
@@ -1611,13 +1449,11 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model_account", &id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "id": id, "revision": next_rev, "account": rec}))
         }
         ("model", "save_connection") => {
-            let input = payload
-                .get("input")
-                .or_else(|| payload.get("connection"))
+            let input = payload.val_any(&["input", "connection"])
                 .unwrap_or(payload);
             let id = input
                 .get("id")
@@ -1633,17 +1469,12 @@ pub(super) fn dispatch_domain_command(
                 .flatten();
             let prev_rev = existing_rec
                 .as_ref()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_i64()))
+                .and_then(|v| v.i64_any(&["revision"]))
                 .unwrap_or(0);
             let next_rev = prev_rev + 1;
-            let ts = payload
-                .get("updated_at_ms")
-                .and_then(|v| v.as_i64())
+            let ts = payload.i64_any(&["updated_at_ms"])
                 .unwrap_or_else(now_ms);
-            let clear_catalog = payload
-                .get("clear_catalog")
-                .or_else(|| input.get("clear_catalog"))
-                .and_then(|v| v.as_bool())
+            let clear_catalog = pick_bool(&[payload, input], &["clear_catalog"])
                 .unwrap_or(false);
             let mut sanitized = input.clone();
             if let Some(obj) = sanitized.as_object_mut() {
@@ -1681,49 +1512,29 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model_connection", &id, &sanitized)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             sync_connection_metadata_to_profiles(suite, &sanitized, ts);
-            if let Some(ep) = input
-                .get("endpoint")
-                .or_else(|| input.get("base_url"))
-                .or_else(|| input.get("baseURL"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(ep) = input.str_non_empty(&["endpoint", "base_url", "baseURL"])
             {
                 let mut cfg = crate::config::load_active_config(store);
-                let protocol = input
-                    .get("protocol")
-                    .or_else(|| input.get("wire_protocol"))
-                    .and_then(|v| v.as_str())
+                let protocol = input.str_any(&["protocol", "wire_protocol"])
                     .or_else(|| {
-                        input
-                            .get("protocols")
-                            .and_then(|v| v.as_array())
+                        input.arr_any(&["protocols"])
                             .and_then(|a| a.first())
                             .and_then(|v| v.as_str())
                     })
                     .map(normalize_wire_protocol);
-                let provider = input
-                    .get("provider")
-                    .and_then(|v| v.as_str())
+                let provider = input.str_any(&["provider"])
                     .map(ToString::to_string);
-                let api_key = input
-                    .get("api_key")
-                    .or_else(|| input.get("apiKey"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                let api_key = input.str_non_empty(&["api_key", "apiKey"])
                     .map(ToString::to_string);
-                let models: Vec<crate::config::ModelEntry> = input
-                    .get("models")
-                    .and_then(|v| v.as_array())
+                let models: Vec<crate::config::ModelEntry> = input.arr_any(&["models"])
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|m| {
                                 m.as_str()
-                                    .or_else(|| m.get("model_id").and_then(|v| v.as_str()))
-                                    .or_else(|| m.get("id").and_then(|v| v.as_str()))
+                                    .or_else(|| m.str_any(&["model_id"]))
+                                    .or_else(|| m.str_any(&["id"]))
                                     .map(|mid| crate::config::ModelEntry {
                                         id: mid.to_string(),
                                         context_window: None,
@@ -1772,9 +1583,7 @@ pub(super) fn dispatch_domain_command(
         }
         ("model", "delete_connection") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("connection_id"))
+            let id = payload.val_any(&["id", "connection_id"])
                 .or_else(|| input.get("id"))
                 .or_else(|| input.get("connection_id"))
                 .or_else(|| args.get("id"))
@@ -1782,20 +1591,15 @@ pub(super) fn dispatch_domain_command(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or(("invalid_argument", "missing 'id' or 'connection_id'".into()))?;
-            let delete_account = payload
-                .get("delete_account")
-                .or_else(|| input.get("delete_account"))
-                .and_then(|v| v.as_bool())
+            let delete_account = pick_bool(&[payload, input], &["delete_account"])
                 .unwrap_or(true);
-            let ts = payload
-                .get("deleted_at_ms")
-                .or_else(|| payload.get("updated_at_ms"))
+            let ts = payload.val_any(&["deleted_at_ms", "updated_at_ms"])
                 .or_else(|| input.get("deleted_at_ms"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or_else(now_ms);
             let existing = suite
                 .get_record::<Value>("model_connection", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let account_id = existing
                 .as_ref()
                 .and_then(|rec| rec.get("account_id"))
@@ -1805,30 +1609,25 @@ pub(super) fn dispatch_domain_command(
                 .map(ToString::to_string);
             let deleted_record = suite
                 .delete_record("model_connection", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
 
             // Soft-delete all model profiles linked to this connection.
             let mut removed_profiles = 0usize;
             for prof in suite.list_records::<Value>("model").unwrap_or_default() {
-                let belongs = prof
-                    .get("source_json")
-                    .and_then(|v| v.as_str())
+                let belongs = prof.str_any(&["source_json"])
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .and_then(|v| {
-                        v.get("connectionID")
-                            .and_then(|c| c.as_str())
+                        v.str_any(&["connectionID"])
                             .map(ToString::to_string)
                     })
                     .as_deref()
                     == Some(id);
                 if belongs && prof.get("deleted_at_ms").is_none_or(|v| v.is_null()) {
-                    if let Some(pid) = prof
-                        .get("id")
-                        .and_then(|v| v.as_str())
+                    if let Some(pid) = prof.str_any(&["id"])
                         .map(ToString::to_string)
                     {
                         let mut tomb = prof.clone();
-                        let prev_rev = tomb.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                        let prev_rev = tomb.i64_any(&["revision"]).unwrap_or(1);
                         if let Some(obj) = tomb.as_object_mut() {
                             obj.insert("enabled".into(), json!(false));
                             obj.insert("selected".into(), json!(false));
@@ -1866,16 +1665,13 @@ pub(super) fn dispatch_domain_command(
                 let filtered: Vec<Value> = arr
                     .into_iter()
                     .filter(|p| {
-                        let cid = p
-                            .get("connection_id")
-                            .or_else(|| p.get("connectionId"))
-                            .and_then(|v| v.as_str());
+                        let cid = p.str_any(&["connection_id", "connectionId"]);
                         if cid == Some(id) {
                             return false;
                         }
-                        if let Some(src_str) = p.get("source_json").and_then(|v| v.as_str()) {
+                        if let Some(src_str) = p.str_any(&["source_json"]) {
                             if let Ok(src_val) = serde_json::from_str::<Value>(src_str) {
-                                if src_val.get("connectionID").and_then(|v| v.as_str()) == Some(id)
+                                if src_val.str_any(&["connectionID"]) == Some(id)
                                 {
                                     return false;
                                 }
@@ -1896,7 +1692,7 @@ pub(super) fn dispatch_domain_command(
                         .unwrap_or_default()
                         .iter()
                         .any(|r| {
-                            r.get("account_id").and_then(|v| v.as_str()) == Some(acct_id.as_str())
+                            r.str_any(&["account_id"]) == Some(acct_id.as_str())
                         });
                     if !still_referenced {
                         let _ = suite.delete_record("model_account", acct_id);
@@ -1928,25 +1724,20 @@ pub(super) fn dispatch_domain_command(
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'model_id'".into()))?;
             let protocol = normalize_wire_protocol(
-                input
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("chat_completions"),
+                input.str_or(&["protocol"], "chat_completions"),
             );
             let caps = input
                 .get("capabilities")
                 .or_else(|| input.get("override"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let ts = input
-                .get("updated_at_ms")
-                .and_then(|v| v.as_i64())
+            let ts = input.i64_any(&["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             let kv_key = format!("model_cap_override:{conn_id}:{model_id}");
             let stored = if caps.is_null() {
                 store
                     .set_kv(&kv_key, &Value::Null)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 Value::Null
             } else {
                 let rec = json!({
@@ -1958,25 +1749,19 @@ pub(super) fn dispatch_domain_command(
                 });
                 store
                     .set_kv(&kv_key, &rec)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 rec
             };
             if let Ok(Some(mut conn_rec)) = suite.get_record::<Value>("model_connection", conn_id) {
-                let prev_rev = conn_rec
-                    .get("revision")
-                    .and_then(|v| v.as_i64())
+                let prev_rev = conn_rec.i64_any(&["revision"])
                     .unwrap_or(1);
-                let mut assessments: Vec<Value> = conn_rec
-                    .get("capability_assessments")
-                    .and_then(|v| v.as_array())
+                let mut assessments: Vec<Value> = conn_rec.arr_any(&["capability_assessments"])
                     .cloned()
                     .unwrap_or_default();
                 let mut matched = false;
                 for item in &mut assessments {
-                    if item.get("model_id").and_then(|v| v.as_str()) == Some(model_id)
-                        && item
-                            .get("protocol")
-                            .and_then(|v| v.as_str())
+                    if item.str_any(&["model_id"]) == Some(model_id)
+                        && item.str_any(&["protocol"])
                             .map(normalize_wire_protocol)
                             .as_deref()
                             == Some(protocol.as_str())
@@ -2008,16 +1793,14 @@ pub(super) fn dispatch_domain_command(
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|p| {
-                        p.get("enabled").and_then(|v| v.as_bool()) == Some(true)
+                        p.bool_any(&["enabled"]) == Some(true)
                             && p.get("deleted_at_ms").is_none_or(|v| v.is_null())
                     })
                     .filter_map(|p| {
-                        let src_str = p.get("source_json").and_then(|v| v.as_str())?;
+                        let src_str = p.str_any(&["source_json"])?;
                         let src_val = serde_json::from_str::<Value>(src_str).ok()?;
-                        if src_val.get("connectionID").and_then(|v| v.as_str()) == Some(conn_id) {
-                            src_val
-                                .get("catalogKey")
-                                .and_then(|v| v.as_str())
+                        if src_val.str_any(&["connectionID"]) == Some(conn_id) {
+                            src_val.str_any(&["catalogKey"])
                                 .map(ToString::to_string)
                         } else {
                             None
@@ -2060,10 +1843,7 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("connection_id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
-            let ts = input
-                .get("observed_at_ms")
-                .or_else(|| payload.get("observed_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["observed_at_ms"])
                 .unwrap_or_else(now_ms);
             let existing_rec = suite
                 .get_record::<Value>("model_connection", conn_id)
@@ -2072,11 +1852,10 @@ pub(super) fn dispatch_domain_command(
             let default_proto = existing_rec
                 .as_ref()
                 .and_then(|r| {
-                    r.get("protocols")
-                        .and_then(|v| v.as_array())
+                    r.arr_any(&["protocols"])
                         .and_then(|a| a.first())
                         .and_then(|v| v.as_str())
-                        .or_else(|| r.get("protocol").and_then(|v| v.as_str()))
+                        .or_else(|| r.str_any(&["protocol"]))
                 })
                 .unwrap_or("chat_completions")
                 .to_string();
@@ -2092,10 +1871,9 @@ pub(super) fn dispatch_domain_command(
                     if let Some(norm) = normalize_catalog_model_entry(m, &default_proto) {
                         let ckey = format!(
                             "{}:{}",
-                            norm.get("protocol")
-                                .and_then(|v| v.as_str())
+                            norm.str_any(&["protocol"])
                                 .unwrap_or(&default_proto),
-                            norm.get("model_id").and_then(|v| v.as_str()).unwrap_or("")
+                            norm.str_or(&["model_id"], "")
                         );
                         if seen_catalog_keys.insert(ckey) {
                             normalized_catalog_models.push(norm);
@@ -2112,10 +1890,9 @@ pub(super) fn dispatch_domain_command(
                         if let Some(norm) = normalize_catalog_model_entry(m, &default_proto) {
                             let ckey = format!(
                                 "{}:{}",
-                                norm.get("protocol")
-                                    .and_then(|v| v.as_str())
+                                norm.str_any(&["protocol"])
                                     .unwrap_or(&default_proto),
-                                norm.get("model_id").and_then(|v| v.as_str()).unwrap_or("")
+                                norm.str_or(&["model_id"], "")
                             );
                             if seen_catalog_keys.insert(ckey) {
                                 normalized_catalog_models.push(norm);
@@ -2127,18 +1904,14 @@ pub(super) fn dispatch_domain_command(
 
             let catalog_obj = json!({
                 "observed_at_ms": ts,
-                "source": input
-                    .get("source")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("discovery"),
+                "source": input.str_or(&["source"], "discovery"),
                 "models": normalized_catalog_models
             });
 
             let mut model_ids: Vec<String> = normalized_catalog_models
                 .iter()
                 .filter_map(|m| {
-                    m.get("model_id")
-                        .and_then(|v| v.as_str())
+                    m.str_any(&["model_id"])
                         .map(ToString::to_string)
                 })
                 .collect();
@@ -2147,18 +1920,14 @@ pub(super) fn dispatch_domain_command(
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                 let mut changed = false;
                 for m in &normalized_catalog_models {
-                    if let Some(mid) = m.get("model_id").and_then(|v| v.as_str()) {
+                    if let Some(mid) = m.str_any(&["model_id"]) {
                         if !conn.models.iter().any(|e| e.id == mid) {
                             conn.models.push(crate::config::ModelEntry {
                                 id: mid.to_string(),
-                                context_window: m
-                                    .get("context_window")
-                                    .and_then(|v| v.as_u64())
+                                context_window: m.u64_any(&["context_window"])
                                     .map(|n| n as usize),
                                 compact_threshold_tokens: None,
-                                max_output_tokens: m
-                                    .get("output_limit")
-                                    .and_then(|v| v.as_u64())
+                                max_output_tokens: m.u64_any(&["output_limit"])
                                     .map(|n| n as usize),
                                 temperature: None,
                                 top_p: None,
@@ -2184,7 +1953,7 @@ pub(super) fn dispatch_domain_command(
             );
 
             if let Some(mut rec) = existing_rec {
-                let prev_rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                let prev_rev = rec.i64_any(&["revision"]).unwrap_or(1);
                 let next_rev = prev_rev + 1;
                 if let Some(obj) = rec.as_object_mut() {
                     obj.insert("catalog".into(), catalog_obj);
@@ -2193,7 +1962,7 @@ pub(super) fn dispatch_domain_command(
                 }
                 suite
                     .upsert_record("model_connection", conn_id, &rec)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 // Re-sync currently enabled model profiles so newly discovered capabilities,
                 // reasoning levels, and token limits take effect immediately in chat composers.
                 let enabled_keys: Vec<String> = suite
@@ -2201,16 +1970,14 @@ pub(super) fn dispatch_domain_command(
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|p| {
-                        p.get("enabled").and_then(|v| v.as_bool()) == Some(true)
+                        p.bool_any(&["enabled"]) == Some(true)
                             && p.get("deleted_at_ms").is_none_or(|v| v.is_null())
                     })
                     .filter_map(|p| {
-                        let src_str = p.get("source_json").and_then(|v| v.as_str())?;
+                        let src_str = p.str_any(&["source_json"])?;
                         let src_val = serde_json::from_str::<Value>(src_str).ok()?;
-                        if src_val.get("connectionID").and_then(|v| v.as_str()) == Some(conn_id) {
-                            src_val
-                                .get("catalogKey")
-                                .and_then(|v| v.as_str())
+                        if src_val.str_any(&["connectionID"]) == Some(conn_id) {
+                            src_val.str_any(&["catalogKey"])
                                 .map(ToString::to_string)
                         } else {
                             None
@@ -2245,30 +2012,22 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("connection_id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
-            let enabled_ids: Vec<String> = input
-                .get("enabled_model_ids")
-                .or_else(|| input.get("models"))
-                .and_then(|v| v.as_array())
+            let enabled_ids: Vec<String> = input.arr_any(&["enabled_model_ids", "models"])
                 .map(|a| {
                     a.iter()
                         .filter_map(|x| x.as_str().map(ToString::to_string))
                         .collect()
                 })
                 .unwrap_or_default();
-            let selected_id = input
-                .get("selected_model_id")
-                .and_then(|v| v.as_str())
+            let selected_id = input.str_any(&["selected_model_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string);
-            let ts = input
-                .get("updated_at_ms")
-                .or_else(|| payload.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             let mut cfg = crate::config::load_active_config(store);
             let stored_connection = suite
                 .get_record::<Value>("model_connection", conn_id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let is_managed = stored_connection.is_some();
             let mut connection = stored_connection
                 .or_else(|| configured_connection_record(&cfg, conn_id))
@@ -2318,9 +2077,7 @@ pub(super) fn dispatch_domain_command(
                 ts,
             )?;
             if is_managed {
-                let prev_rev = connection
-                    .get("revision")
-                    .and_then(|v| v.as_i64())
+                let prev_rev = connection.i64_any(&["revision"])
                     .unwrap_or(1);
                 if let Some(obj) = connection.as_object_mut() {
                     obj.insert("revision".into(), json!(prev_rev + 1));
@@ -2328,7 +2085,7 @@ pub(super) fn dispatch_domain_command(
                 }
                 suite
                     .upsert_record("model_connection", conn_id, &connection)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
             }
             let selection = json!({
                 "connection_id": conn_id,
@@ -2338,7 +2095,7 @@ pub(super) fn dispatch_domain_command(
             });
             store
                 .set_kv(&format!("model_conn_selections:{conn_id}"), &selection)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "ok": true,
                 "connection_id": conn_id,
@@ -2348,9 +2105,7 @@ pub(super) fn dispatch_domain_command(
             }))
         }
         ("model", "import_connection") => {
-            let input = payload
-                .get("input")
-                .or_else(|| payload.get("connection"))
+            let input = payload.val_any(&["input", "connection"])
                 .unwrap_or(payload);
             let id = input
                 .get("id")
@@ -2360,15 +2115,10 @@ pub(super) fn dispatch_domain_command(
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let ts = payload
-                .get("updated_at_ms")
-                .and_then(|v| v.as_i64())
+            let ts = payload.i64_any(&["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             if let Some(acct_val) = payload.get("account").filter(|v| v.is_object()) {
-                let acct_id = acct_val
-                    .get("id")
-                    .or_else(|| acct_val.get("account_id"))
-                    .and_then(|v| v.as_str())
+                let acct_id = acct_val.str_any(&["id", "account_id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
@@ -2376,7 +2126,7 @@ pub(super) fn dispatch_domain_command(
                     .get_record::<Value>("model_account", &acct_id)
                     .ok()
                     .flatten()
-                    .and_then(|v| v.get("revision").and_then(|r| r.as_i64()))
+                    .and_then(|v| v.i64_any(&["revision"]))
                     .unwrap_or(0);
                 let mut acct_rec = acct_val.clone();
                 if let Some(obj) = acct_rec.as_object_mut() {
@@ -2390,25 +2140,21 @@ pub(super) fn dispatch_domain_command(
                 }
                 suite
                     .upsert_record("model_account", &acct_id, &acct_rec)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
             }
             let prev_rev = suite
                 .get_record::<Value>("model_connection", &id)
                 .ok()
                 .flatten()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_i64()))
+                .and_then(|v| v.i64_any(&["revision"]))
                 .unwrap_or(0);
             let next_rev = prev_rev + 1;
-            let default_proto = input
-                .get("protocols")
-                .and_then(|v| v.as_array())
+            let default_proto = input.arr_any(&["protocols"])
                 .and_then(|a| a.first())
                 .and_then(|v| v.as_str())
-                .or_else(|| input.get("protocol").and_then(|v| v.as_str()))
+                .or_else(|| input.str_any(&["protocol"]))
                 .unwrap_or("chat_completions");
-            let catalog = payload
-                .get("models")
-                .and_then(|v| v.as_array())
+            let catalog = payload.arr_any(&["models"])
                 .map(|models| {
                     let norm: Vec<Value> = models
                         .iter()
@@ -2416,7 +2162,7 @@ pub(super) fn dispatch_domain_command(
                         .collect();
                     json!({
                         "observed_at_ms": ts,
-                        "source": input.get("source").and_then(|v| v.as_str()).unwrap_or("manual"),
+                        "source": input.str_or(&["source"], "manual"),
                         "models": norm
                     })
                 })
@@ -2432,20 +2178,13 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model_connection", &id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             // Keep cfg.llm.connections in nola_v2_applied_config in sync so CLI/TUI/Web see imported connections.
-            if let Some(ep) = input
-                .get("base_url")
-                .or_else(|| input.get("endpoint"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(ep) = input.str_non_empty(&["base_url", "endpoint"])
             {
                 let mut cfg = crate::config::load_active_config(store);
                 let protocol = Some(default_proto.to_string());
-                let provider = input
-                    .get("provider")
-                    .and_then(|v| v.as_str())
+                let provider = input.str_any(&["provider"])
                     .map(ToString::to_string);
                 let api_key = input
                     .get("api_key")
@@ -2454,25 +2193,17 @@ pub(super) fn dispatch_domain_command(
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string);
-                let models: Vec<crate::config::ModelEntry> = catalog
-                    .get("models")
-                    .and_then(|v| v.as_array())
+                let models: Vec<crate::config::ModelEntry> = catalog.arr_any(&["models"])
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|m| {
-                                m.get("model_id")
-                                    .or_else(|| m.get("id"))
-                                    .and_then(|v| v.as_str())
+                                m.str_any(&["model_id", "id"])
                                     .map(|mid| crate::config::ModelEntry {
                                         id: mid.to_string(),
-                                        context_window: m
-                                            .get("context_window")
-                                            .and_then(|v| v.as_u64())
+                                        context_window: m.u64_any(&["context_window"])
                                             .map(|n| n as usize),
                                         compact_threshold_tokens: None,
-                                        max_output_tokens: m
-                                            .get("output_limit")
-                                            .and_then(|v| v.as_u64())
+                                        max_output_tokens: m.u64_any(&["output_limit"])
                                             .map(|n| n as usize),
                                         temperature: None,
                                         top_p: None,
@@ -2509,10 +2240,7 @@ pub(super) fn dispatch_domain_command(
                         models,
                     });
                 }
-                if let Some(dname) = input
-                    .get("display_name")
-                    .or_else(|| input.get("name"))
-                    .and_then(|v| v.as_str())
+                if let Some(dname) = input.str_any(&["display_name", "name"])
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && *s != id)
                 {
@@ -2521,18 +2249,14 @@ pub(super) fn dispatch_domain_command(
                 }
                 let _ = crate::config::save_applied_config(store, &cfg);
             }
-            if payload.get("enable_models").and_then(|v| v.as_bool()) == Some(true) {
-                let enable_keys: Vec<String> = catalog
-                    .get("models")
-                    .and_then(|v| v.as_array())
+            if payload.bool_any(&["enable_models"]) == Some(true) {
+                let enable_keys: Vec<String> = catalog.arr_any(&["models"])
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|m| {
-                                let proto = m
-                                    .get("protocol")
-                                    .and_then(|v| v.as_str())
+                                let proto = m.str_any(&["protocol"])
                                     .unwrap_or(default_proto);
-                                let mid = m.get("model_id").and_then(|v| v.as_str())?;
+                                let mid = m.str_any(&["model_id"])?;
                                 Some(format!("{proto}:{mid}"))
                             })
                             .collect()
@@ -2547,33 +2271,25 @@ pub(super) fn dispatch_domain_command(
         }
         ("model", "report_runtime") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = input
-                .get("host_id")
-                .or_else(|| input.get("runtime_id"))
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("default");
+            let id = input.str_or(&["host_id", "runtime_id", "id"], "default");
             let mut rec = input.clone();
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("reported_at_ms".into(), json!(now_ms()));
             }
             store
                 .set_kv(&format!("model_runtime:{id}"), &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "runtime": rec}))
         }
         ("model", "get_runtime") => {
-            let id = payload
-                .get("host_id")
-                .or_else(|| payload.get("runtime_id"))
-                .or_else(|| payload.get("id"))
+            let id = payload.val_any(&["host_id", "runtime_id", "id"])
                 .or_else(|| args.get("host_id"))
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
             let found = store
                 .get_kv(&format!("model_runtime:{id}"))
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(found.unwrap_or(Value::Null))
         }
         ("model", "upsert_profile") => {
@@ -2582,9 +2298,7 @@ pub(super) fn dispatch_domain_command(
                 .get("profile")
                 .or_else(|| input.get("record"))
                 .unwrap_or(input);
-            let id = record
-                .get("id")
-                .or_else(|| record.get("profile_id"))
+            let id = record.val_any(&["id", "profile_id"])
                 .or_else(|| input.get("id"))
                 .or_else(|| payload.get("id"))
                 .and_then(|v| v.as_str())
@@ -2593,7 +2307,7 @@ pub(super) fn dispatch_domain_command(
                 .unwrap_or_else(new_id);
             let existing = suite
                 .get_record::<Value>("model", &id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let current_rev = existing
                 .as_ref()
                 .and_then(|r| r.get("revision"))
@@ -2624,10 +2338,8 @@ pub(super) fn dispatch_domain_command(
                         format!("model profile '{id}' was deleted and cannot be resurrected"),
                     ));
                 }
-                let old_provider = ex.get("provider").and_then(|v| v.as_str()).unwrap_or("");
-                let new_provider = record
-                    .get("provider")
-                    .and_then(|v| v.as_str())
+                let old_provider = ex.str_or(&["provider"], "");
+                let new_provider = record.str_any(&["provider"])
                     .unwrap_or(old_provider);
                 if !old_provider.is_empty()
                     && !new_provider.is_empty()
@@ -2651,7 +2363,7 @@ pub(super) fn dispatch_domain_command(
                 .as_ref()
                 .and_then(|r| r.get("created_at_ms"))
                 .and_then(|v| v.as_i64())
-                .or_else(|| record.get("created_at_ms").and_then(|v| v.as_i64()))
+                .or_else(|| record.i64_any(&["created_at_ms"]))
                 .unwrap_or(ts);
             let mut stored = record.clone();
             if let Some(obj) = stored.as_object_mut() {
@@ -2668,17 +2380,14 @@ pub(super) fn dispatch_domain_command(
                 obj.entry("parameters_json".to_string())
                     .or_insert_with(|| json!("{}"));
             }
-            if stored.get("selected").and_then(|v| v.as_bool()) == Some(true) {
+            if stored.bool_any(&["selected"]) == Some(true) {
                 if let Ok(others) = suite.list_records::<Value>("model") {
                     for mut other in others {
-                        let oid = other
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
+                        let oid = other.str_or(&["id"], "")
                             .to_string();
                         if !oid.is_empty()
                             && oid != id
-                            && other.get("selected").and_then(|v| v.as_bool()) == Some(true)
+                            && other.bool_any(&["selected"]) == Some(true)
                         {
                             if let Some(obj) = other.as_object_mut() {
                                 obj.insert("selected".into(), json!(false));
@@ -2690,7 +2399,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model", &id, &stored)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "ok": true,
                 "id": id,
@@ -2700,24 +2409,20 @@ pub(super) fn dispatch_domain_command(
             }))
         }
         ("model", "delete_profile" | "delete") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("profile_id"))
+            let id = payload.val_any(&["id", "profile_id"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("model", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let Some(mut rec) =
                 existing.filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
             else {
                 return Ok(json!(false));
             };
-            let cur_rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
-            let ts = payload
-                .get("deleted_at_ms")
-                .and_then(|v| v.as_i64())
+            let cur_rev = rec.u64_any(&["revision"]).unwrap_or(1);
+            let ts = payload.i64_any(&["deleted_at_ms"])
                 .unwrap_or_else(now_ms);
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("selected".into(), json!(false));
@@ -2728,7 +2433,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!(true))
         }
         ("model", "configure_parameters") => {
@@ -2743,7 +2448,7 @@ pub(super) fn dispatch_domain_command(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("model", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let current_rev = existing
                 .as_ref()
                 .and_then(|r| r.get("revision"))
@@ -2827,9 +2532,7 @@ pub(super) fn dispatch_domain_command(
                 (p, s)
             };
             let next_rev = current_rev + 1;
-            let ts = input
-                .get("updated_at_ms")
-                .and_then(|v| v.as_i64())
+            let ts = input.i64_any(&["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("id".into(), json!(id));
@@ -2846,7 +2549,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "ok": true,
                 "id": id,
@@ -2858,18 +2561,12 @@ pub(super) fn dispatch_domain_command(
         }
         ("model", "reset_parameters") => {
             let input = payload.get("input").unwrap_or(payload);
-            let params_json_str = input
-                .get("parameters_json")
-                .or_else(|| payload.get("parameters_json"))
-                .and_then(|v| v.as_str())
+            let params_json_str = pick_str(&[input, payload], &["parameters_json"])
                 .unwrap_or("{}")
                 .to_string();
             let params_val =
                 serde_json::from_str::<Value>(&params_json_str).unwrap_or_else(|_| json!({}));
-            let ts = input
-                .get("updated_at_ms")
-                .or_else(|| payload.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             if let Some(ids_arr) = input
                 .get("profile_ids")
@@ -2886,9 +2583,9 @@ pub(super) fn dispatch_domain_command(
                         .ok_or(("invalid_argument", "profile_ids contains empty id".into()))?;
                     let mut rec = suite
                         .get_record::<Value>("model", id)
-                        .map_err(|e| ("storage_error", e.to_string()))?
+                        .storage_err()?
                         .ok_or(("not_found", format!("model profile '{id}' not found")))?;
-                    let next_rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+                    let next_rev = rec.u64_any(&["revision"]).unwrap_or(0) + 1;
                     if let Some(obj) = rec.as_object_mut() {
                         obj.insert("parameters".into(), params_val.clone());
                         obj.insert("parameters_json".into(), json!(params_json_str));
@@ -2902,7 +2599,7 @@ pub(super) fn dispatch_domain_command(
                 for (id, rec) in staged {
                     suite
                         .upsert_record("model", &id, &rec)
-                        .map_err(|e| ("storage_error", e.to_string()))?;
+                        .storage_err()?;
                     ids.push(id);
                     updated.push(rec);
                 }
@@ -2918,9 +2615,9 @@ pub(super) fn dispatch_domain_command(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let mut rec = suite
                 .get_record::<Value>("model", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or(("not_found", format!("model profile '{id}' not found")))?;
-            let next_rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+            let next_rev = rec.u64_any(&["revision"]).unwrap_or(0) + 1;
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("parameters".into(), params_val);
                 obj.insert("parameters_json".into(), json!(params_json_str));
@@ -2929,7 +2626,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("model", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "ok": true,
                 "id": id,
@@ -2945,24 +2642,15 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("profiles"))
                 .and_then(|v| v.as_array())
                 .ok_or(("invalid_argument", "missing 'profiles' array".into()))?;
-            let scope_provider = payload
-                .get("provider")
-                .or_else(|| args.get("provider"))
-                .and_then(|v| v.as_str())
+            let scope_provider = pick_str(&[payload, args], &["provider"])
                 .filter(|s| !s.trim().is_empty());
-            let scope_runtime = payload
-                .get("runtime")
-                .or_else(|| args.get("runtime"))
-                .and_then(|v| v.as_str())
+            let scope_runtime = pick_str(&[payload, args], &["runtime"])
                 .filter(|s| !s.trim().is_empty());
             let expected_revs = payload
                 .get("expected_revisions")
                 .or_else(|| args.get("expected_revisions"))
                 .and_then(|v| v.as_object());
-            let ts = payload
-                .get("updated_at_ms")
-                .or_else(|| args.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, args], &["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             let existing: Vec<Value> = suite
                 .list_records::<Value>("model")
@@ -2973,12 +2661,12 @@ pub(super) fn dispatch_domain_command(
             let mut existing_by_id: BTreeMap<String, Value> = BTreeMap::new();
             let mut scoped_existing_ids: Vec<String> = Vec::new();
             for ex in &existing {
-                if let Some(oid) = ex.get("id").and_then(|v| v.as_str()) {
+                if let Some(oid) = ex.str_any(&["id"]) {
                     existing_by_id.insert(oid.to_string(), ex.clone());
                     let matches_provider = scope_provider
-                        .is_none_or(|sp| ex.get("provider").and_then(|v| v.as_str()) == Some(sp));
+                        .is_none_or(|sp| ex.str_any(&["provider"]) == Some(sp));
                     let matches_runtime = scope_runtime
-                        .is_none_or(|sr| ex.get("runtime").and_then(|v| v.as_str()) == Some(sr));
+                        .is_none_or(|sr| ex.str_any(&["runtime"]) == Some(sr));
                     if matches_provider && matches_runtime {
                         scoped_existing_ids.push(oid.to_string());
                     }
@@ -3022,8 +2710,7 @@ pub(super) fn dispatch_domain_command(
             let incoming_ids: HashSet<String> = profiles
                 .iter()
                 .filter_map(|p| {
-                    p.get("id")
-                        .and_then(|v| v.as_str())
+                    p.str_any(&["id"])
                         .map(ToString::to_string)
                 })
                 .collect();
@@ -3034,9 +2721,7 @@ pub(super) fn dispatch_domain_command(
             }
             let mut saved = Vec::new();
             for p in profiles {
-                let id = p
-                    .get("id")
-                    .and_then(|v| v.as_str())
+                let id = p.str_any(&["id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
@@ -3077,7 +2762,7 @@ pub(super) fn dispatch_domain_command(
                 }
                 suite
                     .upsert_record("model", &id, &rec)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 saved.push(rec);
             }
             let all_now: Vec<Value> = suite.list_records("model").unwrap_or_default();
@@ -3090,13 +2775,10 @@ pub(super) fn dispatch_domain_command(
             let all_persisted: Vec<Value> = suite.list_records::<Value>("skill").unwrap_or_default();
             let mut known_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
             for rec in &all_persisted {
-                if let Some(id) = rec.get("id").and_then(|v| v.as_str()) {
+                if let Some(id) = rec.str_any(&["id"]) {
                     known_keys.insert(id.trim().to_ascii_lowercase());
                 }
-                if let Some(name) = rec
-                    .get("display_name")
-                    .or_else(|| rec.get("name"))
-                    .and_then(|v| v.as_str())
+                if let Some(name) = rec.str_any(&["display_name", "name"])
                 {
                     known_keys.insert(name.trim().to_ascii_lowercase());
                 }
@@ -3138,7 +2820,7 @@ pub(super) fn dispatch_domain_command(
                 let items: Vec<Value> = combined
                     .iter()
                     .map(|raw| {
-                        let rev = raw.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
+                        let rev = raw.u64_any(&["revision"]).unwrap_or(1);
                         canonical_skill_editor_envelope(raw, None, rev)
                     })
                     .collect();
@@ -3147,7 +2829,7 @@ pub(super) fn dispatch_domain_command(
             let items: Vec<Value> = combined
                 .iter()
                 .map(|raw| {
-                    let rev = raw.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
+                    let rev = raw.u64_any(&["revision"]).unwrap_or(1);
                     let env = canonical_skill_editor_envelope(raw, None, rev);
                     env.get("record").cloned().unwrap_or(env)
                 })
@@ -3155,10 +2837,7 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"kind": "skill", "items": items, "skills": items}))
         }
         ("skill", "get" | "get_editor") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("skill_id"))
-                .or_else(|| payload.get("name"))
+            let id = payload.val_any(&["id", "skill_id", "name"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
@@ -3166,7 +2845,7 @@ pub(super) fn dispatch_domain_command(
                 if rec.get("deleted_at_ms").is_some_and(|v| !v.is_null()) {
                     return Ok(Value::Null);
                 }
-                let rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
+                let rev = rec.u64_any(&["revision"]).unwrap_or(1);
                 return Ok(canonical_skill_editor_envelope(&rec, Some(id), rev));
             }
             Ok(Value::Null)
@@ -3193,7 +2872,7 @@ pub(super) fn dispatch_domain_command(
                 .is_some_and(|v| !v.is_null());
             let prev_rev = prev
                 .as_ref()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                .and_then(|v| v.u64_any(&["revision"]))
                 .unwrap_or(0);
             if op == "create_user" {
                 if prev.is_some() {
@@ -3235,7 +2914,7 @@ pub(super) fn dispatch_domain_command(
             let mut merged = record.clone();
             if let Some(obj) = merged.as_object_mut() {
                 obj.insert("id".into(), json!(id));
-                if let Some(src) = obj.get("source").and_then(|v| v.as_str()) {
+                if let Some(src) = obj.str_any(&["source"]) {
                     if src == "builtin" {
                         obj.insert("source".into(), json!("built_in"));
                     }
@@ -3243,7 +2922,7 @@ pub(super) fn dispatch_domain_command(
                 if !obj.contains_key("created_at_ms") {
                     let prev_created = prev
                         .as_ref()
-                        .and_then(|v| v.get("created_at_ms").and_then(|c| c.as_i64()))
+                        .and_then(|v| v.i64_any(&["created_at_ms"]))
                         .unwrap_or(ts);
                     obj.insert("created_at_ms".into(), json!(prev_created));
                 }
@@ -3252,10 +2931,8 @@ pub(super) fn dispatch_domain_command(
             }
             let envelope = canonical_skill_editor_envelope(&merged, Some(&id), next_rev);
             let canonical_rec = envelope.get("record").cloned().unwrap_or(merged.clone());
-            if let Some(enabled) = canonical_rec.get("enabled").and_then(|v| v.as_bool()) {
-                let skill_name = canonical_rec
-                    .get("display_name")
-                    .and_then(|v| v.as_str())
+            if let Some(enabled) = canonical_rec.bool_any(&["enabled"]) {
+                let skill_name = canonical_rec.str_any(&["display_name"])
                     .unwrap_or(&id);
                 let _ = nola_modules::skills::set_skill_enabled(store, &id, enabled);
                 if skill_name != id {
@@ -3268,7 +2945,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("skill", &id, &to_store)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "ok": true,
                 "id": id,
@@ -3279,30 +2956,18 @@ pub(super) fn dispatch_domain_command(
         }
         ("skill", "synchronize_built_ins") => {
             let mut editors = Vec::new();
-            if let Some(inputs) = payload.get("inputs").and_then(|v| v.as_array()) {
+            if let Some(inputs) = payload.arr_any(&["inputs"]) {
                 // Validate entire batch before persisting any item (atomic rollback on invalid package).
                 let mut seen_ids: HashSet<String> = HashSet::new();
                 for item in inputs {
-                    let id = item
-                        .get("id")
-                        .or_else(|| item.get("name"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or((
-                            "invalid_argument",
-                            "built-in skill input missing non-empty id".into(),
-                        ))?;
+                    let id = item.req_str_non_empty(&["id", "name"], "invalid_argument", "built-in skill input missing non-empty id")?;
                     if !seen_ids.insert(id.to_string()) {
                         return Err((
                             "invalid_argument",
                             format!("duplicate built-in skill id '{id}'"),
                         ));
                     }
-                    let display_name = item
-                        .get("display_name")
-                        .or_else(|| item.get("name"))
-                        .and_then(|v| v.as_str())
+                    let display_name = item.str_any(&["display_name", "name"])
                         .map(str::trim)
                         .unwrap_or("");
                     if display_name.is_empty() {
@@ -3311,10 +2976,7 @@ pub(super) fn dispatch_domain_command(
                             format!("built-in skill '{id}' missing display_name"),
                         ));
                     }
-                    if let Some(inst) = item
-                        .get("instructions_text")
-                        .or_else(|| item.get("instructions"))
-                        .and_then(|v| v.as_str())
+                    if let Some(inst) = item.str_any(&["instructions_text", "instructions"])
                     {
                         if inst.trim().is_empty() {
                             return Err((
@@ -3325,17 +2987,13 @@ pub(super) fn dispatch_domain_command(
                     }
                 }
                 for item in inputs {
-                    let id = item
-                        .get("id")
-                        .or_else(|| item.get("name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("skill")
+                    let id = item.str_or(&["id", "name"], "skill")
                         .trim()
                         .to_string();
                     let prev = suite.get_record::<Value>("skill", &id).ok().flatten();
                     let prev_rev = prev
                         .as_ref()
-                        .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                        .and_then(|v| v.u64_any(&["revision"]))
                         .unwrap_or(0);
                     let mut merged = item.clone();
                     if let (Some(prev_obj), Some(obj)) = (
@@ -3391,7 +3049,7 @@ pub(super) fn dispatch_domain_command(
                     }
                     suite
                         .upsert_record("skill", &id, &to_store)
-                        .map_err(|e| ("storage_error", e.to_string()))?;
+                        .storage_err()?;
                     editors.push(env);
                 }
             } else {
@@ -3404,18 +3062,12 @@ pub(super) fn dispatch_domain_command(
         }
         ("skill", "restore_built_ins") => {
             let input = payload.get("input").unwrap_or(payload);
-            let ts = payload
-                .get("updated_at_ms")
-                .or_else(|| input.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             // 1. Always validate expected_visibility_revision against product_setting:skill.builtin.hidden
             // BEFORE mutating anything (omitted field means Swift passed nil => expects no hidden setting).
             {
-                let exp_vis = payload
-                    .get("expected_visibility_revision")
-                    .or_else(|| input.get("expected_visibility_revision"))
-                    .and_then(|v| v.as_u64());
+                let exp_vis = pick_u64(&[payload, input], &["expected_visibility_revision"]);
                 let cur_vis = load_product_setting_entry(store, "skill.builtin.hidden")?
                     .map(|(_, _, rev, _)| rev);
                 if exp_vis != cur_vis {
@@ -3431,9 +3083,7 @@ pub(super) fn dispatch_domain_command(
                 }
             }
             // 2. Validate expected_revisions on all named skills BEFORE mutating anything.
-            let expected_revs = payload
-                .get("expected_revisions")
-                .or_else(|| payload.get("expectedRevisions"))
+            let expected_revs = payload.val_any(&["expected_revisions", "expectedRevisions"])
                 .or_else(|| input.get("expected_revisions"))
                 .and_then(|v| v.as_object());
             if let Some(exp_map) = expected_revs {
@@ -3443,7 +3093,7 @@ pub(super) fn dispatch_domain_command(
                         .get_record::<Value>("skill", sid)
                         .ok()
                         .flatten()
-                        .and_then(|r| r.get("revision").and_then(|v| v.as_u64()))
+                        .and_then(|r| r.u64_any(&["revision"]))
                         .unwrap_or(1);
                     if exp != actual {
                         return Err((
@@ -3478,14 +3128,11 @@ pub(super) fn dispatch_domain_command(
                 let _ = store.set_kv(&format!("skill_builtin_removed:{}", b.name), &json!(false));
             }
             for rec in suite.list_records::<Value>("skill").unwrap_or_default() {
-                if rec.get("source").and_then(|v| v.as_str()) == Some("built_in") {
-                    let id = rec
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("skill")
+                if rec.str_any(&["source"]) == Some("built_in") {
+                    let id = rec.str_or(&["id"], "skill")
                         .to_string();
-                    let cur_rev = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
-                    let was_enabled = rec.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let cur_rev = rec.u64_any(&["revision"]).unwrap_or(1);
+                    let was_enabled = rec.bool_any(&["enabled"]).unwrap_or(true);
                     let next_rev = if was_enabled { cur_rev } else { cur_rev + 1 };
                     let mut updated = rec.clone();
                     if let Some(obj) = updated.as_object_mut() {
@@ -3515,20 +3162,14 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing skill 'id' or 'name'".into()))?;
-            let ts = payload
-                .get("updated_at_ms")
-                .or_else(|| input.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             let mut rec = suite
                 .get_record::<Value>("skill", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or(("not_found", format!("built-in skill '{id}' not found")))?;
-            let cur_rev = rec.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
-            if let Some(exp) = payload
-                .get("expected_revision")
-                .or_else(|| input.get("expected_revision"))
-                .and_then(|v| v.as_u64())
+            let cur_rev = rec.u64_any(&["revision"]).unwrap_or(1);
+            if let Some(exp) = pick_u64(&[payload, input], &["expected_revision"])
             {
                 if exp != cur_rev {
                     return Err((
@@ -3547,10 +3188,7 @@ pub(super) fn dispatch_domain_command(
             let has_vis_field = payload.get("expected_visibility_revision").is_some()
                 || input.get("expected_visibility_revision").is_some();
             if has_vis_field {
-                let exp_vis = payload
-                    .get("expected_visibility_revision")
-                    .or_else(|| input.get("expected_visibility_revision"))
-                    .and_then(|v| v.as_u64());
+                let exp_vis = pick_u64(&[payload, input], &["expected_visibility_revision"]);
                 if exp_vis != cur_vis_rev {
                     return Err((
                         "revision_conflict",
@@ -3573,7 +3211,7 @@ pub(super) fn dispatch_domain_command(
                         Some(v.clone())
                     };
                     parsed
-                        .and_then(|p| p.get("ids").and_then(|a| a.as_array()).cloned())
+                        .and_then(|p| p.arr_any(&["ids"]).cloned())
                         .map(|arr| {
                             arr.into_iter()
                                 .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -3614,7 +3252,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("skill", id, &to_store)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(env)
         }
         ("skill", "apply_changes") => {
@@ -3628,27 +3266,17 @@ pub(super) fn dispatch_domain_command(
                 let mut staged: Vec<(String, Value, Value, bool)> =
                     Vec::with_capacity(commands.len());
                 for cmd in commands {
-                    let id = cmd
-                        .get("id")
-                        .or_else(|| cmd.get("name"))
-                        .and_then(|v| v.as_str())
-                        .ok_or((
-                            "invalid_argument",
-                            "skill batch command missing 'id'".into(),
-                        ))?;
-                    let enabled = cmd.get("enabled").and_then(|v| v.as_bool()).ok_or((
+                    let id = cmd.req_str(&["id", "name"], "invalid_argument", "skill batch command missing 'id'")?;
+                    let enabled = cmd.bool_any(&["enabled"]).ok_or((
                         "invalid_argument",
                         "skill batch command missing 'enabled'".into(),
                     ))?;
                     let base = suite
                         .get_record::<Value>("skill", id)
-                        .map_err(|e| ("storage_error", e.to_string()))?
+                        .storage_err()?
                         .ok_or(("not_found", format!("skill '{id}' not found")))?;
-                    let cur_rev = base.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
-                    if let Some(exp) = cmd
-                        .get("expected_revision")
-                        .or_else(|| cmd.get("expectedRevision"))
-                        .and_then(|v| v.as_u64())
+                    let cur_rev = base.u64_any(&["revision"]).unwrap_or(1);
+                    if let Some(exp) = cmd.u64_any(&["expected_revision", "expectedRevision"])
                     {
                         if exp != cur_rev {
                             return Err((
@@ -3662,9 +3290,7 @@ pub(super) fn dispatch_domain_command(
                             ));
                         }
                     }
-                    let already_enabled = base
-                        .get("enabled")
-                        .and_then(|v| v.as_bool())
+                    let already_enabled = base.bool_any(&["enabled"])
                         .unwrap_or(false);
                     if already_enabled == enabled {
                         let env = canonical_skill_editor_envelope(&base, Some(id), cur_rev);
@@ -3672,10 +3298,7 @@ pub(super) fn dispatch_domain_command(
                         continue;
                     }
                     let next_rev = cur_rev + 1;
-                    let ts = cmd
-                        .get("updated_at_ms")
-                        .or_else(|| cmd.get("updatedAtMs"))
-                        .and_then(|v| v.as_i64())
+                    let ts = cmd.i64_any(&["updated_at_ms", "updatedAtMs"])
                         .unwrap_or_else(now_ms);
                     let mut updated = base;
                     if let Some(obj) = updated.as_object_mut() {
@@ -3694,28 +3317,22 @@ pub(super) fn dispatch_domain_command(
                 let mut editors = Vec::with_capacity(staged.len());
                 for (id, to_store, env, mutated) in staged {
                     if mutated {
-                        if let Some(en) = to_store.get("enabled").and_then(|v| v.as_bool()) {
+                        if let Some(en) = to_store.bool_any(&["enabled"]) {
                             let _ = nola_modules::skills::set_skill_enabled(store, &id, en);
                         }
                         suite
                             .upsert_record("skill", &id, &to_store)
-                            .map_err(|e| ("storage_error", e.to_string()))?;
+                            .storage_err()?;
                     }
                     editors.push(env);
                 }
                 return Ok(Value::Array(editors));
             }
             let mut applied = 0usize;
-            if let Some(upserts) = input
-                .get("upserts")
-                .or_else(|| input.get("changes"))
-                .and_then(|v| v.as_array())
+            if let Some(upserts) = input.arr_any(&["upserts", "changes"])
             {
                 for entry in upserts {
-                    let sid = entry
-                        .get("id")
-                        .or_else(|| entry.get("name"))
-                        .and_then(|v| v.as_str())
+                    let sid = entry.str_any(&["id", "name"])
                         .filter(|s| !s.trim().is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(new_id);
@@ -3725,13 +3342,13 @@ pub(super) fn dispatch_domain_command(
                         obj.insert("updated_at_ms".into(), json!(now_ms()));
                     }
                     let _ = suite.upsert_record("skill", &sid, &stored);
-                    if let Some(enabled) = stored.get("enabled").and_then(|v| v.as_bool()) {
+                    if let Some(enabled) = stored.bool_any(&["enabled"]) {
                         let _ = nola_modules::skills::set_skill_enabled(store, &sid, enabled);
                     }
                     applied += 1;
                 }
             }
-            if let Some(deletes) = input.get("deletes").and_then(|v| v.as_array()) {
+            if let Some(deletes) = input.arr_any(&["deletes"]) {
                 for d in deletes {
                     if let Some(sid) = d.as_str() {
                         let _ = suite.delete_record("skill", sid);
@@ -3759,27 +3376,18 @@ pub(super) fn dispatch_domain_command(
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing skill 'id' or 'name'".into()))?;
-            let enabled = input
-                .get("enabled")
-                .or_else(|| payload.get("enabled"))
-                .or_else(|| args.get("enabled"))
-                .and_then(|v| v.as_bool())
+            let enabled = pick_bool(&[input, payload, args], &["enabled"])
                 .ok_or(("invalid_argument", "missing boolean 'enabled'".into()))?;
             let base = suite
                 .get_record::<Value>("skill", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or((
                     "not_found",
                     format!("skill '{id}' not found or was deleted"),
                 ))?;
-            let cur_rev = base.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
-            if let Some(exp) = input
-                .get("expected_revision")
-                .or_else(|| input.get("expectedRevision"))
-                .or_else(|| payload.get("expected_revision"))
-                .or_else(|| payload.get("expectedRevision"))
-                .and_then(|v| v.as_u64())
+            let cur_rev = base.u64_any(&["revision"]).unwrap_or(1);
+            if let Some(exp) = pick_u64(&[input, payload], &["expected_revision", "expectedRevision"])
             {
                 if exp != cur_rev {
                     return Err((
@@ -3793,18 +3401,13 @@ pub(super) fn dispatch_domain_command(
                     ));
                 }
             }
-            if base.get("enabled").and_then(|v| v.as_bool()) == Some(enabled) {
+            if base.bool_any(&["enabled"]) == Some(enabled) {
                 return Ok(canonical_skill_editor_envelope(&base, Some(id), cur_rev));
             }
             nola_modules::skills::set_skill_enabled(store, id, enabled)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let next_rev = cur_rev + 1;
-            let ts = input
-                .get("updated_at_ms")
-                .or_else(|| input.get("updatedAtMs"))
-                .or_else(|| payload.get("updated_at_ms"))
-                .or_else(|| payload.get("updatedAtMs"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["updated_at_ms", "updatedAtMs"])
                 .unwrap_or_else(now_ms);
             let mut updated = base;
             if let Some(obj) = updated.as_object_mut() {
@@ -3821,32 +3424,21 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("skill", id, &to_store)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(envelope)
         }
         ("skill", "delete_user_checked" | "delete_user" | "delete") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = input
-                .get("id")
-                .or_else(|| payload.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("skill", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("skill '{id}' not found")))?;
-            let cur_rev = existing
-                .get("revision")
-                .and_then(|r| r.as_u64())
+            let cur_rev = existing.u64_any(&["revision"])
                 .unwrap_or(1);
-            if let Some(exp) = input
-                .get("expected_revision")
-                .or_else(|| input.get("expectedRevision"))
-                .or_else(|| payload.get("expected_revision"))
-                .or_else(|| payload.get("expectedRevision"))
-                .and_then(|v| v.as_u64())
+            if let Some(exp) = pick_u64(&[input, payload], &["expected_revision", "expectedRevision"])
             {
                 if exp != cur_rev {
                     return Err((
@@ -3875,124 +3467,38 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("skill", id, &tomb)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let _ = nola_modules::skills::set_skill_enabled(store, id, false);
             Ok(json!(true))
         }
         ("skill", "github_search") => {
             let input = payload.get("input").unwrap_or(payload);
-            let query = input
-                .get("query")
-                .or_else(|| input.get("q"))
-                .or_else(|| payload.get("query"))
-                .or_else(|| payload.get("q"))
-                .or_else(|| args.get("query"))
-                .or_else(|| args.get("q"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let query = pick_str_non_empty(&[input, payload, args], &["query", "q"])
                 .ok_or(("invalid_argument", "missing 'query'".into()))?;
-            let limit = input
-                .get("limit")
-                .or_else(|| payload.get("limit"))
-                .or_else(|| args.get("limit"))
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            if crate::config::load_active_config(store)
-                .network_policy
-                .as_deref()
-                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
-            {
-                return Err(("network_denied", "github_skill blocked by network policy".into()));
-            }
-            let results = nola_modules::search_github_skills(query, limit)?;
-            let count = results.len();
-            Ok(json!({
-                "ok": true,
-                "query": query,
-                "count": count,
-                "results": results
-            }))
+            let limit = pick_u64(&[input, payload, args], &["limit"]).map(|n| n as usize);
+            github_skills_search(store, query, limit)
         }
         ("skill", "github_install") => {
             let input = payload.get("input").unwrap_or(payload);
-            let source = input
-                .get("source")
-                .or_else(|| input.get("repo"))
-                .or_else(|| input.get("url"))
-                .or_else(|| payload.get("source"))
-                .or_else(|| payload.get("repo"))
-                .or_else(|| payload.get("url"))
-                .or_else(|| args.get("source"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let source = pick_str_non_empty(&[input, payload, args], &["source", "repo", "url"])
                 .ok_or(("invalid_source", "missing 'source'".into()))?;
-            let skill_path = input
-                .get("skill_path")
-                .or_else(|| input.get("skillPath"))
-                .or_else(|| payload.get("skill_path"))
-                .or_else(|| payload.get("skillPath"))
-                .or_else(|| args.get("skill_path"))
-                .and_then(|v| v.as_str());
-            let git_ref = input
-                .get("ref")
-                .or_else(|| input.get("branch"))
-                .or_else(|| payload.get("ref"))
-                .or_else(|| payload.get("branch"))
-                .or_else(|| args.get("ref"))
-                .and_then(|v| v.as_str());
-            let name = input
-                .get("name")
-                .or_else(|| payload.get("name"))
-                .or_else(|| args.get("name"))
-                .and_then(|v| v.as_str());
-            let skills_dir = suite.workspace_root.join(".nola/skills");
-            let _ = nola_modules::resolve_github_skill_install_spec(
-                source,
-                skill_path,
-                git_ref,
-                name,
-                &skills_dir,
-            )?;
-            if crate::config::load_active_config(store)
-                .network_policy
-                .as_deref()
-                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
-            {
-                return Err(("network_denied", "github_skill blocked by network policy".into()));
-            }
-            let installed =
-                nola_modules::install_github_skill(suite, source, skill_path, git_ref, name)?;
-            Ok(json!({
-                "ok": true,
-                "installed": installed
-            }))
+            let skill_path = pick_str(&[input, payload, args], &["skill_path", "skillPath"]);
+            let git_ref = pick_str(&[input, payload, args], &["ref", "branch"]);
+            let name = pick_str(&[input, payload, args], &["name"]);
+            github_skills_install(store, suite, source, skill_path, git_ref, name)
         }
 
         // --- Memory Domain ---
         ("memory", "list" | "recall" | "search" | "query") => {
             let input = payload.get("input").unwrap_or(payload);
-            let q = input
-                .get("query")
-                .or_else(|| payload.get("query"))
-                .or_else(|| args.get("query"))
-                .and_then(|v| v.as_str())
+            let q = pick_str(&[input, payload, args], &["query"])
                 .unwrap_or("");
-            let ns = input
-                .get("namespace")
-                .or_else(|| payload.get("namespace"))
-                .or_else(|| args.get("namespace"))
-                .and_then(|v| v.as_str());
-            let limit = input
-                .get("limit")
-                .or_else(|| payload.get("limit"))
-                .or_else(|| args.get("limit"))
-                .and_then(|v| v.as_u64())
+            let ns = pick_str(&[input, payload, args], &["namespace"]);
+            let limit = pick_u64(&[input, payload, args], &["limit"])
                 .unwrap_or(100) as usize;
             let items = store
                 .search_memory(q, ns, limit)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let records: Vec<Value> = items
                 .iter()
                 .map(|m| canonical_memory_envelope_with_meta(store, m))
@@ -4000,14 +3506,11 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"items": items, "records": records, "memories": records}))
         }
         ("memory", "get") => {
-            let id = payload
-                .get("id")
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let items = store
                 .search_memory("", None, 500)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let found = items
                 .into_iter()
                 .find(|m| m.id == id)
@@ -4018,7 +3521,7 @@ pub(super) fn dispatch_domain_command(
             let item = parse_memory_item(payload);
             store
                 .upsert_memory(&item)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             save_memory_extra_meta(store, &item.id, payload);
             Ok(canonical_memory_envelope_with_meta(store, &item))
         }
@@ -4039,7 +3542,7 @@ pub(super) fn dispatch_domain_command(
                     parsed_items.iter().map(|(m, _)| m.id.as_str()).collect();
                 let existing = store
                     .search_memory("", None, 10_000)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 if let Some(expected_arr) = input
                     .get("expected")
                     .or_else(|| payload.get("expected"))
@@ -4058,24 +3561,16 @@ pub(super) fn dispatch_domain_command(
                             .and_then(|v| v.as_str())
                             .unwrap_or(&item.content)
                             .to_string();
-                        let updated = env
-                            .get("updated_at_ms")
-                            .and_then(|v| v.as_i64())
+                        let updated = env.i64_any(&["updated_at_ms"])
                             .unwrap_or(item.updated_at_ms);
                         actual_map.insert(id, (content, updated));
                     }
                     let mut exp_map: BTreeMap<String, (String, i64)> = BTreeMap::new();
                     for ev in expected_arr {
                         let rec = ev.get("record").unwrap_or(ev);
-                        let id = rec
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
+                        let id = rec.str_or(&["id"], "")
                             .to_string();
-                        let content = rec
-                            .get("content")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
+                        let content = rec.str_or(&["content"], "")
                             .to_string();
                         let updated = ev
                             .get("updated_at_ms")
@@ -4096,21 +3591,21 @@ pub(super) fn dispatch_domain_command(
                     if !incoming_ids.contains(old.id.as_str()) {
                         store
                             .delete_memory(&old.id)
-                            .map_err(|e| ("storage_error", e.to_string()))?;
+                            .storage_err()?;
                         let _ = store.set_kv(&format!("mem_meta:{}", old.id), &Value::Null);
                     }
                 }
                 for (item, raw) in &parsed_items {
                     store
                         .upsert_memory(item)
-                        .map_err(|e| ("storage_error", e.to_string()))?;
+                        .storage_err()?;
                     save_memory_extra_meta(store, &item.id, raw);
                 }
                 // Read back the persisted SQLite rows so returned created_at_ms/updated_at_ms
                 // match subsequent memory.list snapshots bit-for-bit.
                 let persisted = store
                     .search_memory("", None, 10_000)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 let records: Vec<Value> = persisted
                     .iter()
                     .map(|m| canonical_memory_envelope_with_meta(store, m))
@@ -4120,28 +3615,25 @@ pub(super) fn dispatch_domain_command(
             let item = parse_memory_item(input);
             store
                 .upsert_memory(&item)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             save_memory_extra_meta(store, &item.id, input);
             Ok(Value::Array(vec![canonical_memory_envelope_with_meta(
                 store, &item,
             )]))
         }
         ("memory", "delete") => {
-            let id = payload
-                .get("id")
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             store
                 .delete_memory(id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"deleted": id, "ok": true}))
         }
 
         // --- MCP Domain ---
         ("mcp", "list") => {
             let servers = effective_mcp_servers(store, &suite.workspace_root)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let enriched: Vec<Value> = servers
                 .into_iter()
                 .map(|s| enrich_mcp_server_json(store, &s))
@@ -4149,14 +3641,12 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"kind": "mcp", "items": enriched, "servers": enriched}))
         }
         ("mcp", "get") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("server_id"))
+            let id = payload.val_any(&["id", "server_id"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let found = effective_mcp_servers(store, &suite.workspace_root)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .find(|s| s.id == id);
             Ok(found
@@ -4167,7 +3657,7 @@ pub(super) fn dispatch_domain_command(
             let input = payload.get("input").unwrap_or(payload);
             let cfg = parse_mcp_server_config(payload)?;
             let existing = effective_mcp_servers(store, &suite.workspace_root)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .find(|s| s.id == cfg.id);
             let prev_meta = store.get_kv(&format!("mcp_meta:{}", cfg.id)).ok().flatten();
@@ -4224,30 +3714,20 @@ pub(super) fn dispatch_domain_command(
             }
             store
                 .upsert_mcp_server(&cfg)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let prev_meta = prev_meta.unwrap_or_else(|| json!({}));
             let next_rev = cur_rev + 1;
             let ts = now_ms();
-            let created_at_ms = prev_meta
-                .get("created_at_ms")
-                .and_then(|v| v.as_i64())
-                .or_else(|| input.get("created_at_ms").and_then(|v| v.as_i64()))
+            let created_at_ms = prev_meta.i64_any(&["created_at_ms"])
+                .or_else(|| input.i64_any(&["created_at_ms"]))
                 .unwrap_or(ts);
-            let updated_at_ms = input
-                .get("updated_at_ms")
-                .or_else(|| payload.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let updated_at_ms = pick_i64(&[input, payload], &["updated_at_ms"])
                 .unwrap_or(ts);
-            let display_name = input
-                .get("display_name")
-                .or_else(|| input.get("name"))
-                .and_then(|v| v.as_str())
+            let display_name = input.str_any(&["display_name", "name"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .or_else(|| {
-                    prev_meta
-                        .get("display_name")
-                        .and_then(|v| v.as_str())
+                    prev_meta.str_any(&["display_name"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| cfg.name.clone());
@@ -4260,9 +3740,7 @@ pub(super) fn dispatch_domain_command(
                         .unwrap_or_else(|| v.to_string())
                 })
                 .or_else(|| {
-                    prev_meta
-                        .get("configuration_json")
-                        .and_then(|v| v.as_str())
+                    prev_meta.str_any(&["configuration_json"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| "{}".into());
@@ -4295,15 +3773,13 @@ pub(super) fn dispatch_domain_command(
         }
         ("mcp", "delete_checked" | "delete") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("server_id"))
+            let id = payload.val_any(&["id", "server_id"])
                 .or_else(|| input.get("id"))
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = effective_mcp_servers(store, &suite.workspace_root)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .find(|s| s.id == id);
             let prev_meta = store.get_kv(&format!("mcp_meta:{id}")).ok().flatten();
@@ -4339,11 +3815,8 @@ pub(super) fn dispatch_domain_command(
             }
             let deleted = store
                 .delete_mcp_server(id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            let ts = payload
-                .get("deleted_at_ms")
-                .or_else(|| input.get("deleted_at_ms"))
-                .and_then(|v| v.as_i64())
+                .storage_err()?;
+            let ts = pick_i64(&[payload, input], &["deleted_at_ms"])
                 .unwrap_or_else(now_ms);
             let mut tomb = prev_meta.unwrap_or_else(|| json!({}));
             if let Some(obj) = tomb.as_object_mut() {
@@ -4359,7 +3832,7 @@ pub(super) fn dispatch_domain_command(
         ("data_source", "list") => {
             let items: Vec<Value> = suite
                 .list_records::<Value>("data_source")
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .map(|r| canonicalize_data_source_record(r, None))
@@ -4367,39 +3840,31 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"kind": "data_source", "items": items}))
         }
         ("data_source", "list_usage") => {
-            let limit = payload
-                .get("limit")
-                .or_else(|| args.get("limit"))
-                .and_then(|v| v.as_u64())
+            let limit = pick_u64(&[payload, args], &["limit"])
                 .unwrap_or(200) as usize;
-            let source_filter = payload
-                .get("source_id")
-                .or_else(|| args.get("source_id"))
-                .and_then(|v| v.as_str());
+            let source_filter = pick_str(&[payload, args], &["source_id"]);
             let mut items: Vec<Value> = suite
                 .list_records("data_source_usage")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             if let Some(sf) = source_filter {
-                items.retain(|item| item.get("source_id").and_then(|v| v.as_str()) == Some(sf));
+                items.retain(|item| item.str_any(&["source_id"]) == Some(sf));
             }
             items.sort_by(|a, b| {
-                let ta = a.get("used_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-                let tb = b.get("used_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let ta = a.i64_any(&["used_at_ms"]).unwrap_or(0);
+                let tb = b.i64_any(&["used_at_ms"]).unwrap_or(0);
                 tb.cmp(&ta)
             });
             items.truncate(limit);
             Ok(json!({"kind": "data_source_usage", "items": items, "usage": items}))
         }
         ("data_source", "get") => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| args.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let found = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .map(|r| canonicalize_data_source_record(r, Some(id)));
             Ok(found.unwrap_or(Value::Null))
@@ -4418,20 +3883,16 @@ pub(super) fn dispatch_domain_command(
             if op == "create_draft" {
                 if let Some(ex) = suite
                     .get_record::<Value>("data_source", &id)
-                    .map_err(|e| ("storage_error", e.to_string()))?
+                    .storage_err()?
                 {
                     if ex.get("deleted_at_ms").is_none_or(|v| v.is_null()) {
                         return Err(("conflict", format!("data source '{id}' already exists")));
                     }
                 }
             }
-            let ts = record
-                .get("updated_at_ms")
-                .and_then(|v| v.as_i64())
+            let ts = record.i64_any(&["updated_at_ms"])
                 .unwrap_or_else(now_ms);
-            let created_ts = record
-                .get("created_at_ms")
-                .and_then(|v| v.as_i64())
+            let created_ts = record.i64_any(&["created_at_ms"])
                 .unwrap_or(ts);
             let mut stored = canonicalize_data_source_record(record.clone(), Some(&id));
             if let Some(obj) = stored.as_object_mut() {
@@ -4445,7 +3906,7 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("data_source", &id, &stored)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(stored)
         }
         ("data_source", "update_configuration" | "update") => {
@@ -4455,9 +3916,7 @@ pub(super) fn dispatch_domain_command(
                 .filter(|c| c.get("name").is_some())
                 .or_else(|| input.get("record"))
                 .unwrap_or(input);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| input.get("id"))
                 .or_else(|| input.get("data_source_id"))
                 .or_else(|| record.get("id"))
@@ -4466,12 +3925,10 @@ pub(super) fn dispatch_domain_command(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
-            let cur_rev = existing
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let cur_rev = existing.i64_any(&["revision"])
                 .unwrap_or(1);
             if let Some(exp) = payload
                 .get("expected_revision")
@@ -4510,7 +3967,7 @@ pub(super) fn dispatch_domain_command(
                 // Invalidate any in-flight read_token when configuration changes.
                 if let Some(rs) = dst.get_mut("read_state").and_then(|v| v.as_object_mut()) {
                     rs.insert("read_token".into(), Value::Null);
-                    if rs.get("status").and_then(|v| v.as_str()) == Some("pending") {
+                    if rs.str_any(&["status"]) == Some("pending") {
                         rs.insert("status".into(), json!("never_read"));
                     }
                 }
@@ -4518,31 +3975,24 @@ pub(super) fn dispatch_domain_command(
             let merged = canonicalize_data_source_record(merged, Some(id));
             suite
                 .upsert_record("data_source", id, &merged)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(merged)
         }
         ("data_source", "request_validation") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| input.get("data_source_id"))
                 .or_else(|| input.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
-            let cur_rev = existing
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let cur_rev = existing.i64_any(&["revision"])
                 .unwrap_or(1);
-            if let Some(exp) = payload
-                .get("expected_revision")
-                .or_else(|| input.get("expected_revision"))
-                .and_then(|v| v.as_i64())
+            if let Some(exp) = pick_i64(&[payload, input], &["expected_revision"])
             {
                 if exp != cur_rev {
                     return Err((
@@ -4556,10 +4006,7 @@ pub(super) fn dispatch_domain_command(
                     ));
                 }
             }
-            let ts = payload
-                .get("requested_at_ms")
-                .or_else(|| input.get("requested_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["requested_at_ms"])
                 .unwrap_or_else(now_ms);
             let token = new_id();
             let validation = json!({
@@ -4580,21 +4027,19 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("data_source", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         ("data_source", "record_validation") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| input.get("data_source_id"))
                 .or_else(|| input.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
             let mut rec = canonicalize_data_source_record(existing, Some(id));
@@ -4602,10 +4047,7 @@ pub(super) fn dispatch_domain_command(
                 .get("validation")
                 .and_then(|v| v.get("validation_token"))
                 .and_then(|v| v.as_str());
-            if let Some(provided_token) = payload
-                .get("validation_token")
-                .or_else(|| input.get("validation_token"))
-                .and_then(|v| v.as_str())
+            if let Some(provided_token) = pick_str(&[payload, input], &["validation_token"])
             {
                 if expected_token != Some(provided_token) {
                     return Err((
@@ -4614,19 +4056,13 @@ pub(super) fn dispatch_domain_command(
                     ));
                 }
             }
-            let ts = payload
-                .get("recorded_at_ms")
-                .or_else(|| input.get("recorded_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["recorded_at_ms"])
                 .unwrap_or_else(now_ms);
             let res_obj = payload
                 .get("result")
                 .or_else(|| input.get("result"))
                 .unwrap_or(input);
-            let raw_status = res_obj
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("succeeded");
+            let raw_status = res_obj.str_or(&["status"], "succeeded");
             let (norm_status, lifecycle) = match raw_status {
                 "succeeded" | "verified" => ("verified", "ready"),
                 "succeeded_empty" | "verified_empty" => ("verified_empty", "ready"),
@@ -4648,7 +4084,7 @@ pub(super) fn dispatch_domain_command(
                 "completed_at_ms": ts
             });
             let _ = store.set_kv(&format!("ds_validation:{id}"), &validation);
-            let cur_rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+            let cur_rev = rec.i64_any(&["revision"]).unwrap_or(1);
             let next_rev = cur_rev + 1;
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("validation".into(), validation);
@@ -4658,38 +4094,29 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("data_source", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         ("data_source", "set_default_enabled") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| input.get("data_source_id"))
                 .or_else(|| input.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let enabled = payload
-                .get("enabled")
-                .or_else(|| payload.get("default_enabled"))
+            let enabled = payload.val_any(&["enabled", "default_enabled"])
                 .or_else(|| input.get("default_enabled"))
                 .or_else(|| input.get("enabled"))
                 .and_then(|v| v.as_bool())
                 .ok_or(("invalid_argument", "missing boolean 'enabled'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
-            let cur_rev = existing
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let cur_rev = existing.i64_any(&["revision"])
                 .unwrap_or(1);
-            if let Some(exp) = payload
-                .get("expected_revision")
-                .or_else(|| input.get("expected_revision"))
-                .and_then(|v| v.as_i64())
+            if let Some(exp) = pick_i64(&[payload, input], &["expected_revision"])
             {
                 if exp != cur_rev {
                     return Err((
@@ -4703,10 +4130,7 @@ pub(super) fn dispatch_domain_command(
                     ));
                 }
             }
-            let ts = payload
-                .get("updated_at_ms")
-                .or_else(|| input.get("updated_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["updated_at_ms"])
                 .unwrap_or_else(now_ms);
             let mut rec = canonicalize_data_source_record(existing, Some(id));
             let next_rev = cur_rev + 1;
@@ -4717,15 +4141,12 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("data_source", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         ("data_source", "get_conversation_override") => {
             let input = payload.get("input").unwrap_or(payload);
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let ds_id = input
                 .get("source_id")
@@ -4737,16 +4158,13 @@ pub(super) fn dispatch_domain_command(
                 .ok_or(("invalid_argument", "missing 'source_id'".into()))?;
             let val = store
                 .get_kv(&format!("ds_override:{conv_id}:{ds_id}"))
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .unwrap_or_else(|| json!("inherit"));
             Ok(json!(nola_modules::source_access::canonical_override(&val).unwrap_or("disabled")))
         }
         ("data_source", "set_conversation_override") => {
             let input = payload.get("input").unwrap_or(payload);
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let ds_id = input
@@ -4768,34 +4186,16 @@ pub(super) fn dispatch_domain_command(
         }
         ("data_source", "record_usage") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = input
-                .get("id")
-                .and_then(|v| v.as_str())
+            let id = input.str_any(&["id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let source_id = input
-                .get("source_id")
-                .or_else(|| input.get("data_source_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("default");
-            let source_title = input
-                .get("source_title")
-                .and_then(|v| v.as_str())
+            let source_id = input.str_or(&["source_id", "data_source_id"], "default");
+            let source_title = input.str_any(&["source_title"])
                 .unwrap_or(source_id);
-            let consumer = input
-                .get("consumer")
-                .and_then(|v| v.as_str())
-                .unwrap_or("chat");
-            let purpose = input
-                .get("purpose")
-                .or_else(|| input.get("summary"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("conversation_context");
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let consumer = input.str_or(&["consumer"], "chat");
+            let purpose = input.str_or(&["purpose", "summary"], "conversation_context");
+            let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
             let disclosed = input
@@ -4807,9 +4207,7 @@ pub(super) fn dispatch_domain_command(
                 .cloned()
                 .filter(|v| v.is_object())
                 .unwrap_or_else(|| json!({}));
-            let used_at_ms = input
-                .get("used_at_ms")
-                .and_then(|v| v.as_i64())
+            let used_at_ms = input.i64_any(&["used_at_ms"])
                 .unwrap_or_else(now_ms);
             let record = json!({
                 "id": id,
@@ -4821,33 +4219,28 @@ pub(super) fn dispatch_domain_command(
                 "disclosed_to_cloud": disclosed,
                 "metadata": metadata,
                 "used_at_ms": used_at_ms,
-                "summary": input.get("summary").and_then(|v| v.as_str()).unwrap_or(purpose)
+                "summary": input.str_any(&["summary"]).unwrap_or(purpose)
             });
             suite
                 .upsert_record("data_source_usage", &id, &record)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!(true))
         }
         ("data_source", "request_refresh") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| input.get("data_source_id"))
                 .or_else(|| input.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
             let mut rec = canonicalize_data_source_record(existing, Some(id));
-            let cur_rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
-            if let Some(exp) = payload
-                .get("expected_revision")
-                .or_else(|| input.get("expected_revision"))
-                .and_then(|v| v.as_i64())
+            let cur_rev = rec.i64_any(&["revision"]).unwrap_or(1);
+            if let Some(exp) = pick_i64(&[payload, input], &["expected_revision"])
             {
                 if exp != cur_rev {
                     return Err((
@@ -4877,10 +4270,7 @@ pub(super) fn dispatch_domain_command(
                     format!("data source '{id}' already has a pending refresh"),
                 ));
             }
-            let ts = payload
-                .get("requested_at_ms")
-                .or_else(|| input.get("requested_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["requested_at_ms"])
                 .unwrap_or_else(now_ms);
             let token = new_id();
             let prev_rs = rec.get("read_state").cloned().unwrap_or_else(|| json!({}));
@@ -4903,21 +4293,19 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("data_source", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         ("data_source", "record_read") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("data_source_id"))
+            let id = payload.val_any(&["id", "data_source_id"])
                 .or_else(|| input.get("data_source_id"))
                 .or_else(|| input.get("id"))
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
             let mut rec = canonicalize_data_source_record(existing, Some(id));
@@ -4925,10 +4313,7 @@ pub(super) fn dispatch_domain_command(
                 .get("read_state")
                 .and_then(|rs| rs.get("read_token"))
                 .and_then(|v| v.as_str());
-            if let Some(provided) = payload
-                .get("read_token")
-                .or_else(|| input.get("read_token"))
-                .and_then(|v| v.as_str())
+            if let Some(provided) = pick_str(&[payload, input], &["read_token"])
             {
                 if expected_token != Some(provided) {
                     return Err((
@@ -4937,19 +4322,13 @@ pub(super) fn dispatch_domain_command(
                     ));
                 }
             }
-            let ts = payload
-                .get("recorded_at_ms")
-                .or_else(|| input.get("recorded_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["recorded_at_ms"])
                 .unwrap_or_else(now_ms);
             let res_obj = payload
                 .get("result")
                 .or_else(|| input.get("result"))
                 .unwrap_or(input);
-            let raw_status = res_obj
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("succeeded");
+            let raw_status = res_obj.str_or(&["status"], "succeeded");
             let norm_status = match raw_status {
                 "succeeded" | "ready" => "ready",
                 "succeeded_empty" | "empty" => "empty",
@@ -4999,13 +4378,9 @@ pub(super) fn dispatch_domain_command(
                 prev_rs.get("record_count").cloned().unwrap_or(Value::Null)
             };
             let diagnostic_val = {
-                let code = res_obj
-                    .get("code")
-                    .and_then(|v| v.as_str())
+                let code = res_obj.str_any(&["code"])
                     .filter(|s| !s.is_empty());
-                let raw_diag = res_obj
-                    .get("diagnostic")
-                    .and_then(|v| v.as_str())
+                let raw_diag = res_obj.str_any(&["diagnostic"])
                     .filter(|s| !s.is_empty());
                 match (code, raw_diag) {
                     (Some(c), Some(d)) => {
@@ -5031,7 +4406,7 @@ pub(super) fn dispatch_domain_command(
                 "requested_at_ms": prev_rs.get("requested_at_ms").cloned().unwrap_or(json!(ts)),
                 "completed_at_ms": ts
             });
-            let cur_rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+            let cur_rev = rec.i64_any(&["revision"]).unwrap_or(1);
             let next_rev = cur_rev + 1;
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("read_state".into(), next_rs);
@@ -5043,20 +4418,13 @@ pub(super) fn dispatch_domain_command(
             }
             suite
                 .upsert_record("data_source", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         ("data_source", "resolve_for_conversation") => {
             let input = payload.get("input").unwrap_or(payload);
-            let conv_id = payload
-                .get("conversation_id")
-                .or_else(|| input.get("conversation_id"))
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str());
-            let now = payload
-                .get("now_ms")
-                .or_else(|| input.get("now_ms"))
-                .and_then(|v| v.as_i64())
+            let conv_id = pick_str(&[payload, input, args], &["conversation_id"]);
+            let now = pick_i64(&[payload, input], &["now_ms"])
                 .unwrap_or_else(now_ms);
             let access = super::SourceAccess::load(
                 store,
@@ -5065,7 +4433,7 @@ pub(super) fn dispatch_domain_command(
             )?;
             let all: Vec<Value> = suite
                 .list_records::<Value>("data_source")
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .collect();
@@ -5073,36 +4441,23 @@ pub(super) fn dispatch_domain_command(
             for rec in all {
                 let disabled_reason = access.disabled_reason(&rec)?;
                 let rec = canonicalize_data_source_record(rec, None);
-                let ds_id = rec
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let ds_id = rec.str_or(&["id"], "")
                     .to_string();
-                let source_revision = rec
-                    .get("revision")
-                    .and_then(|v| v.as_i64())
+                let source_revision = rec.i64_any(&["revision"])
                     .unwrap_or(1)
                     .max(1);
                 let effective = disabled_reason.is_none();
-                let lifecycle = rec
-                    .get("lifecycle")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("draft");
+                let lifecycle = rec.str_or(&["lifecycle"], "draft");
                 let val_status = rec
                     .get("validation")
                     .and_then(|v| v.get("status"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("not_validated");
                 let rs = rec.get("read_state").cloned().unwrap_or_else(|| json!({}));
-                let read_status = rs
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("never_read");
+                let read_status = rs.str_or(&["status"], "never_read");
                 let content_reference = rs.get("content_reference").cloned().unwrap_or(Value::Null);
-                let observed_at_ms = rs.get("observed_at_ms").and_then(|v| v.as_i64());
-                let schema_version = rs
-                    .get("schema_version")
-                    .and_then(|v| v.as_i64())
+                let observed_at_ms = rs.i64_any(&["observed_at_ms"]);
+                let schema_version = rs.i64_any(&["schema_version"])
                     .map(|n| n as i32);
                 let max_age_min = rec
                     .get("freshness_policy")
@@ -5180,10 +4535,7 @@ pub(super) fn dispatch_domain_command(
         }
         ("data_source", "resolve_sources") => {
             let input = payload.get("input").unwrap_or(payload);
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str());
+            let conv_id = pick_str(&[input, args], &["conversation_id"]);
             let access = super::SourceAccess::load(
                 store,
                 conv_id,
@@ -5191,7 +4543,7 @@ pub(super) fn dispatch_domain_command(
             )?;
             let all: Vec<Value> = suite
                 .list_records("data_source")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let mut resolved = Vec::new();
             for mut rec in all {
                 if rec.get("deleted_at_ms").is_some_and(|v| !v.is_null()) {
@@ -5211,20 +4563,14 @@ pub(super) fn dispatch_domain_command(
         }
         ("data_source", "delete") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = payload
-                .get("id")
-                .or_else(|| input.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, input, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
                 .ok_or(("not_found", format!("data source '{id}' not found")))?;
-            let cur_rev = existing
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let cur_rev = existing.i64_any(&["revision"])
                 .unwrap_or(1);
             if let Some(exp) = payload
                 .get("expected_revision")
@@ -5246,7 +4592,7 @@ pub(super) fn dispatch_domain_command(
             }
             let deleted = suite
                 .delete_record("data_source", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             if !deleted {
                 return Err(("not_found", format!("data source '{id}' not found")));
             }
@@ -5287,22 +4633,13 @@ fn enrich_mcp_server_json(store: &Store, cfg: &McpServerConfig) -> Value {
             .ok()
             .flatten()
             .unwrap_or_else(|| json!({}));
-        let display_name = meta
-            .get("display_name")
-            .and_then(|v| v.as_str())
+        let display_name = meta.str_any(&["display_name"])
             .unwrap_or(&cfg.name);
-        let revision = meta.get("revision").and_then(|r| r.as_u64()).unwrap_or(1);
-        let configuration_json = meta
-            .get("configuration_json")
-            .and_then(|v| v.as_str())
-            .unwrap_or("{}");
-        let updated_at_ms = meta
-            .get("updated_at_ms")
-            .and_then(|v| v.as_i64())
+        let revision = meta.u64_any(&["revision"]).unwrap_or(1);
+        let configuration_json = meta.str_or(&["configuration_json"], "{}");
+        let updated_at_ms = meta.i64_any(&["updated_at_ms"])
             .unwrap_or(0);
-        let created_at_ms = meta
-            .get("created_at_ms")
-            .and_then(|v| v.as_i64())
+        let created_at_ms = meta.i64_any(&["created_at_ms"])
             .unwrap_or(updated_at_ms);
         obj.insert("display_name".into(), json!(display_name));
         obj.insert("enabled".into(), json!(cfg.enabled));
@@ -5325,7 +4662,7 @@ fn dispatch_automation_definition(
         "list" => {
             let items: Vec<Value> = suite
                 .list_records("automation")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"kind": "automation", "items": items, "definitions": items}))
         }
         "get" => {
@@ -5338,7 +4675,7 @@ fn dispatch_automation_definition(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let found = suite
                 .get_record::<Value>("automation", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(found.unwrap_or(Value::Null))
         }
         "create" | "upsert" => {
@@ -5358,7 +4695,7 @@ fn dispatch_automation_definition(
             let existing = suite.get_record::<Value>("automation", &id).ok().flatten();
             let prev_rev = existing
                 .as_ref()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                .and_then(|v| v.u64_any(&["revision"]))
                 .unwrap_or(0);
             let unchanged = existing.as_ref().is_some_and(|ex| {
                 ex.get("name") == record.get("name")
@@ -5373,7 +4710,7 @@ fn dispatch_automation_definition(
                     return Ok(ex);
                 }
             }
-            let incoming_rev = record.get("revision").and_then(|r| r.as_u64());
+            let incoming_rev = record.u64_any(&["revision"]);
             let next_rev = match incoming_rev {
                 Some(r) if r > prev_rev => r,
                 _ => prev_rev + 1,
@@ -5386,7 +4723,7 @@ fn dispatch_automation_definition(
                 if !obj.contains_key("created_at_ms") {
                     let prev_created = existing
                         .as_ref()
-                        .and_then(|v| v.get("created_at_ms").and_then(|c| c.as_i64()))
+                        .and_then(|v| v.i64_any(&["created_at_ms"]))
                         .unwrap_or(ts);
                     obj.insert("created_at_ms".into(), json!(prev_created));
                 }
@@ -5396,7 +4733,7 @@ fn dispatch_automation_definition(
             }
             suite
                 .upsert_record("automation", &id, &stored)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(stored)
         }
         "reconcile" => {
@@ -5419,44 +4756,35 @@ fn dispatch_automation_definition(
             let incoming_ids: HashSet<String> = inputs
                 .iter()
                 .filter_map(|item| {
-                    item.get("id")
-                        .and_then(|v| v.as_str())
+                    item.str_any(&["id"])
                         .map(ToString::to_string)
                 })
                 .collect();
             let existing: Vec<Value> = suite
                 .list_records("automation")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             for ex in &existing {
-                let Some(eid) = ex.get("id").and_then(|v| v.as_str()) else {
+                let Some(eid) = ex.str_any(&["id"]) else {
                     continue;
                 };
-                let fmt = ex
-                    .get("schedule_format")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let fmt = ex.str_or(&["schedule_format"], "");
                 let in_scope = schedule_formats.is_empty() || schedule_formats.contains(fmt);
                 if in_scope && !incoming_ids.contains(eid) {
                     let _ = suite.delete_record("automation", eid);
                 }
             }
-            let ts = payload
-                .get("reconciled_at_ms")
-                .or_else(|| input.get("reconciled_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[payload, input], &["reconciled_at_ms"])
                 .unwrap_or_else(now_ms);
             let mut result = Vec::with_capacity(inputs.len());
             for item in inputs {
-                let id = item
-                    .get("id")
-                    .and_then(|v| v.as_str())
+                let id = item.str_any(&["id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
                 let prev = suite.get_record::<Value>("automation", &id).ok().flatten();
                 let prev_rev = prev
                     .as_ref()
-                    .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                    .and_then(|v| v.u64_any(&["revision"]))
                     .unwrap_or(0);
                 let unchanged = prev.as_ref().is_some_and(|ex| {
                     ex.get("name") == item.get("name")
@@ -5483,7 +4811,7 @@ fn dispatch_automation_definition(
                 }
                 suite
                     .upsert_record("automation", &id, &stored)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 result.push(stored);
             }
             Ok(Value::Array(result))
@@ -5503,15 +4831,12 @@ fn dispatch_automation_definition(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let existing = suite
                 .get_record::<Value>("automation", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let cur_rev = existing
                 .as_ref()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                .and_then(|v| v.u64_any(&["revision"]))
                 .unwrap_or(if existing.is_some() { 1 } else { 0 });
-            if let Some(exp) = input
-                .get("expected_revision")
-                .or_else(|| payload.get("expected_revision"))
-                .and_then(|v| v.as_u64())
+            if let Some(exp) = pick_u64(&[input, payload], &["expected_revision"])
             {
                 if cur_rev != exp {
                     return Err((
@@ -5524,7 +4849,7 @@ fn dispatch_automation_definition(
             }
             let prev_created = existing
                 .as_ref()
-                .and_then(|v| v.get("created_at_ms").and_then(|c| c.as_i64()));
+                .and_then(|v| v.i64_any(&["created_at_ms"]));
             let mut merged = existing.unwrap_or_else(|| json!({"id": id}));
             if let (Some(dst), Some(src)) = (merged.as_object_mut(), record.as_object()) {
                 for (k, v) in src {
@@ -5533,7 +4858,7 @@ fn dispatch_automation_definition(
                     }
                 }
                 dst.insert("id".into(), json!(id));
-                let next_rev = match src.get("revision").and_then(|r| r.as_u64()) {
+                let next_rev = match src.u64_any(&["revision"]) {
                     Some(r) if r > cur_rev => r,
                     _ => cur_rev + 1,
                 };
@@ -5550,7 +4875,7 @@ fn dispatch_automation_definition(
             }
             suite
                 .upsert_record("automation", id, &merged)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(merged)
         }
         "pause" | "resume" => {
@@ -5563,7 +4888,7 @@ fn dispatch_automation_definition(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let mut rec = suite
                 .get_record::<Value>("automation", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or(("not_found", format!("automation '{id}' not found")))?;
             let enabled = op == "resume";
             if let Some(obj) = rec.as_object_mut() {
@@ -5573,7 +4898,7 @@ fn dispatch_automation_definition(
             }
             suite
                 .upsert_record("automation", id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "id": id, "enabled": enabled, "record": rec}))
         }
         "delete" => {
@@ -5586,7 +4911,7 @@ fn dispatch_automation_definition(
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let deleted = suite
                 .delete_record("automation", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!(deleted))
         }
         other => Err((
@@ -5605,18 +4930,9 @@ fn dispatch_automation_run(
     let input = payload.get("input").unwrap_or(payload);
     match op {
         "enqueue" => {
-            let automation_id = input
-                .get("automation_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let occurrence_key = input
-                .get("occurrence_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
+            let automation_id = input.str_or(&["automation_id"], "");
+            let occurrence_key = input.str_or(&["occurrence_key"], "");
+            let id = input.str_any(&["run_id", "id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
@@ -5641,9 +4957,7 @@ fn dispatch_automation_run(
                         .as_i64()
                         .or_else(|| definition.as_ref().and_then(|d| d["revision"].as_i64()))
                         .unwrap_or(1);
-                    let ts = input
-                        .get("created_at_ms")
-                        .and_then(|v| v.as_i64())
+                    let ts = input.i64_any(&["created_at_ms"])
                         .unwrap_or_else(now_ms);
                     let mut rec = input.clone();
                     if let Some(obj) = rec.as_object_mut() {
@@ -5660,29 +4974,20 @@ fn dispatch_automation_run(
                     tx.put_module_record("automation_run", &id, &rec)?;
                     Ok(Some(rec))
                 })
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             record.ok_or((
                 "conflict",
                 "Run ID belongs to an existing occurrence".into(),
             ))
         }
         "claim" => {
-            let worker_id = input
-                .get("worker_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("local-worker");
-            let lease_token = input
-                .get("lease_token")
-                .and_then(|v| v.as_str())
+            let worker_id = input.str_or(&["worker_id"], "local-worker");
+            let lease_token = input.str_any(&["lease_token"])
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let now = input
-                .get("now_ms")
-                .and_then(|v| v.as_i64())
+            let now = input.i64_any(&["now_ms"])
                 .unwrap_or_else(now_ms);
-            let lease_until = input
-                .get("lease_until_ms")
-                .and_then(|v| v.as_i64())
+            let lease_until = input.i64_any(&["lease_until_ms"])
                 .unwrap_or_else(|| now.saturating_add(60_000));
             if lease_until <= now || lease_token.is_empty() {
                 return Ok(json!(false));
@@ -5698,10 +5003,7 @@ fn dispatch_automation_run(
                     let Some(mut rec) = tx.next_queued_automation(target_id, now)? else {
                         return Ok(json!(false));
                     };
-                    let rid = rec
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let rid = rec.str_or(&["id"], "")
                         .to_string();
                     let attempt = rec["attempt"].as_i64().unwrap_or(0).saturating_add(1);
                     if let Some(obj) = rec.as_object_mut() {
@@ -5717,7 +5019,7 @@ fn dispatch_automation_run(
                     tx.put_module_record("automation_run", &rid, &rec)?;
                     Ok(json!(true))
                 })
-                .map_err(|e| ("storage_error", e.to_string()))
+                .storage_err()
         }
         "heartbeat" | "complete" | "fail" | "retry" => {
             let id = input
@@ -5790,7 +5092,7 @@ fn dispatch_automation_run(
                     rec["updated_at_ms"] = json!(timestamp);
                     true
                 })
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!(updated.is_some()))
         }
         "load" | "get" => {
@@ -5804,24 +5106,18 @@ fn dispatch_automation_run(
                 .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
             let found = suite
                 .get_record::<Value>("automation_run", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(found.unwrap_or(Value::Null))
         }
         "list" => {
-            let filter_auto = input
-                .get("automation_id")
-                .or_else(|| payload.get("automation_id"))
-                .and_then(|v| v.as_str());
-            let limit = input
-                .get("limit")
-                .or_else(|| payload.get("limit"))
-                .and_then(|v| v.as_u64())
+            let filter_auto = pick_str(&[input, payload], &["automation_id"]);
+            let limit = pick_u64(&[input, payload], &["limit"])
                 .unwrap_or(200) as usize;
             let mut items: Vec<Value> = suite
                 .list_records("automation_run")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             if let Some(aid) = filter_auto {
-                items.retain(|r| r.get("automation_id").and_then(|v| v.as_str()) == Some(aid));
+                items.retain(|r| r.str_any(&["automation_id"]) == Some(aid));
             }
             for item in &mut items {
                 if let Some(obj) = item.as_object_mut() {
@@ -5841,7 +5137,7 @@ fn dispatch_automation_run(
                 .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
             let deleted = suite
                 .delete_record("automation_run", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         other => Err((

@@ -1,5 +1,6 @@
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.charset
@@ -26,7 +27,6 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -68,7 +68,7 @@ internal fun buildDataSourceUsageRecords(
 }
 
 object DataSourceDocumentInspector {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = NolaJson.LenientHttp
     private val secretPattern = Regex(
         "(?i)(\\\"?(?:api[_-]?key|authorization|token|secret|password)\\\"?\\s*[:=]\\s*)(\\\"?)[^\\\",\\s}]+(\\\"?)"
     )

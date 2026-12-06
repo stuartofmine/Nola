@@ -1,12 +1,12 @@
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.domain.model.RemoteModelEndpointURL
 import com.nola.domain.model.ModelExecutionCapabilities
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,7 +20,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val supportsDeviceProvider: Boolean get() = wireProtocol == "chat_completions" || wireProtocol == "responses"
     }
 
-    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val json = NolaJson.Wire
 
     private fun profiles() = runtime.listModelProfiles().filter {
         it.provider == "openai-compatible" && it.runtime == "remote" && it.enabled
@@ -205,7 +205,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
     )
 }
 
-private val remoteModelConfigJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+private val remoteModelConfigJson = NolaJson.Wire
 
 private fun parseRemoteModelSource(profile: CanonicalModelProfile): AndroidModelConfiguration.Source =
     remoteModelConfigJson.decodeFromString<AndroidModelConfiguration.Source>(profile.sourceJson).also {

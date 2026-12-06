@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Transactional session branching, rewinding and idempotent resend preparation.
 
-use super::{Store, StoreError};
+use super::{query_json_opt, upsert_kv_raw, Store, StoreError};
 use nola_types::{now_ms, Session};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
+
+macro_rules! visible_turn_kinds {
+    () => {
+        "('user_message','chat_user','assistant_message','chat_assistant','turn_completed')"
+    };
+}
 
 /// A client can address a turn by event sequence or by its opaque message ID.
 #[derive(Clone, Copy)]
@@ -18,11 +24,13 @@ impl HistoryBoundary<'_> {
         match self {
             Self::Sequence(seq) => Ok(seq),
             Self::Message(id) => Ok(tx.query_row(
-                "SELECT seq FROM events WHERE scope=?1
-                 AND kind IN ('user_message','chat_user','assistant_message','chat_assistant','turn_completed')
-                 AND LOWER(COALESCE(NULLIF(COALESCE(json_extract(payload_json,'$.id'),
+                concat!(
+                    "SELECT seq FROM events WHERE scope=?1 AND kind IN ",
+                    visible_turn_kinds!(),
+                    " AND LOWER(COALESCE(NULLIF(COALESCE(json_extract(payload_json,'$.id'),
                      json_extract(payload_json,'$.message_id')),''),'msg-' || seq))=LOWER(?2)
-                 ORDER BY seq LIMIT 1",
+                     ORDER BY seq LIMIT 1"
+                ),
                 params![scope, id], |row| row.get(0),
             )?),
         }
@@ -100,9 +108,11 @@ fn recovered_paired_inputs(conn: &Connection, scope: &str) -> Result<Vec<(i64, V
     let mut conflicts = std::collections::HashSet::new();
     let mut assistant_runs = std::collections::HashMap::new();
     let mut last_user = false;
-    let mut visible = conn.prepare_cached(
-        "SELECT seq, kind, payload_json FROM events WHERE scope=?1 AND kind IN
-         ('user_message','chat_user','assistant_message','chat_assistant','turn_completed') ORDER BY seq")?;
+    let mut visible = conn.prepare_cached(concat!(
+        "SELECT seq, kind, payload_json FROM events WHERE scope=?1 AND kind IN ",
+        visible_turn_kinds!(),
+        " ORDER BY seq"
+    ))?;
     let mut visible_rows = visible.query([scope])?;
     while let Some(row) = visible_rows.next()? {
         let payload: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
@@ -244,27 +254,18 @@ impl Store {
         prepared: Value,
     ) -> Result<Value, StoreError> {
         self.run_write_tx(|tx| {
-            if let Some(raw) = tx
-                .query_row(
-                    "SELECT value_json FROM kv WHERE key=?1",
-                    [operation_key],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
+            if let Some(existing) =
+                query_json_opt(tx, "SELECT value_json FROM kv WHERE key=?1", [operation_key])?
             {
-                return Ok(serde_json::from_str(&raw)?);
+                return Ok(existing);
             }
             if let Some(boundary) = from {
                 truncate(tx, scope, boundary.resolve_for_rewind(tx, scope)?)?;
             }
             let raw = serde_json::to_string(&prepared)?;
+            let ts = now_ms();
             for key in [operation_key, latest_key] {
-                tx.execute(
-                    "INSERT INTO kv(key,value_json,updated_at_ms) VALUES (?1,?2,?3)
-                            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,
-                            updated_at_ms=excluded.updated_at_ms",
-                    params![key, raw, now_ms()],
-                )?;
+                upsert_kv_raw(tx, key, &raw, ts)?;
             }
             Ok(prepared)
         })
@@ -316,15 +317,11 @@ fn trim_model_history(
     from: i64,
 ) -> Result<(), StoreError> {
     let key = format!("session_state:{dest}");
-    let Some(raw) = conn
-        .query_row("SELECT value_json FROM kv WHERE key=?1", [&key], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()?
+    let Some(mut state): Option<Value> =
+        query_json_opt(conn, "SELECT value_json FROM kv WHERE key=?1", [&key])?
     else {
         return Ok(());
     };
-    let mut state: Value = serde_json::from_str(&raw)?;
     let Some(history) = state.get_mut("history").and_then(Value::as_array_mut) else {
         return Ok(());
     };
@@ -349,27 +346,23 @@ fn retained_history_len(
     if history.is_empty() {
         return Ok(0);
     }
-    let first_removed: Option<String> = conn
-        .query_row(
-            "SELECT kind FROM events WHERE scope=?1 AND seq>=?2 AND kind IN
-         ('user_message','chat_user','assistant_message','chat_assistant','turn_completed')
-         ORDER BY seq LIMIT 1",
-            params![source, from],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(kind) = first_removed else {
+    let query_turn_kind = |sql: &str| -> Result<Option<String>, StoreError> {
+        Ok(conn
+            .query_row(sql, params![source, from], |r| r.get(0))
+            .optional()?)
+    };
+    let Some(kind) = query_turn_kind(concat!(
+        "SELECT kind FROM events WHERE scope=?1 AND seq>=?2 AND kind IN ",
+        visible_turn_kinds!(),
+        " ORDER BY seq LIMIT 1"
+    ))? else {
         return Ok(history.len());
     };
-    let previous: Option<String> = conn
-        .query_row(
-            "SELECT kind FROM events WHERE scope=?1 AND seq<?2 AND kind IN
-         ('user_message','chat_user','assistant_message','chat_assistant','turn_completed')
-         ORDER BY seq DESC LIMIT 1",
-            params![source, from],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let previous = query_turn_kind(concat!(
+        "SELECT kind FROM events WHERE scope=?1 AND seq<?2 AND kind IN ",
+        visible_turn_kinds!(),
+        " ORDER BY seq DESC LIMIT 1"
+    ))?;
     let has_compaction: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM events WHERE scope=?1 AND kind='compaction')",

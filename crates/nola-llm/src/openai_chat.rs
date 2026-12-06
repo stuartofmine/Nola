@@ -23,23 +23,26 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::adapter::{
-    audio_format_for_mime, collect_request_media, finalize_response, format_tail_reminders,
-    join_frozen_system_prefix, normalized_wire_reasoning_effort, parse_tool_arguments,
-    BuiltHttpRequest, LlmError, ProtocolMediaLimits, ProviderWireAdapter,
+    audio_format_for_mime, finalize_response, format_tail_reminders, join_frozen_system_prefix,
+    normalized_wire_reasoning_effort, parse_tool_arguments, BuiltHttpRequest, LlmError,
+    ProtocolMediaLimits, ProviderWireAdapter,
 };
-use crate::sse::{ReasoningProgressGuard, SseReader};
+use crate::streaming::{
+    allows_tool_calls, bearer_headers, finalize_partial_tool_calls, for_each_sse_frame,
+    normalized_media_mime, owned_str, resolve_v1_endpoint, str_field, validate_request_media,
+    SseFrame, SseResponseAccumulator,
+};
 
 pub struct OpenAiChatAdapter;
 
-fn chat_endpoint(base: &str) -> String {
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with("/chat/completions") {
-        trimmed.to_string()
-    } else if trimmed.ends_with("/v1") {
-        format!("{trimmed}/chat/completions")
+fn append_paragraph(obj: &mut serde_json::Map<String, Value>, key: &str, text: &str) {
+    let prev = obj.get(key).and_then(Value::as_str).unwrap_or("");
+    let merged = if prev.is_empty() {
+        text.to_string()
     } else {
-        format!("{trimmed}/v1/chat/completions")
-    }
+        format!("{prev}\n\n{text}")
+    };
+    obj.insert(key.into(), Value::String(merged));
 }
 
 fn is_deepseek_chat_route(route: &ModelRouteConfig) -> bool {
@@ -63,13 +66,8 @@ fn user_content_value(text: &str, media: &[MediaAttachment]) -> Value {
         parts.push(json!({"type": "text", "text": text}));
     }
     for att in media {
-        let raw_mime = att.mime_type.trim().to_ascii_lowercase();
-        let mime = if raw_mime == "image/jpg" {
-            "image/jpeg"
-        } else {
-            raw_mime.as_str()
-        };
-        if let Some(audio_fmt) = audio_format_for_mime(mime) {
+        let mime = normalized_media_mime(&att.mime_type);
+        if let Some(audio_fmt) = audio_format_for_mime(&mime) {
             parts.push(json!({
                 "type": "input_audio",
                 "input_audio": {
@@ -103,15 +101,6 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         ProtocolMediaLimits::OPENAI_CHAT
     }
 
-    fn build_request(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-    ) -> Result<BuiltHttpRequest, LlmError> {
-        self.build_request_with_params(route, req, &GenerationParams::default(), stream)
-    }
-
     fn build_request_with_params(
         &self,
         route: &ModelRouteConfig,
@@ -119,9 +108,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         params: &GenerationParams,
         stream: bool,
     ) -> Result<BuiltHttpRequest, LlmError> {
-        let all_media = collect_request_media(req);
-        self.media_limits()
-            .validate_all(&all_media, &route.capabilities)?;
+        validate_request_media(self.media_limits(), req, &route.capabilities)?;
 
         let mut messages: Vec<Value> = Vec::new();
         let system_text = join_frozen_system_prefix(req);
@@ -169,48 +156,23 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                     };
                     // Coalesce consecutive text-only assistant messages (without tool_calls)
                     // so strict alternating-role endpoints (DeepSeek/Mistral/vLLM) never 400.
-                    let coalesced = if tool_calls.is_empty() {
-                        if let Some(prev) = messages.last_mut().and_then(|v| v.as_object_mut()) {
-                            let prev_is_text_only_assistant = prev
-                                .get("role")
-                                .and_then(|v| v.as_str())
-                                == Some("assistant")
-                                && prev.get("tool_calls").is_none();
-                            if prev_is_text_only_assistant {
+                    let coalesced = tool_calls.is_empty()
+                        && messages
+                            .last_mut()
+                            .and_then(Value::as_object_mut)
+                            .filter(|prev| {
+                                prev.get("role").and_then(Value::as_str) == Some("assistant")
+                                    && !prev.contains_key("tool_calls")
+                            })
+                            .map(|prev| {
                                 if !content.is_empty() {
-                                    let prev_content = prev
-                                        .get("content")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("");
-                                    let merged = if prev_content.is_empty() {
-                                        content.clone()
-                                    } else {
-                                        format!("{prev_content}\n\n{content}")
-                                    };
-                                    prev.insert("content".into(), Value::String(merged));
+                                    append_paragraph(prev, "content", content);
                                 }
                                 if let Some(r) = reasoning_str {
-                                    let prev_r = prev
-                                        .get("reasoning_content")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("");
-                                    let merged_r = if prev_r.is_empty() {
-                                        r.to_string()
-                                    } else {
-                                        format!("{prev_r}\n\n{r}")
-                                    };
-                                    prev.insert("reasoning_content".into(), Value::String(merged_r));
+                                    append_paragraph(prev, "reasoning_content", r);
                                 }
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
+                            })
+                            .is_some();
                     if !coalesced {
                         let mut obj = serde_json::Map::new();
                         obj.insert("role".into(), Value::String("assistant".into()));
@@ -351,18 +313,9 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             );
         }
 
-        let mut headers = BTreeMap::new();
-        headers.insert("content-type".into(), "application/json".into());
-        if !route.api_key.trim().is_empty() {
-            headers.insert(
-                "authorization".into(),
-                format!("Bearer {}", route.api_key.trim()),
-            );
-        }
-
         Ok(BuiltHttpRequest {
-            url: chat_endpoint(&route.endpoint),
-            headers,
+            url: resolve_v1_endpoint(&route.endpoint, "/chat/completions"),
+            headers: bearer_headers(&route.api_key),
             body: Value::Object(body),
         })
     }
@@ -374,52 +327,27 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
     ) -> Result<NormalizedModelResponse, LlmError> {
         let choice = body
             .get("choices")
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_array)
             .and_then(|arr| arr.first())
             .ok_or_else(|| LlmError::Wire("chat completion response missing choices[0]".into()))?;
         let msg = choice
             .get("message")
             .ok_or_else(|| LlmError::Wire("chat completion choice missing message".into()))?;
 
-        let content = msg
-            .get("content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let reasoning = msg
-            .get("reasoning_content")
-            .or_else(|| msg.get("reasoning"))
-            .and_then(|v| v.as_str())
+        let content = str_field(msg, "content").unwrap_or("").to_string();
+        let reasoning = str_field(msg, "reasoning_content")
+            .or_else(|| str_field(msg, "reasoning"))
             .map(ToString::to_string);
-
-        let finish = choice
-            .get("finish_reason")
-            .and_then(|v| v.as_str())
-            .unwrap_or("stop");
-        let stop_reason = map_finish_reason(finish);
+        let stop_reason = map_finish_reason(str_field(choice, "finish_reason").unwrap_or("stop"));
 
         let mut tool_calls = Vec::new();
-        if !matches!(
-            stop_reason,
-            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-        ) {
-            if let Some(arr) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+        if allows_tool_calls(stop_reason) {
+            if let Some(arr) = msg.get("tool_calls").and_then(Value::as_array) {
                 for (i, tc) in arr.iter().enumerate() {
-                    let call_id = tc
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("call_{i}"));
+                    let call_id = owned_str(tc, "id").unwrap_or_else(|| format!("call_{i}"));
                     let func = tc.get("function").unwrap_or(&Value::Null);
-                    let name = func
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let raw_args = func
-                        .get("arguments")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("{}");
+                    let name = str_field(func, "name").unwrap_or("").to_string();
+                    let raw_args = str_field(func, "arguments").unwrap_or("{}");
                     if !name.is_empty() {
                         tool_calls.push(ModelToolCall {
                             call_id,
@@ -431,28 +359,16 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             }
         }
 
-        let usage = parse_openai_usage(body.get("usage"));
         Ok(finalize_response(
-            body.get("id").and_then(|v| v.as_str()).map(ToString::to_string),
-            body.get("model")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
+            owned_str(body, "id"),
+            owned_str(body, "model"),
             content,
             reasoning,
             tool_calls,
             stop_reason,
-            usage,
+            parse_openai_usage(body.get("usage")),
             None,
         ))
-    }
-
-    fn parse_sse_stream(
-        &self,
-        route: &ModelRouteConfig,
-        reader: &mut dyn BufRead,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        self.parse_sse_stream_cancellable(route, reader, None, on_delta)
     }
 
     fn parse_sse_stream_cancellable(
@@ -462,154 +378,92 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         cancel: Option<Arc<AtomicBool>>,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let mut sse = SseReader::new(reader).with_cancel(cancel);
-        let mut reasoning_guard = ReasoningProgressGuard::new();
-        let mut response_id: Option<String> = None;
-        let mut response_model: Option<String> = None;
-        let mut content = String::new();
-        let mut reasoning = String::new();
-        let mut stop_reason = ModelStopReason::Stop;
-        let mut usage = TokenUsage::default();
+        let mut acc = SseResponseAccumulator::new();
         let mut partial_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
-        let mut saw_terminal = false;
 
-        while let Some(ev) = sse.next_event()? {
-            let trimmed = ev.data.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed == "[DONE]" {
-                saw_terminal = true;
-                continue;
-            }
-            let chunk: Value = serde_json::from_str(trimmed)?;
+        for_each_sse_frame(reader, cancel, |frame| {
+            let chunk = match frame {
+                SseFrame::Done => {
+                    acc.saw_terminal = true;
+                    return Ok(());
+                }
+                SseFrame::Json { payload, .. } => payload,
+            };
             if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
                 return Err(LlmError::Wire(format!("chat SSE error frame: {err}")));
             }
-            if response_id.is_none() {
-                response_id = chunk
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-            }
-            if response_model.is_none() {
-                response_model = chunk
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-            }
+            acc.set_id_if_none(str_field(&chunk, "id"));
+            acc.set_model_if_none(str_field(&chunk, "model"));
             if let Some(u) = chunk.get("usage").filter(|v| v.is_object()) {
-                usage = parse_openai_usage(Some(u));
+                acc.usage = parse_openai_usage(Some(u));
             }
             let Some(choice) = chunk
                 .get("choices")
-                .and_then(|v| v.as_array())
+                .and_then(Value::as_array)
                 .and_then(|a| a.first())
             else {
-                continue;
+                return Ok(());
             };
-            if let Some(fr) = choice.get("finish_reason").and_then(|v| v.as_str()) {
-                stop_reason = map_finish_reason(fr);
-                saw_terminal = true;
+            if let Some(fr) = str_field(choice, "finish_reason") {
+                acc.stop_reason = map_finish_reason(fr);
+                acc.saw_terminal = true;
             }
             let Some(delta) = choice.get("delta") else {
-                continue;
+                return Ok(());
             };
-            if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
-                if !text.is_empty() {
-                    content.push_str(text);
-                    on_delta(ModelStreamDelta::Text(text.to_string()));
-                }
+            if let Some(text) = str_field(delta, "content") {
+                acc.push_text(text, on_delta);
             }
-            if let Some(r) = delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
-                .and_then(|v| v.as_str())
+            if let Some(r) = str_field(delta, "reasoning_content")
+                .or_else(|| str_field(delta, "reasoning"))
             {
-                if !r.is_empty() {
-                    reasoning_guard.observe_reasoning(r)?;
-                    reasoning.push_str(r);
-                    on_delta(ModelStreamDelta::Reasoning(r.to_string()));
-                }
+                acc.push_reasoning(r, on_delta)?;
             }
-            if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for (pos, tc) in calls.iter().enumerate() {
                     let idx = tc
                         .get("index")
-                        .and_then(|v| v.as_u64())
+                        .and_then(Value::as_u64)
                         .map(|n| n as usize)
                         .unwrap_or(pos);
                     let entry = partial_calls
                         .entry(idx)
                         .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
-                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
-                        if !id.is_empty() {
-                            entry.0 = id.to_string();
-                        }
+                    if let Some(id) = str_field(tc, "id").filter(|s| !s.is_empty()) {
+                        entry.0 = id.to_string();
                     }
                     if let Some(func) = tc.get("function") {
-                        if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
-                            if !name.is_empty() {
-                                let was_empty = entry.1.is_empty();
-                                entry.1.push_str(name);
-                                if was_empty {
-                                    on_delta(ModelStreamDelta::ToolCallStart {
-                                        call_id: entry.0.clone(),
-                                        name: entry.1.clone(),
-                                    });
-                                }
-                            }
-                        }
-                        if let Some(args_delta) = func.get("arguments").and_then(|v| v.as_str()) {
-                            if !args_delta.is_empty() {
-                                entry.2.push_str(args_delta);
-                                on_delta(ModelStreamDelta::ToolCallArgsDelta {
+                        if let Some(name) = str_field(func, "name").filter(|s| !s.is_empty()) {
+                            let was_empty = entry.1.is_empty();
+                            entry.1.push_str(name);
+                            if was_empty {
+                                on_delta(ModelStreamDelta::ToolCallStart {
                                     call_id: entry.0.clone(),
-                                    delta: args_delta.to_string(),
+                                    name: entry.1.clone(),
                                 });
                             }
                         }
+                        if let Some(args_delta) =
+                            str_field(func, "arguments").filter(|s| !s.is_empty())
+                        {
+                            entry.2.push_str(args_delta);
+                            on_delta(ModelStreamDelta::ToolCallArgsDelta {
+                                call_id: entry.0.clone(),
+                                delta: args_delta.to_string(),
+                            });
+                        }
                     }
                 }
             }
-        }
+            Ok(())
+        })?;
 
-        if !saw_terminal {
-            return Err(LlmError::Wire(
-                "chat SSE stream ended prematurely without finish_reason or [DONE]".into(),
-            ));
-        }
-
-        let mut tool_calls = Vec::new();
-        if !matches!(
-            stop_reason,
-            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-        ) {
-            for (_, (call_id, name, raw_args)) in partial_calls {
-                if !name.is_empty() {
-                    tool_calls.push(ModelToolCall {
-                        call_id,
-                        name,
-                        arguments: parse_tool_arguments(&raw_args)?,
-                    });
-                }
-            }
-        }
-
-        Ok(finalize_response(
-            response_id,
-            response_model,
-            content,
-            if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning)
-            },
-            tool_calls,
-            stop_reason,
-            usage,
-            None,
-        ))
+        acc.require_terminal(
+            "chat SSE stream ended prematurely without finish_reason or [DONE]",
+        )?;
+        let tool_calls =
+            finalize_partial_tool_calls(acc.stop_reason, partial_calls.into_values())?;
+        Ok(acc.finalize(tool_calls, None))
     }
 }
 

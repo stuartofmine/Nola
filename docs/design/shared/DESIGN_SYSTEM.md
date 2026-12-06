@@ -2,11 +2,11 @@
 
 # Nola 视觉系统与组件规范
 
-核对：2026-11-14。现行组件行为以本页、[对话设计](CONVERSATION_UI_DESIGN.md)和[检查器规范](CONVERSATION_INSPECTOR.md)为准。跨端颜色角色、字号阶梯、圆角与间距以机器可读真源 [shared/design-tokens/tokens.json](../../../shared/design-tokens/tokens.json) 为准，并由 `python3 scripts/check_design_tokens.py` 执行跨平台对齐与 WCAG AA 对比度门禁。原型[视觉规范](../prototype/docs/DESIGN-SPEC.md)保留总体视觉方向，避免从历史截图复制另一套常量。
+核对：2026-11-14。现行组件行为以本页、[对话设计](CONVERSATION_UI_DESIGN.md)和[检查器规范](CONVERSATION_INSPECTOR.md)为准。跨端颜色角色、字号阶梯、圆角与间距以机器可读真源 [shared/design-tokens/tokens.json](../../../shared/design-tokens/tokens.json) 为准，并由 `python3 scripts/check_design_tokens.py` 执行跨平台对齐与 WCAG AA 对比度门禁。
 
 ## 适用范围与层级
 
-这份规范记录接受的视觉方向及跨端映射；原型是静态 HTML/CSS/JavaScript 演示，不等于生产客户端已实现。源码功能依据和已测范围见[能力覆盖矩阵](../prototype/FEATURE-COVERAGE.csv)，原型检查与生产验收边界见[验证说明](../prototype/docs/VALIDATION.md)。
+这份规范记录接受的视觉方向及跨端映射；生产验收边界见[验证范围](../../quality/VALIDATION_SCOPE.md)。
 
 日期化色值、平台截图与原型版本不另立一套现行色板。各端通过语义主题资源定义实际表面、强调、边界与状态色；历史记录不得覆盖当前交互和可访问性要求。执行、审批和数据语义仍分别由[对话与工具设计](CONVERSATION_UI_DESIGN.md)、[权限恢复契约](权限配置与恢复交互_20261016.md)及 Core 契约约束。
 

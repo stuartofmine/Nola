@@ -1,11 +1,8 @@
 <script lang="ts">
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
-    import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { tick } from 'svelte';
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
@@ -78,8 +75,7 @@
         } catch (cause) { error = cause instanceof ModelValidationError ? cause.issue : errorMessage(cause); }
         finally { setBusy(false); }
     }
-    function beforeUnload(event: BeforeUnloadEvent) {
-        if (!acceptsWorkspaceUnload(event)) return; if (dirty) { event.preventDefault(); event.returnValue = ''; } }
+    const beforeUnload = workspaceBeforeUnload(() => dirty);
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />

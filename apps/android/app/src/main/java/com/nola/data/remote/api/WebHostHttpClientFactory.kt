@@ -1,5 +1,6 @@
 package com.nola.data.remote.api
 
+import com.nola.core.NolaJson
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -15,7 +16,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
-import kotlinx.serialization.json.Json
 
 internal fun normalizeCertificateSha256(value: String?): String? {
     val trimmed = value.orEmpty().trim()
@@ -150,11 +150,7 @@ class WebHostHttpClientFactory @Inject constructor(
             }
         }
         install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                isLenient = true
-                prettyPrint = false
-            })
+            json(NolaJson.LenientHttp)
         }
         install(Logging) {
             level = LogLevel.INFO

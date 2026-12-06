@@ -195,17 +195,3 @@ class AgentTraceSession(
         payload = payload,
     )
 }
-
-private fun resourcesFor(
-    toolName: String,
-    arguments: Map<String, String>,
-): List<AgentTraceResource> {
-    val path = arguments["path"] ?: arguments["file"] ?: arguments["url"] ?: arguments["query"] ?: return emptyList()
-    val operation = when {
-        toolName.contains("search", ignoreCase = true) -> "search"
-        toolName.contains("read", ignoreCase = true) -> "read"
-        toolName.contains("write", ignoreCase = true) || toolName.contains("edit", ignoreCase = true) -> "write"
-        else -> "open"
-    }
-    return listOf(AgentTraceResource(uri = path, operation = operation, displayName = path.substringAfterLast('/')))
-}

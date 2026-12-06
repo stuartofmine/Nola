@@ -50,7 +50,6 @@ write_dependency_file() {
     {
       find \
         "$ROOT/crates" \
-        "$ROOT/third_party/a2ui/spec" \
         -type d \( -name target -o -name 'target_*' -o -name tests \) -prune -o \
         -type f \( -name '*.rs' -o -name '*.json' -o -name 'Cargo.toml' -o -name 'build.rs' -o -name '*.sql' -o -name '*.h' \) \
         -print

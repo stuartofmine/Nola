@@ -11,11 +11,11 @@ use std::sync::Arc;
 use nola_store::{Store, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{path_within_workspace, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, CapabilityDomain, SkillDescriptor, ToolExecutionResult, ToolSchema, ToolSpec,
-    ToolTier,
+    new_id, now_ms, CapabilityDomain, SkillDescriptor, ToolExecutionResult, ToolSpec,
 };
 use serde_json::{json, Value};
 
+use crate::tool_helpers::{deferred_spec, err_tool, ok_json, unsupported_action, Args};
 use crate::ModulesSuite;
 
 const MAX_SKILL_DOWNLOAD_BYTES: u64 = 256 * 1024;
@@ -822,109 +822,75 @@ struct GithubSkillTool {
 
 impl ToolHandler for GithubSkillTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "github_skill".into(),
-                description: "Search GitHub for Nola SKILL.md repositories or install a skill into .nola/skills (action: find|install).".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["find", "install"] },
-                        "query": { "type": "string", "description": "Search keywords (for action=find)" },
-                        "repo": { "type": "string", "description": "owner/repo (for action=install)" },
-                        "branch": { "type": "string", "description": "Git ref (default HEAD)" },
-                        "skill_path": { "type": "string", "description": "Path to SKILL.md in repo (default SKILL.md)" },
-                        "name": { "type": "string", "description": "Local skill directory name" }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Network,
-            read_only: false,
-        }
+        deferred_spec(
+            "github_skill",
+            "Search GitHub for Nola SKILL.md repositories or install a skill into .nola/skills (action: find|install).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["find", "install"] },
+                    "query": { "type": "string", "description": "Search keywords (for action=find)" },
+                    "repo": { "type": "string", "description": "owner/repo (for action=install)" },
+                    "branch": { "type": "string", "description": "Git ref (default HEAD)" },
+                    "skill_path": { "type": "string", "description": "Path to SKILL.md in repo (default SKILL.md)" },
+                    "name": { "type": "string", "description": "Local skill directory name" }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::Network,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         if !ctx.network_allowed {
-            return ToolExecutionResult::err_structured(
-                "network_denied",
-                "github_skill blocked by network policy",
-                None,
-            );
+            return err_tool("network_denied", "github_skill blocked by network policy");
         }
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("find") {
+        let a = Args(&args);
+        match a.str_or("action", "find") {
             "find" => {
-                let q = args
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("SKILL.md");
-                let limit = args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize);
-                match search_github_skills(q, limit) {
+                let q = a.str_trimmed("query").unwrap_or("SKILL.md");
+                match search_github_skills(q, a.u64("limit").map(|n| n as usize)) {
                     Ok(items) => {
                         let count = items.len();
-                        ToolExecutionResult::ok_structured(
+                        ok_json(
                             json!({"count": count, "repositories": items}),
                             format!("Found {count} GitHub skill repo(s)"),
                         )
                     }
-                    Err((code, msg)) => ToolExecutionResult::err_structured(code, msg, None),
+                    Err((code, msg)) => err_tool(code, msg),
                 }
             }
             "install" => {
                 let client = match github_http_client() {
                     Ok(c) => c,
-                    Err((code, msg)) => return ToolExecutionResult::err_structured(code, msg, None),
+                    Err((code, msg)) => return err_tool(code, msg),
                 };
-                let Some(repo) = args.get("repo").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'repo' (owner/name)", None);
+                let Some(repo) = a.str("repo") else {
+                    return err_tool("missing_param", "missing 'repo' (owner/name)");
                 };
                 let parts: Vec<&str> = repo.split('/').collect();
-                if parts.len() != 2
-                    || !is_valid_github_segment(parts[0])
-                    || !is_valid_github_segment(parts[1])
-                {
-                    return ToolExecutionResult::err_structured(
-                        "invalid_repo",
-                        "repo must strictly be 'owner/name' using [A-Za-z0-9._-]",
-                        None,
-                    );
+                if parts.len() != 2 || !is_valid_github_segment(parts[0]) || !is_valid_github_segment(parts[1]) {
+                    return err_tool("invalid_repo", "repo must strictly be 'owner/name' using [A-Za-z0-9._-]");
                 }
-                let skill_path = args
-                    .get("skill_path")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("SKILL.md")
-                    .trim_start_matches('/');
+                let skill_path = a.str_or("skill_path", "SKILL.md").trim_start_matches('/');
                 if skill_path.is_empty()
-                    || skill_path.contains('?')
-                    || skill_path.contains('#')
-                    || skill_path.contains('\\')
+                    || skill_path.contains(['?', '#', '\\'])
                     || !skill_path.split('/').all(is_valid_github_segment)
                 {
-                    return ToolExecutionResult::err_structured(
-                        "invalid_path",
-                        "invalid skill_path segment or traversal forbidden",
-                        None,
-                    );
+                    return err_tool("invalid_path", "invalid skill_path segment or traversal forbidden");
                 }
-                let name = args
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(parts[1]);
-                let safe_name: String = name
+                let safe_name: String = a
+                    .str_or("name", parts[1])
                     .chars()
                     .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
                     .collect();
                 if safe_name.is_empty() {
-                    return ToolExecutionResult::err_structured("invalid_name", "invalid skill name", None);
+                    return err_tool("invalid_name", "invalid skill name");
                 }
-                let branch = args.get("branch").and_then(Value::as_str).unwrap_or("HEAD");
+                let branch = a.str_or("branch", "HEAD");
                 if !is_valid_github_segment(branch) {
-                    return ToolExecutionResult::err_structured("invalid_repo", "invalid GitHub ref", None);
+                    return err_tool("invalid_repo", "invalid GitHub ref");
                 }
                 let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch}/{skill_path}");
                 let fetch = |url: &str, optional: bool| -> Result<Option<Vec<u8>>, String> {
@@ -936,8 +902,7 @@ impl ToolHandler for GithubSkillTool {
                         return Err(format!("{url}: HTTP {}", response.status()));
                     }
                     let mut bytes = Vec::new();
-                    response.take(MAX_SKILL_DOWNLOAD_BYTES + 1).read_to_end(&mut bytes)
-                        .map_err(|e| e.to_string())?;
+                    response.take(MAX_SKILL_DOWNLOAD_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                     if bytes.len() as u64 > MAX_SKILL_DOWNLOAD_BYTES {
                         return Err(format!("{url} exceeds {MAX_SKILL_DOWNLOAD_BYTES} bytes"));
                     }
@@ -949,14 +914,13 @@ impl ToolHandler for GithubSkillTool {
                         let catalog = discover_skills_detailed(
                             Some(&self.suite.store), &self.suite.workspace_root, self.suite.user_home.as_deref(),
                         );
-                        let load_name = catalog.iter()
-                            .find(|skill| skill["path"].as_str().is_some_and(|path| Path::new(path) == dest))
+                        let load_name = catalog
+                            .iter()
+                            .find(|skill| skill["path"].as_str().is_some_and(|p| Path::new(p) == dest))
                             .and_then(|skill| skill["name"].as_str());
-                        ToolExecutionResult::ok_structured(
+                        ok_json(
                             json!({
-                                "installed": true,
-                                "name": safe_name,
-                                "load_name": load_name,
+                                "installed": true, "name": safe_name, "load_name": load_name,
                                 "path": dest.display().to_string(),
                                 "base_directory": dest_dir.display().to_string(),
                                 "manifest_loaded": manifest_loaded,
@@ -968,12 +932,10 @@ impl ToolHandler for GithubSkillTool {
                             },
                         )
                     }
-                    Err((code, msg)) => {
-                        ToolExecutionResult::err_structured(code, msg, None)
-                    }
+                    Err((code, msg)) => err_tool(code, msg),
                 }
             }
-            other => ToolExecutionResult::err_structured("invalid_action", format!("unsupported github_skill action '{other}'"), None),
+            other => unsupported_action("github_skill", other),
         }
     }
 }
@@ -984,21 +946,18 @@ struct SkillLoadTool {
 
 impl ToolHandler for SkillLoadTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "skill_load".into(),
-                description: "List skills or load instructions by name. Call skill_load alone in its tool batch, then use the returned instructions before making other tool calls.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": "Exact skill ID, unique display name, or unique installation directory. Omit to list skills and IDs." }
-                    }
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: true,
-        }
+        deferred_spec(
+            "skill_load",
+            "List skills or load instructions by name. Call skill_load alone in its tool batch, then use the returned instructions before making other tool calls.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Exact skill ID, unique display name, or unique installation directory. Omit to list skills and IDs." }
+                }
+            }),
+            CapabilityDomain::System,
+            true,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
@@ -1007,69 +966,55 @@ impl ToolHandler for SkillLoadTool {
             &self.suite.workspace_root,
             self.suite.user_home.as_deref(),
         );
-        let Some(name) = args
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        else {
+        let Some(name) = Args(&args).str_trimmed("name") else {
             let list: Vec<Value> = detailed
                 .into_iter()
                 .map(|s| {
                     json!({
-                        "id": s["id"],
-                        "name": s["name"],
-                        "description": s["description"],
-                        "path": s["path"],
-                        "base_directory": s["base_directory"],
-                        "enabled": s["enabled"],
-                        "manifest": s["manifest"]
+                        "id": s["id"], "name": s["name"], "description": s["description"],
+                        "path": s["path"], "base_directory": s["base_directory"],
+                        "enabled": s["enabled"], "manifest": s["manifest"]
                     })
                 })
                 .collect();
             let count = list.len();
-            return ToolExecutionResult::ok_structured(
-                json!({"count": count, "skills": list}),
-                format!("Discovered {count} skill(s)"),
-            );
+            return ok_json(json!({"count": count, "skills": list}), format!("Discovered {count} skill(s)"));
         };
-        let name = name.trim();
         let skill = if let Some(by_id) = detailed.iter().find(|s| s["id"].as_str() == Some(name)) {
             Some(by_id)
         } else {
-            let mut candidates: Vec<_> = detailed.iter()
+            let mut candidates: Vec<_> = detailed
+                .iter()
                 .filter(|s| s["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
                 .collect();
             if candidates.is_empty() {
                 candidates.extend(detailed.iter().filter(|s| {
-                    s["base_directory"].as_str().and_then(|base| Path::new(base).file_name())
-                        .and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    s["base_directory"]
+                        .as_str()
+                        .and_then(|base| Path::new(base).file_name())
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
                 }));
             }
             if candidates.len() > 1 {
                 let ids: Vec<_> = candidates.iter().filter_map(|s| s["id"].as_str()).collect();
                 return ToolExecutionResult::err_structured(
-                    "ambiguous_skill", ids.join(", "), Some(json!({"candidate_ids": ids})),
+                    "ambiguous_skill",
+                    ids.join(", "),
+                    Some(json!({"candidate_ids": ids})),
                 );
             }
             candidates.pop()
         };
         match skill {
             Some(skill) => {
-                if skill.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
-                    return ToolExecutionResult::err_structured(
-                        "skill_disabled",
-                        format!("skill '{name}' is disabled"),
-                        None,
-                    );
+                if skill["enabled"].as_bool() == Some(false) {
+                    return err_tool("skill_disabled", format!("skill '{name}' is disabled"));
                 }
                 let sname = skill["name"].as_str().unwrap_or(name).to_string();
-                ToolExecutionResult::ok_structured(skill.clone(), format!("Loaded skill '{sname}'"))
+                ok_json(skill.clone(), format!("Loaded skill '{sname}'"))
             }
-            None => ToolExecutionResult::err_structured(
-                "skill_not_found",
-                format!("skill '{name}' not found"),
-                None,
-            ),
+            None => err_tool("skill_not_found", format!("skill '{name}' not found")),
         }
     }
 }
@@ -1267,69 +1212,40 @@ impl SkillSkipTool {
 
 impl ToolHandler for SkillSkipTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "skill_skip".into(),
-                description: "Explicitly record why an advertised skill was skipped for the current task.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": "Advertised skill name being skipped" },
-                        "reason": { "type": "string", "description": "Concise rationale for skipping the skill" },
-                        "session_id": { "type": "string", "description": "Optional session ID (defaults to current session)" }
-                    },
-                    "required": ["name", "reason"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "skill_skip",
+            "Explicitly record why an advertised skill was skipped for the current task.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Advertised skill name being skipped" },
+                    "reason": { "type": "string", "description": "Concise rationale for skipping the skill" },
+                    "session_id": { "type": "string", "description": "Optional session ID (defaults to current session)" }
+                },
+                "required": ["name", "reason"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(name) = args
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'name'", None);
+        let a = Args(&args);
+        let Some(name) = a.str_trimmed("name") else {
+            return err_tool("missing_param", "missing 'name'");
         };
-        let Some(reason) = args
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'reason'", None);
+        let Some(reason) = a.str_trimmed("reason") else {
+            return err_tool("missing_param", "missing 'reason'");
         };
-        let session_id = args
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(ctx.session_id.as_str());
-        let ts = now_ms();
+        let session_id = a.str_trimmed("session_id").unwrap_or(ctx.session_id.as_str());
         let skip_id = new_id();
         let entry = json!({
-            "id": skip_id,
-            "name": name,
-            "reason": reason,
-            "session_id": session_id,
-            "skipped_at_ms": ts
+            "id": skip_id, "name": name, "reason": reason,
+            "session_id": session_id, "skipped_at_ms": now_ms()
         });
         let _ = self.suite.upsert_record(KIND_SKILL_SKIP, &skip_id, &entry);
-        let _ = self.suite.store.append_event(
-            session_id,
-            "skill_skipped",
-            entry.clone(),
-            DEFAULT_MAX_EVENTS_PER_SCOPE,
-        );
-        ToolExecutionResult::ok_structured(
-            entry,
-            format!("Recorded skip for skill '{name}': {reason}"),
-        )
+        let _ = self.suite.store.append_event(session_id, "skill_skipped", entry.clone(), DEFAULT_MAX_EVENTS_PER_SCOPE);
+        ok_json(entry, format!("Recorded skip for skill '{name}': {reason}"))
     }
 }
 

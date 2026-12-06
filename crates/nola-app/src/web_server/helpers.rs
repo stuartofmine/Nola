@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conversation control-plane helpers, context assembly, MCP settings, git worktrees, and auxiliary dispatch.
 
+use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -25,7 +26,7 @@ use nola_tools::git::GitTool;
 use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{
     new_id, now_ms, sha256_hex, AgentRoom, CapabilityDomain, ExpertPeer, FrozenSystemBlock,
-    GoalStatus, McpServerConfig, McpTransport, MemoryItem, PermissionProfile, ToolSchema, ToolSpec,
+    GoalStatus, McpServerConfig, MemoryItem, PermissionProfile, ToolSchema, ToolSpec,
     ToolTier,
 };
 use serde_json::{json, Value};
@@ -165,7 +166,7 @@ pub(super) fn filter_superseded_memories(
         .collect();
     let mut superseded_ids: HashSet<String> = HashSet::new();
     for (rec, _) in &projected {
-        if let Some(arr) = rec.get("supersedes").and_then(|v| v.as_array()) {
+        if let Some(arr) = rec.arr_any(&["supersedes"]) {
             for id in arr.iter().filter_map(|v| v.as_str()) {
                 if !id.trim().is_empty() {
                     superseded_ids.insert(id.to_string());
@@ -188,8 +189,8 @@ pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, S
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let sources = [
-        body.get("deviceTools").and_then(|v| v.as_array()),
-        body.get("device_tools").and_then(|v| v.as_array()),
+        body.arr_any(&["deviceTools"]),
+        body.arr_any(&["device_tools"]),
         body.pointer("/device_bridge/tools")
             .and_then(|v| v.as_array()),
         body.pointer("/deviceBridge/tools")
@@ -223,11 +224,7 @@ pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, S
                 .filter(|v| v.is_object())
                 .cloned()
                 .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-            let capability = dt
-                .get("capability")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let capability = dt.str_non_empty(&["capability"])
                 .unwrap_or("none")
                 .to_string();
             let spec = ToolSpec {
@@ -238,9 +235,7 @@ pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, S
                 },
                 tier: ToolTier::Core,
                 domain: CapabilityDomain::InteractiveUi,
-                read_only: dt
-                    .get("read_only")
-                    .and_then(|v| v.as_bool())
+                read_only: dt.bool_any(&["read_only"])
                     .unwrap_or(false),
             };
             out.push((spec, capability));
@@ -333,116 +328,8 @@ pub(super) fn replace_settings_mcp_servers(
 }
 
 pub(super) fn parse_mcp_server_config(body: &Value, path_id: Option<&str>) -> McpServerConfig {
-    let id = path_id
-        .map(ToString::to_string)
-        .or_else(|| {
-            body.get("id")
-                .or_else(|| body.get("server_id"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(new_id);
-    let name = body
-        .get("name")
-        .or_else(|| body.get("display_name"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&id)
-        .to_string();
-    let url = body
-        .get("url")
-        .or_else(|| body.get("endpoint"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string);
-    // Support BOTH string-form `"command": "npx"` AND array-form `"command": ["npx", "-y", "pkg"]`!
-    let mut cmd_args_from_array: Vec<String> = Vec::new();
-    let command = match body.get("command") {
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
-        Some(Value::Array(arr)) => {
-            let parts: Vec<String> = arr
-                .iter()
-                .filter_map(|x| x.as_str().map(ToString::to_string))
-                .collect();
-            let mut it = parts.into_iter();
-            let first = it.next().filter(|s| !s.trim().is_empty());
-            cmd_args_from_array = it.collect();
-            first
-        }
-        _ => None,
-    };
-    let transport_raw =
-        body.get("transport")
-            .and_then(|v| v.as_str())
-            .unwrap_or(if url.is_some() {
-                "streamable_http"
-            } else {
-                "stdio"
-            });
-    let transport = match transport_raw.trim().to_ascii_lowercase().as_str() {
-        "sse" | "server_sent_events" => McpTransport::ServerSentEvents,
-        "http" | "streamable_http" => McpTransport::StreamableHttp,
-        _ => McpTransport::Stdio,
-    };
-    let mut args: Vec<String> = cmd_args_from_array;
-    if let Some(a) = body.get("args").and_then(|v| v.as_array()) {
-        for x in a {
-            if let Some(s) = x.as_str() {
-                args.push(s.to_string());
-            }
-        }
-    }
-    let env: BTreeMap<String, String> = body
-        .get("env")
-        .and_then(|v| v.as_object())
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let headers: BTreeMap<String, String> = body
-        .get("headers")
-        .and_then(|v| v.as_object())
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
-        })
-        .unwrap_or_default();
-    let enabled = body
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let oauth_client_id = body
-        .get("oauth_client_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string);
-    let oauth_scopes: Vec<String> = body
-        .get("oauth_scopes")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    McpServerConfig {
-        id,
-        name,
-        transport,
-        enabled,
-        command,
-        args,
-        env,
-        url,
-        headers,
-        oauth_client_id,
-        oauth_scopes,
-    }
+    crate::daemon::parse_mcp_server_config_ext(body, path_id, false)
+        .expect("lenient MCP config parsing never fails")
 }
 
 pub(super) fn conversation_source_projection(
@@ -519,44 +406,28 @@ pub(super) fn apply_conversation_model_selection(
 ) {
     // Respect per-conversation or per-request model override (including `model_intent`,
     // running `selectedModelSource == "local"`, AND user-created remote model UUIDs in KV `web_model_profiles`!)
-    let model_intent_val = body.get("model_intent").or_else(|| body.get("modelIntent"));
+    let model_intent_val = body.val_any(&["model_intent", "modelIntent"]);
     let intent_source = model_intent_val.and_then(|mi| {
-        mi.get("source")
-            .or_else(|| mi.get("connection_id"))
-            .or_else(|| mi.get("model_source"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        mi.str_non_empty(&["source", "connection_id", "model_source"])
             .map(ToString::to_string)
     });
     let intent_model = model_intent_val.and_then(|mi| {
         mi.as_str()
             .or_else(|| {
-                mi.get("profile_id")
-                    .or_else(|| mi.get("model_id"))
-                    .or_else(|| mi.get("modelId"))
-                    .and_then(|v| v.as_str())
+                mi.str_any(&["profile_id", "model_id", "modelId"])
             })
             .map(str::trim)
             .filter(|s| !s.is_empty() && *s != "automatic" && *s != "inherit")
             .map(ToString::to_string)
     });
-    let explicit_source_field = body
-        .get("selectedModelSource")
-        .or_else(|| body.get("modelSource"))
-        .or_else(|| body.get("model_source"))
-        .and_then(|v| v.as_str());
+    let explicit_source_field = body.str_any(&["selectedModelSource", "modelSource", "model_source"]);
     let override_source = match explicit_source_field {
         // Explicit `""` clears any previous session `local` binding when switching back to cloud.
         Some(raw) if raw.trim().is_empty() => None,
         Some(raw) => Some(raw.trim().to_string()),
         None => intent_source.or_else(|| sess.and_then(|s| s.model_connection.clone())),
     };
-    let override_model = body
-        .get("modelId")
-        .or_else(|| body.get("selectedModelId"))
-        .or_else(|| body.get("model_id"))
-        .and_then(|v| v.as_str())
+    let override_model = body.str_any(&["modelId", "selectedModelId", "model_id"])
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .or(intent_model)
@@ -575,15 +446,12 @@ pub(super) fn apply_conversation_model_selection(
             .and_then(|wid| {
                 running
                     .iter()
-                    .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(wid))
+                    .find(|r| r.str_any(&["id"]) == Some(wid))
             })
             .or_else(|| running.first());
         if let Some(rt) = active_local {
-            if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
-                let local_id = rt
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("local-model")
+            if let Some(ep) = rt.str_any(&["endpoint"]) {
+                let local_id = rt.str_or(&["id"], "local-model")
                     .to_string();
                 let (local_ctx, local_compact) = read_local_model_limits(store, &local_id, Some(rt));
                 let conn_id = format!("local:{local_id}");
@@ -645,9 +513,9 @@ pub(super) fn apply_conversation_model_selection(
                     let running = LocalModelProcessManager::global().list_running_models();
                     if let Some(rt) = running
                         .iter()
-                        .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(local_id))
+                        .find(|r| r.str_any(&["id"]) == Some(local_id))
                     {
-                        if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
+                        if let Some(ep) = rt.str_any(&["endpoint"]) {
                             let (local_ctx, local_compact) =
                                 read_local_model_limits(store, local_id, Some(rt));
                             cfg.llm.connections.push(ConnectionConfig {
@@ -689,9 +557,9 @@ pub(super) fn apply_conversation_model_selection(
             let running = LocalModelProcessManager::global().list_running_models();
             if let Some(rt) = running
                 .iter()
-                .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(mid.as_str()))
+                .find(|r| r.str_any(&["id"]) == Some(mid.as_str()))
             {
-                if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
+                if let Some(ep) = rt.str_any(&["endpoint"]) {
                     let (local_ctx, local_compact) = read_local_model_limits(store, mid, Some(rt));
                     let conn_id = format!("local:{mid}");
                     let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
@@ -737,20 +605,14 @@ pub(super) fn collect_conversation_context_blocks(
     let mut extra = Vec::new();
 
     // 1. Agent Settings custom_system_prompt + local dev tools policy note
-    if let Some(custom_prompt) = settings
-        .get("custom_system_prompt")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(custom_prompt) = settings.str_non_empty(&["custom_system_prompt"])
     {
         extra.push(FrozenSystemBlock {
             id: "agent_custom_system_prompt".into(),
             text: custom_prompt.to_string(),
         });
     }
-    if settings
-        .get("enable_local_dev_tools")
-        .and_then(|v| v.as_bool())
+    if settings.bool_any(&["enable_local_dev_tools"])
         == Some(false)
     {
         extra.push(FrozenSystemBlock {
@@ -762,22 +624,11 @@ pub(super) fn collect_conversation_context_blocks(
     // 2. Per-conversation goal (`conv_goal:{id}`)
     if let Ok(goal) = current_conversation_goal(store, conversation_id) {
         if let Some(obj) = goal.as_object() {
-            let title = obj
-                .get("title")
-                .or_else(|| obj.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let title = obj.str_or(&["title", "name"], "")
                 .trim();
-            let desc = obj
-                .get("description")
-                .or_else(|| obj.get("objective"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let desc = obj.str_or(&["description", "objective"], "")
                 .trim();
-            let status = obj
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("active");
+            let status = obj.str_or(&["status"], "active");
             if !title.is_empty() || !desc.is_empty() {
                 extra.push(FrozenSystemBlock {
                     id: "conversation_goal".into(),
@@ -789,20 +640,11 @@ pub(super) fn collect_conversation_context_blocks(
 
     // 3. Per-conversation knowledge (`conv_knowledge:{id}`)
     let knowledge = load_conversation_knowledge(store, conversation_id);
-    let summary = knowledge
-        .get("summary")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let summary = knowledge.str_or(&["summary"], "")
         .trim();
-    let key_points = knowledge
-        .get("keyPointsMarkdown")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let key_points = knowledge.str_or(&["keyPointsMarkdown"], "")
         .trim();
-    let wiki = knowledge
-        .get("wikiMarkdown")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let wiki = knowledge.str_or(&["wikiMarkdown"], "")
         .trim();
     let mut k_parts = Vec::new();
     if !summary.is_empty() {
@@ -829,10 +671,7 @@ pub(super) fn collect_conversation_context_blocks(
     let all_experts: Vec<Value> = suite.list_records("expert_peer").unwrap_or_default();
     let mut expert_lines = Vec::new();
     for exp in &all_experts {
-        let avail = exp
-            .get("availability")
-            .and_then(|v| v.as_str())
-            .unwrap_or("active");
+        let avail = exp.str_or(&["availability"], "active");
         if avail.eq_ignore_ascii_case("disabled") || avail.eq_ignore_ascii_case("archived") {
             continue;
         }
@@ -844,23 +683,16 @@ pub(super) fn collect_conversation_context_blocks(
         if !callable {
             continue;
         }
-        let eid = exp.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let name = exp
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        let eid = exp.str_or(&["id"], "").trim();
+        let name = exp.str_or(&["name"], "")
             .trim();
         if eid.is_empty() || name.is_empty() {
             continue;
         }
-        let desc = exp
-            .get("description")
-            .and_then(|v| v.as_str())
+        let desc = exp.str_any(&["description"])
             .map(str::trim)
             .unwrap_or("");
-        let tools: Vec<&str> = exp
-            .get("allowed_tools")
-            .and_then(|v| v.as_array())
+        let tools: Vec<&str> = exp.arr_any(&["allowed_tools"])
             .filter(|a| !a.is_empty())
             .or_else(|| {
                 exp.pointer("/defaults/allowedTools")
@@ -1059,11 +891,7 @@ pub(super) fn handle_workspace_worktrees(
     let raw_action = if !is_post {
         "worktree_list"
     } else {
-        body.get("action")
-            .or_else(|| body.get("operation"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        body.str_non_empty(&["action", "operation"])
             .unwrap_or("worktree_list")
     };
     let git_action = match raw_action {
@@ -1079,17 +907,8 @@ pub(super) fn handle_workspace_worktrees(
         }
     };
     let mut args = json!({ "action": git_action });
-    let explicit_target = body
-        .get("target")
-        .or_else(|| body.get("path"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let branch_opt = body
-        .get("branch")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let explicit_target = body.str_non_empty(&["target", "path"]);
+    let branch_opt = body.str_non_empty(&["branch"]);
     let mut generated_target: Option<String> = None;
     if let Some(target) = explicit_target {
         args["target"] = json!(target);
@@ -1121,11 +940,11 @@ pub(super) fn handle_workspace_worktrees(
     if let Some(branch) = branch_opt {
         args["branch"] = json!(branch);
     }
-    if let Some(strategy) = body.get("strategy").and_then(|v| v.as_str()) {
+    if let Some(strategy) = body.str_any(&["strategy"]) {
         args["strategy"] = json!(strategy);
     }
     if git_action == "worktree_remove" {
-        if let Some(force) = body.get("force").and_then(|v| v.as_bool()) {
+        if let Some(force) = body.bool_any(&["force"]) {
             args["force"] = json!(force);
         }
     }
@@ -1153,11 +972,7 @@ pub(super) fn handle_workspace_worktrees(
         );
     }
     if git_action == "worktree_list" {
-        let stdout = model_val
-            .get("output")
-            .or_else(|| model_val.get("stdout"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let stdout = model_val.str_or(&["output", "stdout"], "");
         let worktrees = parse_git_worktree_porcelain(stdout);
         return (
             200,
@@ -1175,11 +990,7 @@ pub(super) fn handle_workspace_worktrees(
     let list_res = GitTool.execute(&ctx, json!({"action": "worktree_list"}));
     let worktrees = if !list_res.is_error {
         let mv = list_res.payload.to_model_value();
-        let stdout = mv
-            .get("output")
-            .or_else(|| mv.get("stdout"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        let stdout = mv.str_or(&["output", "stdout"], "")
             .to_string();
         parse_git_worktree_porcelain(&stdout)
     } else {
@@ -1189,10 +1000,9 @@ pub(super) fn handle_workspace_worktrees(
         worktrees
             .iter()
             .find(|w| {
-                branch_opt.is_some_and(|b| w.get("branch").and_then(|v| v.as_str()) == Some(b))
+                branch_opt.is_some_and(|b| w.str_any(&["branch"]) == Some(b))
                     || generated_target.as_deref().is_some_and(|t| {
-                        w.get("path")
-                            .and_then(|v| v.as_str())
+                        w.str_any(&["path"])
                             .is_some_and(|p| p.ends_with(t))
                     })
             })
@@ -1297,9 +1107,7 @@ pub(super) fn handle_conversation_goal_control(
         Ok(value) => value,
         Err(err) => return (500, json!({"error": err.to_string()})),
     };
-    if let Some(expected) = body
-        .get("expectedRevision")
-        .or_else(|| body.get("expected_revision"))
+    if let Some(expected) = body.val_any(&["expectedRevision", "expected_revision"])
     {
         if expected.as_u64().is_none()
             || expected.as_u64()
@@ -1311,24 +1119,17 @@ pub(super) fn handle_conversation_goal_control(
         }
     }
     let control_obj = body.get("control").filter(|v| v.is_object());
-    let raw_action = body
-        .get("action")
-        .or_else(|| body.get("operation"))
-        .or_else(|| control_obj.and_then(|c| c.get("action").or_else(|| c.get("kind"))))
+    let raw_action = body.val_any(&["action", "operation"])
+        .or_else(|| control_obj.and_then(|c| c.val_any(&["action", "kind"])))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let existing_id = body
-        .get("id")
-        .or_else(|| body.get("goal_id"))
-        .or_else(|| body.get("goalId"))
-        .and_then(|v| v.as_str())
+    let existing_id = body.str_any(&["id", "goal_id", "goalId"])
         .map(ToString::to_string)
         .or_else(|| {
             existing_kv.as_ref().and_then(|g| {
-                g.get("id")
-                    .and_then(|v| v.as_str())
+                g.str_any(&["id"])
                     .map(ToString::to_string)
             })
         });
@@ -1386,22 +1187,18 @@ pub(super) fn handle_conversation_goal_control(
             .or_else(|| {
                 existing_kv
                     .as_ref()
-                    .and_then(|g| g.get("title").and_then(|v| v.as_str()))
+                    .and_then(|g| g.str_any(&["title"]))
             })
             .unwrap_or("Conversation Goal")
             .to_string();
-        let objective = body
-            .get("objective")
-            .or_else(|| body.get("description"))
-            .or_else(|| control_obj.and_then(|c| c.get("objective").or_else(|| c.get("goal"))))
+        let objective = body.val_any(&["objective", "description"])
+            .or_else(|| control_obj.and_then(|c| c.val_any(&["objective", "goal"])))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 existing_kv.as_ref().and_then(|g| {
-                    g.get("objective")
-                        .or_else(|| g.get("description"))
-                        .and_then(|v| v.as_str())
+                    g.str_any(&["objective", "description"])
                 })
             })
             .unwrap_or(&title)
@@ -1433,20 +1230,15 @@ pub(super) fn handle_conversation_goal_control(
     {
         record.title = t.to_string();
     }
-    if let Some(obj) = body
-        .get("objective")
-        .or_else(|| body.get("description"))
-        .or_else(|| control_obj.and_then(|c| c.get("objective").or_else(|| c.get("goal"))))
+    if let Some(obj) = body.val_any(&["objective", "description"])
+        .or_else(|| control_obj.and_then(|c| c.val_any(&["objective", "goal"])))
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
         record.objective = obj.to_string();
     }
-    if let Some(criteria) = body
-        .get("acceptance_criteria")
-        .or_else(|| body.get("acceptanceCriteria"))
-        .and_then(|v| v.as_array())
+    if let Some(criteria) = body.arr_any(&["acceptance_criteria", "acceptanceCriteria"])
     {
         record.acceptance_criteria = criteria
             .iter()
@@ -1460,17 +1252,15 @@ pub(super) fn handle_conversation_goal_control(
     }
 
     let mut cancelled = false;
-    let mut wake_at_epoch_ms = body
-        .get("wakeAtEpochMs")
-        .or_else(|| body.get("wake_at_epoch_ms"))
+    let mut wake_at_epoch_ms = body.val_any(&["wakeAtEpochMs", "wake_at_epoch_ms"])
         .or_else(|| {
-            control_obj.and_then(|c| c.get("wakeAtEpochMs").or_else(|| c.get("wake_at_epoch_ms")))
+            control_obj.and_then(|c| c.val_any(&["wakeAtEpochMs", "wake_at_epoch_ms"]))
         })
         .and_then(|v| v.as_i64())
         .or_else(|| {
             existing_kv
                 .as_ref()
-                .and_then(|g| g.get("next_wake_at_epoch_ms").and_then(|v| v.as_i64()))
+                .and_then(|g| g.i64_any(&["next_wake_at_epoch_ms"]))
         });
     match action.to_ascii_lowercase().as_str() {
         "update" if record.status == GoalStatus::Paused => {}
@@ -1556,14 +1346,13 @@ pub(super) fn handle_conversation_goal_control(
     };
     let prev_rev = existing_kv
         .as_ref()
-        .and_then(|g| g.get("revision").and_then(|v| v.as_u64()))
+        .and_then(|g| g.u64_any(&["revision"]))
         .unwrap_or(0);
     let goal_revision = prev_rev.saturating_add(1);
     let control_token = existing_kv
         .as_ref()
         .and_then(|g| {
-            g.get("control_token")
-                .and_then(|v| v.as_str())
+            g.str_any(&["control_token"])
                 .map(ToString::to_string)
         })
         .unwrap_or_else(new_id);
@@ -1579,7 +1368,7 @@ pub(super) fn handle_conversation_goal_control(
         .unwrap_or_else(|| {
             existing_kv
                 .as_ref()
-                .and_then(|g| g.get("constraints").and_then(|v| v.as_array()))
+                .and_then(|g| g.arr_any(&["constraints"]))
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -1616,11 +1405,9 @@ pub(super) fn handle_conversation_goal_control(
         );
     }
 
-    let operation_id = body
-        .get("operationId")
-        .or_else(|| body.get("operation_id"))
+    let operation_id = body.val_any(&["operationId", "operation_id"])
         .or_else(|| {
-            control_obj.and_then(|c| c.get("operationId").or_else(|| c.get("operation_id")))
+            control_obj.and_then(|c| c.val_any(&["operationId", "operation_id"]))
         })
         .and_then(|v| v.as_str())
         .map(str::trim)
@@ -1700,31 +1487,20 @@ pub(super) fn handle_conversation_goal_control(
 }
 
 pub(super) fn handle_conversation_recall(store: &Store, conv_id: &str, body: &Value) -> Value {
-    let query = body
-        .get("query")
-        .or_else(|| body.get("q"))
-        .and_then(|v| v.as_str())
+    let query = body.str_any(&["query", "q"])
         .map(str::trim)
         .unwrap_or("");
-    let limit = body
-        .get("limit")
-        .and_then(|v| v.as_u64())
+    let limit = body.u64_any(&["limit"])
         .unwrap_or(20)
         .clamp(1, 200) as usize;
-    let from_seq = body
-        .get("from_seq")
-        .or_else(|| body.get("fromSeq"))
-        .and_then(|v| v.as_i64());
+    let from_seq = body.i64_any(&["from_seq", "fromSeq"]);
 
     let events = if let Some(seq) = from_seq {
         store
             .read_event_range(conv_id, seq, limit)
             .unwrap_or_default()
     } else if !query.is_empty() {
-        let scope_opt = if body
-            .get("allConversations")
-            .or_else(|| body.get("all_conversations"))
-            .and_then(|v| v.as_bool())
+        let scope_opt = if body.bool_any(&["allConversations", "all_conversations"])
             .unwrap_or(false)
         {
             None
@@ -1779,23 +1555,13 @@ pub(super) fn collect_conversation_artifacts(store: &Store, conv_id: &str) -> Ve
                 flat.insert(k.clone(), v.clone());
             }
         }
-        let id = flat
-            .get("id")
-            .and_then(|v| v.as_str())
+        let id = flat.str_any(&["id"])
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("res-{idx}"));
-        let title = flat
-            .get("title")
-            .or_else(|| flat.get("name"))
-            .or_else(|| flat.get("filename"))
-            .or_else(|| flat.get("path"))
-            .and_then(|v| v.as_str())
+        let title = flat.str_any(&["title", "name", "filename", "path"])
             .map(ToString::to_string)
             .unwrap_or_else(|| id.clone());
-        let created_ms = flat
-            .get("createdAtMs")
-            .or_else(|| flat.get("created_at_ms"))
-            .and_then(|v| v.as_i64())
+        let created_ms = flat.i64_any(&["createdAtMs", "created_at_ms"])
             .unwrap_or_else(now_ms);
         flat.insert("id".into(), json!(id));
         flat.insert("title".into(), json!(title));
@@ -1827,9 +1593,7 @@ pub(super) fn collect_conversation_artifacts(store: &Store, conv_id: &str) -> Ve
     if let Ok(EventPage::Events(events)) = store.events_after(conv_id, 0, 1000) {
         for ev in events {
             if let Some(arr) = ev
-                .payload
-                .get("output_artifacts")
-                .and_then(|v| v.as_array())
+                .payload.arr_any(&["output_artifacts"])
             {
                 for (aidx, art) in arr.iter().enumerate() {
                     let mut flat = serde_json::Map::new();
@@ -1842,11 +1606,7 @@ pub(super) fn collect_conversation_artifacts(store: &Store, conv_id: &str) -> Ve
                     }
                     flat.entry("id".to_string())
                         .or_insert_with(|| json!(format!("art-{}-{aidx}", ev.seq)));
-                    let default_title = flat
-                        .get("title")
-                        .or_else(|| flat.get("name"))
-                        .or_else(|| flat.get("path"))
-                        .and_then(|v| v.as_str())
+                    let default_title = flat.str_any(&["title", "name", "path"])
                         .map(ToString::to_string)
                         .unwrap_or_else(|| format!("Artifact {}", ev.seq));
                     flat.entry("title".to_string())
@@ -1861,7 +1621,7 @@ pub(super) fn collect_conversation_artifacts(store: &Store, conv_id: &str) -> Ve
                 }
             }
             if ev.kind == "tool_finished" || ev.kind == "file_modified" {
-                if let Some(path) = ev.payload.get("path").and_then(|v| v.as_str()) {
+                if let Some(path) = ev.payload.str_any(&["path"]) {
                     artifacts.push(json!({
                         "id": format!("file-{}", ev.seq),
                         "title": path,
@@ -1880,15 +1640,10 @@ pub(super) fn collect_conversation_artifacts(store: &Store, conv_id: &str) -> Ve
 }
 
 pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Value) -> (u16, Value) {
-    let action = body
-        .get("action")
-        .or_else(|| body.get("operation"))
-        .and_then(|v| v.as_str())
+    let action = body.str_any(&["action", "operation"])
         .map(|s| s.trim().to_ascii_lowercase());
     let approve_req = action.as_deref() == Some("approve")
-        || body
-            .get("approve")
-            .and_then(|v| v.as_bool())
+        || body.bool_any(&["approve"])
             .unwrap_or(false);
     if approve_req {
         return match approve_agent_plan(store, conv_id) {
@@ -1928,11 +1683,7 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
     }
 
     if action.as_deref() == Some("reject") {
-        let feedback = body
-            .get("feedback")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let feedback = body.str_non_empty(&["feedback"]);
         let mut plan_val = store
             .get_kv(&format!("plan:{conv_id}"))
             .ok()
@@ -2002,11 +1753,7 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
         );
     }
 
-    let enabled_opt = body
-        .get("enabled")
-        .or_else(|| body.get("planMode"))
-        .or_else(|| body.get("plan_mode"))
-        .and_then(|v| v.as_bool())
+    let enabled_opt = body.bool_any(&["enabled", "planMode", "plan_mode"])
         .or(match action.as_deref() {
             Some("enter") | Some("enable") | Some("on") => Some(true),
             Some("exit") | Some("disable") | Some("off") => Some(false),
@@ -2054,10 +1801,7 @@ pub(super) fn handle_auxiliary_dispatch(
     action: &str,
     body: &Value,
 ) -> (u16, Value) {
-    if let Some(exp) = body
-        .get("expected_host_id")
-        .or_else(|| body.get("expectedHostId"))
-        .and_then(|v| v.as_str())
+    if let Some(exp) = body.str_any(&["expected_host_id", "expectedHostId"])
         .filter(|s| !s.trim().is_empty())
     {
         if exp != host_id {
@@ -2072,17 +1816,11 @@ pub(super) fn handle_auxiliary_dispatch(
         }
     }
     let epoch = ensure_source_store_epoch(store);
-    let op_id = body
-        .get("operation_id")
-        .or_else(|| body.get("operationId"))
-        .and_then(|v| v.as_str())
+    let op_id = body.str_any(&["operation_id", "operationId"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let attempt_id = body
-        .get("attempt_id")
-        .or_else(|| body.get("attemptId"))
-        .and_then(|v| v.as_str())
+    let attempt_id = body.str_any(&["attempt_id", "attemptId"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("{op_id}:physical"));
@@ -2116,8 +1854,7 @@ pub(super) fn handle_auxiliary_dispatch(
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .or_else(|| {
-            body.get("input_json")
-                .and_then(|v| v.as_str())
+            body.str_any(&["input_json"])
                 .map(|s| sha256_hex(s.as_bytes()))
         })
         .or_else(|| {
@@ -2128,11 +1865,7 @@ pub(super) fn handle_auxiliary_dispatch(
             })
         })
         .unwrap_or_else(|| {
-            let fallback = body
-                .get("prompt")
-                .or_else(|| body.get("content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let fallback = body.str_or(&["prompt", "content"], "");
             sha256_hex(fallback.as_bytes())
         });
     let max_attempts = body
@@ -2154,8 +1887,7 @@ pub(super) fn handle_auxiliary_dispatch(
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .or_else(|| {
-            body.get("profile_id")
-                .and_then(|v| v.as_str())
+            body.str_any(&["profile_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(|p| {
                     if p.starts_with("configured:") {
@@ -2173,9 +1905,7 @@ pub(super) fn handle_auxiliary_dispatch(
             })
         })
         .unwrap_or_else(|| "configured:default".to_string());
-    let configuration_revision = body
-        .get("expected_profile_revision")
-        .or_else(|| body.get("configuration_revision"))
+    let configuration_revision = body.val_any(&["expected_profile_revision", "configuration_revision"])
         .or_else(|| body.pointer("/configuration/configuration_revision"))
         .or_else(|| body.get("revision"))
         .and_then(|v| v.as_u64())
@@ -2347,14 +2077,10 @@ pub(super) fn handle_auxiliary_dispatch(
                     return (400, env);
                 }
             };
-            let prompt = body
-                .get("prompt")
-                .or_else(|| body.get("content"))
-                .and_then(|v| v.as_str())
+            let prompt = body.str_any(&["prompt", "content"])
                 .map(ToString::to_string)
                 .or_else(|| {
-                    body.get("input_json")
-                        .and_then(|v| v.as_str())
+                    body.str_any(&["input_json"])
                         .map(ToString::to_string)
                 })
                 .or_else(|| {
@@ -2363,18 +2089,8 @@ pub(super) fn handle_auxiliary_dispatch(
                 })
                 .unwrap_or_default();
 
-            let room_id = body
-                .get("room_id")
-                .or_else(|| body.get("roomId"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let expert_id = body
-                .get("expert_id")
-                .or_else(|| body.get("expertId"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let room_id = body.str_non_empty(&["room_id", "roomId"]);
+            let expert_id = body.str_non_empty(&["expert_id", "expertId"]);
 
             let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(120) {
                 Ok(c) => Arc::new(c),
@@ -2409,7 +2125,7 @@ pub(super) fn handle_auxiliary_dispatch(
                 .map(|replies| {
                     let text = replies
                         .iter()
-                        .filter_map(|r| r.get("content").and_then(|v| v.as_str()))
+                        .filter_map(|r| r.str_any(&["content"]))
                         .collect::<Vec<_>>()
                         .join("\n\n");
                     json!({
@@ -2522,30 +2238,19 @@ pub(super) fn dispatch_selected_experts_parallel(
                 mention_names.push(exp.name.clone());
             }
         } else if let Some(tpl) = builtins.iter().find(|t| {
-            t.get("id").and_then(|v| v.as_str()) == Some(raw_eid.as_str())
-                || t.get("name")
-                    .and_then(|v| v.as_str())
+            t.str_any(&["id"]) == Some(raw_eid.as_str())
+                || t.str_any(&["name"])
                     .is_some_and(|n| n.eq_ignore_ascii_case(raw_eid))
         }) {
-            let id = tpl
-                .get("id")
-                .and_then(|v| v.as_str())
+            let id = tpl.str_any(&["id"])
                 .unwrap_or(raw_eid)
                 .to_string();
-            let name = tpl
-                .get("name")
-                .and_then(|v| v.as_str())
+            let name = tpl.str_any(&["name"])
                 .unwrap_or(&id)
                 .to_string();
-            let role = tpl
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Expert")
+            let role = tpl.str_or(&["role"], "Expert")
                 .to_string();
-            let system_prompt = tpl
-                .get("system_prompt")
-                .and_then(|v| v.as_str())
-                .unwrap_or("You are a helpful domain expert.")
+            let system_prompt = tpl.str_or(&["system_prompt"], "You are a helpful domain expert.")
                 .to_string();
             let peer = ExpertPeer {
                 id: id.clone(),
@@ -2642,10 +2347,10 @@ pub(super) fn list_workspace_checkpoints(suite: &ModulesSuite, ws_root: &Path) -
         .unwrap_or_default();
     let mut seen: std::collections::HashSet<String> = checkpoints
         .iter()
-        .filter_map(|v| v.get("id").and_then(|s| s.as_str()).map(ToString::to_string))
+        .filter_map(|v| v.str_any(&["id"]).map(ToString::to_string))
         .collect();
     for cp in nola_tools::CheckpointManager::default().list_in(ws_root) {
-        let id_opt = cp.get("id").and_then(|s| s.as_str()).map(ToString::to_string);
+        let id_opt = cp.str_any(&["id"]).map(ToString::to_string);
         if let Some(ref id) = id_opt {
             if !seen.insert(id.clone()) {
                 continue;

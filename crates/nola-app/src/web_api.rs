@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Clean v2 WebHost JSON projections and workspace/CRUD helpers shared across Web & Windows clients.
 
+use crate::json_args::{JsonValueExt};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -81,9 +82,7 @@ pub(crate) fn global_default_permission_profile(store: &Store) -> PermissionProf
         .ok()
         .flatten()
         .and_then(|v| {
-            v.get("permission_profile")
-                .or_else(|| v.get("permissionProfile"))
-                .and_then(|p| p.as_str())
+            v.str_any(&["permission_profile", "permissionProfile"])
                 .and_then(|s| PermissionProfile::parse_strict(s).ok())
         })
         .unwrap_or(PermissionProfile::WorkspaceAuto)
@@ -106,7 +105,7 @@ pub fn persist_always_allow_rule(
         return;
     }
     let (tool_pattern, resource_pattern) = if matches!(tool_name, "bash" | "pty_exec") {
-        let Some(cmd) = args.get("command").and_then(|v| v.as_str()).map(str::trim) else {
+        let Some(cmd) = args.str_any(&["command"]).map(str::trim) else {
             return;
         };
         if cmd.is_empty()
@@ -160,21 +159,12 @@ pub fn persist_always_allow_rule(
         };
         if let Some(arr) = arr_opt {
             let duplicate = arr.iter().any(|item| {
-                item.get("enabled").and_then(|v| v.as_bool()) != Some(false)
-                    && item
-                        .get("action")
-                        .or_else(|| item.get("decision"))
-                        .and_then(|v| v.as_str())
+                item.bool_any(&["enabled"]) != Some(false)
+                    && item.str_any(&["action", "decision"])
                         .is_some_and(|a| a.eq_ignore_ascii_case("allow"))
-                    && item
-                        .get("tool_pattern")
-                        .or_else(|| item.get("tool"))
-                        .and_then(|v| v.as_str())
+                    && item.str_any(&["tool_pattern", "tool"])
                         == entry["tool_pattern"].as_str()
-                    && item
-                        .get("resource_pattern")
-                        .or_else(|| item.get("resource"))
-                        .and_then(|v| v.as_str())
+                    && item.str_any(&["resource_pattern", "resource"])
                         == entry["resource_pattern"].as_str()
             });
             if !duplicate {
@@ -195,7 +185,7 @@ pub(crate) fn apply_store_user_permission_rules(
     use nola_types::{PermissionAction, PermissionRule, RuleScope};
 
     if let Ok(Some(settings)) = store.get_kv("agent_settings") {
-        if let Some(prefixes) = settings.get("bash_prefixes").and_then(|v| v.as_array()) {
+        if let Some(prefixes) = settings.arr_any(&["bash_prefixes"]) {
             for item in prefixes {
                 if let Some(raw) = item.as_str() {
                     let prefix = raw.trim();
@@ -231,30 +221,17 @@ pub(crate) fn apply_store_user_permission_rules(
     if let Ok(Some(raw_rules)) = store.get_kv("permission_rules") {
         let items = raw_rules
             .as_array()
-            .or_else(|| raw_rules.get("rules").and_then(|v| v.as_array()));
+            .or_else(|| raw_rules.arr_any(&["rules"]));
         if let Some(arr) = items {
             for item in arr {
-                if item.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                if item.bool_any(&["enabled"]) == Some(false) {
                     continue;
                 }
-                let Some(tool_pattern) = item
-                    .get("tool_pattern")
-                    .or_else(|| item.get("tool"))
-                    .or_else(|| item.get("tool_name"))
-                    .or_else(|| item.get("capability_pattern"))
-                    .or_else(|| item.get("capability_id"))
-                    .or_else(|| item.get("matcher"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                let Some(tool_pattern) = item.str_non_empty(&["tool_pattern", "tool", "tool_name", "capability_pattern", "capability_id", "matcher"])
                 else {
                     continue;
                 };
-                let action_str = item
-                    .get("action")
-                    .or_else(|| item.get("decision"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let action_str = item.str_or(&["action", "decision"], "")
                     .trim()
                     .to_ascii_lowercase();
                 let action = match action_str.as_str() {
@@ -264,11 +241,7 @@ pub(crate) fn apply_store_user_permission_rules(
                     "deny" | "block" | "reject" => PermissionAction::Deny,
                     _ => continue,
                 };
-                let resource_pattern = item
-                    .get("resource_pattern")
-                    .or_else(|| item.get("resource"))
-                    .or_else(|| item.get("pattern"))
-                    .and_then(|v| v.as_str())
+                let resource_pattern = item.str_any(&["resource_pattern", "resource", "pattern"])
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && *s != "*")
                     .map(ToString::to_string);
@@ -397,33 +370,22 @@ pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
         .ok()
         .flatten()
         .unwrap_or_else(|| json!({}));
-    let is_pinned = meta
-        .get("isPinned")
-        .and_then(|v| v.as_bool())
+    let is_pinned = meta.bool_any(&["isPinned"])
         .unwrap_or(false);
-    let revision = meta
-        .get("revision")
-        .and_then(|v| v.as_i64())
+    let revision = meta.i64_any(&["revision"])
         .unwrap_or(1)
         .max(1);
-    let config_rev = meta
-        .get("configurationRevision")
-        .and_then(|v| v.as_i64())
+    let config_rev = meta.i64_any(&["configurationRevision"])
         .unwrap_or(1)
         .max(1);
-    let explicit_perm = meta
-        .get("permissionProfile")
-        .or_else(|| meta.get("permission_profile"));
+    let explicit_perm = meta.val_any(&["permissionProfile", "permission_profile"]);
     let permission_profile = match explicit_perm {
         Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => {
             normalize_permission_profile(v.as_str())
         }
         _ => global_default_permission_profile(store).as_canonical_str(),
     };
-    let reasoning_effort = meta
-        .get("reasoningEffort")
-        .and_then(|v| v.as_str())
-        .unwrap_or("automatic");
+    let reasoning_effort = meta.str_or(&["reasoningEffort"], "automatic");
     let knowledge = load_conversation_knowledge(store, &s.id);
     let token_usage = session_usage_json(store, &s.id);
     let (reconstructed_msgs, _) = reconstruct_v2_messages(store, &s.id);
@@ -546,9 +508,7 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     "createdAtMs": ev.created_at_ms
                 });
                 if let Some(run_id) = ev
-                    .payload
-                    .get("run_id")
-                    .and_then(|v| v.as_str())
+                    .payload.str_any(&["run_id"])
                     .filter(|s| !s.trim().is_empty())
                 {
                     entry["run_id"] = json!(run_id);
@@ -569,16 +529,13 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 let reasoning = ev
-                    .payload
-                    .get("reasoning")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                    .payload.str_or(&["reasoning"], "");
                 let recorded = turn_tools.take();
                 let tool_calls = ev.payload.get("toolCalls")
                     .filter(|calls| calls.as_array().is_some_and(|items| !items.is_empty()))
                     .cloned()
                     .unwrap_or(Value::Array(recorded));
-                let ui_surfaces = match ev.payload.get("uiSurfaces").and_then(Value::as_array) {
+                let ui_surfaces = match ev.payload.arr_any(&["uiSurfaces"]) {
                     Some(arr) if !arr.is_empty() && !live_surfaces.is_empty() => {
                         let hydrated: Vec<Value> = arr
                             .iter()
@@ -629,9 +586,7 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .or_else(|| (ev.payload["cancelled"] == true).then_some("cancelled"))
                     .or_else(|| stop_reason.map(|_| "incomplete"));
                 let run_id = ev
-                    .payload
-                    .get("run_id")
-                    .and_then(|v| v.as_str())
+                    .payload.str_any(&["run_id"])
                     .filter(|s| !s.trim().is_empty());
                 if matches!(status, Some("failed" | "cancelled" | "incomplete"))
                     || !text.is_empty()
@@ -692,20 +647,15 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     let should_replace_prev = ev.kind == "chat_assistant"
                         && (last_was_turn_completed
                             || messages.last().is_some_and(|prev| {
-                                prev.get("role").and_then(|v| v.as_str()) == Some("assistant")
-                                    && prev.get("content").and_then(|v| v.as_str()) == Some(text)
-                                    && prev
-                                        .get("reasoning")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
+                                prev.str_any(&["role"]) == Some("assistant")
+                                    && prev.str_any(&["content"]) == Some(text)
+                                    && prev.str_or(&["reasoning"], "")
                                         .is_empty()
                             }));
                     if should_replace_prev {
                         if let Some(last) = messages.last_mut() {
                             if text.is_empty() {
-                                if let Some(prev_text) = last
-                                    .get("content")
-                                    .and_then(|v| v.as_str())
+                                if let Some(prev_text) = last.str_any(&["content"])
                                     .filter(|s| !s.is_empty())
                                 {
                                     entry["content"] = json!(prev_text);
@@ -742,19 +692,16 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .unwrap_or("");
                 let has_trailing_assistant = messages
                     .last()
-                    .is_some_and(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+                    .is_some_and(|m| m.str_any(&["role"]) == Some("assistant"));
                 if has_trailing_assistant {
                     if let Some(last) = messages.last_mut() {
                         if !recorded.is_empty() && last["toolCalls"].as_array().is_none_or(Vec::is_empty) {
                             last["toolCalls"] = Value::Array(recorded);
                         }
-                        if last.get("status").and_then(|v| v.as_str()) != Some("failed") {
+                        if last.str_any(&["status"]) != Some("failed") {
                             last["status"] = json!("failed");
                         }
-                        if last
-                            .get("error")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
+                        if last.str_or(&["error"], "")
                             .is_empty()
                             && !detail.is_empty()
                         {
@@ -783,9 +730,7 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                         "createdAtMs": ev.created_at_ms
                     });
                     if let Some(run_id) = ev
-                        .payload
-                        .get("run_id")
-                        .and_then(|v| v.as_str())
+                        .payload.str_any(&["run_id"])
                         .filter(|s| !s.trim().is_empty())
                     {
                         failed_entry["run_id"] = json!(run_id);
@@ -926,7 +871,7 @@ pub fn persist_memory_v2_metadata(
     {
         v2.importance = (imp as f32).clamp(0.0, 1.0);
     }
-    if let Some(sens_raw) = kv_meta.get("sensitivity").and_then(|v| v.as_str()) {
+    if let Some(sens_raw) = kv_meta.str_any(&["sensitivity"]) {
         let norm = sens_raw.trim().to_ascii_lowercase();
         if let Some(parsed) = nola_modules::MemorySensitivity::parse(&norm) {
             v2.sensitivity = parsed;
@@ -934,15 +879,11 @@ pub fn persist_memory_v2_metadata(
             v2.sensitivity = nola_modules::MemorySensitivity::Sensitive;
         }
     }
-    if let Some(src) = kv_meta
-        .get("source")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(src) = kv_meta.str_non_empty(&["source"])
     {
         v2.provenance.source = src.to_string();
     }
-    if let Some(arr) = kv_meta.get("supersedes").and_then(|v| v.as_array()) {
+    if let Some(arr) = kv_meta.arr_any(&["supersedes"]) {
         for s in arr
             .iter()
             .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
@@ -1204,11 +1145,7 @@ pub fn host_effective_default_workspace(store: &Store, suite: &ModulesSuite) -> 
         .ok()
         .flatten()
         .unwrap_or_else(|| json!({}));
-    if let Some(raw) = saved
-        .get("default_workspace_dir")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(raw) = saved.str_non_empty(&["default_workspace_dir"])
     {
         let candidate = expand_tilde_path(raw);
         if let Ok(canon) = std::fs::canonicalize(&candidate) {
@@ -1226,10 +1163,8 @@ pub fn host_shared_root_dirs(store: &Store, suite: &ModulesSuite) -> Vec<PathBuf
         .ok()
         .flatten()
         .unwrap_or_else(|| json!({}));
-    let raw_list = saved
-        .get("shared_root_dirs")
-        .and_then(|v| v.as_array())
-        .or_else(|| saved.get("allowed_dirs").and_then(|v| v.as_array()));
+    let raw_list = saved.arr_any(&["shared_root_dirs"])
+        .or_else(|| saved.arr_any(&["allowed_dirs"]));
 
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
@@ -1420,11 +1355,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         .unwrap_or_else(|| json!({}));
     let host_id = ensure_host_id(store);
     let source_store_epoch = ensure_source_store_epoch(store);
-    let host_name = saved
-        .get("host_name")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let host_name = saved.str_non_empty(&["host_name"])
         .map(ToString::to_string)
         .or_else(|| {
             std::env::var("HOSTNAME")
@@ -1440,44 +1371,30 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         })
         .unwrap_or_else(|| "Nola Host".into());
     let permission_profile =
-        normalize_permission_profile(saved.get("permission_profile").and_then(|v| v.as_str()));
-    let custom_system_prompt = saved
-        .get("custom_system_prompt")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let enable_local_dev_tools = saved
-        .get("enable_local_dev_tools")
-        .and_then(|v| v.as_bool())
+        normalize_permission_profile(saved.str_any(&["permission_profile"]));
+    let custom_system_prompt = saved.str_or(&["custom_system_prompt"], "");
+    let enable_local_dev_tools = saved.bool_any(&["enable_local_dev_tools"])
         .unwrap_or(true);
-    let allowed_dirs = saved
-        .get("allowed_dirs")
-        .and_then(|v| v.as_array())
+    let allowed_dirs = saved.arr_any(&["allowed_dirs"])
         .cloned()
         .unwrap_or_else(|| vec![json!(suite.workspace_root.display().to_string())]);
-    let bash_prefixes = saved
-        .get("bash_prefixes")
-        .and_then(|v| v.as_array())
+    let bash_prefixes = saved.arr_any(&["bash_prefixes"])
         .cloned()
         .unwrap_or_default();
-    let auto_recall_memory = saved
-        .get("auto_recall_memory")
-        .and_then(|v| v.as_bool())
+    let auto_recall_memory = saved.bool_any(&["auto_recall_memory"])
         .unwrap_or(true);
 
     let skills = host_skills(store, suite);
 
     let store_mcp_servers = store.list_mcp_servers_with_revisions().unwrap_or_default();
     let mcp_servers: Vec<Value> =
-        if let Some(arr) = saved.get("mcp_servers").and_then(|v| v.as_array()) {
+        if let Some(arr) = saved.arr_any(&["mcp_servers"]) {
             let mut merged: Vec<Value> = Vec::new();
             let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
             let saved_by_id: std::collections::BTreeMap<String, Value> = arr
                 .iter()
                 .filter_map(|item| {
-                    let id = item
-                        .get("server_id")
-                        .or_else(|| item.get("id"))
-                        .and_then(|v| v.as_str())?
+                    let id = item.str_any(&["server_id", "id"])?
                         .to_string();
                     Some((id, item.clone()))
                 })
@@ -1487,11 +1404,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
                 merged.push(project_store_mcp_server(srv, *revision, saved_by_id.get(&srv.id)));
             }
             for item in arr {
-                let id = item
-                    .get("server_id")
-                    .or_else(|| item.get("id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let id = item.str_or(&["server_id", "id"], "");
                 if !id.is_empty() && seen_ids.contains(id) {
                     continue;
                 }
@@ -1518,9 +1431,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
                 .collect()
         };
 
-    let uploaded_documents = saved
-        .get("uploaded_documents")
-        .and_then(|v| v.as_array())
+    let uploaded_documents = saved.arr_any(&["uploaded_documents"])
         .cloned()
         .unwrap_or_default();
 
@@ -1530,13 +1441,13 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         .flatten()
         .unwrap_or_else(|| json!({}));
     let messaging_worker = json!({
-        "enabled": worker_saved.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
-        "backend_url": worker_saved.get("backend_url").or_else(|| worker_saved.get("url")).and_then(|v| v.as_str()).unwrap_or(""),
-        "has_access_token": worker_saved.get("has_access_token").and_then(|v| v.as_bool()).unwrap_or(false),
-        "execution_backend": worker_saved.get("execution_backend").and_then(|v| v.as_str()).unwrap_or("nola"),
-        "turn_timeout_seconds": worker_saved.get("turn_timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(600).clamp(30, 14400),
-        "poll_seconds": worker_saved.get("poll_seconds").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 300),
-        "project_root": worker_saved.get("project_root").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
+        "enabled": worker_saved.bool_any(&["enabled"]).unwrap_or(false),
+        "backend_url": worker_saved.str_or(&["backend_url", "url"], ""),
+        "has_access_token": worker_saved.bool_any(&["has_access_token"]).unwrap_or(false),
+        "execution_backend": worker_saved.str_or(&["execution_backend"], "nola"),
+        "turn_timeout_seconds": worker_saved.i64_any(&["turn_timeout_seconds"]).unwrap_or(600).clamp(30, 14400),
+        "poll_seconds": worker_saved.i64_any(&["poll_seconds"]).unwrap_or(5).clamp(1, 300),
+        "project_root": worker_saved.str_any(&["project_root"]).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
     });
     let messaging_channels: Vec<Value> = suite
         .list_records::<Value>("messaging_channel")
@@ -1562,15 +1473,10 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
             .and_then(|arr| {
                 arr.iter().find_map(|p| {
                     let ep_id = p.pointer("/endpoint/id").and_then(|v| v.as_str());
-                    let m_name = p
-                        .get("modelName")
-                        .or_else(|| p.get("model_name"))
-                        .and_then(|v| v.as_str());
+                    let m_name = p.str_any(&["modelName", "model_name"]);
                     if ep_id == Some(sel.connection.as_str()) && m_name == Some(sel.model.as_str())
                     {
-                        p.get("id")
-                            .or_else(|| p.get("profile_id"))
-                            .and_then(|v| v.as_str())
+                        p.str_any(&["id", "profile_id"])
                             .map(ToString::to_string)
                     } else {
                         None
@@ -1701,16 +1607,11 @@ pub fn sync_agent_settings_mcp_servers(store: &Store) {
         let Some(obj) = saved.as_object_mut() else {
             return Ok(());
         };
-        let prev_by_id: std::collections::BTreeMap<String, Value> = obj
-            .get("mcp_servers")
-            .and_then(|v| v.as_array())
+        let prev_by_id: std::collections::BTreeMap<String, Value> = obj.arr_any(&["mcp_servers"])
             .into_iter()
             .flatten()
             .filter_map(|item| {
-                let id = item
-                    .get("server_id")
-                    .or_else(|| item.get("id"))
-                    .and_then(|v| v.as_str())?
+                let id = item.str_any(&["server_id", "id"])?
                     .to_string();
                 Some((id, item.clone()))
             })
@@ -1767,7 +1668,7 @@ fn load_enabled_selection_set(
         .get_kv(&format!("model_conn_selections:{conn_id}"))
         .ok()
         .flatten()
-        .and_then(|v| v.get("enabled").and_then(|a| a.as_array()).cloned())
+        .and_then(|v| v.arr_any(&["enabled"]).cloned())
         .map(|arr| {
             arr.into_iter()
                 .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -1789,7 +1690,7 @@ fn project_connection_model_profile(
     let enabled = match saved_enabled {
         Some(set) => set.contains(&catalog_key) || set.contains(&m.id),
         None => conn_rec
-            .and_then(|r| r.get("enabled").and_then(|v| v.as_bool()))
+            .and_then(|r| r.bool_any(&["enabled"]))
             .unwrap_or(true),
     };
     let selected = default_sel
@@ -1889,7 +1790,7 @@ fn project_connection_model_profile(
         "model_name": m.id,
         "displayName": m.id,
         "display_name": m.id,
-        "revision": conn_rec.and_then(|r| r.get("revision").and_then(|v| v.as_i64())).unwrap_or(1),
+        "revision": conn_rec.and_then(|r| r.i64_any(&["revision"])).unwrap_or(1),
         "enabled": enabled,
         "selected": selected,
         "priority": if selected { 100 } else { 50 },
@@ -1949,11 +1850,7 @@ fn build_merged_model_profiles(
                 .and_then(|v| v.as_array())
             {
                 for m in models {
-                    if let Some(mid) = m
-                        .get("model_id")
-                        .or_else(|| m.get("id"))
-                        .or_else(|| m.get("modelId"))
-                        .and_then(|v| v.as_str())
+                    if let Some(mid) = m.str_any(&["model_id", "id", "modelId"])
                         .filter(|s| !s.is_empty())
                     {
                         set.insert((cid.clone(), mid.to_string()));
@@ -1985,12 +1882,7 @@ fn build_merged_model_profiles(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let model_name = p
-            .get("modelName")
-            .or_else(|| p.get("model_name"))
-            .or_else(|| p.get("modelId"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        let model_name = p.str_or(&["modelName", "model_name", "modelId"], "")
             .to_string();
         if prune_removed
             && !live_pairs.is_empty()
@@ -2049,9 +1941,7 @@ fn build_merged_model_profiles(
 
     let base_ep_idx = cfg.llm.connections.len();
     for (rec_idx, (cid, rec)) in conn_records.iter().enumerate() {
-        let base_url = rec
-            .get("base_url")
-            .or_else(|| rec.get("endpoint"))
+        let base_url = rec.val_any(&["base_url", "endpoint"])
             .or_else(|| rec.pointer("/connection/base_url"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -2085,11 +1975,7 @@ fn build_merged_model_profiles(
             models: Vec::new(),
         };
         for (m_idx, m_val) in models_arr.iter().enumerate() {
-            let Some(mid) = m_val
-                .get("model_id")
-                .or_else(|| m_val.get("id"))
-                .or_else(|| m_val.get("modelId"))
-                .and_then(|v| v.as_str())
+            let Some(mid) = m_val.str_any(&["model_id", "id", "modelId"])
                 .filter(|s| !s.is_empty())
             else {
                 continue;
@@ -2101,23 +1987,15 @@ fn build_merged_model_profiles(
             seen_pairs.insert(pair);
             let entry = crate::config::ModelEntry {
                 id: mid.to_string(),
-                context_window: m_val
-                    .get("context_window")
-                    .and_then(|v| v.as_u64())
+                context_window: m_val.u64_any(&["context_window"])
                     .map(|n| n as usize),
-                compact_threshold_tokens: m_val
-                    .get("compact_threshold_tokens")
-                    .or_else(|| m_val.get("compactThresholdTokens"))
-                    .and_then(|v| v.as_u64())
+                compact_threshold_tokens: m_val.u64_any(&["compact_threshold_tokens", "compactThresholdTokens"])
                     .map(|n| n as usize)
                     .filter(|&n| n >= 1_024),
                 max_output_tokens: None,
                 temperature: None,
                 top_p: None,
-                top_k: m_val
-                    .get("top_k")
-                    .or_else(|| m_val.get("topK"))
-                    .and_then(|v| v.as_u64())
+                top_k: m_val.u64_any(&["top_k", "topK"])
                     .filter(|&n| n >= 1)
                     .and_then(|n| u32::try_from(n).ok()),
                 reasoning_effort: None,
@@ -2168,23 +2046,11 @@ fn ensure_profile_snake_case_aliases(p: &mut Value) {
     let Some(obj) = p.as_object_mut() else {
         return;
     };
-    let id = obj
-        .get("id")
-        .or_else(|| obj.get("profile_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let id = obj.str_or(&["id", "profile_id"], "")
         .to_string();
-    let model_name = obj
-        .get("modelName")
-        .or_else(|| obj.get("model_name"))
-        .or_else(|| obj.get("modelId"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let model_name = obj.str_or(&["modelName", "model_name", "modelId"], "")
         .to_string();
-    let display_name = obj
-        .get("displayName")
-        .or_else(|| obj.get("display_name"))
-        .and_then(|v| v.as_str())
+    let display_name = obj.str_any(&["displayName", "display_name"])
         .filter(|s| !s.is_empty())
         .unwrap_or(&model_name)
         .to_string();
@@ -2236,48 +2102,24 @@ pub fn canonical_automation_format(raw: Option<&str>) -> String {
 /// validator (`id`, `name`, `kind`, `location`, `accessPolicy`, and optional `validationContract`).
 pub fn normalize_data_source_record(raw: &Value) -> Value {
     const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-    let id = raw
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let id = raw.str_non_empty(&["id"])
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let name = raw
-        .get("name")
-        .or_else(|| raw.get("title"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let name = raw.str_non_empty(&["name", "title"])
         .unwrap_or(&id)
         .to_string();
-    let kind_raw = raw
-        .get("kind")
-        .or_else(|| raw.get("type"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let kind_raw = raw.str_non_empty(&["kind", "type"])
         .unwrap_or("localFile");
     let kind = match kind_raw.to_ascii_lowercase().as_str() {
         "localfile" | "local_file" | "file" | "local" => "localFile".to_string(),
         "http" | "https" | "url" | "web" | "api" => "http".to_string(),
         _ => kind_raw.to_string(),
     };
-    let location = raw
-        .get("location")
-        .or_else(|| raw.get("path"))
-        .or_else(|| raw.get("url"))
-        .or_else(|| raw.get("endpoint"))
-        .and_then(|v| v.as_str())
+    let location = raw.str_any(&["location", "path", "url", "endpoint"])
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    let policy_raw = raw
-        .get("accessPolicy")
-        .or_else(|| raw.get("access_policy"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let policy_raw = raw.str_non_empty(&["accessPolicy", "access_policy"])
         .unwrap_or("conversationOptIn");
     let access_policy = match policy_raw.to_ascii_lowercase().as_str() {
         "conversationoptin" | "conversation_opt_in" | "opt_in" => "conversationOptIn".to_string(),
@@ -2286,19 +2128,12 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
         "blocked" | "deny" | "disabled" => "blocked".to_string(),
         _ => policy_raw.to_string(),
     };
-    let max_age = raw
-        .get("maximumAgeMinutes")
-        .or_else(|| raw.get("maximum_age_minutes"))
+    let max_age = raw.val_any(&["maximumAgeMinutes", "maximum_age_minutes"])
         .or_else(|| raw.pointer("/validationContract/maximumAgeMinutes"))
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
         .clamp(1, 10_080);
-    let updated_at = raw
-        .get("updatedAt")
-        .or_else(|| raw.get("updated_at"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let updated_at = raw.str_non_empty(&["updatedAt", "updated_at"])
         .map(ToString::to_string)
         .unwrap_or_else(|| Utc::now().to_rfc3339());
 
@@ -2311,37 +2146,23 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
     out.insert("maximumAgeMinutes".into(), json!(max_age));
     out.insert("updatedAt".into(), json!(updated_at));
 
-    if let Some(last_err) = raw
-        .get("lastError")
-        .or_else(|| raw.get("last_error"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(last_err) = raw.str_non_empty(&["lastError", "last_error"])
     {
         out.insert("lastError".into(), json!(last_err));
     }
 
     if let Some(vc) = raw.get("validationContract").and_then(|v| v.as_object()) {
-        let reader_description = vc
-            .get("readerDescription")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let reader_description = vc.str_non_empty(&["readerDescription"])
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("{kind} reader"));
-        let schema_fields: Vec<String> = vc
-            .get("schemaFields")
-            .and_then(|v| v.as_array())
+        let schema_fields: Vec<String> = vc.arr_any(&["schemaFields"])
             .map(|arr| {
                 arr.iter()
                     .filter_map(|item| item.as_str().map(ToString::to_string))
                     .collect()
             })
             .unwrap_or_else(|| vec!["content".to_string()]);
-        let redacted_sample = vc
-            .get("redactedSample")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        let redacted_sample = vc.str_or(&["redactedSample"], "")
             .to_string();
         let record_count = vc
             .get("recordCount")
@@ -2351,16 +2172,10 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
             })
             .unwrap_or(0)
             .min(MAX_JS_SAFE_INTEGER);
-        let contract_max_age = vc
-            .get("maximumAgeMinutes")
-            .and_then(|v| v.as_i64())
+        let contract_max_age = vc.i64_any(&["maximumAgeMinutes"])
             .unwrap_or(max_age)
             .clamp(1, 10_080);
-        let raw_state = vc
-            .get("validationState")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let raw_state = vc.str_non_empty(&["validationState"])
             .unwrap_or("failed");
         let validation_state = match raw_state.to_ascii_lowercase().as_str() {
             "ok" | "verified" => "verified".to_string(),
@@ -2369,11 +2184,7 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
             "blocked" => "blocked".to_string(),
             _ => raw_state.to_string(),
         };
-        let validated_at = vc
-            .get("validatedAt")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let validated_at = vc.str_non_empty(&["validatedAt"])
             .map(ToString::to_string)
             .unwrap_or_else(|| updated_at.clone());
         let mut contract = serde_json::Map::new();
@@ -2385,11 +2196,7 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
         contract.insert("maximumAgeMinutes".into(), json!(contract_max_age));
         contract.insert("validationState".into(), json!(validation_state));
         contract.insert("validatedAt".into(), json!(validated_at));
-        if let Some(err_msg) = vc
-            .get("errorMessage")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(err_msg) = vc.str_non_empty(&["errorMessage"])
         {
             contract.insert("errorMessage".into(), json!(err_msg));
         }
@@ -2403,43 +2210,23 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
 }
 
 pub fn normalize_automation_record(raw: &Value) -> Value {
-    let id = raw
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let id = raw.str_non_empty(&["id"])
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let name = raw
-        .get("name")
-        .or_else(|| raw.get("title"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let name = raw.str_non_empty(&["name", "title"])
         .unwrap_or("Automation");
-    let format = canonical_automation_format(raw.get("format").and_then(|v| v.as_str()));
+    let format = canonical_automation_format(raw.str_any(&["format"]));
     let url = if format == "agent" || format == "script" {
         ""
     } else {
-        raw.get("url")
-            .or_else(|| raw.get("path"))
-            .or_else(|| raw.get("query"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        raw.str_or(&["url", "path", "query"], "")
     };
-    let mut prompt = raw
-        .get("userPrompt")
-        .or_else(|| raw.get("prompt"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let mut prompt = raw.str_or(&["userPrompt", "prompt"], "")
         .to_string();
     let (script_approved, script_cwd) = if format == "script" {
-        let cwd_opt = raw
-            .get("cwd")
-            .or_else(|| raw.get("scriptCwd"))
-            .and_then(|v| v.as_str());
+        let cwd_opt = raw.str_any(&["cwd", "scriptCwd"]);
         let cwd = cwd_opt.unwrap_or("");
-        if let Some(script) = raw.get("script").and_then(|v| v.as_str()) {
+        if let Some(script) = raw.str_any(&["script"]) {
             prompt = serde_json::to_string(&json!({
                 "kind": "script_automation",
                 "runtime": "bash",
@@ -2448,9 +2235,7 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
             }))
             .unwrap_or(prompt);
         }
-        let approved = raw
-            .get("scriptApproved")
-            .and_then(|v| v.as_bool())
+        let approved = raw.bool_any(&["scriptApproved"])
             .unwrap_or(false);
         let cwd_val = cwd_opt
             .map(|c| json!(c))
@@ -2459,40 +2244,22 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     } else {
         (Value::Null, Value::Null)
     };
-    let frequency = raw
-        .get("frequency")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let frequency = raw.str_non_empty(&["frequency"])
         .unwrap_or("daily");
     let weekday = if frequency == "weekly" {
         raw.get("weekday").cloned().unwrap_or(Value::Null)
     } else {
         Value::Null
     };
-    let time = raw
-        .get("time")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let time = raw.str_non_empty(&["time"])
         .unwrap_or("09:00");
-    let timezone = raw
-        .get("timezone")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let timezone = raw.str_non_empty(&["timezone"])
         .unwrap_or("local");
-    let enabled = raw.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let updated_at = raw
-        .get("updatedAt")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let enabled = raw.bool_any(&["enabled"]).unwrap_or(true);
+    let updated_at = raw.str_non_empty(&["updatedAt"])
         .map(ToString::to_string)
         .unwrap_or_else(|| Utc::now().to_rfc3339());
-    let revision = raw
-        .get("revision")
-        .and_then(|v| v.as_i64())
+    let revision = raw.i64_any(&["revision"])
         .unwrap_or(1)
         .max(1);
     json!({

@@ -1,10 +1,10 @@
 package com.nola.domain.model
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import com.nola.util.hostToolContainsSensitiveData
 import com.nola.util.redactHostToolText
 import java.util.UUID
@@ -14,10 +14,7 @@ const val AGENT_THINKING_META_KEY = "agentThinkingText"
 const val AGENT_TRACE_PHASE_META_KEY = "agentTracePhase"
 const val ANSWER_SOURCES_META_KEY = "agentAnswerSources"
 
-private val hostToolEventsJson = Json {
-    ignoreUnknownKeys = true
-    prettyPrint = false
-}
+private val hostToolEventsJson = NolaJson.Default
 
 enum class ChatRole { user, assistant, system }
 
@@ -475,9 +472,6 @@ fun encodeAgentTraceProjectionForMeta(
 
 fun decodeAgentThinkingFromMeta(meta: Map<String, String>?): String =
     meta?.get(AGENT_THINKING_META_KEY).orEmpty()
-
-fun decodeAgentTracePhaseFromMeta(meta: Map<String, String>?): String? =
-    meta?.get(AGENT_TRACE_PHASE_META_KEY)?.trim()?.takeIf(String::isNotEmpty)
 
 data class HostAgentPermissionRequest(
     val allowConversation: Boolean,

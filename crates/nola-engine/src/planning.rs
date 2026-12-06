@@ -40,6 +40,10 @@ pub struct PlanningState {
     pub user_input: Mutex<HashMap<String, UserInputCallback>>,
 }
 
+fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl PlanningState {
     pub fn set_user_input_callback(&self, cb: Option<UserInputCallback>) {
         self.set_user_input_callback_for_session(DEFAULT_PLANNING_SESSION_KEY, cb);
@@ -51,7 +55,7 @@ impl PlanningState {
         cb: Option<UserInputCallback>,
     ) {
         let key = planning_session_key(session_id).to_string();
-        let mut map = self.user_input.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock_recover(&self.user_input);
         match cb {
             Some(f) => {
                 map.insert(key, f);
@@ -64,45 +68,30 @@ impl PlanningState {
 
     pub fn user_input_callback_for_session(&self, session_id: &str) -> Option<UserInputCallback> {
         let key = planning_session_key(session_id);
-        let map = self.user_input.lock().unwrap_or_else(|e| e.into_inner());
+        let map = lock_recover(&self.user_input);
         map.get(key)
             .or_else(|| map.get(DEFAULT_PLANNING_SESSION_KEY))
             .cloned()
     }
 
     pub fn todos_for_session(&self, session_id: &str) -> Vec<TodoItem> {
-        let key = planning_session_key(session_id);
-        self.todos
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(key)
+        lock_recover(&self.todos)
+            .get(planning_session_key(session_id))
             .cloned()
             .unwrap_or_default()
     }
 
     pub fn latest_plan_for_session(&self, session_id: &str) -> Option<String> {
-        let key = planning_session_key(session_id);
-        self.latest_plan
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(key)
+        lock_recover(&self.latest_plan)
+            .get(planning_session_key(session_id))
             .cloned()
     }
 
     pub fn clear_session(&self, session_id: &str) {
         let key = planning_session_key(session_id);
-        self.todos
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
-        self.latest_plan
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
-        self.user_input
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        lock_recover(&self.todos).remove(key);
+        lock_recover(&self.latest_plan).remove(key);
+        lock_recover(&self.user_input).remove(key);
     }
 }
 
@@ -205,27 +194,27 @@ fn first_non_empty_str<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
     })
 }
 
+fn item_text(item: &Value, keys: &[&str]) -> Option<String> {
+    match item {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Object(_) => first_non_empty_str(item, keys).map(ToString::to_string),
+        _ => None,
+    }
+}
+
 fn extract_option_strings(val: &Value) -> Vec<String> {
-    let Some(arr) = val
-        .get("options")
+    val.get("options")
         .or_else(|| val.get("choices"))
-        .and_then(|v| v.as_array())
-    else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| match item {
-            Value::String(s) => {
-                let trimmed = s.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_string())
-            }
-            Value::Object(_) => {
-                first_non_empty_str(item, &["label", "title", "text", "name", "value"])
-                    .map(ToString::to_string)
-            }
-            _ => None,
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item_text(item, &["label", "title", "text", "name", "value"]))
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 struct UpdateTodosTool {
@@ -362,20 +351,11 @@ impl ToolHandler for ProposePlanTool {
         );
         let rendered_steps = args
             .get("steps")
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|item| match item {
-                        Value::String(s) => {
-                            let t = s.trim();
-                            (!t.is_empty()).then(|| t.to_string())
-                        }
-                        Value::Object(_) => first_non_empty_str(
-                            item,
-                            &["title", "content", "text", "step", "description", "name"],
-                        )
-                        .map(ToString::to_string),
-                        _ => None,
+                    .filter_map(|item| {
+                        item_text(item, &["title", "content", "text", "step", "description", "name"])
                     })
                     .enumerate()
                     .map(|(idx, step)| format!("{}. {step}", idx + 1))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.ui.screen.activity
 
+import com.nola.core.NolaJson
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nola.data.local.AndroidApplicationRuntime
@@ -74,7 +75,7 @@ internal class ActivityViewModel internal constructor(
     @Inject constructor(runtime: AndroidApplicationRuntime) : this(
         { runtime.executeQuery(it) }, Dispatchers.IO, { android.os.SystemClock.elapsedRealtime() }
     )
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = NolaJson.Default
     private val mutableState = MutableStateFlow(ActivityState())
     val state = mutableState.asStateFlow()
     private val mutableDetail = MutableStateFlow<ActivityDetailState?>(null)

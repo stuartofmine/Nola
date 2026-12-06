@@ -82,12 +82,6 @@ export function sourceState(source: DataSource): string {
     if (source.validationContract?.validationState === 'verified') return 'verified';
     return 'not_tested';
 }
-export function sourceOverview(sources: readonly DataSource[]) {
-    const verified = (source: DataSource) => ['verified', 'empty'].includes(sourceState(source))
-        && sourcePolicies.includes(source.accessPolicy as typeof sourcePolicies[number]);
-    const attention = sources.filter(source => !verified(source));
-    return {connected: sources.length, ready: sources.filter(source => source.accessPolicy === 'defaultEnabled' && verified(source)).length, attention};
-}
 export function disclosureKey(record: SourceUsage): string {
     return record.disclosedToCloud === true ? 'data_sources.usage.cloud' : record.disclosedToCloud === false ? 'data_sources.usage.local' : 'data_sources.usage.unknown';
 }

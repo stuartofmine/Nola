@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Agent rooms, peer directory, role templates, expert templates, and room routing reconciliation.
 
+use crate::json_args::{JsonValueExt, StorageErrExt, pick_bool, pick_i64, pick_str, pick_u64};
 use nola_modules::rooms_peers::built_in_role_templates;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -92,10 +93,10 @@ pub(crate) fn canonical_agent_directory_payload(
     ensure_default_experts_seeded(store, suite);
     let rooms: Vec<AgentRoom> = suite
         .list_records("agent_room")
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .storage_err()?;
     let experts: Vec<Value> = suite
         .list_records("expert_peer")
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .storage_err()?;
     let dir_rev = store
         .get_kv("agent_directory_revision")
         .ok()
@@ -105,31 +106,19 @@ pub(crate) fn canonical_agent_directory_payload(
     let agents: Vec<Value> = experts
         .iter()
         .map(|exp| {
-            let id = exp
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let id = exp.str_or(&["id"], "")
                 .to_string();
-            let name = exp
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Expert")
+            let name = exp.str_or(&["name"], "Expert")
                 .to_string();
-            let revision = exp.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
-            let availability = exp
-                .get("availability")
-                .and_then(|v| v.as_str())
-                .unwrap_or("active")
+            let revision = exp.i64_any(&["revision"]).unwrap_or(1);
+            let availability = exp.str_or(&["availability"], "active")
                 .to_string();
             let defaults = exp
                 .get("defaults")
                 .filter(|v| v.is_object())
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let description = exp
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let description = exp.str_or(&["description"], "")
                 .to_string();
             json!({
                 "id": id,
@@ -445,14 +434,14 @@ fn peer_roster(
     }
     let rooms: Vec<AgentRoom> = suite
         .list_records("agent_room")
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .storage_err()?;
     let Some(room) = rooms.into_iter().find(|room| room.session_id == source) else {
         return Ok((None, Vec::new()));
     };
     let rows = suite
         .store
         .get_kv(&format!("room_participants:{}", room.id))
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .storage_err()?;
     let members = match rows {
         None => Vec::new(),
         Some(Value::Array(rows)) => rows.into_iter().filter(|p| p["active"] == true).collect(),
@@ -497,18 +486,18 @@ fn peer_preview(
         .ok_or_else(incomplete)?;
     let expert = suite
         .get_record::<Value>("expert_peer", agent)
-        .map_err(|e| ("storage_error", e.to_string()))?
+        .storage_err()?
         .filter(|e| e["revision"] == revision && e["availability"] == "active")
         .ok_or_else(incomplete)?;
     let session = suite
         .store
         .get_session(context)
-        .map_err(|e| ("storage_error", e.to_string()))?
+        .storage_err()?
         .ok_or_else(incomplete)?;
     let meta = suite
         .store
         .get_kv(&crate::web_api::session_meta_key(context))
-        .map_err(|e| ("storage_error", e.to_string()))?
+        .storage_err()?
         .ok_or_else(incomplete)?;
     let config_revision = meta["configurationRevision"]
         .as_i64()
@@ -520,7 +509,7 @@ fn peer_preview(
         .ok_or_else(incomplete)?;
     let model = suite
         .get_record::<Value>("model", profile_id)
-        .map_err(|e| ("storage_error", e.to_string()))?
+        .storage_err()?
         .filter(|p| p["enabled"] == true && p["deleted_at_ms"].is_null())
         .ok_or_else(incomplete)?;
     let parameters = model["parameters_json"]
@@ -577,11 +566,11 @@ pub(crate) fn dispatch_agent_room_command(
         "directory" => canonical_agent_directory_payload(store, suite),
         "list" | "list_rooms" => {
             if payload.get("limit").is_some() || payload.get("offset").is_some() {
-                let offset = payload.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+                let offset = payload.u64_any(&["offset"]).unwrap_or(0) as usize;
+                let limit = payload.u64_any(&["limit"]).unwrap_or(50) as usize;
                 let rooms: Vec<AgentRoom> = suite
                     .list_records("agent_room")
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 let snaps: Vec<Value> = rooms
                     .iter()
                     .skip(offset)
@@ -593,14 +582,11 @@ pub(crate) fn dispatch_agent_room_command(
             canonical_agent_directory_payload(store, suite)
         }
         "for_conversation" => {
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let rooms: Vec<AgentRoom> = suite
                 .list_records("agent_room")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let mapped_id = store
                 .get_kv(&format!("conv_room:{conv_id}"))
                 .ok()
@@ -623,14 +609,11 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "ensure_for_conversation" => {
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let rooms: Vec<AgentRoom> = suite
                 .list_records("agent_room")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let mapped_id = store
                 .get_kv(&format!("conv_room:{conv_id}"))
                 .ok()
@@ -652,19 +635,12 @@ pub(crate) fn dispatch_agent_room_command(
                     "room": snap
                 }));
             }
-            let ts = input
-                .get("at_ms")
-                .or_else(|| payload.get("at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["at_ms"])
                 .unwrap_or_else(now_ms);
             let room_id = new_id();
             let room = AgentRoom {
                 id: room_id.clone(),
-                name: input
-                    .get("name")
-                    .or_else(|| input.get("title"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Conversation Room")
+                name: input.str_or(&["name", "title"], "Conversation Room")
                     .to_string(),
                 workspace_root: suite.workspace_root.display().to_string(),
                 participant_expert_ids: Vec::new(),
@@ -674,7 +650,7 @@ pub(crate) fn dispatch_agent_room_command(
             };
             suite
                 .upsert_record("agent_room", &room.id, &room)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let rev = bump_room_revision(store, &room.id);
             let _ = store.set_kv(&format!("conv_room:{conv_id}"), &json!(room_id));
             let snap = canonical_room_snapshot(store, &room);
@@ -694,19 +670,13 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| args.get("conversation_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let limit = input
-                .get("limit")
-                .or_else(|| payload.get("limit"))
-                .and_then(|v| v.as_u64())
+            let limit = pick_u64(&[input, payload], &["limit"])
                 .unwrap_or(30) as usize;
-            let offset = input
-                .get("offset")
-                .or_else(|| payload.get("offset"))
-                .and_then(|v| v.as_u64())
+            let offset = pick_u64(&[input, payload], &["offset"])
                 .unwrap_or(0) as usize;
             let rooms: Vec<AgentRoom> = suite
                 .list_records("agent_room")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let mapped_id = store
                 .get_kv(&format!("conv_room:{conv_id}"))
                 .ok()
@@ -727,11 +697,8 @@ pub(crate) fn dispatch_agent_room_command(
                     combined_parts.extend(hist);
                 }
                 for p in combined_parts {
-                    let cid = p
-                        .get("context_conversation_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let active = p.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let cid = p.str_or(&["context_conversation_id"], "");
+                    let active = p.bool_any(&["active"]).unwrap_or(false);
                     let sess = get_session_case_insensitive(store, cid).ok().flatten();
                     let lookup_id = sess.as_ref().map(|s| s.id.as_str()).unwrap_or(cid);
                     let msg_count = crate::web_api::reconstruct_v2_messages(store, lookup_id)
@@ -745,15 +712,13 @@ pub(crate) fn dispatch_agent_room_command(
                         .as_ref()
                         .map(|s| s.updated_at_ms)
                         .unwrap_or(rm.updated_at_ms);
-                    let title = p
-                        .get("display_name")
-                        .and_then(|v| v.as_str())
+                    let title = p.str_any(&["display_name"])
                         .or_else(|| sess.as_ref().map(|s| s.title.as_str()))
                         .unwrap_or("Expert");
                     all_children.push(json!({
                         "conversation_id": lookup_id,
                         "revision": store.get_kv(&crate::web_api::session_meta_key(lookup_id))
-                            .map_err(|e| ("storage_error", e.to_string()))?.and_then(|m| m["revision"].as_i64()),
+                            .storage_err()?.and_then(|m| m["revision"].as_i64()),
                         "title": title,
                         "participant_id": p.get("id").cloned().unwrap_or(Value::Null),
                         "agent_id": p.get("agent_id").cloned().unwrap_or(Value::Null),
@@ -791,19 +756,13 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "child_history" => {
-            let parent_conv_id = input
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let parent_conv_id = pick_str(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let child_conv_id = input
-                .get("child_conversation_id")
-                .or_else(|| args.get("child_conversation_id"))
-                .and_then(|v| v.as_str())
+            let child_conv_id = pick_str(&[input, args], &["child_conversation_id"])
                 .ok_or(("invalid_argument", "missing 'child_conversation_id'".into()))?;
             let rooms: Vec<AgentRoom> = suite
                 .list_records("agent_room")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let mapped_id = store
                 .get_kv(&format!("conv_room:{parent_conv_id}"))
                 .ok()
@@ -827,8 +786,7 @@ pub(crate) fn dispatch_agent_room_command(
                 all_parts.extend(hist);
             }
             let owns_child = all_parts.iter().any(|p| {
-                p.get("context_conversation_id")
-                    .and_then(|v| v.as_str())
+                p.str_any(&["context_conversation_id"])
                     .is_some_and(|c| c.eq_ignore_ascii_case(child_conv_id))
             });
             if !owns_child {
@@ -841,13 +799,13 @@ pub(crate) fn dispatch_agent_room_command(
                 ));
             }
             let child_sess = get_session_case_insensitive(store, child_conv_id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or((
                     "not_found",
                     format!("child conversation '{child_conv_id}' not found"),
                 ))?;
-            let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-            let before_ord = input.get("before_ordinal").and_then(|v| v.as_i64());
+            let limit = input.u64_any(&["limit"]).unwrap_or(50) as usize;
+            let before_ord = input.i64_any(&["before_ordinal"]);
             let window = build_conversation_projection_response(
                 store,
                 &child_sess,
@@ -916,13 +874,10 @@ pub(crate) fn dispatch_agent_room_command(
                 .ok_or(("invalid_argument", "missing 'room_id'".into()))?;
             let mut room = suite
                 .get_record::<AgentRoom>("agent_room", room_id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or(("not_found", format!("agent_room '{room_id}' not found")))?;
             let mut participants = load_room_participants(store, &room);
-            let ts = input
-                .get("at_ms")
-                .or_else(|| payload.get("at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["at_ms"])
                 .unwrap_or_else(now_ms);
             if op == "deactivate" {
                 let target_id = input
@@ -935,8 +890,8 @@ pub(crate) fn dispatch_agent_room_command(
                 let expert_id = participants.iter().find(|p| p["id"] == target_id)
                     .and_then(|p| p["agent_id"].as_str()).unwrap_or(target_id).to_owned();
                 for p in &mut participants {
-                    let pid = p.get("id").and_then(|v| v.as_str());
-                    let aid = p.get("agent_id").and_then(|v| v.as_str());
+                    let pid = p.str_any(&["id"]);
+                    let aid = p.str_any(&["agent_id"]);
                     if pid == Some(target_id) || aid == Some(target_id) {
                         if let Some(obj) = p.as_object_mut() {
                             obj.insert("active".into(), json!(false));
@@ -949,7 +904,7 @@ pub(crate) fn dispatch_agent_room_command(
                 room.updated_at_ms = ts;
                 suite
                     .upsert_record("agent_room", &room.id, &room)
-                    .map_err(|e| ("storage_error", e.to_string()))?;
+                    .storage_err()?;
                 let _ = store.set_kv(
                     &format!("room_participants:{}", room.id),
                     &Value::Array(participants),
@@ -957,32 +912,21 @@ pub(crate) fn dispatch_agent_room_command(
                 let _ = bump_room_revision(store, &room.id);
                 return Ok(canonical_room_snapshot(store, &room));
             }
-            let expert_id = input
-                .get("agent_id")
-                .or_else(|| input.get("expert_id"))
-                .or_else(|| payload.get("agent_id"))
-                .or_else(|| payload.get("expert_id"))
-                .and_then(|v| v.as_str())
+            let expert_id = pick_str(&[input, payload], &["agent_id", "expert_id"])
                 .ok_or(("invalid_argument", "missing 'agent_id'".into()))?;
             let expert_rec = suite
                 .get_record::<Value>("expert_peer", expert_id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let (display_name, description, agent_rev) = if let Some(ref ex) = expert_rec {
-                let avail = ex
-                    .get("availability")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("active");
+                let avail = ex.str_or(&["availability"], "active");
                 if avail.eq_ignore_ascii_case("archived") {
                     return Err((
                         "invalid_state",
                         format!("expert '{expert_id}' is archived and cannot join"),
                     ));
                 }
-                let actual_rev = ex.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
-                if let Some(exp_rev) = input
-                    .get("expected_agent_revision")
-                    .or_else(|| input.get("agent_revision"))
-                    .and_then(|v| v.as_i64())
+                let actual_rev = ex.i64_any(&["revision"]).unwrap_or(1);
+                if let Some(exp_rev) = input.i64_any(&["expected_agent_revision", "agent_revision"])
                 {
                     if exp_rev != actual_rev {
                         return Err((
@@ -997,32 +941,19 @@ pub(crate) fn dispatch_agent_room_command(
                     }
                 }
                 (
-                    ex.get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Expert")
+                    ex.str_or(&["name"], "Expert")
                         .to_string(),
-                    ex.get("description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    ex.str_or(&["description"], "")
                         .to_string(),
                     actual_rev,
                 )
             } else {
                 (
-                    input
-                        .get("display_name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Expert")
+                    input.str_or(&["display_name"], "Expert")
                         .to_string(),
-                    input
-                        .get("description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    input.str_or(&["description"], "")
                         .to_string(),
-                    input
-                        .get("agent_revision")
-                        .or_else(|| input.get("expected_agent_revision"))
-                        .and_then(|v| v.as_i64())
+                    input.i64_any(&["agent_revision", "expected_agent_revision"])
                         .unwrap_or(1),
                 )
             };
@@ -1036,7 +967,7 @@ pub(crate) fn dispatch_agent_room_command(
                     .unwrap_or_default();
                 let mut kept = Vec::new();
                 for mut p in participants {
-                    if p.get("agent_id").and_then(|v| v.as_str()) == Some(expert_id) {
+                    if p.str_any(&["agent_id"]) == Some(expert_id) {
                         if let Some(obj) = p.as_object_mut() {
                             obj.insert("active".into(), json!(false));
                         }
@@ -1061,7 +992,7 @@ pub(crate) fn dispatch_agent_room_command(
             };
             store
                 .upsert_session(&ctx_session)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let owner_settings = json!({
                 "agentRoomOwner": {
                     "room_id": room.id,
@@ -1091,7 +1022,7 @@ pub(crate) fn dispatch_agent_room_command(
             room.updated_at_ms = ts;
             suite
                 .upsert_record("agent_room", &room.id, &room)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let _ = store.set_kv(
                 &format!("room_participants:{}", room.id),
                 &Value::Array(participants),
@@ -1109,7 +1040,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .ok_or(("invalid_argument", "missing 'room_id'".into()))?;
             let Some(room) = suite
                 .get_record::<AgentRoom>("agent_room", room_id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
             else {
                 return Ok(Value::Null);
             };
@@ -1120,47 +1051,32 @@ pub(crate) fn dispatch_agent_room_command(
             ensure_default_experts_seeded(store, suite);
             let experts: Vec<Value> = suite
                 .list_records("expert_peer")
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "experts": experts,
                 "role_templates": built_in_role_templates()
             }))
         }
         "get" | "get_room" => {
-            let id = payload
-                .get("id")
-                .or_else(|| payload.get("room_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'id'".into()))?;
+            let id = payload.req_str(&["id", "room_id"], "invalid_argument", "missing 'id'")?;
             let room = suite
                 .get_record::<AgentRoom>("agent_room", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(serde_json::to_value(room).unwrap_or(Value::Null))
         }
         "create" | "create_room" | "upsert_room" => {
             let ts = now_ms();
-            let id = input
-                .get("id")
-                .or_else(|| payload.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, payload], &["id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
             let room = AgentRoom {
                 id: id.clone(),
-                name: input
-                    .get("name")
-                    .or_else(|| input.get("title"))
-                    .or_else(|| payload.get("name"))
-                    .or_else(|| payload.get("title"))
-                    .and_then(|v| v.as_str())
+                name: pick_str(&[input, payload], &["name", "title"])
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("Agent Room")
                     .to_string(),
-                workspace_root: input
-                    .get("workspace_root")
-                    .or_else(|| payload.get("workspace_root"))
-                    .and_then(|v| v.as_str())
+                workspace_root: pick_str(&[input, payload], &["workspace_root"])
                     .map(ToString::to_string)
                     .unwrap_or_else(|| suite.workspace_root.display().to_string()),
                 participant_expert_ids: input
@@ -1175,10 +1091,7 @@ pub(crate) fn dispatch_agent_room_command(
                             .collect()
                     })
                     .unwrap_or_default(),
-                session_id: input
-                    .get("session_id")
-                    .or_else(|| payload.get("session_id"))
-                    .and_then(|v| v.as_str())
+                session_id: pick_str(&[input, payload], &["session_id"])
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("room_{id}")),
                 created_at_ms: ts,
@@ -1186,38 +1099,23 @@ pub(crate) fn dispatch_agent_room_command(
             };
             suite
                 .upsert_record("agent_room", &room.id, &room)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             let _ = bump_room_revision(store, &room.id);
             Ok(canonical_room_snapshot(store, &room))
         }
         "update_room" => {
-            let id = input
-                .get("id")
-                .or_else(|| input.get("room_id"))
-                .or_else(|| input.get("roomId"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| payload.get("room_id"))
-                .or_else(|| payload.get("roomId"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, payload], &["id", "room_id", "roomId"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing room id".into()))?;
             let mut room = suite
                 .get_record::<AgentRoom>("agent_room", id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or(("not_found", format!("room '{id}' not found")))?;
-            if let Some(name) = input
-                .get("name")
-                .or_else(|| input.get("title"))
-                .or_else(|| payload.get("name"))
-                .or_else(|| payload.get("title"))
-                .and_then(|v| v.as_str())
+            if let Some(name) = pick_str(&[input, payload], &["name", "title"])
             {
                 room.name = name.to_string();
             }
-            if let Some(ws) = input
-                .get("workspace_root")
-                .or_else(|| payload.get("workspace_root"))
-                .and_then(|v| v.as_str())
+            if let Some(ws) = pick_str(&[input, payload], &["workspace_root"])
             {
                 room.workspace_root = ws.to_string();
             }
@@ -1234,10 +1132,7 @@ pub(crate) fn dispatch_agent_room_command(
                     .collect();
             }
             let prev_session_id = room.session_id.clone();
-            let detach = input
-                .get("detach")
-                .or_else(|| payload.get("detach"))
-                .and_then(|v| v.as_bool())
+            let detach = pick_bool(&[input, payload], &["detach"])
                 .unwrap_or(false);
             if detach {
                 room.session_id.clear();
@@ -1264,7 +1159,7 @@ pub(crate) fn dispatch_agent_room_command(
             room.updated_at_ms = now_ms();
             suite
                 .upsert_record("agent_room", id, &room)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "room": room}))
         }
         "submit" => {
@@ -1275,28 +1170,14 @@ pub(crate) fn dispatch_agent_room_command(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'room_id'".into()))?;
-            let sub_id = input
-                .get("submission_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
+            let sub_id = input.str_any(&["submission_id", "id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let ts = input
-                .get("at_ms")
-                .and_then(|v| v.as_i64())
+            let ts = input.i64_any(&["at_ms"])
                 .unwrap_or_else(now_ms);
-            let text = input
-                .get("text")
-                .or_else(|| input.get("content"))
-                .or_else(|| input.get("message"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let req_part_id = input
-                .get("participant_id")
-                .or_else(|| input.get("recipient_id"))
-                .or_else(|| input.get("expert_id"))
-                .and_then(|v| v.as_str());
+            let text = input.str_or(&["text", "content", "message"], "");
+            let req_part_id = input.str_any(&["participant_id", "recipient_id", "expert_id"]);
             let room_opt = suite
                 .get_record::<AgentRoom>("agent_room", room_id)
                 .ok()
@@ -1309,17 +1190,13 @@ pub(crate) fn dispatch_agent_room_command(
             let mut matched_ctx: Option<String> = None;
             if let (Some(rm), Some(pid)) = (&room_opt, req_part_id) {
                 for p in load_room_participants(store, rm) {
-                    if p.get("active").and_then(|v| v.as_bool()).unwrap_or(true)
-                        && (p.get("id").and_then(|v| v.as_str()) == Some(pid)
-                            || p.get("agent_id").and_then(|v| v.as_str()) == Some(pid))
+                    if p.bool_any(&["active"]).unwrap_or(true)
+                        && (p.str_any(&["id"]) == Some(pid)
+                            || p.str_any(&["agent_id"]) == Some(pid))
                     {
-                        matched_pid = p
-                            .get("id")
-                            .and_then(|v| v.as_str())
+                        matched_pid = p.str_any(&["id"])
                             .map(ToString::to_string);
-                        matched_ctx = p
-                            .get("context_conversation_id")
-                            .and_then(|v| v.as_str())
+                        matched_ctx = p.str_any(&["context_conversation_id"])
                             .map(ToString::to_string);
                         break;
                     }
@@ -1335,7 +1212,7 @@ pub(crate) fn dispatch_agent_room_command(
                 "input": {
                     "room_id": room_id,
                     "submission_id": sub_id,
-                    "expected_room_revision": input.get("expected_room_revision").and_then(|v| v.as_i64()).unwrap_or(room_rev),
+                    "expected_room_revision": input.i64_any(&["expected_room_revision"]).unwrap_or(room_rev),
                     "text": text,
                     "participant_id": req_part_id,
                     "at_ms": ts,
@@ -1354,7 +1231,7 @@ pub(crate) fn dispatch_agent_room_command(
             });
             suite
                 .upsert_record("agent_room_submission", &sub_id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         "submission" => {
@@ -1366,7 +1243,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .ok_or(("invalid_argument", "missing 'submission_id'".into()))?;
             let found = suite
                 .get_record::<Value>("agent_room_submission", sub_id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(found.unwrap_or(Value::Null))
         }
         "submissions" => {
@@ -1375,11 +1252,11 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| input.get("roomId"))
                 .or_else(|| args.get("room_id"))
                 .and_then(|v| v.as_str());
-            let offset = input.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let limit = input.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+            let offset = input.u64_any(&["offset"]).unwrap_or(0) as usize;
+            let limit = input.u64_any(&["limit"]).unwrap_or(100) as usize;
             let list: Vec<Value> = suite
                 .list_records::<Value>("agent_room_submission")
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .into_iter()
                 .filter(|s| {
                     room_id.is_none_or(|rid| {
@@ -1401,13 +1278,8 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| args.get("room_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let sub_id = input.get("submission_id").and_then(|v| v.as_str());
-            let explicit_recipient = input
-                .get("recipient_id")
-                .or_else(|| input.get("expert_id"))
-                .or_else(|| input.get("agent_id"))
-                .or_else(|| input.get("to"))
-                .and_then(|v| v.as_str())
+            let sub_id = input.str_any(&["submission_id"]);
+            let explicit_recipient = input.str_any(&["recipient_id", "expert_id", "agent_id", "to"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string);
             let recipient = explicit_recipient.unwrap_or_else(|| {
@@ -1448,10 +1320,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| args.get("room_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let sub_id = input
-                .get("submission_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
+            let sub_id = input.str_any(&["submission_id", "id"])
                 .map(ToString::to_string);
             let exec_id = new_id();
             let ts = now_ms();
@@ -1490,14 +1359,9 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| args.get("room_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let sub_id = input
-                .get("submission_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
+            let sub_id = input.str_any(&["submission_id", "id"])
                 .map(ToString::to_string);
-            let exec_id = input
-                .get("execution_id")
-                .and_then(|v| v.as_str())
+            let exec_id = input.str_any(&["execution_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
@@ -1561,7 +1425,7 @@ pub(crate) fn dispatch_agent_room_command(
                 .or_else(|| input.get("roomId"))
                 .or_else(|| args.get("room_id"))
                 .and_then(|v| v.as_str());
-            let target_sub = input.get("submission_id").and_then(|v| v.as_str());
+            let target_sub = input.str_any(&["submission_id"]);
             let ts = now_ms();
             let mut cancelled_count = 0usize;
             for mut sub in suite
@@ -1569,24 +1433,17 @@ pub(crate) fn dispatch_agent_room_command(
                 .unwrap_or_default()
             {
                 let matches_room = room_id
-                    .is_none_or(|rid| sub.get("room_id").and_then(|v| v.as_str()) == Some(rid));
+                    .is_none_or(|rid| sub.str_any(&["room_id"]) == Some(rid));
                 let matches_sub = target_sub.is_none_or(|sid| {
-                    sub.get("submission_id")
-                        .or_else(|| sub.get("id"))
-                        .and_then(|v| v.as_str())
+                    sub.str_any(&["submission_id", "id"])
                         == Some(sid)
                 });
                 let is_pending = matches!(
-                    sub.get("status")
-                        .or_else(|| sub.get("state"))
-                        .and_then(|v| v.as_str()),
+                    sub.str_any(&["status", "state"]),
                     Some("pending" | "prepared" | "claimed" | "accepted" | "selected")
                 );
                 if matches_room && matches_sub && is_pending {
-                    if let Some(sid) = sub
-                        .get("submission_id")
-                        .or_else(|| sub.get("id"))
-                        .and_then(|v| v.as_str())
+                    if let Some(sid) = sub.str_any(&["submission_id", "id"])
                         .map(ToString::to_string)
                     {
                         if let Some(obj) = sub.as_object_mut() {
@@ -1610,25 +1467,15 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "reconcile_execution" => {
-            let sub_id = input
-                .get("submission_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'submission_id'".into()))?;
-            let status = input
-                .get("status")
-                .or_else(|| input.get("outcome"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("completed");
+            let sub_id = input.req_str(&["submission_id", "id"], "invalid_argument", "missing 'submission_id'")?;
+            let status = input.str_or(&["status", "outcome"], "completed");
             let ts = now_ms();
             let mut sub = suite
                 .get_record::<Value>("agent_room_submission", sub_id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .unwrap_or_else(|| json!({"id": sub_id, "submission_id": sub_id}));
-            let room_id = sub
-                .get("room_id")
-                .and_then(|v| v.as_str())
-                .or_else(|| input.get("room_id").and_then(|v| v.as_str()))
+            let room_id = sub.str_any(&["room_id"])
+                .or_else(|| input.str_any(&["room_id"]))
                 .map(ToString::to_string);
             if let Some(obj) = sub.as_object_mut() {
                 obj.insert("status".into(), json!(status));
@@ -1643,7 +1490,7 @@ pub(crate) fn dispatch_agent_room_command(
             }
             suite
                 .upsert_record("agent_room_submission", sub_id, &sub)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             if let Some(ref rid) = room_id {
                 if matches!(status, "completed" | "failed" | "cancelled") {
                     let _ = store.set_kv(&format!("room_exec_intent:{rid}"), &Value::Null);
@@ -1657,11 +1504,7 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "fail_submission" => {
-            let sub_id = input
-                .get("submission_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'submission_id'".into()))?;
+            let sub_id = input.req_str(&["submission_id", "id"], "invalid_argument", "missing 'submission_id'")?;
             let error_msg = input
                 .get("error")
                 .or_else(|| input.get("message"))
@@ -1671,12 +1514,10 @@ pub(crate) fn dispatch_agent_room_command(
             let ts = now_ms();
             let mut sub = suite
                 .get_record::<Value>("agent_room_submission", sub_id)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .unwrap_or_else(|| json!({"id": sub_id, "submission_id": sub_id}));
-            let room_id = sub
-                .get("room_id")
-                .and_then(|v| v.as_str())
-                .or_else(|| input.get("room_id").and_then(|v| v.as_str()))
+            let room_id = sub.str_any(&["room_id"])
+                .or_else(|| input.str_any(&["room_id"]))
                 .map(ToString::to_string);
             if let Some(obj) = sub.as_object_mut() {
                 obj.insert("status".into(), json!("failed"));
@@ -1686,7 +1527,7 @@ pub(crate) fn dispatch_agent_room_command(
             }
             suite
                 .upsert_record("agent_room_submission", sub_id, &sub)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             if let Some(ref rid) = room_id {
                 let _ = store.set_kv(&format!("room_exec_intent:{rid}"), &Value::Null);
             }
@@ -1698,30 +1539,16 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "delete_room" => {
-            let id = input
-                .get("id")
-                .or_else(|| input.get("room_id"))
-                .or_else(|| input.get("roomId"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| payload.get("room_id"))
-                .or_else(|| payload.get("roomId"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, payload], &["id", "room_id", "roomId"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let deleted = suite
                 .delete_record("agent_room", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         "delete_expert" | "delete_agent" => {
-            let id = input
-                .get("id")
-                .or_else(|| input.get("expert_id"))
-                .or_else(|| input.get("agent_id"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| payload.get("expert_id"))
-                .or_else(|| payload.get("agent_id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, payload], &["id", "expert_id", "agent_id"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let deleted = delete_expert_and_prune_rooms(store, suite, id)
@@ -1729,10 +1556,7 @@ pub(crate) fn dispatch_agent_room_command(
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         "parent" => {
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| payload.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, payload], &["conversation_id"])
                 .unwrap_or("");
             let room = suite
                 .list_records::<Value>("agent_room")
@@ -1740,8 +1564,8 @@ pub(crate) fn dispatch_agent_room_command(
                 .into_iter()
                 .find(|r| {
                     !conv_id.is_empty()
-                        && (r.get("conversation_id").and_then(|v| v.as_str()) == Some(conv_id)
-                            || r.get("id").and_then(|v| v.as_str()) == Some(conv_id))
+                        && (r.str_any(&["conversation_id"]) == Some(conv_id)
+                            || r.str_any(&["id"]) == Some(conv_id))
                 })
                 .unwrap_or_else(|| {
                     json!({
@@ -1759,10 +1583,7 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "admit" => {
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| payload.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, payload], &["conversation_id"])
                 .unwrap_or("");
             let msg_id = input
                 .get("message_id")
@@ -1776,8 +1597,8 @@ pub(crate) fn dispatch_agent_room_command(
                 .into_iter()
                 .find(|r| {
                     !conv_id.is_empty()
-                        && (r.get("conversation_id").and_then(|v| v.as_str()) == Some(conv_id)
-                            || r.get("id").and_then(|v| v.as_str()) == Some(conv_id))
+                        && (r.str_any(&["conversation_id"]) == Some(conv_id)
+                            || r.str_any(&["id"]) == Some(conv_id))
                 })
                 .unwrap_or_else(|| {
                     json!({
@@ -1787,10 +1608,7 @@ pub(crate) fn dispatch_agent_room_command(
                         "revision": 1
                     })
                 });
-            let entries = input
-                .get("selected_participants")
-                .or_else(|| input.get("participants"))
-                .and_then(|v| v.as_array())
+            let entries = input.arr_any(&["selected_participants", "participants"])
                 .cloned()
                 .unwrap_or_default();
             let manifest = json!({
@@ -1813,15 +1631,9 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "manifest" | "load_manifest" => {
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| payload.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[input, payload], &["conversation_id"])
                 .unwrap_or("");
-            let msg_id = input
-                .get("message_id")
-                .or_else(|| payload.get("message_id"))
-                .and_then(|v| v.as_str())
+            let msg_id = pick_str(&[input, payload], &["message_id"])
                 .unwrap_or("");
             let manifest = if !conv_id.is_empty() && !msg_id.is_empty() {
                 store
@@ -1879,12 +1691,7 @@ pub(super) fn dispatch_expert_template_command(
         .filter(|v| v.is_object())
         .or_else(|| args.get("command").filter(|v| v.is_object()));
     let (op, payload) = if let Some(obj) = op_obj {
-        let k = obj
-            .get("kind")
-            .or_else(|| obj.get("type"))
-            .or_else(|| obj.get("operation"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let k = obj.str_or(&["kind", "type", "operation"], "");
         (k, obj)
     } else {
         extract_sub_command(args)
@@ -1902,14 +1709,9 @@ pub(super) fn dispatch_expert_template_command(
 
     match op {
         "load_manifest" => {
-            let conv_id = payload
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[payload, args], &["conversation_id"])
                 .unwrap_or("");
-            let msg_id = payload
-                .get("message_id")
-                .or_else(|| payload.get("user_message_id"))
+            let msg_id = payload.val_any(&["message_id", "user_message_id"])
                 .or_else(|| args.get("message_id"))
                 .or_else(|| args.get("user_message_id"))
                 .and_then(|v| v.as_str())
@@ -1935,7 +1737,7 @@ pub(super) fn dispatch_expert_template_command(
             builtins.extend(custom);
             let rev = builtins
                 .iter()
-                .filter_map(|t| t.get("revision").and_then(|v| v.as_i64()))
+                .filter_map(|t| t.i64_any(&["revision"]))
                 .max()
                 .unwrap_or(1)
                 .max(1);
@@ -1945,10 +1747,7 @@ pub(super) fn dispatch_expert_template_command(
             }))
         }
         "load_prepared_resend" => {
-            let conv_id = payload
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[payload, args], &["conversation_id"])
                 .unwrap_or("");
             if conv_id.is_empty() {
                 return Ok(Value::Null);
@@ -1969,24 +1768,10 @@ pub(super) fn dispatch_expert_template_command(
         }
         "prepare_edited_resend" => {
             let input = payload.get("input").unwrap_or(payload);
-            let source_conv = input
-                .get("source_conversation_id")
-                .or_else(|| input.get("conversation_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let target_conv = input
-                .get("target_conversation_id")
-                .or_else(|| input.get("conversation_id"))
-                .or_else(|| input.get("source_conversation_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing target_conversation_id".into()))?;
-            let source_msg = input
-                .get("source_message_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let op_id = input
-                .get("operation_id")
-                .and_then(|v| v.as_str())
+            let source_conv = input.str_or(&["source_conversation_id", "conversation_id"], "");
+            let target_conv = input.req_str(&["target_conversation_id", "conversation_id", "source_conversation_id"], "invalid_argument", "missing target_conversation_id")?;
+            let source_msg = input.str_or(&["source_message_id"], "");
+            let op_id = input.str_any(&["operation_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
@@ -1996,8 +1781,7 @@ pub(super) fn dispatch_expert_template_command(
                 .ok()
                 .flatten()
                 .and_then(|v| {
-                    v.get("room_id")
-                        .and_then(|r| r.as_str())
+                    v.str_any(&["room_id"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| format!("room-{source_conv}"));
@@ -2014,18 +1798,13 @@ pub(super) fn dispatch_expert_template_command(
                     &format!("prepared_expert_resend:{target_conv}"),
                     &prepared_expert,
                 )
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(prepared_expert)
         }
         "load_child_instructions" => {
-            let conv_id = payload
-                .get("conversation_id")
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let conv_id = pick_str(&[payload, args], &["conversation_id"])
                 .unwrap_or("");
-            let run_id = payload
-                .get("expected_run_id")
-                .or_else(|| payload.get("run_id"))
+            let run_id = payload.val_any(&["expected_run_id", "run_id"])
                 .or_else(|| args.get("expected_run_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
@@ -2055,9 +1834,7 @@ pub(super) fn dispatch_expert_template_command(
                 return Ok(auth.clone());
             }
             let request = payload.get("request").unwrap_or(payload);
-            let host_id = request
-                .get("host_id")
-                .and_then(|v| v.as_str())
+            let host_id = request.str_any(&["host_id"])
                 .map(|s| json!(s))
                 .unwrap_or(Value::Null);
             Ok(json!({
@@ -2069,17 +1846,14 @@ pub(super) fn dispatch_expert_template_command(
             }))
         }
         "peer_directory" => {
-            let source_ctx = payload
-                .get("source_context_id")
-                .or_else(|| args.get("source_context_id"))
-                .and_then(|v| v.as_str())
+            let source_ctx = pick_str(&[payload, args], &["source_context_id"])
                 .unwrap_or("");
             let (room, peers) = peer_roster(suite, source_ctx)?;
             let revision = if let Some(room) = room {
                 suite
                     .store
                     .get_kv(&format!("room_revision:{}", room.id))
-                    .map_err(|e| ("storage_error", e.to_string()))?
+                    .storage_err()?
             } else {
                 None
             };
@@ -2091,11 +1865,11 @@ pub(super) fn dispatch_expert_template_command(
                 .ok_or(("invalid_argument", "missing exchange_id".to_string()))?;
             let parent = payload.pointer("/request/session_id").and_then(Value::as_str)
                 .filter(|s| !s.is_empty()).ok_or(("invalid_argument", "missing source session".to_string()))?;
-            let task = suite.get_record::<Value>("runtime_task", id).map_err(|e| ("storage_error", e.to_string()))?;
+            let task = suite.get_record::<Value>("runtime_task", id).storage_err()?;
             if task.as_ref().is_some_and(|task| task["owner_session_id"] != parent) {
                 return Err(("not_found", "no expert task in the source conversation".into()));
             }
-            let prepared = suite.store.get_kv(&format!("peer_task:{id}")).map_err(|e| ("storage_error", e.to_string()))?
+            let prepared = suite.store.get_kv(&format!("peer_task:{id}")).storage_err()?
                 .filter(|value| !value.is_null());
             if let Some(legacy) = prepared.as_ref() {
                 if legacy.pointer("/request/session_id").and_then(Value::as_str) != Some(parent) {
@@ -2106,7 +1880,7 @@ pub(super) fn dispatch_expert_template_command(
             // never-promoted legacy preparation from this same conversation.
             let aborted = task.is_none() && match prepared {
                 Some(value) => suite.store.delete_kv_if_unchanged(&format!("peer_task:{id}"), &value)
-                    .map_err(|e| ("storage_error", e.to_string()))?,
+                    .storage_err()?,
                 None => true,
             };
             Ok(json!({"exchange_id": id, "preparation_aborted": aborted,
@@ -2124,7 +1898,7 @@ pub(super) fn dispatch_expert_template_command(
                 return Ok(Value::Null);
             }
             let found = suite.store.get_kv(&format!("peer_exchange:{exchange_id}"))
-                .map_err(|e| ("storage_error", e.to_string()))?.filter(|v| !v.is_null());
+                .storage_err()?.filter(|v| !v.is_null());
             let Some(record) = found else { return Ok(Value::Null) };
             let Some(source) = req["session_id"].as_str() else { return Ok(Value::Null) };
             if record.pointer("/view/parent_conversation_id").and_then(Value::as_str) == Some(source)
@@ -2141,17 +1915,11 @@ pub(super) fn dispatch_expert_template_command(
         "peer_task_action" => {
             let req = payload.get("request").unwrap_or(payload);
             let input = req.pointer("/payload/input").unwrap_or(req);
-            let action = input
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("read");
-            let exchange_id = input
-                .get("exchange_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let action = input.str_or(&["action"], "read");
+            let exchange_id = input.str_or(&["exchange_id"], "");
             match action {
                 "directory" => {
-                    let source = req.get("session_id").and_then(Value::as_str).unwrap_or("");
+                    let source = req.str_or(&["session_id"], "");
                     let (_, peers) = peer_roster(suite, source)?;
                     let call = req.pointer("/payload/call_id").and_then(Value::as_str)
                         .filter(|s| !s.is_empty()).ok_or(("invalid_argument", "missing call_id".into()))?;
@@ -2165,11 +1933,11 @@ pub(super) fn dispatch_expert_template_command(
                     let call = req.pointer("/payload/call_id").and_then(Value::as_str).filter(|s| !s.is_empty())
                         .ok_or(("invalid_argument", "missing call_id".to_string()))?;
                     let task = suite.get_record::<Value>("runtime_task", exchange_id)
-                        .map_err(|e| ("storage_error", e.to_string()))?
+                        .storage_err()?
                         .filter(|task| task["owner_session_id"] == owner && task["id"] == exchange_id)
                         .ok_or(("not_found", "no expert task in the source conversation".to_string()))?;
                     let material = suite.store.get_kv(&format!("peer_exchange:{exchange_id}"))
-                        .map_err(|e| ("storage_error", e.to_string()))?.ok_or_else(expert_worker_unavailable)?;
+                        .storage_err()?.ok_or_else(expert_worker_unavailable)?;
                     let view = &material["view"];
                     if view["parent_conversation_id"] != owner || view["exchange_id"] != exchange_id
                         || view.pointer("/target/context_conversation_id") != task.get("child_session_id") {
@@ -2220,22 +1988,16 @@ pub(super) fn dispatch_expert_template_command(
             Err(expert_worker_unavailable())
         }
         "load_peer_for_submission" | "load_peer" => {
-            let room_id = payload
-                .get("room_id")
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
+            let room_id = pick_str(&[payload, args], &["room_id"])
                 .unwrap_or("");
-            let exchange_id = payload
-                .get("exchange_id")
-                .or_else(|| args.get("exchange_id"))
-                .and_then(|v| v.as_str())
+            let exchange_id = pick_str(&[payload, args], &["exchange_id"])
                 .unwrap_or("");
             if exchange_id.is_empty() {
                 return Ok(Value::Null);
             }
             if room_id.is_empty() { return Ok(Value::Null); }
             let record = suite.store.get_kv(&format!("peer_exchange:{room_id}:{exchange_id}"))
-                .map_err(|e| ("storage_error", e.to_string()))?.filter(|v| !v.is_null());
+                .storage_err()?.filter(|v| !v.is_null());
             match record {
                 Some(record) if record.pointer("/view/room_id").and_then(Value::as_str) == Some(room_id)
                     && record.pointer("/view/exchange_id").and_then(Value::as_str) == Some(exchange_id) => Ok(record),
@@ -2244,12 +2006,10 @@ pub(super) fn dispatch_expert_template_command(
             }
         }
         "clarify_peer" => {
-            let exchange_id = payload
-                .get("exchange_id")
-                .and_then(|v| v.as_str())
+            let exchange_id = payload.str_any(&["exchange_id"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'exchange_id'".into()))?;
-            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let text = payload.str_or(&["text"], "");
             let key = format!("peer_exchange:{exchange_id}");
             let mut rec = suite
                 .store
@@ -2284,7 +2044,7 @@ pub(super) fn dispatch_expert_template_command(
             suite
                 .store
                 .set_kv(&key, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         "preview" | "preview_capture" | "admit" => Err((
@@ -2302,17 +2062,14 @@ pub(super) fn dispatch_expert_template_command(
             Ok(json!({"templates": builtins, "items": builtins}))
         }
         "get" => {
-            let id = payload
-                .get("id")
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             if let Ok(Some(custom)) = suite.get_record::<Value>("expert_template", id) {
                 return Ok(sanitize_template_record(&custom));
             }
             let found = builtins
                 .into_iter()
-                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id));
+                .find(|t| t.str_any(&["id"]) == Some(id));
             Ok(found.unwrap_or(Value::Null))
         }
         "upsert" | "create" | "update" => {
@@ -2328,7 +2085,7 @@ pub(super) fn dispatch_expert_template_command(
                 .get_record::<Value>("expert_template", &id)
                 .ok()
                 .flatten()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_u64()))
+                .and_then(|v| v.u64_any(&["revision"]))
                 .unwrap_or(0);
             let mut rec = sanitize_template_record(src);
             if let Some(obj) = rec.as_object_mut() {
@@ -2342,18 +2099,15 @@ pub(super) fn dispatch_expert_template_command(
             }
             suite
                 .upsert_record("expert_template", &id, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "id": id, "template": rec}))
         }
         "delete" => {
-            let id = payload
-                .get("id")
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let deleted = suite
                 .delete_record("expert_template", id)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         other => Err((
@@ -2368,25 +2122,17 @@ pub(super) fn dispatch_reconcile_room_routing(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let input = args.get("input").unwrap_or(args);
-    let sub_id = input
-        .get("submission_id")
-        .or_else(|| input.get("id"))
-        .and_then(|v| v.as_str())
-        .ok_or(("invalid_argument", "missing 'submission_id'".into()))?;
+    let sub_id = input.req_str(&["submission_id", "id"], "invalid_argument", "missing 'submission_id'")?;
     let Some(mut sub) = suite
         .get_record::<Value>("agent_room_submission", sub_id)
-        .map_err(|e| ("storage_error", e.to_string()))?
+        .storage_err()?
     else {
         return Ok(Value::Null);
     };
-    let ts = input
-        .get("at_ms")
-        .and_then(|v| v.as_i64())
+    let ts = input.i64_any(&["at_ms"])
         .unwrap_or_else(now_ms);
     if let Some(obj) = sub.as_object_mut() {
-        if let Some(sh) = input
-            .get("source_host_id")
-            .and_then(|v| v.as_str())
+        if let Some(sh) = input.str_any(&["source_host_id"])
             .filter(|s| !s.trim().is_empty())
         {
             obj.insert("source_host_id".into(), json!(sh));
@@ -2396,6 +2142,6 @@ pub(super) fn dispatch_reconcile_room_routing(
     }
     suite
         .upsert_record("agent_room_submission", sub_id, &sub)
-        .map_err(|e| ("storage_error", e.to_string()))?;
+        .storage_err()?;
     Ok(sub)
 }

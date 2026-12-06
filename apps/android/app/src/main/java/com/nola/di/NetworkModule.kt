@@ -1,5 +1,6 @@
 package com.nola.di
 
+import com.nola.core.NolaJson
 import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.remote.api.BackendApiService
 import com.nola.data.remote.api.BackendApiServiceImpl
@@ -18,7 +19,6 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.logging.LogLevel
 import io.ktor.client.plugins.logging.Logging
 import io.ktor.serialization.kotlinx.json.json
-import kotlinx.serialization.json.Json
 import javax.inject.Singleton
 
 @Module
@@ -34,11 +34,7 @@ object NetworkModule {
             socketTimeoutMillis = 60_000
         }
         install(ContentNegotiation) {
-            json(Json {
-                ignoreUnknownKeys = true
-                isLenient = true
-                prettyPrint = false
-            })
+            json(NolaJson.LenientHttp)
         }
         install(Logging) {
             level = LogLevel.INFO

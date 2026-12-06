@@ -307,23 +307,6 @@ function indexSingleBlock(
     return { block, text, offset: baseOffset, length: text.length, segments };
 }
 
-export function indexMarkdownBlocks(
-    parsedBlocks: readonly MarkdownBlock[],
-    baseOffset = 0,
-): { text: string; offsets: Map<object, number>; blockMetrics: MarkdownBlockMetric[] } {
-    const offsets = new Map<object, number>();
-    const blockMetrics: MarkdownBlockMetric[] = [];
-    let text = '';
-    let cursor = baseOffset;
-    for (const block of parsedBlocks) {
-        const metric = indexSingleBlock(block, cursor, offsets);
-        blockMetrics.push(metric);
-        text += metric.text;
-        cursor += metric.length;
-    }
-    return { text, offsets, blockMetrics };
-}
-
 function compileSearchPattern(query: string): RegExp | null {
     if (!query) return null;
     const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -358,45 +341,6 @@ function collectBlockSearchMatches(
             }
         }
     }
-}
-
-export function findMarkdownSearchMatches(
-    sourceOrBlocks: string | readonly MarkdownBlock[],
-    query: string,
-): SearchMatch[] {
-    const pattern = compileSearchPattern(query);
-    if (!pattern) return [];
-    const parsed = typeof sourceOrBlocks === 'string' ? parseMarkdown(sourceOrBlocks) : sourceOrBlocks;
-    const { blockMetrics } = indexMarkdownBlocks(parsed);
-    const matches: SearchMatch[] = [];
-    collectBlockSearchMatches(blockMetrics, 0, pattern, query.length, matches);
-    return matches;
-}
-
-export function nodeSearchMatches(
-    matches: readonly SearchMatch[],
-    nodeOffset: number,
-    nodeLength: number,
-): { start: number; end: number }[] {
-    if (!matches.length || nodeLength <= 0) return [];
-    const nodeEnd = nodeOffset + nodeLength;
-    let low = 0;
-    let high = matches.length;
-    while (low < high) {
-        const mid = (low + high) >>> 1;
-        if (matches[mid].end <= nodeOffset) low = mid + 1;
-        else high = mid;
-    }
-    const local: { start: number; end: number }[] = [];
-    for (let index = low; index < matches.length; index++) {
-        const match = matches[index];
-        if (match.start >= nodeEnd) break;
-        local.push({
-            start: Math.max(0, match.start - nodeOffset),
-            end: Math.min(nodeLength, match.end - nodeOffset),
-        });
-    }
-    return local;
 }
 
 function hasDefToken(tokens: readonly Token[]): boolean {
@@ -1640,16 +1584,6 @@ const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
     css: 'css', scss: 'css', less: 'css',
     diff: 'diff', patch: 'diff',
 };
-
-/** Infers a syntax-highlighter language identifier from a repository file path. */
-export function languageFromPath(filePath?: string | null): string {
-    if (!filePath) return '';
-    const base = filePath.split('/').pop()?.toLowerCase() ?? '';
-    const dot = base.lastIndexOf('.');
-    if (dot <= 0) return '';
-    const ext = base.slice(dot + 1);
-    return LANGUAGE_ALIASES[ext] ?? '';
-}
 
 /**
  * XSS-safe, zero-dependency syntax highlighter for fenced code blocks and diffs.

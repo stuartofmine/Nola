@@ -21,7 +21,6 @@ import check_design_tokens as cdt
 REPO_ROOT = SCRIPTS_DIR.parent
 RELEVANT_PATHS = (
     "shared/design-tokens/tokens.json",
-    "docs/design/prototype",
     "apps/web/frontend/src",
     "apps/android/app/src/main/java/com/nola/ui",
     "apps/android/app/src/main/res",

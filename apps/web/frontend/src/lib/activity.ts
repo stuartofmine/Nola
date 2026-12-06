@@ -26,16 +26,3 @@ export function activitySourcePath(detail: ActivityDetail): string | null {
     }
     return `/chat?${query}`;
 }
-export function activityFocusOwner(url: URL): {conversationId: string; runId: string} | null {
-    const conversationId = url.searchParams.get('request_conversation'), runId = url.searchParams.get('run');
-    return url.pathname === '/chat' && url.searchParams.get('conversation') && url.searchParams.get('focus') === 'request'
-        && conversationId && runId ? {conversationId, runId} : null;
-}
-export function activityReturnPath(url: URL): string | null {
-    const raw = url.searchParams.get('from_activity');
-    if (!raw) return null;
-    try {
-        const target = new URL(raw, url.origin), owner = activityOwner(target);
-        return target.origin === url.origin && !target.username && !target.password && target.pathname === '/activity' && owner ? activityPath(owner) : null;
-    } catch { return null; }
-}

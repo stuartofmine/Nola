@@ -1,6 +1,123 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::test_support::test_route;
+
+fn make_test_tui_app(
+    dir: &Path,
+    store: Store,
+    session_id: &str,
+    cfg: AppliedConfig,
+    route: ModelRouteConfig,
+    caller: Arc<dyn ModelCaller>,
+) -> (TuiApp, mpsc::Sender<WorkerMsg>) {
+    let suite = Arc::new(ModulesSuite::new(store.clone(), dir.to_path_buf(), None));
+    let registry = Arc::new(ToolRegistry::with_builtin_tools());
+    let engine = Arc::new(AgentEngine::new(
+        store.clone(),
+        Arc::clone(&registry),
+        Arc::clone(&caller),
+    ));
+    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
+    let session_inbox = Arc::new(Mutex::new(Vec::<String>::new()));
+    subagents.set_parent_inbox(Some(Arc::clone(&session_inbox)));
+    let (worker_tx, worker_rx) = mpsc::channel();
+    let app = TuiApp {
+        compacting: Default::default(),
+        store,
+        suite,
+        workspace: dir.to_path_buf(),
+        git_root: None,
+        git_branch: None,
+        db_path: dir.join("nola.db"),
+        cfg,
+        live_route: Arc::new(Mutex::new(route)),
+        last_step_usage: Arc::new(Mutex::new(None)),
+        caller: Arc::clone(&caller),
+        planning: Arc::new(PlanningState::default()),
+        default_permission: PermissionProfile::Cautious,
+        raw_caller: caller,
+        llm_client: None,
+        registry,
+        engine,
+        subagents,
+        ctx: ToolContext::new(dir),
+        permission_profile: PermissionProfile::Cautious,
+        base_policy: EffectivePolicy::default(),
+        network_allowed: true,
+        workspace_trusted: false,
+        session_id: session_id.into(),
+        active_turn_session_id: Arc::new(Mutex::new(session_id.into())),
+        first_turn: true,
+        cancel: Arc::new(AtomicBool::new(false)),
+        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
+        pending_questions: Arc::new(Mutex::new(Vec::new())),
+        session_inbox,
+        active_expert: None,
+        pending_attachments: Vec::new(),
+        session_drafts: HashMap::new(),
+        verbose_tools: false,
+        locale: TuiLocale::En,
+        running: false,
+        turn_started_at: None,
+        active_tools: Vec::new(),
+        spinner_idx: 0,
+        transcript: Vec::new(),
+        entry_render_cache: Vec::new(),
+        streaming_text: String::new(),
+        streaming_reasoning: String::new(),
+        scroll_offset: 0,
+        auto_follow: true,
+        last_rendered_line_count: 0,
+        composer: ComposerState::default(),
+        slash_menu_selected: 0,
+        slash_menu_dismissed: false,
+        completion_hint: None,
+        active_modal: None,
+        pending_modals: VecDeque::new(),
+        worker_tx: worker_tx.clone(),
+        worker_rx,
+        last_usage: None,
+        last_reply_usage: None,
+        session_usage: TokenUsage::default(),
+        cached_plan_mode: false,
+        cached_subagents: Vec::new(),
+        cached_todos: Vec::new(),
+        last_runtime_sync: Instant::now(),
+        sidebar_visible: false,
+        sidebar_user_dismissed: false,
+        focused_task_id: None,
+        interactive: true,
+        editing_turn: None,
+        should_exit: false,
+        mouse_capture_enabled: true,
+        pending_mouse_capture: None,
+        terminate_signal: Arc::new(AtomicBool::new(false)),
+    };
+    (app, worker_tx)
+}
+
+fn make_default_http_tui_app(
+    dir: &Path,
+    session_id: &str,
+    running: bool,
+) -> (TuiApp, mpsc::Sender<WorkerMsg>) {
+    let store = Store::open_in_memory().unwrap();
+    let caller: Arc<dyn ModelCaller> = Arc::new(HttpModelCaller::new(30).unwrap());
+    let mut route = test_route("primary", "gpt-5");
+    route.endpoint = "http://127.0.0.1:8080/v1".into();
+    route.api_key = "test".into();
+    let (mut app, tx) = make_test_tui_app(
+        dir,
+        store,
+        session_id,
+        AppliedConfig::default(),
+        route,
+        caller,
+    );
+    app.running = running;
+    (app, tx)
+}
 
 fn is_readonly_safe_shell_command(cmd: &str) -> bool {
     nola_engine::is_readonly_safe_shell_command(cmd, std::path::Path::new("."))
@@ -157,8 +274,8 @@ fn i18n_locale_selection_supports_en_and_zh_hans() {
     assert_eq!(TuiLocale::from_lang_str("ZH"), TuiLocale::ZhHans);
     assert_eq!(TuiLocale::En.t("Hello", "你好"), "Hello");
     assert_eq!(TuiLocale::ZhHans.t("Hello", "你好"), "你好");
-    assert!(format_tui_help(TuiLocale::ZhHans).contains("斜杠命令列表"));
-    assert!(format_tui_help(TuiLocale::En).contains("Slash commands"));
+    assert!(TuiLocale::ZhHans.format_tui_help().contains("斜杠命令列表"));
+    assert!(TuiLocale::En.format_tui_help().contains("Slash commands"));
 }
 
 #[test]
@@ -819,110 +936,19 @@ fn tui_hardening_inbox_persistence_approval_isolation_resume_policy_and_turn_jum
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in_memory().unwrap();
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        dir.path().to_path_buf(),
-        None,
-    ));
     let caller: Arc<dyn ModelCaller> = Arc::new(NoopCaller);
-    let registry = Arc::new(ToolRegistry::with_builtin_tools());
-    let engine = Arc::new(AgentEngine::new(
+    let mut route = test_route("c1", "m1");
+    route.endpoint = "http://127.0.0.1:1".into();
+    route.max_output_tokens = None;
+    let (mut app, worker_tx) = make_test_tui_app(
+        dir.path(),
         store.clone(),
-        Arc::clone(&registry),
-        Arc::clone(&caller),
-    ));
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-    let session_inbox = Arc::new(Mutex::new(Vec::<String>::new()));
-    subagents.set_parent_inbox(Some(Arc::clone(&session_inbox)));
-    let (worker_tx, worker_rx) = mpsc::channel();
-    let route = ModelRouteConfig {
-        connection_id: "c1".into(),
-        model: "m1".into(),
-        protocol: ModelProtocol::OpenAiChat,
-        endpoint: "http://127.0.0.1:1".into(),
-        api_key: String::new(),
-        context_window: 128_000,
-        compact_threshold_tokens: None,
-        max_output_tokens: None,
-        reasoning_effort: None,
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        prompt_cache_key: None,
-        capabilities: Default::default(),
-    };
-    let mut app = TuiApp {
-        compacting: Default::default(),
-        store: store.clone(),
-        suite,
-        workspace: dir.path().to_path_buf(),
-        git_root: None,
-        git_branch: None,
-        db_path: dir.path().join("nola.db"),
-        cfg: AppliedConfig::default(),
-        live_route: Arc::new(Mutex::new(route)),
-        last_step_usage: Arc::new(Mutex::new(None)),
-        caller: caller.clone(),
-        planning: Arc::new(PlanningState::default()),
-        default_permission: PermissionProfile::Cautious,
-        raw_caller: caller,
-        llm_client: None,
-        registry,
-        engine,
-        subagents,
-        ctx: ToolContext::new(dir.path()),
-        permission_profile: PermissionProfile::Cautious,
-        base_policy: EffectivePolicy::default(),
-        network_allowed: true,
-        workspace_trusted: true,
-        session_id: "sess-active".into(),
-        active_turn_session_id: Arc::new(Mutex::new("sess-active".into())),
-        first_turn: true,
-        cancel: Arc::new(AtomicBool::new(false)),
-        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
-        pending_questions: Arc::new(Mutex::new(Vec::new())),
-        session_inbox: Arc::clone(&session_inbox),
-        active_expert: None,
-        pending_attachments: Vec::new(),
-        session_drafts: HashMap::new(),
-        verbose_tools: false,
-        locale: TuiLocale::En,
-        running: false,
-        turn_started_at: None,
-        active_tools: Vec::new(),
-        spinner_idx: 0,
-        transcript: Vec::new(),
-        entry_render_cache: Vec::new(),
-        streaming_text: String::new(),
-        streaming_reasoning: String::new(),
-        scroll_offset: 0,
-        auto_follow: true,
-        last_rendered_line_count: 0,
-        composer: ComposerState::default(),
-        slash_menu_selected: 0,
-        slash_menu_dismissed: false,
-        completion_hint: None,
-        active_modal: None,
-        pending_modals: VecDeque::new(),
-        worker_tx: worker_tx.clone(),
-        worker_rx,
-        last_usage: None,
-        last_reply_usage: None,
-        session_usage: TokenUsage::default(),
-        cached_plan_mode: false,
-        cached_subagents: Vec::new(),
-        cached_todos: Vec::new(),
-        last_runtime_sync: Instant::now(),
-        sidebar_visible: false,
-        sidebar_user_dismissed: false,
-        focused_task_id: None,
-        interactive: true,
-        editing_turn: None,
-        should_exit: false,
-        mouse_capture_enabled: true,
-        pending_mouse_capture: None,
-        terminate_signal: Arc::new(AtomicBool::new(false)),
-    };
+        "sess-active",
+        AppliedConfig::default(),
+        route,
+        caller,
+    );
+    app.workspace_trusted = true;
 
     // 1. Approval modal isolation: stale session_id is auto-denied without opening modal!
     let (stale_tx, stale_rx) = mpsc::channel();
@@ -1133,21 +1159,8 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open_in_memory().unwrap();
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        dir.path().to_path_buf(),
-        None,
-    ));
+    let suite = Arc::new(ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None));
     let caller: Arc<dyn ModelCaller> = Arc::new(NoopCaller);
-    let registry = Arc::new(ToolRegistry::with_builtin_tools());
-    let engine = Arc::new(AgentEngine::new(
-        store.clone(),
-        Arc::clone(&registry),
-        Arc::clone(&caller),
-    ));
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-    let session_inbox = Arc::new(Mutex::new(Vec::<String>::new()));
-    let (worker_tx, worker_rx) = mpsc::channel();
 
     // Seed a cloud route WITH a secret API key + a configured connection
     let cloud_route = ModelRouteConfig {
@@ -1231,78 +1244,15 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
         )
         .unwrap();
 
-    let mut app = TuiApp {
-        compacting: Default::default(),
-        store: store.clone(),
-        suite: Arc::clone(&suite),
-        workspace: dir.path().to_path_buf(),
-        git_root: None,
-        git_branch: None,
-        db_path: dir.path().join("nola.db"),
+    let (mut app, _worker_tx) = make_test_tui_app(
+        dir.path(),
+        store.clone(),
+        "sess-p0-tui",
         cfg,
-        live_route: Arc::new(Mutex::new(cloud_route)),
-        last_step_usage: Arc::new(Mutex::new(None)),
-        caller: caller.clone(),
-        planning: Arc::new(PlanningState::default()),
-        default_permission: PermissionProfile::Cautious,
-        raw_caller: caller,
-        llm_client: None,
-        registry,
-        engine,
-        subagents,
-        ctx: ToolContext::new(dir.path()),
-        permission_profile: PermissionProfile::Cautious,
-        base_policy: EffectivePolicy::default(),
-        network_allowed: true,
-        workspace_trusted: false,
-        session_id: "sess-p0-tui".into(),
-        active_turn_session_id: Arc::new(Mutex::new("sess-p0-tui".into())),
-        first_turn: true,
-        cancel: Arc::new(AtomicBool::new(false)),
-        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
-        pending_questions: Arc::new(Mutex::new(Vec::new())),
-        session_inbox,
-        active_expert: None,
-        pending_attachments: Vec::new(),
-        session_drafts: HashMap::new(),
-        verbose_tools: false,
-        locale: TuiLocale::En,
-        running: false,
-        turn_started_at: None,
-        active_tools: Vec::new(),
-        spinner_idx: 0,
-        transcript: Vec::new(),
-        entry_render_cache: Vec::new(),
-        streaming_text: String::new(),
-        streaming_reasoning: String::new(),
-        scroll_offset: 0,
-        auto_follow: true,
-        last_rendered_line_count: 0,
-        composer: ComposerState::default(),
-        slash_menu_selected: 0,
-        slash_menu_dismissed: false,
-        completion_hint: None,
-        active_modal: None,
-        pending_modals: VecDeque::new(),
-        worker_tx,
-        worker_rx,
-        last_usage: None,
-        last_reply_usage: None,
-        session_usage: TokenUsage::default(),
-        cached_plan_mode: false,
-        cached_subagents: Vec::new(),
-        cached_todos: Vec::new(),
-        last_runtime_sync: Instant::now(),
-        sidebar_visible: false,
-        sidebar_user_dismissed: false,
-        focused_task_id: None,
-        interactive: false,
-        editing_turn: None,
-        should_exit: false,
-        mouse_capture_enabled: true,
-        pending_mouse_capture: None,
-        terminate_signal: Arc::new(AtomicBool::new(false)),
-    };
+        cloud_route,
+        caller,
+    );
+    app.interactive = false;
 
     // 1. Security/P0: switching `/model` to keyless local `model_connection` MUST clear cloud API key
     //    and update context_window/max_output_tokens/capabilities from the record!
@@ -1437,111 +1387,7 @@ fn p0_4_5_9_and_model_key_leak_fixes_work_in_tui() {
 #[test]
 fn p1_1_multiline_composer_paste_shift_enter_backslash_and_layout() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        dir.path().to_path_buf(),
-        None,
-    ));
-    let route = ModelRouteConfig {
-        connection_id: "primary".into(),
-        endpoint: "http://127.0.0.1:8080/v1".into(),
-        protocol: ModelProtocol::OpenAiChat,
-        model: "gpt-5".into(),
-        api_key: "test".into(),
-        context_window: 128_000,
-        compact_threshold_tokens: None,
-        max_output_tokens: Some(4096),
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        capabilities: ModelCapabilities::default(),
-        reasoning_effort: None,
-        prompt_cache_key: None,
-    };
-    let live_route = Arc::new(Mutex::new(route.clone()));
-    let caller: Arc<dyn ModelCaller> = Arc::new(HttpModelCaller::new(30).unwrap());
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-    let registry = Arc::new(ToolRegistry::with_builtin_tools());
-    let engine = Arc::new(AgentEngine::new(
-        store.clone(),
-        Arc::clone(&registry),
-        Arc::clone(&caller),
-    ));
-    let (worker_tx, worker_rx) = mpsc::channel();
-
-    let mut app = TuiApp {
-        compacting: Default::default(),
-        store,
-        suite,
-        workspace: dir.path().to_path_buf(),
-        git_root: None,
-        git_branch: None,
-        db_path: dir.path().join("nola.db"),
-        cfg: AppliedConfig::default(),
-        live_route,
-        last_step_usage: Arc::new(Mutex::new(None)),
-        caller: caller.clone(),
-        planning: Arc::new(PlanningState::default()),
-        default_permission: PermissionProfile::Cautious,
-        raw_caller: caller,
-        llm_client: None,
-        registry,
-        engine,
-        subagents,
-        ctx: ToolContext::new(dir.path()),
-        permission_profile: PermissionProfile::Cautious,
-        base_policy: EffectivePolicy::default(),
-        network_allowed: true,
-        workspace_trusted: false,
-        session_id: "sess-ml".into(),
-        active_turn_session_id: Arc::new(Mutex::new("sess-ml".into())),
-        first_turn: true,
-        cancel: Arc::new(AtomicBool::new(false)),
-        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
-        pending_questions: Arc::new(Mutex::new(Vec::new())),
-        session_inbox: Arc::new(Mutex::new(Vec::new())),
-        active_expert: None,
-        pending_attachments: Vec::new(),
-        session_drafts: HashMap::new(),
-        verbose_tools: false,
-        locale: TuiLocale::En,
-        running: false,
-        turn_started_at: None,
-        active_tools: Vec::new(),
-        spinner_idx: 0,
-        transcript: Vec::new(),
-        entry_render_cache: Vec::new(),
-        streaming_text: String::new(),
-        streaming_reasoning: String::new(),
-        scroll_offset: 0,
-        auto_follow: true,
-        last_rendered_line_count: 0,
-        composer: ComposerState::default(),
-        slash_menu_selected: 0,
-        slash_menu_dismissed: false,
-        completion_hint: None,
-        active_modal: None,
-        pending_modals: VecDeque::new(),
-        worker_tx,
-        worker_rx,
-        last_usage: None,
-        last_reply_usage: None,
-        session_usage: TokenUsage::default(),
-        cached_plan_mode: false,
-        cached_subagents: Vec::new(),
-        cached_todos: Vec::new(),
-        last_runtime_sync: Instant::now(),
-        sidebar_visible: false,
-        sidebar_user_dismissed: false,
-        focused_task_id: None,
-        interactive: true,
-        editing_turn: None,
-        should_exit: false,
-        mouse_capture_enabled: true,
-        pending_mouse_capture: None,
-        terminate_signal: Arc::new(AtomicBool::new(false)),
-    };
+    let (mut app, _worker_tx) = make_default_http_tui_app(dir.path(), "sess-ml", false);
 
     // 1. Pasting multiline code into main composer preserves `\n` and expands `\t`!
     app.handle_paste("fn main() {\r\n\tprintln!(\"hi\");\n}");
@@ -1601,111 +1447,7 @@ fn p1_1_multiline_composer_paste_shift_enter_backslash_and_layout() {
 #[test]
 fn p1_2_approval_and_ask_user_modals_wrap_long_fields_and_allow_transcript_scroll() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        dir.path().to_path_buf(),
-        None,
-    ));
-    let route = ModelRouteConfig {
-        connection_id: "primary".into(),
-        endpoint: "http://127.0.0.1:8080/v1".into(),
-        protocol: ModelProtocol::OpenAiChat,
-        model: "gpt-5".into(),
-        api_key: "test".into(),
-        context_window: 128_000,
-        compact_threshold_tokens: None,
-        max_output_tokens: Some(4096),
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        capabilities: ModelCapabilities::default(),
-        reasoning_effort: None,
-        prompt_cache_key: None,
-    };
-    let live_route = Arc::new(Mutex::new(route));
-    let caller: Arc<dyn ModelCaller> = Arc::new(HttpModelCaller::new(30).unwrap());
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-    let registry = Arc::new(ToolRegistry::with_builtin_tools());
-    let engine = Arc::new(AgentEngine::new(
-        store.clone(),
-        Arc::clone(&registry),
-        Arc::clone(&caller),
-    ));
-    let (worker_tx, worker_rx) = mpsc::channel();
-
-    let mut app = TuiApp {
-        compacting: Default::default(),
-        store,
-        suite,
-        workspace: dir.path().to_path_buf(),
-        git_root: None,
-        git_branch: None,
-        db_path: dir.path().join("nola.db"),
-        cfg: AppliedConfig::default(),
-        live_route,
-        last_step_usage: Arc::new(Mutex::new(None)),
-        caller: caller.clone(),
-        planning: Arc::new(PlanningState::default()),
-        default_permission: PermissionProfile::Cautious,
-        raw_caller: caller,
-        llm_client: None,
-        registry,
-        engine,
-        subagents,
-        ctx: ToolContext::new(dir.path()),
-        permission_profile: PermissionProfile::Cautious,
-        base_policy: EffectivePolicy::default(),
-        network_allowed: true,
-        workspace_trusted: false,
-        session_id: "sess-modal".into(),
-        active_turn_session_id: Arc::new(Mutex::new("sess-modal".into())),
-        first_turn: true,
-        cancel: Arc::new(AtomicBool::new(false)),
-        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
-        pending_questions: Arc::new(Mutex::new(Vec::new())),
-        session_inbox: Arc::new(Mutex::new(Vec::new())),
-        active_expert: None,
-        pending_attachments: Vec::new(),
-        session_drafts: HashMap::new(),
-        verbose_tools: false,
-        locale: TuiLocale::En,
-        running: true,
-        turn_started_at: None,
-        active_tools: Vec::new(),
-        spinner_idx: 0,
-        transcript: Vec::new(),
-        entry_render_cache: Vec::new(),
-        streaming_text: String::new(),
-        streaming_reasoning: String::new(),
-        scroll_offset: 0,
-        auto_follow: true,
-        last_rendered_line_count: 0,
-        composer: ComposerState::default(),
-        slash_menu_selected: 0,
-        slash_menu_dismissed: false,
-        completion_hint: None,
-        active_modal: None,
-        pending_modals: VecDeque::new(),
-        worker_tx,
-        worker_rx,
-        last_usage: None,
-        last_reply_usage: None,
-        session_usage: TokenUsage::default(),
-        cached_plan_mode: false,
-        cached_subagents: Vec::new(),
-        cached_todos: Vec::new(),
-        last_runtime_sync: Instant::now(),
-        sidebar_visible: false,
-        sidebar_user_dismissed: false,
-        focused_task_id: None,
-        interactive: true,
-        editing_turn: None,
-        should_exit: false,
-        mouse_capture_enabled: true,
-        pending_mouse_capture: None,
-        terminate_signal: Arc::new(AtomicBool::new(false)),
-    };
+    let (mut app, _worker_tx) = make_default_http_tui_app(dir.path(), "sess-modal", true);
 
     // 1. Approval modal wraps long command/reason instead of truncating to 1 line
     let (rep_tx, _rep_rx) = mpsc::channel();
@@ -1769,111 +1511,7 @@ fn p1_2_approval_and_ask_user_modals_wrap_long_fields_and_allow_transcript_scrol
 #[test]
 fn p1_3_scroll_anchor_holds_viewport_steady_during_streaming() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        dir.path().to_path_buf(),
-        None,
-    ));
-    let route = ModelRouteConfig {
-        connection_id: "primary".into(),
-        endpoint: "http://127.0.0.1:8080/v1".into(),
-        protocol: ModelProtocol::OpenAiChat,
-        model: "gpt-5".into(),
-        api_key: "test".into(),
-        context_window: 128_000,
-        compact_threshold_tokens: None,
-        max_output_tokens: Some(4096),
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        capabilities: ModelCapabilities::default(),
-        reasoning_effort: None,
-        prompt_cache_key: None,
-    };
-    let live_route = Arc::new(Mutex::new(route));
-    let caller: Arc<dyn ModelCaller> = Arc::new(HttpModelCaller::new(30).unwrap());
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-    let registry = Arc::new(ToolRegistry::with_builtin_tools());
-    let engine = Arc::new(AgentEngine::new(
-        store.clone(),
-        Arc::clone(&registry),
-        Arc::clone(&caller),
-    ));
-    let (worker_tx, worker_rx) = mpsc::channel();
-
-    let mut app = TuiApp {
-        compacting: Default::default(),
-        store,
-        suite,
-        workspace: dir.path().to_path_buf(),
-        git_root: None,
-        git_branch: None,
-        db_path: dir.path().join("nola.db"),
-        cfg: AppliedConfig::default(),
-        live_route,
-        last_step_usage: Arc::new(Mutex::new(None)),
-        caller: caller.clone(),
-        planning: Arc::new(PlanningState::default()),
-        default_permission: PermissionProfile::Cautious,
-        raw_caller: caller,
-        llm_client: None,
-        registry,
-        engine,
-        subagents,
-        ctx: ToolContext::new(dir.path()),
-        permission_profile: PermissionProfile::Cautious,
-        base_policy: EffectivePolicy::default(),
-        network_allowed: true,
-        workspace_trusted: false,
-        session_id: "sess-scroll".into(),
-        active_turn_session_id: Arc::new(Mutex::new("sess-scroll".into())),
-        first_turn: true,
-        cancel: Arc::new(AtomicBool::new(false)),
-        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
-        pending_questions: Arc::new(Mutex::new(Vec::new())),
-        session_inbox: Arc::new(Mutex::new(Vec::new())),
-        active_expert: None,
-        pending_attachments: Vec::new(),
-        session_drafts: HashMap::new(),
-        verbose_tools: false,
-        locale: TuiLocale::En,
-        running: true,
-        turn_started_at: None,
-        active_tools: Vec::new(),
-        spinner_idx: 0,
-        transcript: Vec::new(),
-        entry_render_cache: Vec::new(),
-        streaming_text: String::new(),
-        streaming_reasoning: String::new(),
-        scroll_offset: 0,
-        auto_follow: true,
-        last_rendered_line_count: 0,
-        composer: ComposerState::default(),
-        slash_menu_selected: 0,
-        slash_menu_dismissed: false,
-        completion_hint: None,
-        active_modal: None,
-        pending_modals: VecDeque::new(),
-        worker_tx,
-        worker_rx,
-        last_usage: None,
-        last_reply_usage: None,
-        session_usage: TokenUsage::default(),
-        cached_plan_mode: false,
-        cached_subagents: Vec::new(),
-        cached_todos: Vec::new(),
-        last_runtime_sync: Instant::now(),
-        sidebar_visible: false,
-        sidebar_user_dismissed: false,
-        focused_task_id: None,
-        interactive: true,
-        editing_turn: None,
-        should_exit: false,
-        mouse_capture_enabled: true,
-        pending_mouse_capture: None,
-        terminate_signal: Arc::new(AtomicBool::new(false)),
-    };
+    let (mut app, _worker_tx) = make_default_http_tui_app(dir.path(), "sess-scroll", true);
 
     // Initial frame: 100 lines, viewport 20, following bottom.
     app.reconcile_scroll_anchor(100, 20);
@@ -2139,111 +1777,7 @@ fn p1_6_reconstruct_session_transcript_reads_session_state_and_falls_back_to_eve
 #[test]
 fn p1_8_and_p1_9_tui_preserves_streamed_text_on_error_and_clears_on_stream_reset() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = Arc::new(ModulesSuite::new(
-        store.clone(),
-        dir.path().to_path_buf(),
-        None,
-    ));
-    let route = ModelRouteConfig {
-        connection_id: "primary".into(),
-        endpoint: "http://127.0.0.1:8080/v1".into(),
-        protocol: ModelProtocol::OpenAiChat,
-        model: "gpt-5".into(),
-        api_key: "test".into(),
-        context_window: 128_000,
-        compact_threshold_tokens: None,
-        max_output_tokens: Some(4096),
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        capabilities: ModelCapabilities::default(),
-        reasoning_effort: None,
-        prompt_cache_key: None,
-    };
-    let live_route = Arc::new(Mutex::new(route));
-    let caller: Arc<dyn ModelCaller> = Arc::new(HttpModelCaller::new(30).unwrap());
-    let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
-    let registry = Arc::new(ToolRegistry::with_builtin_tools());
-    let engine = Arc::new(AgentEngine::new(
-        store.clone(),
-        Arc::clone(&registry),
-        Arc::clone(&caller),
-    ));
-    let (worker_tx, worker_rx) = mpsc::channel();
-
-    let mut app = TuiApp {
-        compacting: Default::default(),
-        store,
-        suite,
-        workspace: dir.path().to_path_buf(),
-        git_root: None,
-        git_branch: None,
-        db_path: dir.path().join("nola.db"),
-        cfg: AppliedConfig::default(),
-        live_route,
-        last_step_usage: Arc::new(Mutex::new(None)),
-        caller: caller.clone(),
-        planning: Arc::new(PlanningState::default()),
-        default_permission: PermissionProfile::Cautious,
-        raw_caller: caller,
-        llm_client: None,
-        registry,
-        engine,
-        subagents,
-        ctx: ToolContext::new(dir.path()),
-        permission_profile: PermissionProfile::Cautious,
-        base_policy: EffectivePolicy::default(),
-        network_allowed: true,
-        workspace_trusted: false,
-        session_id: "sess-err-preserve".into(),
-        active_turn_session_id: Arc::new(Mutex::new("sess-err-preserve".into())),
-        first_turn: true,
-        cancel: Arc::new(AtomicBool::new(false)),
-        session_grants: Arc::new(Mutex::new(BTreeSet::new())),
-        pending_questions: Arc::new(Mutex::new(Vec::new())),
-        session_inbox: Arc::new(Mutex::new(Vec::new())),
-        active_expert: None,
-        pending_attachments: Vec::new(),
-        session_drafts: HashMap::new(),
-        verbose_tools: false,
-        locale: TuiLocale::En,
-        running: true,
-        turn_started_at: None,
-        active_tools: Vec::new(),
-        spinner_idx: 0,
-        transcript: Vec::new(),
-        entry_render_cache: Vec::new(),
-        streaming_text: String::new(),
-        streaming_reasoning: String::new(),
-        scroll_offset: 0,
-        auto_follow: true,
-        last_rendered_line_count: 0,
-        composer: ComposerState::default(),
-        slash_menu_selected: 0,
-        slash_menu_dismissed: false,
-        completion_hint: None,
-        active_modal: None,
-        pending_modals: VecDeque::new(),
-        worker_tx: worker_tx.clone(),
-        worker_rx,
-        last_usage: None,
-        last_reply_usage: None,
-        session_usage: TokenUsage::default(),
-        cached_plan_mode: false,
-        cached_subagents: Vec::new(),
-        cached_todos: Vec::new(),
-        last_runtime_sync: Instant::now(),
-        sidebar_visible: false,
-        sidebar_user_dismissed: false,
-        focused_task_id: None,
-        interactive: true,
-        editing_turn: None,
-        should_exit: false,
-        mouse_capture_enabled: true,
-        pending_mouse_capture: None,
-        terminate_signal: Arc::new(AtomicBool::new(false)),
-    };
+    let (mut app, worker_tx) = make_default_http_tui_app(dir.path(), "sess-err-preserve", true);
 
     // 1. StreamReset clears stale streaming_text and streaming_reasoning!
     worker_tx

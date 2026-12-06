@@ -64,6 +64,53 @@ fn check_binary_document_size(
     Ok(meta.len())
 }
 
+fn read_binary_document_bytes(
+    path: &Path,
+    error_code: &str,
+    label: &str,
+) -> Result<Vec<u8>, ToolExecutionResult> {
+    check_binary_document_size(path, error_code, label)?;
+    fs::read(path).map_err(|e| {
+        ToolExecutionResult::err_structured(error_code, format!("cannot read {label}: {e}"), None)
+    })
+}
+
+fn read_zip_xml_entry(
+    bytes: &[u8],
+    format_label: &str,
+    entry_name: &str,
+    entry_label: &str,
+) -> Result<String, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("failed to open {format_label} zip archive: {e}"))?;
+    let entry = archive
+        .by_name(entry_name)
+        .map_err(|e| format!("{format_label} missing {entry_name}: {e}"))?;
+    let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, entry_label)?;
+    String::from_utf8(xml_bytes).map_err(|e| format!("{entry_label} is not valid UTF-8: {e}"))
+}
+
+fn push_xml_general_ref(dst: &mut String, e: &quick_xml::events::BytesRef<'_>) {
+    if let Ok(name) = e.decode() {
+        match name.as_ref() {
+            "amp" => dst.push('&'),
+            "lt" => dst.push('<'),
+            "gt" => dst.push('>'),
+            "quot" => dst.push('"'),
+            "apos" => dst.push('\''),
+            other => {
+                if let Ok(Some(ch)) = e.resolve_char_ref() {
+                    dst.push(ch);
+                } else {
+                    dst.push('&');
+                    dst.push_str(other);
+                    dst.push(';');
+                }
+            }
+        }
+    }
+}
+
 fn read_zip_entry_bounded<R: Read>(
     entry: zip::read::ZipFile<'_, R>,
     max_bytes: u64,
@@ -157,50 +204,29 @@ pub(crate) enum BinaryFormat {
 
 fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let mut has_word = false;
-    let mut has_ppt = false;
-    let mut has_xl = false;
-    let mut is_ods = false;
-    let mut is_odt = false;
+    let mut od_kind = None;
     for i in 0..archive.len().min(256) {
-        if let Ok(entry) = archive.by_index(i) {
-            let name = entry.name();
-            if name == "word/document.xml" {
-                has_word = true;
-                break;
+        let Ok(entry) = archive.by_index(i) else { continue };
+        match entry.name() {
+            "word/document.xml" => return Some(BinaryFormat::Docx),
+            n if n == "ppt/presentation.xml" || n.starts_with("ppt/slides/slide") => {
+                return Some(BinaryFormat::Pptx);
             }
-            if name == "ppt/presentation.xml" || name.starts_with("ppt/slides/slide") {
-                has_ppt = true;
-                break;
-            }
-            if name == "xl/workbook.xml" {
-                has_xl = true;
-                break;
-            }
-            if name == "mimetype" {
+            "xl/workbook.xml" => return Some(BinaryFormat::Spreadsheet),
+            "mimetype" => {
                 let mut mt = String::new();
-                let mut limited = entry.take(256);
-                if limited.read_to_string(&mut mt).is_ok() {
+                if entry.take(256).read_to_string(&mut mt).is_ok() {
                     if mt.contains("opendocument.spreadsheet") {
-                        is_ods = true;
+                        od_kind = Some(BinaryFormat::Spreadsheet);
                     } else if mt.contains("opendocument.text") {
-                        is_odt = true;
+                        od_kind = Some(BinaryFormat::RichDocument);
                     }
                 }
             }
+            _ => {}
         }
     }
-    if has_word {
-        Some(BinaryFormat::Docx)
-    } else if has_ppt {
-        Some(BinaryFormat::Pptx)
-    } else if has_xl || is_ods {
-        Some(BinaryFormat::Spreadsheet)
-    } else if is_odt {
-        Some(BinaryFormat::RichDocument)
-    } else {
-        None
-    }
+    od_kind
 }
 
 /// Sniff binary format from magic bytes first, then fall back to file extension / MIME type.
@@ -216,11 +242,7 @@ pub(crate) fn sniff_binary_format(
     if bytes.starts_with(b"{\\rtf") {
         return Some(BinaryFormat::RichDocument);
     }
-    if bytes.len() >= 4
-        && (bytes.starts_with(b"PK\x03\x04")
-            || bytes.starts_with(b"PK\x05\x06")
-            || bytes.starts_with(b"PK\x07\x08"))
-    {
+    if is_zip_magic(bytes) {
         if let Some(kind) = sniff_zip_kind(bytes) {
             return Some(kind);
         }
@@ -228,17 +250,19 @@ pub(crate) fn sniff_binary_format(
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some(BinaryFormat::Image("image/png"));
     }
-    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return Some(BinaryFormat::Image("image/jpeg"));
     }
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some(BinaryFormat::Image("image/gif"));
     }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some(BinaryFormat::Image("image/webp"));
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
-        return Some(BinaryFormat::Audio("wav"));
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
+        if &bytes[8..12] == b"WEBP" {
+            return Some(BinaryFormat::Image("image/webp"));
+        }
+        if &bytes[8..12] == b"WAVE" {
+            return Some(BinaryFormat::Audio("wav"));
+        }
     }
     if bytes.starts_with(b"fLaC") {
         return Some(BinaryFormat::Audio("flac"));
@@ -260,69 +284,51 @@ pub(crate) fn sniff_binary_format(
     }
 
     // 2. Fallback to extension hint
-    if let Some(ext) = ext_hint.map(|s| s.to_ascii_lowercase()) {
-        match ext.as_str() {
-            "pdf" => return Some(BinaryFormat::Pdf),
-            "docx" => return Some(BinaryFormat::Docx),
-            "pptx" => return Some(BinaryFormat::Pptx),
-            "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => return Some(BinaryFormat::Spreadsheet),
-            "rtf" | "doc" | "odt" => return Some(BinaryFormat::RichDocument),
-            "wav" => return Some(BinaryFormat::Audio("wav")),
-            "mp3" => return Some(BinaryFormat::Audio("mp3")),
-            "flac" => return Some(BinaryFormat::Audio("flac")),
-            "ogg" => return Some(BinaryFormat::Audio("ogg")),
-            "m4a" | "mp4" => return Some(BinaryFormat::Audio("m4a")),
-            "aac" => return Some(BinaryFormat::Audio("aac")),
-            "png" => return Some(BinaryFormat::Image("image/png")),
-            "jpg" | "jpeg" => return Some(BinaryFormat::Image("image/jpeg")),
-            "gif" => return Some(BinaryFormat::Image("image/gif")),
-            "webp" => return Some(BinaryFormat::Image("image/webp")),
-            _ => {}
+    if let Some(ext) = ext_hint.map(str::to_ascii_lowercase) {
+        let matched = match ext.as_str() {
+            "pdf" => Some(BinaryFormat::Pdf),
+            "docx" => Some(BinaryFormat::Docx),
+            "pptx" => Some(BinaryFormat::Pptx),
+            "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => Some(BinaryFormat::Spreadsheet),
+            "rtf" | "doc" | "odt" => Some(BinaryFormat::RichDocument),
+            "wav" => Some(BinaryFormat::Audio("wav")),
+            "mp3" => Some(BinaryFormat::Audio("mp3")),
+            "flac" => Some(BinaryFormat::Audio("flac")),
+            "ogg" => Some(BinaryFormat::Audio("ogg")),
+            "m4a" | "mp4" => Some(BinaryFormat::Audio("m4a")),
+            "aac" => Some(BinaryFormat::Audio("aac")),
+            "png" => Some(BinaryFormat::Image("image/png")),
+            "jpg" | "jpeg" => Some(BinaryFormat::Image("image/jpeg")),
+            "gif" => Some(BinaryFormat::Image("image/gif")),
+            "webp" => Some(BinaryFormat::Image("image/webp")),
+            _ => None,
+        };
+        if matched.is_some() {
+            return matched;
         }
     }
 
     // 3. Fallback to MIME hint
-    if let Some(mime) = mime_hint.map(|s| s.to_ascii_lowercase()) {
-        if mime == "application/pdf" {
-            return Some(BinaryFormat::Pdf);
+    let mime = mime_hint?.to_ascii_lowercase();
+    match mime.as_str() {
+        "application/pdf" => Some(BinaryFormat::Pdf),
+        "application/docx" => Some(BinaryFormat::Docx),
+        "application/pptx" => Some(BinaryFormat::Pptx),
+        "application/vnd.ms-excel" => Some(BinaryFormat::Spreadsheet),
+        "application/rtf" | "text/rtf" | "application/msword" => Some(BinaryFormat::RichDocument),
+        "image/png" => Some(BinaryFormat::Image("image/png")),
+        "image/jpeg" | "image/jpg" => Some(BinaryFormat::Image("image/jpeg")),
+        "image/gif" => Some(BinaryFormat::Image("image/gif")),
+        "image/webp" => Some(BinaryFormat::Image("image/webp")),
+        m if m.contains("wordprocessingml.document") => Some(BinaryFormat::Docx),
+        m if m.contains("presentationml.presentation") => Some(BinaryFormat::Pptx),
+        m if m.contains("spreadsheetml.sheet") || m.contains("opendocument.spreadsheet") => {
+            Some(BinaryFormat::Spreadsheet)
         }
-        if mime.contains("wordprocessingml.document") || mime == "application/docx" {
-            return Some(BinaryFormat::Docx);
-        }
-        if mime.contains("presentationml.presentation") || mime == "application/pptx" {
-            return Some(BinaryFormat::Pptx);
-        }
-        if mime.contains("spreadsheetml.sheet")
-            || mime.contains("opendocument.spreadsheet")
-            || mime == "application/vnd.ms-excel"
-        {
-            return Some(BinaryFormat::Spreadsheet);
-        }
-        if mime == "application/rtf"
-            || mime == "text/rtf"
-            || mime == "application/msword"
-            || mime.contains("opendocument.text")
-        {
-            return Some(BinaryFormat::RichDocument);
-        }
-        if mime == "image/png" {
-            return Some(BinaryFormat::Image("image/png"));
-        }
-        if mime == "image/jpeg" || mime == "image/jpg" {
-            return Some(BinaryFormat::Image("image/jpeg"));
-        }
-        if mime == "image/gif" {
-            return Some(BinaryFormat::Image("image/gif"));
-        }
-        if mime == "image/webp" {
-            return Some(BinaryFormat::Image("image/webp"));
-        }
-        if mime.starts_with("audio/") {
-            return Some(BinaryFormat::Audio("wav"));
-        }
+        m if m.contains("opendocument.text") => Some(BinaryFormat::RichDocument),
+        m if m.starts_with("audio/") => Some(BinaryFormat::Audio("wav")),
+        _ => None,
     }
-
-    None
 }
 
 /// Dispatch binary files (via magic-byte sniffing first, then extension) to rich native extractors;
@@ -335,7 +341,7 @@ pub fn try_read_binary_document(
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase());
+        .map(str::to_ascii_lowercase);
 
     // Read file header (or full bytes if ZIP-based and reasonably sized) for magic-byte sniffing.
     let mut header = [0u8; 16];
@@ -343,10 +349,7 @@ pub fn try_read_binary_document(
         .ok()
         .and_then(|mut f| f.read(&mut header).ok())
         .unwrap_or(0);
-    let sniff_slice: Vec<u8> = if header_len >= 4
-        && (header[..4] == *b"PK\x03\x04"
-            || header[..4] == *b"PK\x05\x06"
-            || header[..4] == *b"PK\x07\x08")
+    let sniff_slice: Vec<u8> = if is_zip_magic(&header[..header_len])
         && fs::metadata(path)
             .map(|m| m.len() <= MAX_SNIFF_READ_BYTES)
             .unwrap_or(false)
@@ -357,15 +360,15 @@ pub fn try_read_binary_document(
     };
 
     let fmt = sniff_binary_format(&sniff_slice, ext.as_deref(), None)?;
-    match fmt {
-        BinaryFormat::Spreadsheet => Some(read_spreadsheet(path, max_rows)),
-        BinaryFormat::Docx => Some(read_docx(path)),
-        BinaryFormat::Pptx => Some(read_pptx(path)),
-        BinaryFormat::RichDocument => Some(read_rich_document(path)),
-        BinaryFormat::Pdf => Some(read_pdf(path, page)),
-        BinaryFormat::Audio(audio_ext) => Some(read_audio(path, audio_ext)),
-        BinaryFormat::Image(mime) => Some(read_image(path, mime)),
-    }
+    Some(match fmt {
+        BinaryFormat::Spreadsheet => read_spreadsheet(path, max_rows),
+        BinaryFormat::Docx => read_office_doc(path, OfficeDocKind::Docx),
+        BinaryFormat::Pptx => read_office_doc(path, OfficeDocKind::Pptx),
+        BinaryFormat::RichDocument => read_office_doc(path, OfficeDocKind::RichDocument),
+        BinaryFormat::Pdf => read_pdf(path, page),
+        BinaryFormat::Audio(audio_ext) => read_audio(path, audio_ext),
+        BinaryFormat::Image(mime) => read_image(path, mime),
+    })
 }
 
 /// Extract plain text from in-memory bytes for attachment parsing (`web_server.rs /api/attachments/parse`).
@@ -403,24 +406,11 @@ pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) ->
 
 /// Extract paragraphs and tables from a `.docx` archive (`word/document.xml`).
 pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| format!("failed to open docx zip archive: {e}"))?;
-    let doc_entry = archive
-        .by_name("word/document.xml")
-        .map_err(|e| format!("docx missing word/document.xml: {e}"))?;
-    let xml_bytes = read_zip_entry_bounded(
-        doc_entry,
-        MAX_OFFICE_XML_ENTRY_BYTES,
-        "word/document.xml",
-    )?;
-    let xml = String::from_utf8(xml_bytes)
-        .map_err(|e| format!("word/document.xml is not valid UTF-8: {e}"))?;
-
+    let xml = read_zip_xml_entry(bytes, "docx", "word/document.xml", "word/document.xml")?;
     let mut reader = XmlReader::from_str(&xml);
     reader.config_mut().trim_text(false);
 
     let mut out = String::new();
-    let mut in_table = false;
     let mut in_cell = false;
     let mut current_row_cells: Vec<String> = Vec::new();
     let mut current_cell_buf = String::new();
@@ -444,177 +434,114 @@ pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                let local = e.local_name();
-                match local.as_ref() {
-                    b"tbl" => {
-                        in_table = true;
-                    }
-                    b"tr" => {
-                        current_row_cells.clear();
-                    }
-                    b"tc" => {
-                        in_cell = true;
-                        current_cell_buf.clear();
-                    }
-                    b"p" => {
-                        current_para_buf.clear();
-                    }
-                    b"t" => {
-                        in_text = true;
-                    }
-                    _ => {}
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                b"tr" => current_row_cells.clear(),
+                b"tc" => {
+                    in_cell = true;
+                    current_cell_buf.clear();
+                }
+                b"p" => current_para_buf.clear(),
+                b"t" => in_text = true,
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => match e.local_name().as_ref() {
+                b"tab" => current_para_buf.push('\t'),
+                b"br" | b"cr" => current_para_buf.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Text(e)) if in_text => {
+                if let Ok(decoded) = e.decode() {
+                    let unescaped = quick_xml::escape::unescape(&decoded)
+                        .map(|c| c.into_owned())
+                        .unwrap_or_else(|_| decoded.into_owned());
+                    current_para_buf.push_str(&unescaped);
                 }
             }
-            Ok(Event::Empty(e)) => {
-                let local = e.local_name();
-                match local.as_ref() {
-                    b"tab" => current_para_buf.push('\t'),
-                    b"br" | b"cr" => current_para_buf.push('\n'),
-                    _ => {}
-                }
-            }
-            Ok(Event::Text(e)) => {
-                if in_text {
-                    if let Ok(decoded) = e.decode() {
-                        let unescaped = quick_xml::escape::unescape(&decoded)
-                            .map(|c| c.into_owned())
-                            .unwrap_or_else(|_| decoded.into_owned());
-                        current_para_buf.push_str(&unescaped);
-                    }
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if in_text {
-                    if let Ok(name) = e.decode() {
-                        match name.as_ref() {
-                            "amp" => current_para_buf.push('&'),
-                            "lt" => current_para_buf.push('<'),
-                            "gt" => current_para_buf.push('>'),
-                            "quot" => current_para_buf.push('"'),
-                            "apos" => current_para_buf.push('\''),
-                            other => {
-                                if let Ok(Some(ch)) = e.resolve_char_ref() {
-                                    current_para_buf.push(ch);
-                                } else {
-                                    current_para_buf.push('&');
-                                    current_para_buf.push_str(other);
-                                    current_para_buf.push(';');
-                                }
+            Ok(Event::GeneralRef(e)) if in_text => push_xml_general_ref(&mut current_para_buf, &e),
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
+                b"t" => in_text = false,
+                b"p" => {
+                    let trimmed = current_para_buf.trim_end();
+                    if in_cell {
+                        if !trimmed.is_empty() {
+                            if !current_cell_buf.is_empty() {
+                                current_cell_buf.push(' ');
                             }
+                            current_cell_buf.push_str(trimmed);
                         }
-                    }
-                }
-            }
-            Ok(Event::End(e)) => {
-                let local = e.local_name();
-                match local.as_ref() {
-                    b"t" => {
-                        in_text = false;
-                    }
-                    b"p" => {
-                        let trimmed = current_para_buf.trim_end();
-                        if in_cell {
-                            if !trimmed.is_empty() {
-                                if !current_cell_buf.is_empty() {
-                                    current_cell_buf.push(' ');
-                                }
-                                current_cell_buf.push_str(trimmed);
-                            }
-                        } else if !trimmed.is_empty() {
-                            if !out.is_empty() {
-                                push_capped(&mut out, "\n");
-                            }
-                            push_capped(&mut out, trimmed);
+                    } else if !trimmed.is_empty() {
+                        if !out.is_empty() {
+                            push_capped(&mut out, "\n");
                         }
-                        current_para_buf.clear();
+                        push_capped(&mut out, trimmed);
                     }
-                    b"tc" => {
-                        current_row_cells.push(current_cell_buf.trim().to_string());
-                        current_cell_buf.clear();
-                        in_cell = false;
-                    }
-                    b"tr" => {
-                        if !current_row_cells.is_empty()
-                            && current_row_cells.iter().any(|c| !c.is_empty())
-                        {
-                            if !out.is_empty() {
-                                push_capped(&mut out, "\n");
-                            }
-                            push_capped(&mut out, &current_row_cells.join(" | "));
-                        }
-                        current_row_cells.clear();
-                    }
-                    b"tbl" => {
-                        in_table = false;
-                    }
-                    _ => {}
+                    current_para_buf.clear();
                 }
-            }
+                b"tc" => {
+                    current_row_cells.push(current_cell_buf.trim().to_string());
+                    current_cell_buf.clear();
+                    in_cell = false;
+                }
+                b"tr" => {
+                    if current_row_cells.iter().any(|c| !c.is_empty()) {
+                        if !out.is_empty() {
+                            push_capped(&mut out, "\n");
+                        }
+                        push_capped(&mut out, &current_row_cells.join(" | "));
+                    }
+                    current_row_cells.clear();
+                }
+                _ => {}
+            },
             Ok(Event::Eof) => break,
             Err(e) => return Err(format!("failed to parse word/document.xml: {e}")),
             _ => {}
         }
     }
-    let _ = in_table;
     Ok(out)
 }
 
 fn slide_index_from_path(name: &str, prefix: &str) -> Option<usize> {
-    let rest = name.strip_prefix(prefix)?.strip_suffix(".xml")?;
-    rest.parse::<usize>().ok()
+    name.strip_prefix(prefix)?.strip_suffix(".xml")?.parse().ok()
 }
 
-fn extract_drawingml_text(xml: &str) -> Result<String, String> {
+fn extract_xml_paragraphs(xml: &str, require_t: bool, err_label: &str) -> Result<String, String> {
     let mut reader = XmlReader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut out = String::new();
     let mut para = String::new();
+    let mut in_para = false;
     let mut in_text = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                b"p" => para.clear(),
-                b"t" => in_text = true,
+                b"p" => {
+                    in_para = true;
+                    para.clear();
+                }
+                b"h" if !require_t => {
+                    in_para = true;
+                    para.clear();
+                }
+                b"t" if require_t => in_text = true,
                 _ => {}
             },
-            Ok(Event::Empty(e)) => {
-                if e.local_name().as_ref() == b"br" {
-                    para.push('\n');
+            Ok(Event::Empty(e)) if require_t && e.local_name().as_ref() == b"br" => {
+                para.push('\n');
+            }
+            Ok(Event::Text(e)) if (require_t && in_text) || (!require_t && in_para) => {
+                if let Ok(t) = e.decode() {
+                    para.push_str(&t);
                 }
             }
-            Ok(Event::Text(e)) => {
-                if in_text {
-                    if let Ok(t) = e.decode() {
-                        para.push_str(&t);
-                    }
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if in_text {
-                    if let Ok(name) = e.decode() {
-                        match name.as_ref() {
-                            "amp" => para.push('&'),
-                            "lt" => para.push('<'),
-                            "gt" => para.push('>'),
-                            "quot" => para.push('"'),
-                            "apos" => para.push('\''),
-                            other => {
-                                if let Ok(Some(ch)) = e.resolve_char_ref() {
-                                    para.push(ch);
-                                } else {
-                                    para.push('&');
-                                    para.push_str(other);
-                                    para.push(';');
-                                }
-                            }
-                        }
-                    }
-                }
+            Ok(Event::GeneralRef(e)) if (require_t && in_text) || (!require_t && in_para) => {
+                push_xml_general_ref(&mut para, &e);
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"t" => in_text = false,
-                b"p" => {
+                b"t" if require_t => in_text = false,
+                b"p" | b"h" if require_t && e.local_name().as_ref() == b"h" => {}
+                b"p" | b"h" => {
+                    in_para = false;
                     let trimmed = para.trim();
                     if !trimmed.is_empty() {
                         if !out.is_empty() {
@@ -627,7 +554,7 @@ fn extract_drawingml_text(xml: &str) -> Result<String, String> {
                 _ => {}
             },
             Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("failed to parse presentation XML: {e}")),
+            Err(e) => return Err(format!("failed to parse {err_label}: {e}")),
             _ => {}
         }
     }
@@ -664,56 +591,27 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let mut total_chars = 0usize;
     let mut total_decompressed: u64 = 0;
 
-    for (idx, name) in &slide_entries {
-        if total_chars >= MAX_DOCX_TEXT_CHARS {
-            break;
-        }
-        let Ok(entry) = archive.by_name(name) else {
-            continue;
-        };
-        let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, name)?;
-        total_decompressed = total_decompressed.saturating_add(xml_bytes.len() as u64);
-        if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
-            return Err(format!(
-                "pptx archive exceeds {} MiB total uncompressed limit",
-                MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
-            ));
-        }
-        let Ok(xml) = String::from_utf8(xml_bytes) else {
-            continue;
-        };
-        if let Ok(text) = extract_drawingml_text(&xml) {
-            if !text.trim().is_empty() {
-                let block = format!("[Slide {idx}]\n{}", text.trim());
-                total_chars += block.len();
-                sections.push(block);
+    for (entries, suffix) in [(&slide_entries, ""), (&note_entries, " Notes")] {
+        for (idx, name) in entries {
+            if total_chars >= MAX_DOCX_TEXT_CHARS {
+                break;
             }
-        }
-    }
-
-    for (idx, name) in &note_entries {
-        if total_chars >= MAX_DOCX_TEXT_CHARS {
-            break;
-        }
-        let Ok(entry) = archive.by_name(name) else {
-            continue;
-        };
-        let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, name)?;
-        total_decompressed = total_decompressed.saturating_add(xml_bytes.len() as u64);
-        if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
-            return Err(format!(
-                "pptx archive exceeds {} MiB total uncompressed limit",
-                MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
-            ));
-        }
-        let Ok(xml) = String::from_utf8(xml_bytes) else {
-            continue;
-        };
-        if let Ok(text) = extract_drawingml_text(&xml) {
-            if !text.trim().is_empty() {
-                let block = format!("[Slide {idx} Notes]\n{}", text.trim());
-                total_chars += block.len();
-                sections.push(block);
+            let Ok(entry) = archive.by_name(name) else { continue };
+            let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, name)?;
+            total_decompressed = total_decompressed.saturating_add(xml_bytes.len() as u64);
+            if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
+                return Err(format!(
+                    "pptx archive exceeds {} MiB total uncompressed limit",
+                    MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
+                ));
+            }
+            let Ok(xml) = String::from_utf8(xml_bytes) else { continue };
+            if let Ok(text) = extract_xml_paragraphs(&xml, true, "presentation XML") {
+                if !text.trim().is_empty() {
+                    let block = format!("[Slide {idx}{suffix}]\n{}", text.trim());
+                    total_chars += block.len();
+                    sections.push(block);
+                }
             }
         }
     }
@@ -730,45 +628,8 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 }
 
 fn extract_odt_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| format!("failed to open odt zip archive: {e}"))?;
-    let entry = archive
-        .by_name("content.xml")
-        .map_err(|e| format!("odt missing content.xml: {e}"))?;
-    let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, "odt content.xml")?;
-    let xml = String::from_utf8(xml_bytes)
-        .map_err(|e| format!("odt content.xml is not valid UTF-8: {e}"))?;
-    let mut reader = XmlReader::from_str(&xml);
-    reader.config_mut().trim_text(false);
-    let mut out = String::new();
-    let mut in_text_block = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                b"p" | b"h" => in_text_block = true,
-                _ => {}
-            },
-            Ok(Event::Text(e)) => {
-                if in_text_block {
-                    if let Ok(t) = e.decode() {
-                        out.push_str(&t);
-                    }
-                }
-            }
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"p" | b"h" => {
-                    in_text_block = false;
-                    if !out.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-                _ => {}
-            },
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(format!("failed to parse odt content.xml: {e}")),
-            _ => {}
-        }
-    }
+    let xml = read_zip_xml_entry(bytes, "odt", "content.xml", "odt content.xml")?;
+    let out = extract_xml_paragraphs(&xml, false, "odt content.xml")?;
     let trimmed: String = out.trim().chars().take(MAX_DOCX_TEXT_CHARS).collect();
     if trimmed.is_empty() {
         return Err("odt does not contain extractable text".into());
@@ -948,63 +809,60 @@ fn extract_rich_document_text_from_bytes(name: &str, bytes: &[u8]) -> Result<Str
     ))
 }
 
-fn read_pptx(path: &Path) -> ToolExecutionResult {
-    if let Err(err) = check_binary_document_size(path, "pptx_read_error", "pptx") {
-        return err;
-    }
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            return ToolExecutionResult::err_structured(
-                "pptx_read_error",
-                format!("cannot read pptx: {e}"),
-                None,
-            )
-        }
-    };
-    match extract_pptx_text_from_bytes(&bytes) {
-        Ok(text) => ToolExecutionResult::ok_structured(
-            json!({
-                "path": path.display().to_string(),
-                "format": "pptx",
-                "chars": text.len(),
-                "text": text,
-            }),
-            format!("Extracted {} chars from {}", text.len(), path.display()),
-        ),
-        Err(e) => ToolExecutionResult::err_structured("pptx_parse_error", e, None),
-    }
+#[derive(Clone, Copy)]
+enum OfficeDocKind {
+    Docx,
+    Pptx,
+    RichDocument,
 }
 
-fn read_rich_document(path: &Path) -> ToolExecutionResult {
-    if let Err(err) = check_binary_document_size(path, "doc_read_error", "document") {
-        return err;
-    }
-    let bytes = match fs::read(path) {
+fn read_office_doc(path: &Path, kind: OfficeDocKind) -> ToolExecutionResult {
+    let (read_err, parse_err, label, fmt) = match kind {
+        OfficeDocKind::Docx => ("docx_read_error", "docx_parse_error", "docx file", "docx"),
+        OfficeDocKind::Pptx => ("pptx_read_error", "pptx_parse_error", "pptx", "pptx"),
+        OfficeDocKind::RichDocument => ("doc_read_error", "doc_parse_error", "document", "document"),
+    };
+    let bytes = match read_binary_document_bytes(path, read_err, label) {
         Ok(b) => b,
-        Err(e) => {
-            return ToolExecutionResult::err_structured(
-                "doc_read_error",
-                format!("cannot read document: {e}"),
-                None,
-            )
+        Err(err) => return err,
+    };
+    let extracted = match kind {
+        OfficeDocKind::Docx => extract_docx_text_from_bytes(&bytes),
+        OfficeDocKind::Pptx => extract_pptx_text_from_bytes(&bytes),
+        OfficeDocKind::RichDocument => {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("document");
+            extract_rich_document_text_from_bytes(name, &bytes)
         }
     };
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("document");
-    match extract_rich_document_text_from_bytes(name, &bytes) {
-        Ok(text) => ToolExecutionResult::ok_structured(
+    let text = match extracted {
+        Ok(t) => t,
+        Err(e) => return ToolExecutionResult::err_structured(parse_err, e, None),
+    };
+    match kind {
+        OfficeDocKind::Docx => {
+            let lines = text.lines().count();
+            let char_count = text.chars().count();
+            ToolExecutionResult::ok_structured(
+                json!({
+                    "path": path.display().to_string(),
+                    "format": fmt,
+                    "sha256": sha256_hex(&bytes),
+                    "lines": lines,
+                    "chars": char_count,
+                    "content": text,
+                }),
+                format!("Read DOCX {} ({lines} lines, {char_count} chars)", path.display()),
+            )
+        }
+        OfficeDocKind::Pptx | OfficeDocKind::RichDocument => ToolExecutionResult::ok_structured(
             json!({
                 "path": path.display().to_string(),
-                "format": "document",
+                "format": fmt,
                 "chars": text.len(),
                 "text": text,
             }),
             format!("Extracted {} chars from {}", text.len(), path.display()),
         ),
-        Err(e) => ToolExecutionResult::err_structured("doc_parse_error", e, None),
     }
 }
 
@@ -1197,47 +1055,10 @@ fn extract_spreadsheet_text_from_bytes(bytes: &[u8], max_rows: usize) -> Result<
     Ok(out.trim_end().to_string())
 }
 
-fn read_docx(path: &Path) -> ToolExecutionResult {
-    if let Err(err) = check_binary_document_size(path, "docx_read_error", "docx") {
-        return err;
-    }
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            return ToolExecutionResult::err_structured(
-                "docx_read_error",
-                format!("cannot read docx file: {e}"),
-                None,
-            )
-        }
-    };
-    let digest = sha256_hex(&bytes);
-    match extract_docx_text_from_bytes(&bytes) {
-        Ok(text) => {
-            let lines = text.lines().count();
-            ToolExecutionResult::ok_structured(
-                json!({
-                    "path": path.display().to_string(),
-                    "format": "docx",
-                    "sha256": digest,
-                    "lines": lines,
-                    "chars": text.chars().count(),
-                    "content": text
-                }),
-                format!(
-                    "Read DOCX {} ({lines} lines, {} chars)",
-                    path.display(),
-                    text.chars().count()
-                ),
-            )
-        }
-        Err(e) => ToolExecutionResult::err_structured("docx_parse_error", e, None),
-    }
-}
-
 fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
-    if let Err(err) = check_binary_document_size(path, "spreadsheet_read_error", "spreadsheet") {
-        return err;
+    let err = |msg: String| ToolExecutionResult::err_structured("spreadsheet_read_error", msg, None);
+    if let Err(e) = check_binary_document_size(path, "spreadsheet_read_error", "spreadsheet") {
+        return e;
     }
     let mut header = [0u8; 4];
     let header_len = fs::File::open(path)
@@ -1247,46 +1068,36 @@ fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
     if is_zip_magic(&header[..header_len]) {
         let file = match fs::File::open(path) {
             Ok(f) => f,
-            Err(e) => {
-                return ToolExecutionResult::err_structured(
-                    "spreadsheet_read_error",
-                    format!("failed to open spreadsheet: {e}"),
-                    None,
-                )
-            }
+            Err(e) => return err(format!("failed to open spreadsheet: {e}")),
         };
         if let Err(e) = validate_zip_office_entries(file, "spreadsheet") {
-            return ToolExecutionResult::err_structured("spreadsheet_read_error", e, None);
+            return err(e);
         }
     }
     let mut wb = match open_workbook_auto(path) {
         Ok(w) => w,
-        Err(e) => {
-            return ToolExecutionResult::err_structured(
-                "spreadsheet_read_error",
-                format!("failed to open spreadsheet: {e}"),
-                None,
-            )
-        }
+        Err(e) => return err(format!("failed to open spreadsheet: {e}")),
     };
     let names = wb.sheet_names().to_vec();
-    let mut sheets_out = Vec::new();
-    for name in &names {
-        if let Ok(range) = wb.worksheet_range(name) {
+    let row_cap = max_rows.clamp(1, 500);
+    let sheets_out: Vec<Value> = names
+        .iter()
+        .filter_map(|name| {
+            let range = wb.worksheet_range(name).ok()?;
             let (total_rows, total_cols) = range.get_size();
             let rows: Vec<Vec<String>> = range
                 .rows()
-                .take(max_rows.clamp(1, 500))
-                .map(|r| r.iter().map(|c| c.to_string()).collect())
+                .take(row_cap)
+                .map(|r| r.iter().map(ToString::to_string).collect())
                 .collect();
-            sheets_out.push(json!({
+            Some(json!({
                 "name": name,
                 "total_rows": total_rows,
                 "total_cols": total_cols,
                 "preview_rows": rows
-            }));
-        }
-    }
+            }))
+        })
+        .collect();
     ToolExecutionResult::ok_structured(
         json!({
             "path": path.display().to_string(),
@@ -1297,10 +1108,27 @@ fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
     )
 }
 
+fn filter_pdf_fallback_pages(
+    fallback_pages: Vec<(u32, String)>,
+    page: Option<usize>,
+) -> (Vec<u32>, Vec<Value>) {
+    let filtered: Vec<(u32, String)> = match page {
+        Some(p) => fallback_pages.into_iter().filter(|(pn, _)| *pn as usize == p).collect(),
+        None => fallback_pages.into_iter().take(10).collect(),
+    };
+    let nums = filtered.iter().map(|(pn, _)| *pn).collect();
+    let extracted = filtered
+        .into_iter()
+        .map(|(pn, text)| json!({"page": pn, "text": text.trim()}))
+        .collect();
+    (nums, extracted)
+}
+
 fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
     if let Err(err) = check_binary_document_size(path, "pdf_read_error", "pdf") {
         return err;
     }
+    let max_p = page.unwrap_or(10).max(10);
     let (mut total_pages, mut page_numbers, mut pages_text) = match lopdf::Document::load(path) {
         Ok(doc) => {
             let total = doc.get_pages().len();
@@ -1308,28 +1136,18 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
                 Some(p) if p >= 1 && p <= total => vec![p as u32],
                 _ => (1..=(total.min(10) as u32)).collect(),
             };
-            let mut extracted = Vec::new();
-            for pn in &nums {
-                let text = doc.extract_text(&[*pn]).unwrap_or_default();
-                extracted.push(json!({"page": pn, "text": text.trim()}));
-            }
+            let extracted = nums
+                .iter()
+                .map(|pn| {
+                    let text = doc.extract_text(&[*pn]).unwrap_or_default();
+                    json!({"page": pn, "text": text.trim()})
+                })
+                .collect();
             (total, nums, extracted)
         }
         Err(e) => {
-            let max_p = page.unwrap_or(10).max(10);
             if let Some((total, fallback_pages)) = extract_pdf_pages_fallback(path, max_p) {
-                let filtered: Vec<(u32, String)> = match page {
-                    Some(p) => fallback_pages
-                        .into_iter()
-                        .filter(|(pn, _)| *pn as usize == p)
-                        .collect(),
-                    None => fallback_pages.into_iter().take(10).collect(),
-                };
-                let nums = filtered.iter().map(|(pn, _)| *pn).collect::<Vec<_>>();
-                let extracted = filtered
-                    .into_iter()
-                    .map(|(pn, text)| json!({"page": pn, "text": text.trim()}))
-                    .collect::<Vec<_>>();
+                let (nums, extracted) = filter_pdf_fallback_pages(fallback_pages, page);
                 (total, nums, extracted)
             } else {
                 return ToolExecutionResult::err_structured(
@@ -1346,22 +1164,12 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
         t.is_empty() || is_fragmented_pdf_text(t)
     });
     if needs_fallback {
-        let max_p = page.unwrap_or(10).max(10);
         if let Some((total, fallback_pages)) = extract_pdf_pages_fallback(path, max_p) {
             total_pages = total.max(total_pages);
-            let filtered: Vec<(u32, String)> = match page {
-                Some(p) => fallback_pages
-                    .into_iter()
-                    .filter(|(pn, _)| *pn as usize == p)
-                    .collect(),
-                None => fallback_pages.into_iter().take(10).collect(),
-            };
-            if !filtered.is_empty() {
-                page_numbers = filtered.iter().map(|(pn, _)| *pn).collect();
-                pages_text = filtered
-                    .into_iter()
-                    .map(|(pn, text)| json!({"page": pn, "text": text.trim()}))
-                    .collect();
+            let (nums, extracted) = filter_pdf_fallback_pages(fallback_pages, page);
+            if !nums.is_empty() {
+                page_numbers = nums;
+                pages_text = extracted;
             }
         }
     }
@@ -1677,11 +1485,11 @@ mod binary_docs_office_tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn build_zip_with(entries: &[(&str, &[u8])], method: zip::CompressionMethod) -> Vec<u8> {
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut cursor);
-            let options = SimpleFileOptions::default();
+            let options = SimpleFileOptions::default().compression_method(method);
             for (name, data) in entries {
                 writer.start_file(*name, options).expect("start_file");
                 writer.write_all(data).expect("write_all");
@@ -1689,6 +1497,14 @@ mod binary_docs_office_tests {
             writer.finish().expect("finish");
         }
         cursor.into_inner()
+    }
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        build_zip_with(entries, zip::CompressionMethod::Stored)
+    }
+
+    fn build_deflated_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        build_zip_with(entries, zip::CompressionMethod::Deflated)
     }
 
     #[test]
@@ -1729,21 +1545,6 @@ mod binary_docs_office_tests {
         assert!(rtf_text.contains("Hello"));
         assert!(rtf_text.contains("Second line"));
         assert!(!rtf_text.contains("\\fonttbl"));
-    }
-
-    fn build_deflated_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut cursor = Cursor::new(Vec::new());
-        {
-            let mut writer = zip::ZipWriter::new(&mut cursor);
-            let options = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            for (name, data) in entries {
-                writer.start_file(*name, options).expect("start_file");
-                writer.write_all(data).expect("write_all");
-            }
-            writer.finish().expect("finish");
-        }
-        cursor.into_inner()
     }
 
     #[test]

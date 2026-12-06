@@ -1,5 +1,6 @@
 package com.nola.llm.provider
 
+import com.nola.core.NolaJson
 import android.content.Context
 import com.nola.R
 import com.nola.core.AgentCoreToolCatalog
@@ -30,7 +31,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonArray
@@ -77,7 +77,7 @@ class WebAgentProvider @Inject constructor(
     private val webHostApi: WebHostApiService,
     private val summaryTextSource: WebAgentSummaryTextSource
 ) : LlmClient {
-    private val uiJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = true }
+    private val uiJson = NolaJson.WireWithNulls
 
     data class Config(
         val hostBaseUrl: String,
@@ -1023,25 +1023,4 @@ data class WebAgentSummaryText(
             }
         }
     }
-}
-
-internal fun summaryStreamPermissionLine(
-    event: SseEvent.PermissionRequest,
-    text: WebAgentSummaryText = WebAgentSummaryText.forLocale()
-): String {
-    val rawSummary = event.message.ifBlank { event.reason }
-    val summary = redactHostToolText(rawSummary).trim().ifBlank { text.permissionRequiredFallback }
-    return text.permissionRequiredLine(event.toolName, summary)
-}
-
-internal fun resolveAgainstHostBase(raw: String?, hostBaseUrl: String): String? {
-    httpToolUriOrNull(raw)?.let { return rewriteLoopbackHttpUrlForWebHost(it, hostBaseUrl) }
-
-    val path = rootRelativeToolPathOrNull(raw) ?: return null
-    val base = normalizeWebHostBaseUrl(hostBaseUrl).ifBlank { return null }
-    return "$base$path"
-}
-
-private fun hostToolMetaFlag(meta: Map<String, String>, key: String): Boolean {
-    return meta[key]?.trim()?.lowercase() in setOf("true", "1", "yes", "y", "on")
 }

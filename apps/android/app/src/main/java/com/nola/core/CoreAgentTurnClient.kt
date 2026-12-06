@@ -9,7 +9,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -109,7 +108,7 @@ class CoreAgentTurnSession internal constructor(
     private val handle: Long,
 ) : AutoCloseable {
     private val closed = AtomicBoolean(false)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = NolaJson.Default
 
     fun respond(payload: JsonObject): Boolean {
         if (closed.get() || handle == 0L) return false

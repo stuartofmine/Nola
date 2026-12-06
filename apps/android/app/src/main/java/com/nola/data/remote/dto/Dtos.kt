@@ -6,24 +6,6 @@ import kotlinx.serialization.Serializable
 const val HOST_PERMISSION_PROTOCOL_VERSION = 1
 
 @Serializable
-data class AuthResponse(
-    val accessToken: String,
-    val expiresIn: Long? = null,
-    val userId: String,
-    val email: String? = null,
-    val displayName: String? = null,
-    val authProvider: String? = null
-)
-
-@Serializable
-data class UserInfoResponse(
-    val userId: String,
-    val email: String? = null,
-    val displayName: String? = null,
-    val authProvider: String? = null
-)
-
-@Serializable
 data class ModelsListResponse(
     val `data`: List<ModelData>? = null,
     val models: List<String>? = null
@@ -34,50 +16,6 @@ data class ModelData(
     val id: String,
     val `object`: String? = null,
     val ownedBy: String? = null
-)
-
-@Serializable
-data class SourceSyncRequest(
-    val timezone: String,
-    val sources: List<SourceItem>,
-    val deletedSourceIds: List<String> = emptyList()
-)
-
-@Serializable
-data class SourceItem(
-    val sourceId: String,
-    val name: String,
-    val url: String,
-    val format: String,
-    val enabled: Boolean = true,
-    val scheduleFrequency: String = "none",
-    val scheduledTimeIso: String? = null,
-    val scheduledWeekday: Int? = null,
-    val timezone: String = "UTC",
-    val userPrompt: String? = null,
-    val workflowPrompt: String? = null,
-    val llmModel: String? = null,
-    val skills: List<String>? = null,
-    val updatedAt: String? = null
-)
-
-@Serializable
-data class SourceSyncResponse(
-    val accepted: List<String>? = null,
-    val serverTime: String? = null
-)
-
-@Serializable
-data class DeviceRegisterRequest(
-    val deviceToken: String,
-    val timezone: String = "UTC",
-    val pushEnabled: Boolean = true,
-    val platform: String = "android"
-)
-
-@Serializable
-data class DeviceRegisterResponse(
-    val deviceId: String? = null
 )
 
 @Serializable
@@ -99,11 +37,6 @@ data class NotificationDto(
     val isRead: Boolean = false,
     val createdAt: String? = null,
     val readAt: String? = null
-)
-
-@Serializable
-data class UnreadCountResponse(
-    val unreadCount: Int = 0
 )
 
 enum class VerifiedHostTransport { Direct, DirectWithoutTailcat, Tailcat }

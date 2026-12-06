@@ -1,9 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
+use crate::test_support::test_model_entry;
+
+fn test_web_server_state(
+    dir: &Path,
+    store: &Store,
+    suite: &Arc<ModulesSuite>,
+    host_id: String,
+    access_token: String,
+    port: u16,
+    tailcat_ingress: bool,
+) -> Arc<WebServerState> {
+    Arc::new(WebServerState {
+        store: store.clone(),
+        suite: Arc::clone(suite),
+        ui_dir: dir.to_path_buf(),
+        static_dir: dir.to_path_buf(),
+        loopback: true,
+        env_token_override: false,
+        host_id,
+        access_token,
+        sessions: Arc::new(Mutex::new(BTreeMap::new())),
+        handoffs: Arc::new(Mutex::new(HashMap::new())),
+        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
+        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
+        pending_interactions: Arc::new(PendingInteractions::default()),
+        native_browser: Arc::new(NativeBrowserBridge::default()),
+        browser_manager: Arc::new(BrowserManager::default()),
+        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
+        mcp_manager: Arc::new(McpManager::new(None)),
+        pty_manager: Arc::new(PtyManager::default()),
+        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
+        subagent_manager: Arc::new(Mutex::new(None)),
+        tailcat: TailcatConfig {
+            ingress: tailcat_ingress,
+            helper_path: None,
+            helper_sha256: None,
+            web_port: port,
+        },
+        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
+        messaging_worker: Arc::new(Mutex::new(None)),
+        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
+        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
+        self_lan_host: None,
+    })
+}
 
 #[test]
 fn bounded_nonce_cache_evicts_oldest_in_o1_and_blocks_replays() {
@@ -97,28 +143,8 @@ fn model_connections_inventory_respects_selections_and_capability_overrides() {
                 api_key: Some("sk-secret".into()),
                 api_key_env: None,
                 models: vec![
-                    ModelEntry {
-                        id: "m1".into(),
-                        context_window: Some(128_000),
-                        compact_threshold_tokens: None,
-                        max_output_tokens: None,
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        capabilities: None,
-                    },
-                    ModelEntry {
-                        id: "m2".into(),
-                        context_window: Some(64_000),
-                        compact_threshold_tokens: None,
-                        max_output_tokens: None,
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        capabilities: None,
-                    },
+                    test_model_entry("m1", Some(128_000)),
+                    test_model_entry("m2", Some(64_000)),
                 ],
             }],
         },
@@ -2346,39 +2372,15 @@ fn web_workstream_b_paired_host_and_catalog_replace_http_contracts() {
     let server = Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
     let host_id = "nola-host-workstream-b".to_string();
-    let state = Arc::new(WebServerState {
-        store: store.clone(),
-        suite: Arc::clone(&suite),
-        ui_dir: dir.path().to_path_buf(),
-        static_dir: dir.path().to_path_buf(),
-        loopback: true,
-        env_token_override: false,
-        host_id: host_id.clone(),
-        access_token: "test-access-token".into(),
-        sessions: Arc::new(Mutex::new(BTreeMap::new())),
-        handoffs: Arc::new(Mutex::new(HashMap::new())),
-        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
-        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
-        pending_interactions: Arc::new(PendingInteractions::default()),
-        native_browser: Arc::new(NativeBrowserBridge::default()),
-        browser_manager: Arc::new(BrowserManager::default()),
-        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
-        mcp_manager: Arc::new(McpManager::new(None)),
-        pty_manager: Arc::new(PtyManager::default()),
-        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
-        subagent_manager: Arc::new(Mutex::new(None)),
-        tailcat: TailcatConfig {
-            ingress: false,
-            helper_path: None,
-            helper_sha256: None,
-            web_port: port,
-        },
-        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
-        messaging_worker: Arc::new(Mutex::new(None)),
-        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
-        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
-        self_lan_host: None,
-    });
+    let state = test_web_server_state(
+        dir.path(),
+        &store,
+        &suite,
+        host_id.clone(),
+        "test-access-token".into(),
+        port,
+        false,
+    );
 
     let srv_handle = std::thread::spawn(move || {
         std::thread::scope(|scope| {
@@ -4597,39 +4599,15 @@ fn paired_mobile_multi_turn_frontier_and_submission_e2e() {
     let client_id = "ios-client-e2e";
     let conv_id = "conv-paired-e2e-new";
 
-    let state = Arc::new(WebServerState {
-        store: store.clone(),
-        suite: Arc::clone(&suite),
-        ui_dir: dir.path().to_path_buf(),
-        static_dir: dir.path().to_path_buf(),
-        loopback: true,
-        env_token_override: false,
-        host_id: host_id.clone(),
-        access_token: access_token.clone(),
-        sessions: Arc::new(Mutex::new(BTreeMap::new())),
-        handoffs: Arc::new(Mutex::new(HashMap::new())),
-        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
-        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
-        pending_interactions: Arc::new(PendingInteractions::default()),
-        native_browser: Arc::new(NativeBrowserBridge::default()),
-        browser_manager: Arc::new(BrowserManager::default()),
-        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
-        mcp_manager: Arc::new(McpManager::new(None)),
-        pty_manager: Arc::new(PtyManager::default()),
-        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
-        subagent_manager: Arc::new(Mutex::new(None)),
-        tailcat: TailcatConfig {
-            ingress: true,
-            helper_path: None,
-            helper_sha256: None,
-            web_port: port,
-        },
-        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
-        messaging_worker: Arc::new(Mutex::new(None)),
-        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
-        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
-        self_lan_host: None,
-    });
+    let state = test_web_server_state(
+        dir.path(),
+        &store,
+        &suite,
+        host_id.clone(),
+        access_token.clone(),
+        port,
+        true,
+    );
 
     let srv_stop = Arc::new(AtomicBool::new(false));
     let srv_stop_bg = Arc::clone(&srv_stop);
@@ -5556,39 +5534,15 @@ fn paired_ui_surface_endpoints_wrap_source_store_epoch_filter_deleted_and_reject
 
     let server = Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
-    let state = Arc::new(WebServerState {
-        store: store.clone(),
-        suite: Arc::clone(&suite),
-        ui_dir: dir.path().to_path_buf(),
-        static_dir: dir.path().to_path_buf(),
-        loopback: true,
-        env_token_override: false,
-        host_id: host_id.clone(),
-        access_token: "test-ui-tok".into(),
-        sessions: Arc::new(Mutex::new(BTreeMap::new())),
-        handoffs: Arc::new(Mutex::new(HashMap::new())),
-        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
-        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
-        pending_interactions: Arc::new(PendingInteractions::default()),
-        native_browser: Arc::new(NativeBrowserBridge::default()),
-        browser_manager: Arc::new(BrowserManager::default()),
-        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
-        mcp_manager: Arc::new(McpManager::new(None)),
-        pty_manager: Arc::new(PtyManager::default()),
-        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
-        subagent_manager: Arc::new(Mutex::new(None)),
-        tailcat: TailcatConfig {
-            ingress: false,
-            helper_path: None,
-            helper_sha256: None,
-            web_port: port,
-        },
-        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
-        messaging_worker: Arc::new(Mutex::new(None)),
-        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
-        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
-        self_lan_host: None,
-    });
+    let state = test_web_server_state(
+        dir.path(),
+        &store,
+        &suite,
+        host_id.clone(),
+        "test-ui-tok".into(),
+        port,
+        false,
+    );
 
     let srv_stop = Arc::new(AtomicBool::new(false));
     let srv_stop_bg = Arc::clone(&srv_stop);
@@ -5780,39 +5734,15 @@ fn github_skill_web_and_mobile_routes_validate_inputs_and_auth_without_network()
 
     let server = Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
-    let state = Arc::new(WebServerState {
-        store: store.clone(),
-        suite: Arc::clone(&suite),
-        ui_dir: dir.path().to_path_buf(),
-        static_dir: dir.path().to_path_buf(),
-        loopback: true,
-        env_token_override: false,
-        host_id: "nola-host-gh-skill".into(),
-        access_token: access_token.clone(),
-        sessions: Arc::new(Mutex::new(BTreeMap::new())),
-        handoffs: Arc::new(Mutex::new(HashMap::new())),
-        nonces: Arc::new(Mutex::new(BoundedNonceCache::default())),
-        active_cancels: Arc::new(Mutex::new(BTreeMap::new())),
-        pending_interactions: Arc::new(PendingInteractions::default()),
-        native_browser: Arc::new(NativeBrowserBridge::default()),
-        browser_manager: Arc::new(BrowserManager::default()),
-        tool_plans: Arc::new(Mutex::new(BTreeMap::new())),
-        mcp_manager: Arc::new(McpManager::new(None)),
-        pty_manager: Arc::new(PtyManager::default()),
-        shell_pipeline: Arc::new(ShellExecutionPipeline::default()),
-        subagent_manager: Arc::new(Mutex::new(None)),
-        tailcat: TailcatConfig {
-            ingress: false,
-            helper_path: None,
-            helper_sha256: None,
-            web_port: port,
-        },
-        tailcat_leases: Arc::new(TailcatLeaseManager::default()),
-        messaging_worker: Arc::new(Mutex::new(None)),
-        oauth_flows: Arc::new(Mutex::new(BTreeMap::new())),
-        auxiliary_ops: Arc::new(Mutex::new(BTreeMap::new())),
-        self_lan_host: None,
-    });
+    let state = test_web_server_state(
+        dir.path(),
+        &store,
+        &suite,
+        "nola-host-gh-skill".into(),
+        access_token.clone(),
+        port,
+        false,
+    );
 
     let srv_stop = Arc::new(AtomicBool::new(false));
     let srv_stop_bg = Arc::clone(&srv_stop);

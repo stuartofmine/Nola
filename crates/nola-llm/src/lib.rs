@@ -13,6 +13,7 @@ pub mod openai_responses;
 pub mod privacy;
 pub mod siwc;
 pub mod sse;
+mod streaming;
 mod transport;
 
 #[cfg(test)]

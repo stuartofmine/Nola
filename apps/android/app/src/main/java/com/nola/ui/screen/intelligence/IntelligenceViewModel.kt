@@ -451,11 +451,6 @@ class IntelligenceViewModel @Inject constructor(
         return items.mapIndexed { itemIndex, item -> if (itemIndex == index) value else item }
     }
 
-    private fun <T> upsertItem(items: List<T>, index: Int?, value: T): List<T> {
-        if (index == null || index !in items.indices) return items + value
-        return items.mapIndexed { itemIndex, item -> if (itemIndex == index) value else item }
-    }
-
     private suspend fun requireAccess(
         skill: UploadedContent,
         principalId: String,

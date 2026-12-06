@@ -201,6 +201,64 @@ impl InteractionHub {
         Self::default()
     }
 
+    fn enqueue(&self, conversation_id: String, now: i64, rec: PendingInteractionRecord) {
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues.entry(conversation_id).or_default().push_back(rec);
+    }
+
+    fn drain_conv_matching(
+        st: &mut InteractionHubState,
+        conversation_id: &str,
+        mut pred: impl FnMut(&PendingInteractionRecord) -> bool,
+    ) -> VecDeque<PendingInteractionRecord> {
+        let mut drained = VecDeque::new();
+        if let Some(queue) = st.queues.get_mut(conversation_id) {
+            let mut kept = VecDeque::with_capacity(queue.len());
+            while let Some(rec) = queue.pop_front() {
+                if pred(&rec) {
+                    drained.push_back(rec);
+                } else {
+                    kept.push_back(rec);
+                }
+            }
+            *queue = kept;
+            if queue.is_empty() {
+                st.queues.remove(conversation_id);
+            }
+        }
+        drained
+    }
+
+    fn take_matching_responder(
+        &self,
+        conversation_id: Option<&str>,
+        request_id: &str,
+        matches_kind: impl Fn(&InteractionResponder) -> bool,
+    ) -> Option<InteractionResponder> {
+        let now = now_ms();
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        let is_match = |r: &PendingInteractionRecord| {
+            r.view.request_id() == request_id && matches_kind(&r.responder)
+        };
+        let cid = match conversation_id {
+            Some(cid) => cid.to_string(),
+            None => st
+                .queues
+                .iter()
+                .find(|(_, q)| q.iter().any(is_match))
+                .map(|(cid, _)| cid.clone())?,
+        };
+        let queue = st.queues.get_mut(&cid)?;
+        let pos = queue.iter().position(is_match)?;
+        let rec = queue.remove(pos)?;
+        if queue.is_empty() {
+            st.queues.remove(&cid);
+        }
+        Some(rec.responder)
+    }
+
     fn prune_expired_locked(state: &mut InteractionHubState, now: i64) {
         let mut empty_convs = Vec::new();
         for (conv_id, queue) in &mut state.queues {
@@ -317,9 +375,7 @@ impl InteractionHub {
                 tx,
             },
         };
-        let mut st = self.state.lock().unwrap();
-        Self::prune_expired_locked(&mut st, now);
-        st.queues.entry(conversation_id).or_default().push_back(rec);
+        self.enqueue(conversation_id, now, rec);
         rx
     }
 
@@ -365,9 +421,7 @@ impl InteractionHub {
             },
             responder: InteractionResponder::UserQuestion { tx },
         };
-        let mut st = self.state.lock().unwrap();
-        Self::prune_expired_locked(&mut st, now);
-        st.queues.entry(conversation_id).or_default().push_back(rec);
+        self.enqueue(conversation_id, now, rec);
         rx
     }
 
@@ -423,9 +477,7 @@ impl InteractionHub {
             },
             responder: InteractionResponder::DeviceTool { tx },
         };
-        let mut st = self.state.lock().unwrap();
-        Self::prune_expired_locked(&mut st, now);
-        st.queues.entry(conversation_id).or_default().push_back(rec);
+        self.enqueue(conversation_id, now, rec);
         rx
     }
 
@@ -526,37 +578,23 @@ impl InteractionHub {
                 tool_name.clone(),
                 target_key.clone(),
             ));
-            // Also drain & auto-approve any other queued parallel approvals in the same
-            // conversation with matching `(tool_name, target_key)` and `allow_session_grant == true`.
-            let mut matching_txs = Vec::new();
-            if let Some(queue) = st.queues.get_mut(conversation_id) {
-                let mut kept = VecDeque::with_capacity(queue.len());
-                while let Some(rec) = queue.pop_front() {
-                    let matches_grant = matches!(
-                        &rec.view,
-                        PendingInteractionView::Approval {
-                            allow_session_grant: true,
-                            tool_name: ref tn,
-                            target_key: ref tk,
-                            ..
-                        } if tn == &tool_name && tk == &target_key
-                    );
-                    if matches_grant {
-                        if let InteractionResponder::Approval { tx: peer_tx, .. } = rec.responder {
-                            matching_txs.push(peer_tx);
-                        }
-                    } else {
-                        kept.push_back(rec);
-                    }
-                }
-                *queue = kept;
-                if queue.is_empty() {
-                    st.queues.remove(conversation_id);
-                }
-            }
+            // Drain & auto-approve any other queued parallel approvals matching `(tool_name, target_key)`.
+            let peers = Self::drain_conv_matching(&mut st, conversation_id, |rec| {
+                matches!(
+                    &rec.view,
+                    PendingInteractionView::Approval {
+                        allow_session_grant: true,
+                        tool_name: ref tn,
+                        target_key: ref tk,
+                        ..
+                    } if tn == &tool_name && tk == &target_key
+                )
+            });
             drop(st);
-            for peer_tx in matching_txs {
-                let _ = peer_tx.send(true);
+            for rec in peers {
+                if let InteractionResponder::Approval { tx: peer_tx, .. } = rec.responder {
+                    let _ = peer_tx.send(true);
+                }
             }
         }
         true
@@ -567,31 +605,18 @@ impl InteractionHub {
     /// Non-approval interactions (user questions, device tools) are left untouched.
     pub fn approve_all_pending(&self, conversation_id: &str) -> usize {
         let now = now_ms();
-        let approved_txs = {
+        let drained = {
             let mut st = self.state.lock().unwrap();
             Self::prune_expired_locked(&mut st, now);
-            let mut txs = Vec::new();
-            if let Some(queue) = st.queues.get_mut(conversation_id) {
-                let mut kept = VecDeque::with_capacity(queue.len());
-                while let Some(rec) = queue.pop_front() {
-                    if matches!(rec.responder, InteractionResponder::Approval { .. }) {
-                        if let InteractionResponder::Approval { tx, .. } = rec.responder {
-                            txs.push(tx);
-                        }
-                    } else {
-                        kept.push_back(rec);
-                    }
-                }
-                *queue = kept;
-                if queue.is_empty() {
-                    st.queues.remove(conversation_id);
-                }
-            }
-            txs
+            Self::drain_conv_matching(&mut st, conversation_id, |rec| {
+                matches!(rec.responder, InteractionResponder::Approval { .. })
+            })
         };
-        let count = approved_txs.len();
-        for tx in approved_txs {
-            let _ = tx.send(true);
+        let count = drained.len();
+        for rec in drained {
+            if let InteractionResponder::Approval { tx, .. } = rec.responder {
+                let _ = tx.send(true);
+            }
         }
         count
     }
@@ -603,45 +628,12 @@ impl InteractionHub {
         request_id: &str,
         answer: Option<String>,
     ) -> bool {
-        let now = now_ms();
-        let tx = {
-            let mut st = self.state.lock().unwrap();
-            Self::prune_expired_locked(&mut st, now);
-            let target_conv = match conversation_id {
-                Some(cid) => Some(cid.to_string()),
-                None => st
-                    .queues
-                    .iter()
-                    .find(|(_, q)| {
-                        q.iter().any(|r| {
-                            r.view.request_id() == request_id
-                                && matches!(r.responder, InteractionResponder::UserQuestion { .. })
-                        })
-                    })
-                    .map(|(cid, _)| cid.clone()),
-            };
-            let Some(cid) = target_conv else {
-                return false;
-            };
-            let Some(queue) = st.queues.get_mut(&cid) else {
-                return false;
-            };
-            let Some(pos) = queue.iter().position(|r| {
-                r.view.request_id() == request_id
-                    && matches!(r.responder, InteractionResponder::UserQuestion { .. })
-            }) else {
-                return false;
-            };
-            let rec = queue.remove(pos).unwrap();
-            if queue.is_empty() {
-                st.queues.remove(&cid);
-            }
-            match rec.responder {
-                InteractionResponder::UserQuestion { tx } => tx,
-                _ => return false,
-            }
-        };
-        tx.send(answer).is_ok()
+        match self.take_matching_responder(conversation_id, request_id, |r| {
+            matches!(r, InteractionResponder::UserQuestion { .. })
+        }) {
+            Some(InteractionResponder::UserQuestion { tx }) => tx.send(answer).is_ok(),
+            _ => false,
+        }
     }
 
     /// Resolve a device-tool request strictly matching `request_id` (and optional `conversation_id`).
@@ -651,45 +643,12 @@ impl InteractionHub {
         request_id: &str,
         payload: Value,
     ) -> bool {
-        let now = now_ms();
-        let tx = {
-            let mut st = self.state.lock().unwrap();
-            Self::prune_expired_locked(&mut st, now);
-            let target_conv = match conversation_id {
-                Some(cid) => Some(cid.to_string()),
-                None => st
-                    .queues
-                    .iter()
-                    .find(|(_, q)| {
-                        q.iter().any(|r| {
-                            r.view.request_id() == request_id
-                                && matches!(r.responder, InteractionResponder::DeviceTool { .. })
-                        })
-                    })
-                    .map(|(cid, _)| cid.clone()),
-            };
-            let Some(cid) = target_conv else {
-                return false;
-            };
-            let Some(queue) = st.queues.get_mut(&cid) else {
-                return false;
-            };
-            let Some(pos) = queue.iter().position(|r| {
-                r.view.request_id() == request_id
-                    && matches!(r.responder, InteractionResponder::DeviceTool { .. })
-            }) else {
-                return false;
-            };
-            let rec = queue.remove(pos).unwrap();
-            if queue.is_empty() {
-                st.queues.remove(&cid);
-            }
-            match rec.responder {
-                InteractionResponder::DeviceTool { tx } => tx,
-                _ => return false,
-            }
-        };
-        tx.send(payload).is_ok()
+        match self.take_matching_responder(conversation_id, request_id, |r| {
+            matches!(r, InteractionResponder::DeviceTool { .. })
+        }) {
+            Some(InteractionResponder::DeviceTool { tx }) => tx.send(payload).is_ok(),
+            _ => false,
+        }
     }
 
     /// Cancel & unblock pending interactions for `conversation_id`.
@@ -710,23 +669,8 @@ impl InteractionHub {
             }
             match run_id {
                 None => st.queues.remove(conversation_id).unwrap_or_default(),
-                Some(target_run_id) => {
-                    let mut cancelled = VecDeque::new();
-                    if let Some(queue) = st.queues.get_mut(conversation_id) {
-                        let mut kept = VecDeque::with_capacity(queue.len());
-                        while let Some(rec) = queue.pop_front() {
-                            if rec.view.run_id() == Some(target_run_id) {
-                                cancelled.push_back(rec);
-                            } else {
-                                kept.push_back(rec);
-                            }
-                        }
-                        *queue = kept;
-                        if queue.is_empty() {
-                            st.queues.remove(conversation_id);
-                        }
-                    }
-                    cancelled
+                Some(target) => {
+                    Self::drain_conv_matching(&mut st, conversation_id, |r| r.view.run_id() == Some(target))
                 }
             }
         };
@@ -1299,6 +1243,59 @@ impl ConversationRuntime {
         flag_set || unblocked > 0
     }
 
+    fn finish_turn_inner(
+        &self,
+        conversation_id: &str,
+        final_text: Option<&str>,
+        usage: Option<TokenUsage>,
+        cancelled: bool,
+        error: Option<CanonicalError>,
+    ) -> Option<CompletedTurnArtifact> {
+        let now = now_ms();
+        let is_err = error.is_some();
+        let error_message = error.as_ref().map(|e| e.user_message.clone());
+        let artifact = {
+            let mut map = self.conversations.lock().unwrap();
+            let entry = map.get_mut(conversation_id)?;
+            let mut turn = entry.live_turn.take()?;
+            for tc in &mut turn.tool_calls {
+                if tc.status == ToolCallStatus::Running {
+                    let failed = is_err || cancelled;
+                    tc.status = if failed { ToolCallStatus::Failed } else { ToolCallStatus::Completed };
+                    tc.is_error = failed;
+                    if is_err && tc.summary.is_empty() {
+                        tc.summary = "interrupted by turn error".into();
+                    }
+                    tc.finished_at_ms = Some(now);
+                }
+            }
+            let text = final_text
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or(turn.text);
+            entry.phase = if is_err { ConversationPhase::Failed } else { ConversationPhase::Idle };
+            entry.active_run_id = None;
+            entry.cancel_flag = None;
+            entry.last_error = error_message.clone();
+            entry.last_error_detail = error;
+            entry.touch();
+            CompletedTurnArtifact {
+                run_id: turn.run_id,
+                text,
+                reasoning: turn.reasoning,
+                tool_calls: turn.tool_calls,
+                ui_surfaces: turn.ui_surfaces,
+                expert_replies: turn.expert_replies,
+                usage: usage.unwrap_or(turn.usage),
+                cancelled,
+                error: error_message,
+            }
+        };
+        self.interactions
+            .cancel_conversation_for_run(conversation_id, Some(&artifact.run_id), false);
+        Some(artifact)
+    }
+
     /// Finalize a completed turn cleanly, preserving reasoning + tool calls in `CompletedTurnArtifact`
     /// and guaranteeing NO tool call remains stuck in `Running`.
     pub fn finish_turn_ok(
@@ -1308,50 +1305,7 @@ impl ConversationRuntime {
         usage: TokenUsage,
         cancelled: bool,
     ) -> Option<CompletedTurnArtifact> {
-        let now = now_ms();
-        let artifact = {
-            let mut map = self.conversations.lock().unwrap();
-            let entry = map.get_mut(conversation_id)?;
-            let mut turn = entry.live_turn.take()?;
-            for tc in &mut turn.tool_calls {
-                if tc.status == ToolCallStatus::Running {
-                    tc.status = if cancelled {
-                        ToolCallStatus::Failed
-                    } else {
-                        ToolCallStatus::Completed
-                    };
-                    tc.is_error = cancelled;
-                    tc.finished_at_ms = Some(now);
-                }
-            }
-            let text = if !final_text.is_empty() {
-                final_text.to_string()
-            } else {
-                turn.text
-            };
-            entry.phase = ConversationPhase::Idle;
-            entry.active_run_id = None;
-            entry.cancel_flag = None;
-            entry.last_error = None;
-            entry.last_error_detail = None;
-            entry.touch();
-            CompletedTurnArtifact {
-                run_id: turn.run_id,
-                text,
-                reasoning: turn.reasoning,
-                tool_calls: turn.tool_calls,
-                ui_surfaces: turn.ui_surfaces,
-                expert_replies: turn.expert_replies,
-                usage,
-                cancelled,
-                error: None,
-            }
-        };
-        // Only cancel pending interactions belonging to the finishing turn's `run_id`,
-        // preserving pending approvals from still-running background subagents.
-        self.interactions
-            .cancel_conversation_for_run(conversation_id, Some(&artifact.run_id), false);
-        Some(artifact)
+        self.finish_turn_inner(conversation_id, Some(final_text), Some(usage), cancelled, None)
     }
 
     /// Finalize a failed turn while preserving all already-streamed partial text/reasoning
@@ -1374,45 +1328,7 @@ impl ConversationRuntime {
         conversation_id: &str,
         error: CanonicalError,
     ) -> Option<CompletedTurnArtifact> {
-        let now = now_ms();
-        let error_message = error.user_message.clone();
-        let artifact = {
-            let mut map = self.conversations.lock().unwrap();
-            let entry = map.get_mut(conversation_id)?;
-            let mut turn = entry.live_turn.take()?;
-            for tc in &mut turn.tool_calls {
-                if tc.status == ToolCallStatus::Running {
-                    tc.status = ToolCallStatus::Failed;
-                    tc.is_error = true;
-                    if tc.summary.is_empty() {
-                        tc.summary = "interrupted by turn error".into();
-                    }
-                    tc.finished_at_ms = Some(now);
-                }
-            }
-            entry.phase = ConversationPhase::Failed;
-            entry.active_run_id = None;
-            entry.cancel_flag = None;
-            entry.last_error = Some(error_message.clone());
-            entry.last_error_detail = Some(error);
-            entry.touch();
-            CompletedTurnArtifact {
-                run_id: turn.run_id,
-                text: turn.text,
-                reasoning: turn.reasoning,
-                tool_calls: turn.tool_calls,
-                ui_surfaces: turn.ui_surfaces,
-                expert_replies: turn.expert_replies,
-                usage: turn.usage,
-                cancelled: false,
-                error: Some(error_message),
-            }
-        };
-        // Only cancel pending interactions belonging to the failing turn's `run_id`,
-        // preserving pending approvals from still-running background subagents.
-        self.interactions
-            .cancel_conversation_for_run(conversation_id, Some(&artifact.run_id), false);
-        Some(artifact)
+        self.finish_turn_inner(conversation_id, None, None, false, Some(error))
     }
 
     /// Delete all runtime state, cancel any active run, and drain/unblock all pending
@@ -1530,52 +1446,62 @@ impl ConversationRuntime {
 mod tests {
     use super::*;
 
+    fn reg_approval(
+        hub: &InteractionHub,
+        id: &str,
+        conv: &str,
+        run_id: Option<&str>,
+        tool: &str,
+        target: &str,
+        reason: &str,
+        args: Value,
+        exp: i64,
+    ) -> mpsc::Receiver<bool> {
+        match run_id {
+            Some(r) => hub.register_approval_for_run(
+                id.into(), conv.into(), Some(r.into()), tool.into(), target.into(), reason.into(), args, exp,
+            ),
+            None => hub.register_approval(
+                id.into(), conv.into(), tool.into(), target.into(), reason.into(), args, exp,
+            ),
+        }
+    }
+
+    fn emit_tool(rt: &ConversationRuntime, conv: &str, call_id: &str, name: &str, args: Value, finished: bool) {
+        rt.apply_event(conv, &AgentEvent::ToolStarted {
+            call_id: call_id.into(),
+            name: name.into(),
+            arguments: args,
+        });
+        if finished {
+            rt.apply_event(conv, &AgentEvent::ToolFinished {
+                call_id: call_id.into(),
+                name: name.into(),
+                is_error: false,
+                summary: "ok".into(),
+                effects: Vec::new(),
+                full_output_ref: None,
+            });
+        }
+    }
+
     #[test]
     fn interaction_hub_preserves_fifo_order_isolates_conversations_and_unblocks_on_delete() {
         let hub = InteractionHub::new();
         let exp = now_ms() + 60_000;
 
-        // Register two concurrent approvals in conv-A (with UUIDs out of alphabetical order!)
-        let rx_a1 = hub.register_approval(
-            "zzz_first".into(),
-            "conv-A".into(),
-            "bash".into(),
-            "cargo test".into(),
-            "run tests".into(),
-            json!({"command": "cargo test"}),
-            exp,
-        );
-        let rx_a2 = hub.register_approval(
-            "aaa_second".into(),
-            "conv-A".into(),
-            "write_file".into(),
-            "src/lib.rs".into(),
-            "edit sensitive file".into(),
-            json!({"path": "src/lib.rs"}),
-            exp,
-        );
-        // And a concurrent device tool in conv-B
-        let rx_b1 = hub.register_device_tool(
-            "dev_1".into(),
-            "conv-B".into(),
-            "device_get_location".into(),
-            "location".into(),
-            json!({}),
-            Some("ios-1".into()),
-            Some(exp),
-        );
+        let rx_a1 = reg_approval(&hub, "zzz_first", "conv-A", None, "bash", "cargo test", "run tests", json!({"command": "cargo test"}), exp);
+        let rx_a2 = reg_approval(&hub, "aaa_second", "conv-A", None, "write_file", "src/lib.rs", "edit sensitive file", json!({"path": "src/lib.rs"}), exp);
+        let rx_b1 = hub.register_device_tool("dev_1".into(), "conv-B".into(), "device_get_location".into(), "location".into(), json!({}), Some("ios-1".into()), Some(exp));
 
-        // FIFO order in conv-A MUST put zzz_first BEFORE aaa_second (not alphabetical!)
         let pending_a = hub.pending_for_conversation("conv-A");
         assert_eq!(pending_a.len(), 2);
         assert_eq!(pending_a[0].request_id(), "zzz_first");
         assert_eq!(pending_a[1].request_id(), "aaa_second");
 
-        // Cross-conversation resolution MUST be rejected!
         assert!(!hub.resolve_approval("conv-B", "zzz_first", ApprovalResolution::AllowOnce));
         assert!(!hub.resolve_device_tool(Some("conv-A"), "dev_1", json!({"ok": true})));
 
-        // Resolve zzz_first with AllowSession -> grants session scope & unblocks rx_a1
         assert!(hub.resolve_approval("conv-A", "zzz_first", ApprovalResolution::AllowSession));
         assert_eq!(rx_a1.try_recv().unwrap(), true);
         assert!(hub.has_session_grant("conv-A", "bash", "cargo test"));
@@ -1584,13 +1510,11 @@ mod tests {
         assert!(!hub.resolve_approval("conv-A", "aaa_second", ApprovalResolution::AllowSession));
         assert!(!hub.has_session_grant("conv-A", "write_file", "src/lib.rs"));
 
-        // Deleting conv-A immediately unblocks remaining rx_a2 with Deny and clears grants!
         assert_eq!(hub.cancel_conversation("conv-A", true), 1);
         assert_eq!(rx_a2.try_recv().unwrap(), false);
         assert!(!hub.has_session_grant("conv-A", "bash", "cargo test"));
         assert!(!hub.conversation_needs_response("conv-A"));
 
-        // conv-B is completely unaffected and resolves cleanly by strict (conv-B, dev_1)
         assert!(hub.conversation_needs_response("conv-B"));
         assert!(hub.resolve_device_tool(Some("conv-B"), "dev_1", json!({"ok": true, "lat": 1.0})));
         assert_eq!(rx_b1.try_recv().unwrap()["lat"], json!(1.0));
@@ -1601,52 +1525,23 @@ mod tests {
     fn conversation_runtime_handles_stream_reset_tool_lifecycle_error_preservation_and_cancel() {
         let rt = ConversationRuntime::new();
         let cancel = Arc::new(AtomicBool::new(false));
-        let rev0 = rt.begin_turn("conv-1", "run-1".into(), "gpt-5".into(), Arc::clone(&cancel));
-        assert!(rev0 > 0);
+        assert!(rt.begin_turn("conv-1", "run-1".into(), "gpt-5".into(), Arc::clone(&cancel)) > 0);
 
-        rt.apply_event(
-            "conv-1",
-            &AgentEvent::ReasoningDelta {
-                delta: "bad attempt thinking".into(),
-            },
-        );
-        rt.apply_event(
-            "conv-1",
-            &AgentEvent::TextDelta {
-                delta: "bad attempt text".into(),
-            },
-        );
-        // StreamReset MUST clear partial text & reasoning cleanly!
+        rt.apply_event("conv-1", &AgentEvent::ReasoningDelta { delta: "bad attempt thinking".into() });
+        rt.apply_event("conv-1", &AgentEvent::TextDelta { delta: "bad attempt text".into() });
         rt.apply_event("conv-1", &AgentEvent::StreamReset);
-        rt.apply_event(
-            "conv-1",
-            &AgentEvent::ReasoningDelta {
-                delta: "clean reasoning".into(),
-            },
-        );
-        rt.apply_event(
-            "conv-1",
-            &AgentEvent::TextDelta {
-                delta: "partial good answer".into(),
-            },
-        );
-        rt.apply_event(
-            "conv-1",
-            &AgentEvent::ToolStarted {
-                call_id: "tc-1".into(),
-                name: "bash".into(),
-                arguments: json!({"command": "cargo test"}),
-            },
-        );
+        rt.apply_event("conv-1", &AgentEvent::ReasoningDelta { delta: "clean reasoning".into() });
+        rt.apply_event("conv-1", &AgentEvent::TextDelta { delta: "partial good answer".into() });
+        emit_tool(&rt, "conv-1", "tc-1", "bash", json!({"command": "cargo test"}), false);
 
-        // Registering an approval for this foreground turn automatically reflects WaitingInteraction!
-        let rx = rt.interactions().register_approval_for_run(
-            "req-1".into(),
-            "conv-1".into(),
-            Some("run-1".into()),
-            "bash".into(),
-            "cargo test".into(),
-            "cautious".into(),
+        let rx = reg_approval(
+            &rt.interactions(),
+            "req-1",
+            "conv-1",
+            Some("run-1"),
+            "bash",
+            "cargo test",
+            "cautious",
             json!({"command": "cargo test"}),
             now_ms() + 60_000,
         );
@@ -1654,24 +1549,14 @@ mod tests {
         assert_eq!(snap.phase, ConversationPhase::WaitingInteraction);
         assert_eq!(snap.pending_interactions.len(), 1);
         assert_eq!(snap.live_turn.as_ref().unwrap().text, "partial good answer");
-        assert_eq!(
-            snap.live_turn.as_ref().unwrap().tool_calls[0].status,
-            ToolCallStatus::Running
-        );
+        assert_eq!(snap.live_turn.as_ref().unwrap().tool_calls[0].status, ToolCallStatus::Running);
 
         let live_tool = snap.live_turn.as_ref().unwrap().tool_calls[0].to_legacy_web_json();
         assert_eq!(live_tool["arguments"]["command"], "cargo test");
         assert_eq!(live_tool["status"], "running");
         assert!(live_tool.get("ok").is_none());
 
-        // Failing the turn mid-stream MUST:
-        // 1) unblock pending approval with Deny
-        // 2) preserve partial streamed text & reasoning
-        // 3) mark still-running tool call as Failed (never stuck Running!)
-        // 4) transition phase to Failed (never stuck Running!)
-        let artifact = rt
-            .finish_turn_error("conv-1", "upstream 502".into())
-            .expect("artifact");
+        let artifact = rt.finish_turn_error("conv-1", "upstream 502".into()).expect("artifact");
         assert_eq!(rx.try_recv().unwrap(), false);
         assert_eq!(artifact.text, "partial good answer");
         assert_eq!(artifact.reasoning, "clean reasoning");
@@ -1692,15 +1577,12 @@ mod tests {
         assert_eq!(after_err.last_error.as_deref(), Some("upstream 502"));
         assert!(after_err.revision > snap.revision);
 
-        // Next turn cancellation unblocks immediately and sets cancel flag
         let cancel2 = Arc::new(AtomicBool::new(false));
         rt.begin_turn("conv-1", "run-2".into(), "gpt-5".into(), Arc::clone(&cancel2));
         assert!(rt.request_cancel("conv-1"));
         assert!(cancel2.load(Ordering::SeqCst));
         assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Cancelling);
-        let cancelled_art = rt
-            .finish_turn_ok("conv-1", "", TokenUsage::default(), true)
-            .unwrap();
+        let cancelled_art = rt.finish_turn_ok("conv-1", "", TokenUsage::default(), true).unwrap();
         assert!(cancelled_art.cancelled);
         assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Idle);
     }
@@ -1708,64 +1590,13 @@ mod tests {
     #[test]
     fn rc10_stream_reset_preserves_pre_tool_committed_text_and_clears_current_step() {
         let rt = ConversationRuntime::new();
-        let cancel = Arc::new(AtomicBool::new(false));
-        rt.begin_turn("conv-sr", "run-1".into(), "gpt-5".into(), cancel);
-        rt.apply_event(
-            "conv-sr",
-            &AgentEvent::TextDelta {
-                delta: "Step 1 intro.".into(),
-            },
-        );
-        rt.apply_event(
-            "conv-sr",
-            &AgentEvent::ReasoningDelta {
-                delta: "Step 1 thought.".into(),
-            },
-        );
-        rt.apply_event(
-            "conv-sr",
-            &AgentEvent::ToolStarted {
-                call_id: "c1".into(),
-                name: "read_file".into(),
-                arguments: json!({"path": "a.rs"}),
-            },
-        );
-        rt.apply_event(
-            "conv-sr",
-            &AgentEvent::ToolFinished {
-                call_id: "c1".into(),
-                name: "read_file".into(),
-                is_error: false,
-                summary: "ok".into(),
-                effects: Vec::new(),
-                full_output_ref: None,
-            },
-        );
-        rt.apply_event(
-            "conv-sr",
-            &AgentEvent::TextDelta {
-                delta: "Uncommitted draft".into(),
-            },
-        );
-        rt.apply_event(
-            "conv-sr",
-            &AgentEvent::ReasoningDelta {
-                delta: "Uncommitted thought".into(),
-            },
-        );
-        rt.apply_event("conv-sr", &AgentEvent::ToolStarted {
-            call_id: "c1".into(),
-            name: "read_file".into(),
-            arguments: json!({"path": "a.rs"}),
-        });
-        rt.apply_event("conv-sr", &AgentEvent::ToolFinished {
-            call_id: "c1".into(),
-            name: "read_file".into(),
-            is_error: false,
-            summary: "ok".into(),
-            effects: Vec::new(),
-            full_output_ref: None,
-        });
+        rt.begin_turn("conv-sr", "run-1".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
+        rt.apply_event("conv-sr", &AgentEvent::TextDelta { delta: "Step 1 intro.".into() });
+        rt.apply_event("conv-sr", &AgentEvent::ReasoningDelta { delta: "Step 1 thought.".into() });
+        emit_tool(&rt, "conv-sr", "c1", "read_file", json!({"path": "a.rs"}), true);
+        rt.apply_event("conv-sr", &AgentEvent::TextDelta { delta: "Uncommitted draft".into() });
+        rt.apply_event("conv-sr", &AgentEvent::ReasoningDelta { delta: "Uncommitted thought".into() });
+        emit_tool(&rt, "conv-sr", "c1", "read_file", json!({"path": "a.rs"}), true);
         rt.apply_event("conv-sr", &AgentEvent::StreamReset);
 
         let snap = rt.snapshot("conv-sr");
@@ -1779,13 +1610,7 @@ mod tests {
     #[test]
     fn request_cancel_unblocks_pending_interactions_without_active_conversation_entry() {
         let rt = ConversationRuntime::new();
-        let rx = rt.interactions().register_question(
-            "req-1".into(),
-            "conv-orphan".into(),
-            "Continue?".into(),
-            vec!["yes".into()],
-            None,
-        );
+        let rx = rt.interactions().register_question("req-1".into(), "conv-orphan".into(), "Continue?".into(), vec!["yes".into()], None);
         assert!(rt.request_cancel("conv-orphan"));
         assert_eq!(rx.recv().unwrap(), None);
         assert!(!rt.request_cancel("conv-orphan"));
@@ -1823,76 +1648,32 @@ mod tests {
         let roundtrip: ConversationSnapshot = serde_json::from_value(json_val.clone()).unwrap();
         assert_eq!(roundtrip.background_tasks, snap.background_tasks);
 
-        // Older snapshots lacking `background_tasks` deserialize cleanly with an empty vec.
         let mut legacy = json_val;
         legacy.as_object_mut().unwrap().remove("background_tasks");
-        let parsed_legacy: ConversationSnapshot = serde_json::from_value(legacy).unwrap();
-        assert!(parsed_legacy.background_tasks.is_empty());
+        assert!(serde_json::from_value::<ConversationSnapshot>(legacy).unwrap().background_tasks.is_empty());
     }
 
     #[test]
     fn finish_turn_ok_preserves_background_subagent_approvals_while_request_cancel_cancels_all() {
         let rt = ConversationRuntime::new();
-        let cancel = Arc::new(AtomicBool::new(false));
-        rt.begin_turn("conv-bg-ap", "run_1".into(), "gpt-5".into(), cancel);
+        rt.begin_turn("conv-bg-ap", "run_1".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
 
         let exp = now_ms() + 60_000;
-        // Parent turn's own approval (bound to run_1)
-        let rx_parent = rt.interactions().register_approval_for_run(
-            "req_parent".into(),
-            "conv-bg-ap".into(),
-            Some("run_1".into()),
-            "bash".into(),
-            "ls".into(),
-            "parent".into(),
-            json!({"command": "ls"}),
-            exp,
-        );
-        // Background subagent approval with run_id: None
-        let rx_sub_none = rt.interactions().register_approval(
-            "req_sub_none".into(),
-            "conv-bg-ap".into(),
-            "bash".into(),
-            "cargo test".into(),
-            "subagent".into(),
-            json!({"command": "cargo test"}),
-            exp,
-        );
-        // Background subagent approval with distinct child run_id
-        let rx_sub_id = rt.interactions().register_approval_for_run(
-            "req_sub_id".into(),
-            "conv-bg-ap".into(),
-            Some("sub_run".into()),
-            "write_file".into(),
-            "a.rs".into(),
-            "subagent".into(),
-            json!({"path": "a.rs"}),
-            exp,
-        );
+        let rx_parent = reg_approval(&rt.interactions(), "req_parent", "conv-bg-ap", Some("run_1"), "bash", "ls", "parent", json!({"command": "ls"}), exp);
+        let rx_sub_none = reg_approval(&rt.interactions(), "req_sub_none", "conv-bg-ap", None, "bash", "cargo test", "subagent", json!({"command": "cargo test"}), exp);
+        let rx_sub_id = reg_approval(&rt.interactions(), "req_sub_id", "conv-bg-ap", Some("sub_run"), "write_file", "a.rs", "subagent", json!({"path": "a.rs"}), exp);
 
-        let art = rt
-            .finish_turn_ok("conv-bg-ap", "parent done", TokenUsage::default(), false)
-            .expect("artifact");
+        let art = rt.finish_turn_ok("conv-bg-ap", "parent done", TokenUsage::default(), false).expect("artifact");
         assert_eq!(art.run_id, "run_1");
-
-        // Parent's own run_1 interaction MUST be cancelled.
         assert_eq!(rx_parent.try_recv().unwrap(), false);
+        assert!(matches!(rx_sub_none.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(rx_sub_id.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
-        // Background subagent approvals MUST still be pending (NOT auto-denied)!
-        assert!(matches!(
-            rx_sub_none.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
-        assert!(matches!(
-            rx_sub_id.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
         let remaining = rt.interactions().pending_for_conversation("conv-bg-ap");
         assert_eq!(remaining.len(), 2);
         assert_eq!(remaining[0].request_id(), "req_sub_none");
         assert_eq!(remaining[1].request_id(), "req_sub_id");
 
-        // Explicit request_cancel MUST still cancel ALL remaining interactions.
         assert!(rt.request_cancel("conv-bg-ap"));
         assert_eq!(rx_sub_none.try_recv().unwrap(), false);
         assert_eq!(rx_sub_id.try_recv().unwrap(), false);
@@ -1904,16 +1685,12 @@ mod tests {
         use nola_types::{ErrorCategory, RecoveryAction};
 
         let rt = ConversationRuntime::new();
-        let cancel = Arc::new(AtomicBool::new(false));
-        rt.begin_turn("conv-err", "run-1".into(), "gpt-5".into(), cancel);
+        rt.begin_turn("conv-err", "run-1".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
 
         let canonical = CanonicalError::from_code("rate_limited", "Rate limit exceeded.")
             .with_retry_after_ms(5_000)
             .with_debug_detail("provider 429 raw stack");
-
-        let artifact = rt
-            .finish_turn_error_canonical("conv-err", canonical.clone())
-            .expect("artifact");
+        let artifact = rt.finish_turn_error_canonical("conv-err", canonical.clone()).expect("artifact");
         assert_eq!(artifact.error.as_deref(), Some("Rate limit exceeded."));
 
         let snap = rt.snapshot("conv-err");
@@ -1926,62 +1703,47 @@ mod tests {
         assert_eq!(json_val["last_error"], json!("Rate limit exceeded."));
         assert_eq!(json_val["last_error_detail"]["code"], json!("rate_limited"));
         assert_eq!(json_val["last_error_detail"]["category"], json!("rate_limit"));
-        assert_eq!(
-            json_val["last_error_detail"]["recovery_action"],
-            json!("wait_and_retry")
-        );
+        assert_eq!(json_val["last_error_detail"]["recovery_action"], json!("wait_and_retry"));
 
         let roundtrip: ConversationSnapshot = serde_json::from_value(json_val.clone()).unwrap();
         assert_eq!(roundtrip.last_error_detail.as_ref(), Some(&canonical));
 
-        // Legacy snapshots without `last_error_detail` deserialize cleanly with `None`.
         let mut legacy = json_val;
         legacy.as_object_mut().unwrap().remove("last_error_detail");
         let parsed_legacy: ConversationSnapshot = serde_json::from_value(legacy).unwrap();
         assert_eq!(parsed_legacy.last_error.as_deref(), Some("Rate limit exceeded."));
         assert!(parsed_legacy.last_error_detail.is_none());
 
-        // Starting a new turn clears both `last_error` and `last_error_detail`.
-        let cancel2 = Arc::new(AtomicBool::new(false));
-        rt.begin_turn("conv-err", "run-2".into(), "gpt-5".into(), cancel2);
+        rt.begin_turn("conv-err", "run-2".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
         let next_snap = rt.snapshot("conv-err");
         assert!(next_snap.last_error.is_none());
         assert!(next_snap.last_error_detail.is_none());
 
-        // Also verify `AgentError` -> `CanonicalError` conversions.
-        let llm_err = crate::loop_runner::AgentError::Llm(nola_llm::LlmError::Status {
+        let c_llm = CanonicalError::from(&crate::loop_runner::AgentError::Llm(nola_llm::LlmError::Status {
             status: 401,
             body: r#"{"error":{"message":"Bad key","trace":"internal_stack_frame"}}"#.into(),
-        });
-        let c_llm = CanonicalError::from(&llm_err);
+        }));
         assert_eq!(c_llm.category, ErrorCategory::Auth);
         assert_eq!(c_llm.recovery_action, RecoveryAction::Reauthenticate);
         assert!(!c_llm.user_message.contains("internal_stack_frame"));
-        assert!(c_llm
-            .debug_detail
-            .as_deref()
-            .unwrap()
-            .contains("internal_stack_frame"));
+        assert!(c_llm.debug_detail.as_deref().unwrap().contains("internal_stack_frame"));
 
-        let store_err = crate::loop_runner::AgentError::Store(
+        let c_store = CanonicalError::from(&crate::loop_runner::AgentError::Store(
             nola_store::StoreError::IncompatibleSchema("legacy v1 db".into()),
-        );
-        let c_store = CanonicalError::from(&store_err);
+        ));
         assert_eq!(c_store.category, ErrorCategory::Validation);
         assert_eq!(c_store.default_http_status(), 400);
         assert!(!c_store.user_message.contains("legacy v1 db"));
         assert!(c_store.debug_detail.as_deref().unwrap().contains("legacy v1 db"));
 
-        let conflict_err = crate::loop_runner::AgentError::ConcurrentSessionConflict {
+        let c_conflict = CanonicalError::from(&crate::loop_runner::AgentError::ConcurrentSessionConflict {
             session_id: "sess_1".into(),
             reason: "seq mismatch".into(),
-        };
-        let c_conflict = CanonicalError::from(&conflict_err);
+        });
         assert_eq!(c_conflict.category, ErrorCategory::Conflict);
         assert_eq!(c_conflict.recovery_action, RecoveryAction::RefreshState);
 
-        let cancel_err = crate::loop_runner::AgentError::Cancelled;
-        let c_cancel = CanonicalError::from(&cancel_err);
+        let c_cancel = CanonicalError::from(&crate::loop_runner::AgentError::Cancelled);
         assert_eq!(c_cancel.category, ErrorCategory::Cancelled);
         assert_eq!(c_cancel.recovery_action, RecoveryAction::None);
     }
@@ -1993,27 +1755,14 @@ mod tests {
             let conv_id = format!("conv-cancel-order-{iter}");
             let cancel = Arc::new(AtomicBool::new(false));
             rt.begin_turn(&conv_id, format!("run-{iter}"), "gpt-5".into(), Arc::clone(&cancel));
-            let rx = rt.interactions.register_approval(
-                format!("req-{iter}"),
-                conv_id.clone(),
-                "bash".into(),
-                "cargo test".into(),
-                "needs approval".into(),
-                json!({"command": "cargo test"}),
-                now_ms() + 30_000,
-            );
+            let rx = reg_approval(&rt.interactions, &format!("req-{iter}"), &conv_id, None, "bash", "cargo test", "needs approval", json!({"command": "cargo test"}), now_ms() + 30_000);
             let cancel_worker = Arc::clone(&cancel);
             let handle = std::thread::spawn(move || {
-                let decision = rx.recv().expect("approval unblocked");
-                assert!(!decision, "cancel must deny pending approval");
+                assert!(!rx.recv().expect("approval unblocked"), "cancel must deny pending approval");
                 cancel_worker.load(Ordering::SeqCst)
             });
             assert!(rt.request_cancel(&conv_id));
-            let observed_cancel = handle.join().expect("worker joined");
-            assert!(
-                observed_cancel,
-                "woken worker MUST observe cancel_flag == true immediately after unblock (iter {iter})"
-            );
+            assert!(handle.join().expect("worker joined"), "woken worker MUST observe cancel_flag == true immediately after unblock (iter {iter})");
         }
     }
 
@@ -2023,63 +1772,20 @@ mod tests {
         let conv = "conv-parallel-approvals";
         let exp = now_ms() + 60_000;
 
-        // Register 2 identical non-sensitive approvals, 1 different approval, 1 sensitive approval, and 1 question.
-        let rx1 = hub.register_approval(
-            "req-1".into(),
-            conv.into(),
-            "bash".into(),
-            "cwd:/ws|command:cargo test".into(),
-            "cautious".into(),
-            json!({"command": "cargo test"}),
-            exp,
-        );
-        let rx2 = hub.register_approval(
-            "req-2".into(),
-            conv.into(),
-            "bash".into(),
-            "cwd:/ws|command:cargo test".into(),
-            "cautious".into(),
-            json!({"command": "cargo test"}),
-            exp,
-        );
-        let rx_other = hub.register_approval(
-            "req-other".into(),
-            conv.into(),
-            "bash".into(),
-            "cwd:/ws|command:cargo clippy".into(),
-            "cautious".into(),
-            json!({"command": "cargo clippy"}),
-            exp,
-        );
-        let rx_sensitive = hub.register_approval(
-            "req-sens".into(),
-            conv.into(),
-            "read_file".into(),
-            "path:/ws/.env".into(),
-            "sensitive file read requires confirmation: .env".into(),
-            json!({"path": ".env"}),
-            exp,
-        );
-        let rx_q = hub.register_question(
-            "q-1".into(),
-            conv.into(),
-            "Continue?".into(),
-            vec!["Yes".into()],
-            Some(exp),
-        );
+        let rx1 = reg_approval(&hub, "req-1", conv, None, "bash", "cwd:/ws|command:cargo test", "cautious", json!({"command": "cargo test"}), exp);
+        let rx2 = reg_approval(&hub, "req-2", conv, None, "bash", "cwd:/ws|command:cargo test", "cautious", json!({"command": "cargo test"}), exp);
+        let rx_other = reg_approval(&hub, "req-other", conv, None, "bash", "cwd:/ws|command:cargo clippy", "cautious", json!({"command": "cargo clippy"}), exp);
+        let rx_sensitive = reg_approval(&hub, "req-sens", conv, None, "read_file", "path:/ws/.env", "sensitive file read requires confirmation: .env", json!({"path": ".env"}), exp);
+        let rx_q = hub.register_question("q-1".into(), conv.into(), "Continue?".into(), vec!["Yes".into()], Some(exp));
 
-        // Resolving req-1 with AllowSession must auto-approve matching req-2 too!
         assert!(hub.resolve_approval(conv, "req-1", ApprovalResolution::AllowSession));
         assert_eq!(rx1.try_recv().unwrap(), true);
         assert_eq!(rx2.try_recv().unwrap(), true);
-        // Non-matching approval and question remain pending.
         assert!(rx_other.try_recv().is_err());
         assert!(rx_sensitive.try_recv().is_err());
         assert!(rx_q.try_recv().is_err());
 
-        // Switching to allow_all calls approve_all_pending -> unblocks remaining approvals, keeps question!
-        let approved_count = hub.approve_all_pending(conv);
-        assert_eq!(approved_count, 2);
+        assert_eq!(hub.approve_all_pending(conv), 2);
         assert_eq!(rx_other.try_recv().unwrap(), true);
         assert_eq!(rx_sensitive.try_recv().unwrap(), true);
         assert!(rx_q.try_recv().is_err());

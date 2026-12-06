@@ -208,86 +208,42 @@ fn parse_weekday(raw: Option<&Value>) -> Option<u32> {
 
 /// Parse BOTH canonical `AutomationRecord` AND Web-normalized automation JSON into an `AutomationRecord`.
 pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<AutomationRecord> {
+    let a = crate::tool_helpers::Args(raw);
     if let Ok(mut canonical) = serde_json::from_value::<AutomationRecord>(raw.clone()) {
         if canonical.workspace_root.trim().is_empty() {
             canonical.workspace_root = default_workspace.display().to_string();
         }
         if canonical.schedule.split_whitespace().count() != 5 {
-            if let Some(freq) = raw.get("frequency").and_then(|v| v.as_str()) {
-                canonical.schedule = derive_cron_from_frequency(
-                    freq,
-                    raw.get("time").and_then(|v| v.as_str()),
-                    raw.get("weekday"),
-                );
+            if let Some(freq) = a.str("frequency") {
+                canonical.schedule = derive_cron_from_frequency(freq, a.str("time"), raw.get("weekday"));
             }
         }
         return Some(canonical);
     }
 
-    let id = raw
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())?
-        .to_string();
-    let name = raw
-        .get("name")
-        .or_else(|| raw.get("title"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("Automation")
-        .to_string();
-    let prompt = raw
-        .get("prompt")
-        .or_else(|| raw.get("userPrompt"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let explicit_schedule = raw
-        .get("schedule")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| s.split_whitespace().count() == 5);
-    let schedule = match explicit_schedule {
-        Some(s) => s.to_string(),
-        None => {
-            let frequency = raw
-                .get("frequency")
-                .and_then(|v| v.as_str())
-                .unwrap_or("daily");
-            derive_cron_from_frequency(
-                frequency,
-                raw.get("time").and_then(|v| v.as_str()),
-                raw.get("weekday"),
-            )
-        }
-    };
-    let workspace_root = raw
-        .get("workspace_root")
-        .or_else(|| raw.get("workspaceRoot"))
-        .or_else(|| raw.get("scriptCwd"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
+    let id = a.str_trimmed("id")?.to_string();
+    let schedule = a
+        .str_trimmed("schedule")
+        .filter(|s| s.split_whitespace().count() == 5)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            derive_cron_from_frequency(a.str_or("frequency", "daily"), a.str("time"), raw.get("weekday"))
+        });
+    let workspace_root = a
+        .str_any_trimmed(&["workspace_root", "workspaceRoot", "scriptCwd"])
+        .map(str::to_string)
         .unwrap_or_else(|| default_workspace.display().to_string());
-    let enabled = raw.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-    let last_run_ms = raw
-        .get("last_run_ms")
-        .or_else(|| raw.get("lastRunMs"))
-        .and_then(|v| v.as_i64());
-    let updated_at_ms = raw
-        .get("updated_at_ms")
-        .or_else(|| raw.get("updatedAtMs"))
-        .and_then(|v| v.as_i64())
-        .unwrap_or_default();
+    let i64_any = |keys: &[&str]| keys.iter().find_map(|k| raw.get(*k).and_then(Value::as_i64));
 
     Some(AutomationRecord {
         id,
-        name,
+        name: a.str_any(&["name", "title"]).unwrap_or("Automation").to_string(),
         schedule,
-        prompt,
+        prompt: a.str_any(&["prompt", "userPrompt"]).unwrap_or("").to_string(),
         workspace_root,
-        enabled,
-        last_run_ms,
-        updated_at_ms,
+        enabled: a.bool("enabled", true),
+        last_run_ms: i64_any(&["last_run_ms", "lastRunMs"]),
+        updated_at_ms: i64_any(&["updated_at_ms", "updatedAtMs"]).unwrap_or_default(),
     })
 }
 
@@ -776,6 +732,37 @@ fn pending_occurrences(
     Ok(queued)
 }
 
+fn collect_runnable_occurrences(
+    suite: &ModulesSuite,
+    at: DateTime<Utc>,
+    cancel: &AtomicBool,
+) -> Result<(Vec<(ScheduledOccurrence, InFlightGuard)>, Vec<(String, Result<String, String>)>), nola_store::StoreError> {
+    let due = pending_occurrences(suite, at)?;
+    let mut rejected = Vec::new();
+    let mut runnable = Vec::new();
+    let running_ids = in_flight_registry();
+    for occurrence in due {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let rec = &occurrence.definition;
+        if !path_within_workspace(&suite.workspace_root, Path::new(&rec.workspace_root)) {
+            let err = format!(
+                "automation workspace '{}' escapes active workspace root",
+                rec.workspace_root
+            );
+            let _ = record_automation_run_stats(&suite.store, &rec.id, &rec.schedule, occurrence.at, false, Some(&err));
+            let _ = suite.store.delete_module_record(PENDING_OCCURRENCE, &occurrence.id);
+            rejected.push((rec.id.clone(), Err(err)));
+            continue;
+        }
+        if let Some(guard) = try_acquire_in_flight(running_ids, in_flight_key(suite, &rec.id)) {
+            runnable.push((occurrence, guard));
+        }
+    }
+    Ok((runnable, rejected))
+}
+
 impl AutomationScheduler {
     pub fn find_due(suite: &ModulesSuite, at: DateTime<Utc>) -> Vec<AutomationRecord> {
         let now = at.timestamp_millis();
@@ -849,43 +836,10 @@ impl AutomationScheduler {
         at: DateTime<Utc>,
         cancel: Arc<AtomicBool>,
     ) -> Vec<(String, Result<String, String>)> {
-        let due = match pending_occurrences(suite, at) {
-            Ok(due) => due,
+        let (runnable, mut results) = match collect_runnable_occurrences(suite, at, &cancel) {
+            Ok(pair) => pair,
             Err(e) => return vec![(String::new(), Err(e.to_string()))],
         };
-        let mut results = Vec::new();
-        let mut runnable: Vec<(ScheduledOccurrence, InFlightGuard)> = Vec::new();
-        let running_ids = in_flight_registry();
-        for occurrence in due {
-            let rec = &occurrence.definition;
-            let at = occurrence.at;
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let rec_ws = Path::new(&rec.workspace_root);
-            if !path_within_workspace(&suite.workspace_root, rec_ws) {
-                let err = format!(
-                    "automation workspace '{}' escapes active workspace root",
-                    rec.workspace_root
-                );
-                let _ = record_automation_run_stats(
-                    &suite.store,
-                    &rec.id,
-                    &rec.schedule,
-                    at,
-                    false,
-                    Some(&err),
-                );
-                let _ = suite.store.delete_module_record(PENDING_OCCURRENCE, &occurrence.id);
-                results.push((rec.id.clone(), Err(err)));
-                continue;
-            }
-            let Some(guard) = try_acquire_in_flight(running_ids, in_flight_key(suite, &rec.id))
-            else {
-                continue;
-            };
-            runnable.push((occurrence, guard));
-        }
 
         if !runnable.is_empty() {
             let parallel_results: Mutex<Vec<(usize, String, Result<String, String>)>> =
@@ -899,17 +853,12 @@ impl AutomationScheduler {
                     let parallel_results_ref = &parallel_results;
                     scope.spawn(move || {
                         let _in_flight = guard;
-                        if !matches!(start_occurrence(&suite.store, &occurrence), Ok(true)) { return; }
+                        if !matches!(start_occurrence(&suite.store, &occurrence), Ok(true)) {
+                            return;
+                        }
                         let rec = occurrence.definition;
-                        let at = occurrence.at;
                         let outcome = execute_automation_turn(
-                            suite,
-                            &caller_c,
-                            &route_c,
-                            &policy_c,
-                            &rec,
-                            at,
-                            cancel_c,
+                            suite, &caller_c, &route_c, &policy_c, &rec, occurrence.at, cancel_c,
                         );
                         parallel_results_ref
                             .lock()
@@ -918,9 +867,7 @@ impl AutomationScheduler {
                     });
                 }
             });
-            let mut completed = parallel_results
-                .into_inner()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut completed = parallel_results.into_inner().unwrap_or_else(|e| e.into_inner());
             completed.sort_by_key(|(idx, _, _)| *idx);
             results.extend(completed.into_iter().map(|(_, id, outcome)| (id, outcome)));
         }
@@ -938,60 +885,26 @@ impl AutomationScheduler {
         at: DateTime<Utc>,
         cancel: Arc<AtomicBool>,
     ) -> Vec<std::thread::JoinHandle<()>> {
-        let Ok(due) = pending_occurrences(suite, at) else { return Vec::new() };
+        let Ok((runnable, _)) = collect_runnable_occurrences(suite, at, &cancel) else {
+            return Vec::new();
+        };
         let mut handles = Vec::new();
-        let running_ids = in_flight_registry();
-        for occurrence in due {
-            let rec = &occurrence.definition;
-            let at = occurrence.at;
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let rec_ws = Path::new(&rec.workspace_root);
-            if !path_within_workspace(&suite.workspace_root, rec_ws) {
-                let err = format!(
-                    "automation workspace '{}' escapes active workspace root",
-                    rec.workspace_root
-                );
-                let _ = record_automation_run_stats(
-                    &suite.store,
-                    &rec.id,
-                    &rec.schedule,
-                    at,
-                    false,
-                    Some(&err),
-                );
-                let _ = suite.store.delete_module_record(PENDING_OCCURRENCE, &occurrence.id);
-                continue;
-            }
-            let Some(guard) = try_acquire_in_flight(running_ids, in_flight_key(suite, &rec.id))
-            else {
-                continue;
-            };
-
-
+        for (occurrence, guard) in runnable {
             let suite_c = Arc::clone(suite);
             let caller_c = Arc::clone(&caller);
             let route_c = route.clone();
             let policy_c = policy.clone();
             let cancel_c = Arc::clone(&cancel);
-            if let Ok(handle) = std::thread::Builder::new()
-                .name(format!("nola-automation-{}", rec.id))
-                .spawn(move || {
-                    let _in_flight = guard;
-                    if !matches!(start_occurrence(&suite_c.store, &occurrence), Ok(true)) { return; }
-                    let rec = occurrence.definition;
-                    let _ = execute_automation_turn(
-                        &suite_c,
-                        &caller_c,
-                        &route_c,
-                        &policy_c,
-                        &rec,
-                        at,
-                        cancel_c,
-                    );
-                })
-            {
+            let name = format!("nola-automation-{}", occurrence.definition.id);
+            if let Ok(handle) = std::thread::Builder::new().name(name).spawn(move || {
+                let _in_flight = guard;
+                if !matches!(start_occurrence(&suite_c.store, &occurrence), Ok(true)) {
+                    return;
+                }
+                let _ = execute_automation_turn(
+                    &suite_c, &caller_c, &route_c, &policy_c, &occurrence.definition, occurrence.at, cancel_c,
+                );
+            }) {
                 handles.push(handle);
             }
         }

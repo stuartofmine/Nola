@@ -182,28 +182,6 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable {
         self.sensitive = sensitive
     }
 
-    /// Keeps the richer canonical-Part presentation while allowing the
-    /// canonical trace stream to settle the lifecycle for the same call.
-    /// Some hosts emit the terminal trace before the final Part projection.
-    public func reconcilingLifecycle(from traceEvent: HostAgentToolEvent) -> HostAgentToolEvent {
-        guard id == traceEvent.id else { return self }
-        return HostAgentToolEvent(
-            id: id,
-            name: name == "tool" ? traceEvent.name : name,
-            argsPreview: argsPreview.isEmpty ? traceEvent.argsPreview : argsPreview,
-            status: traceEvent.status,
-            display: display.isEmpty ? traceEvent.display : display,
-            text: traceEvent.text.isEmpty ? text : traceEvent.text,
-            screenshotURL: screenshotURL ?? traceEvent.screenshotURL,
-            finalURL: finalURL ?? traceEvent.finalURL,
-            pageTitle: pageTitle ?? traceEvent.pageTitle,
-            downloadURL: downloadURL ?? traceEvent.downloadURL,
-            downloadFilename: downloadFilename ?? traceEvent.downloadFilename,
-            screenshotWarning: screenshotWarning ?? traceEvent.screenshotWarning,
-            sensitive: sensitive || traceEvent.sensitive
-        )
-    }
-
     private enum CodingKeys: String, CodingKey {
         case id
         case name
@@ -2401,46 +2379,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try await pairedReadRequest(AgentCoreJSONValue.object(fields), path: "chat/conversations/\(owner.conversation_id)/messages")
     }
 
-    static func summaryStreamToolUseLine(for toolName: String) -> String {
-        localizedFormat(
-            "chat.web_agent.summary.tool_running_format",
-            value: "\n\n🔧 %@ is running…\n",
-            toolName
-        )
-    }
-
-    static func summaryStreamToolResultLine(for tool: HostAgentToolEvent) -> String {
-        let summary: String
-        if tool.containsSensitiveData {
-            summary = localized(
-                "chat.web_agent.summary.sensitive_hidden",
-                value: "Sensitive tool result hidden"
-            )
-        } else {
-            let rawSummary = tool.display.isEmpty ? tool.text : tool.display
-            let redacted = HostAgentToolEvent.redactSensitiveContent(rawSummary)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            summary = redacted.isEmpty
-                ? localized("chat.web_agent.summary.done", value: "Done")
-                : redacted
-        }
-        return localizedFormat(
-            "chat.web_agent.summary.tool_result_format",
-            value: "\n✅ %@: %@\n",
-            tool.name,
-            summary
-        )
-    }
-
-    static func summaryStreamPermissionLine(toolName: String, summary: String) -> String {
-        localizedFormat(
-            "chat.web_agent.summary.permission_required_format",
-            value: "\n⚠️ %@ requires permission: %@\n",
-            toolName,
-            summary
-        )
-    }
-
     static func summaryStreamErrorLine(for message: String) -> String {
         let redacted = HostAgentToolEvent.redactSensitiveContent(message)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2448,13 +2386,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             "chat.web_agent.summary.error_format",
             value: "\nError: %@\n",
             redacted.isEmpty ? localized("chat.web_agent.summary.done", value: "Done") : redacted
-        )
-    }
-
-    static func summaryStreamMaxIterationsNotice() -> String {
-        localized(
-            "chat.web_agent.summary.max_iterations_notice",
-            value: "\n\nReached this turn's maximum agent iterations, returning the current result. Send another message to continue."
         )
     }
 
@@ -3079,17 +3010,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return result
     }
 
-    public func v2TruncateConversation(conversationID: String, fromSeq: Int64) async throws {
-        var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationID)/truncate"))
-        req.httpMethod = "POST"
-        try encodeV2Body(["fromSeq": fromSeq], onto: &req)
-        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        let (_, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NolaError.llm(.invalidResponse(reason: "Truncate failed (\(http.statusCode))"))
-        }
-    }
-
     func observeRun(_ input: IOSRunObservationRequest) async throws -> IOSRunObservation? {
         var queryItems = [
             URLQueryItem(name: "operation", value: input.operation),
@@ -3488,33 +3408,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         if !reachedDone, !dataLines.isEmpty {
             _ = try flushFrame()
         }
-    }
-
-    static func resolveToolURL(_ url: URL?, baseURL: URL) -> URL? {
-        guard let url else { return nil }
-        if url.scheme == nil {
-            return URL(string: url.absoluteString, relativeTo: baseURL)?.absoluteURL
-        }
-        guard let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return nil
-        }
-        return rewriteLoopbackToolURL(url, baseURL: baseURL) ?? url
-    }
-
-    private static func rewriteLoopbackToolURL(_ url: URL, baseURL: URL) -> URL? {
-        guard let host = url.host, isLoopbackHost(host),
-              let replacementHost = baseURL.host,
-              !replacementHost.isEmpty,
-              !isLoopbackHost(replacementHost),
-              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        components.host = replacementHost
-        if components.port == nil {
-            components.port = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)?.port
-        }
-        return components.url
     }
 
     private static func isLoopbackHost(_ host: String) -> Bool {

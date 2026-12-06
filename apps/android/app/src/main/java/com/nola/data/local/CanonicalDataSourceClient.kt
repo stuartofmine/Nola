@@ -1,5 +1,6 @@
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.*
@@ -78,7 +79,7 @@ internal data class CanonicalDataSource(
 )
 
 internal class CanonicalDataSourceClient(private val execute: (JsonObject) -> JsonElement) {
-    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val json = NolaJson.Wire
 
     private fun command(type: String, fields: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         execute(buildJsonObject {

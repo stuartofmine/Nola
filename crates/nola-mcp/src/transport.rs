@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::ops::ControlFlow;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -20,6 +21,9 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::common::{
+    is_loopback_url, non_empty_str, read_bounded_json, read_error_snippet, trim_non_empty,
+};
 use crate::oauth::McpOAuthManager;
 use crate::McpError;
 
@@ -104,24 +108,6 @@ const SAFE_STDIO_ENV_ALLOWLIST: &[&str] = &[
     "XDG_RUNTIME_DIR",
 ];
 
-pub(crate) fn is_loopback_url(raw: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw) else {
-        return false;
-    };
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost" || lower.ends_with(".localhost") {
-        return true;
-    }
-    let clean = lower.trim_start_matches('[').trim_end_matches(']');
-    clean
-        .parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
 fn build_mcp_http_client(
     url: &str,
     timeout: Option<Duration>,
@@ -189,6 +175,18 @@ struct StdioState {
     closed: Arc<AtomicBool>,
 }
 
+impl StdioState {
+    fn write_payload(&self, payload: &Value) -> Result<(), McpError> {
+        let mut g = self.stdin.lock().unwrap();
+        let Some(stdin) = g.as_mut() else {
+            return Err(McpError::Transport("mcp stdio closed".into()));
+        };
+        writeln!(stdin, "{}", serde_json::to_string(payload)?)?;
+        stdin.flush()?;
+        Ok(())
+    }
+}
+
 impl Drop for StdioState {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::SeqCst);
@@ -220,6 +218,22 @@ struct HttpState {
     session_id: Arc<Mutex<Option<String>>>,
 }
 
+impl HttpState {
+    fn request_headers(&self) -> Result<HeaderMap, McpError> {
+        let bearer = resolve_bearer(&self.oauth, &self.server_id, &self.url)?;
+        let sid = self.session_id.lock().unwrap().clone();
+        Ok(build_headers(
+            &[
+                ("content-type", "application/json"),
+                ("accept", "application/json, text/event-stream"),
+            ],
+            &self.headers,
+            bearer.as_deref(),
+            sid.as_deref(),
+        ))
+    }
+}
+
 struct SseShutdownHandle(Mutex<Option<TcpStream>>);
 
 impl SseShutdownHandle {
@@ -242,6 +256,20 @@ struct SseState {
     pending: PendingMap,
     closed: Arc<AtomicBool>,
     shutdown_handle: Option<Arc<SseShutdownHandle>>,
+}
+
+impl SseState {
+    fn post_target_and_headers(&self) -> Result<(String, HeaderMap), McpError> {
+        let bearer = resolve_bearer(&self.oauth, &self.server_id, &self.server_url)?;
+        let target = self.post_url.lock().unwrap().clone();
+        let hmap = build_headers(
+            &[("content-type", "application/json")],
+            &self.headers,
+            bearer.as_deref(),
+            None,
+        );
+        Ok((target, hmap))
+    }
 }
 
 impl Drop for SseState {
@@ -277,10 +305,7 @@ impl McpConnection {
 
         let backend = match cfg.transport {
             McpTransport::Stdio => {
-                let cmd_name = cfg
-                    .command
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
+                let cmd_name = trim_non_empty(cfg.command.as_deref())
                     .ok_or_else(|| McpError::Transport("stdio mcp server missing command".into()))?;
                 let mut cmd = Command::new(cmd_name);
                 cmd.env_clear();
@@ -347,13 +372,11 @@ impl McpConnection {
                 })
             }
             McpTransport::StreamableHttp => {
-                let url = cfg
-                    .url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
+                let url = trim_non_empty(cfg.url.as_deref())
                     .ok_or_else(|| {
                         McpError::Transport("streamable_http server missing url".into())
-                    })?;
+                    })?
+                    .to_string();
                 let client = build_mcp_http_client(&url, Some(RPC_TIMEOUT), None)?;
                 TransportBackend::StreamableHttp(HttpState {
                     client,
@@ -365,11 +388,9 @@ impl McpConnection {
                 })
             }
             McpTransport::ServerSentEvents => {
-                let url = cfg
-                    .url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| McpError::Transport("sse server missing url".into()))?;
+                let url = trim_non_empty(cfg.url.as_deref())
+                    .ok_or_else(|| McpError::Transport("sse server missing url".into()))?
+                    .to_string();
                 let client = build_mcp_http_client(&url, Some(RPC_TIMEOUT), None)?;
                 let pending: PendingMap = Arc::new(Mutex::new(BTreeMap::new()));
                 let post_url = Arc::new(Mutex::new(url.clone()));
@@ -416,140 +437,57 @@ impl McpConnection {
                 let progress_bg = Arc::clone(&progress_handlers);
                 let base_url = url.clone();
                 thread::spawn(move || {
-                    let mut line = String::new();
-                    let mut current_event = String::new();
-                    let mut data_lines: Vec<String> = Vec::new();
-                    let mut event_data_bytes: usize = 0;
                     let mut ep_tx = Some(ep_tx);
+                    let mut close_reason = String::from("mcp sse stream closed");
 
-                    let mut flush_event =
-                        |ev: &mut String, data: &mut Vec<String>, bytes: &mut usize| -> bool {
-                            *bytes = 0;
-                            if data.is_empty() {
-                                ev.clear();
-                                return true;
-                            }
-                            let joined = data.join("\n");
-                            let d = joined.trim();
+                    if let Err(limit_msg) =
+                        consume_sse_stream(&mut sse_reader, Some(&closed_bg), false, |ev, d| {
                             if ev == "endpoint" && !d.is_empty() {
-                                match url::Url::parse(&base_url).and_then(|base| {
-                                    base.join(d).map(|resolved| (base, resolved))
-                                }) {
-                                    Ok((base, resolved)) => {
-                                        let same_origin = resolved.scheme() == base.scheme()
-                                            && resolved.host_str() == base.host_str()
-                                            && resolved.port_or_known_default()
-                                                == base.port_or_known_default();
-                                        if !same_origin {
-                                            if let Some(tx) = ep_tx.take() {
-                                                let _ = tx.send(Err(format!(
-                                                    "rejected cross-origin MCP SSE endpoint '{resolved}'"
-                                                )));
-                                            }
-                                            ev.clear();
-                                            data.clear();
-                                            return false;
-                                        }
-                                        let resolved_str = resolved.to_string();
+                                match resolve_same_origin_sse_endpoint(&base_url, d) {
+                                    Ok(resolved_str) => {
                                         *post_url_bg.lock().unwrap() = resolved_str.clone();
                                         if let Some(tx) = ep_tx.take() {
                                             let _ = tx.send(Ok(resolved_str));
                                         }
                                     }
-                                    Err(e) => {
+                                    Err(err_msg) => {
                                         if let Some(tx) = ep_tx.take() {
-                                            let _ = tx.send(Err(format!(
-                                                "invalid MCP SSE endpoint '{d}': {e}"
-                                            )));
+                                            let _ = tx.send(Err(err_msg));
                                         }
-                                        ev.clear();
-                                        data.clear();
-                                        return false;
+                                        return ControlFlow::Break(());
                                     }
                                 }
                             } else if let Ok(val) = serde_json::from_str::<Value>(d) {
                                 dispatch_rpc_frame(&pending_bg, &flags_bg, &progress_bg, val);
                             }
-                            ev.clear();
-                            data.clear();
-                            true
-                        };
-
-                    let mut close_reason = "mcp sse stream closed";
-                    while !closed_bg.load(Ordering::SeqCst) {
-                        match read_bounded_line(&mut sse_reader, &mut line, MAX_MCP_FRAME_BYTES) {
-                            BoundedLine::TimedOut => continue,
-                            BoundedLine::Eof => {
-                                let _ = flush_event(
-                                    &mut current_event,
-                                    &mut data_lines,
-                                    &mut event_data_bytes,
-                                );
-                                break;
-                            }
-                            BoundedLine::TooLarge => {
-                                close_reason = "mcp sse frame exceeded 16 MiB limit";
-                                if let Some(tx) = ep_tx.take() {
-                                    let _ = tx.send(Err(close_reason.into()));
-                                }
-                                break;
-                            }
-                            BoundedLine::Error => break,
-                            BoundedLine::Line => {
-                                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-                                if trimmed.is_empty() {
-                                    if !flush_event(
-                                        &mut current_event,
-                                        &mut data_lines,
-                                        &mut event_data_bytes,
-                                    ) {
-                                        break;
-                                    }
-                                } else if let Some(ev) = trimmed.strip_prefix("event:") {
-                                    current_event = ev.trim().to_string();
-                                } else if let Some(data) = trimmed.strip_prefix("data:") {
-                                    let piece = data.strip_prefix(' ').unwrap_or(data);
-                                    event_data_bytes =
-                                        event_data_bytes.saturating_add(piece.len().saturating_add(1));
-                                    if event_data_bytes > MAX_MCP_FRAME_BYTES {
-                                        close_reason = "mcp sse event exceeded 16 MiB limit";
-                                        if let Some(tx) = ep_tx.take() {
-                                            let _ = tx.send(Err(close_reason.into()));
-                                        }
-                                        break;
-                                    }
-                                    data_lines.push(piece.to_string());
-                                }
-                                line.clear();
-                            }
+                            ControlFlow::Continue(())
+                        })
+                    {
+                        close_reason = format!("mcp sse {limit_msg}");
+                        if let Some(tx) = ep_tx.take() {
+                            let _ = tx.send(Err(close_reason.clone()));
                         }
                     }
+
                     if let Some(tx) = ep_tx.take() {
                         let _ = tx.send(Err("sse stream closed before endpoint event".into()));
                     }
                     closed_bg.store(true, Ordering::SeqCst);
-                    fail_all_pending(&pending_bg, close_reason);
+                    fail_all_pending(&pending_bg, &close_reason);
                 });
 
                 // Wait for the mandatory `event: endpoint` handshake frame!
-                match ep_rx.recv_timeout(SSE_HANDSHAKE_TIMEOUT) {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => {
-                        closed.store(true, Ordering::SeqCst);
-                        if let Some(handle) = &shutdown_handle {
-                            handle.shutdown();
-                        }
-                        return Err(McpError::Transport(e));
+                let handshake_err = match ep_rx.recv_timeout(SSE_HANDSHAKE_TIMEOUT) {
+                    Ok(Ok(_)) => None,
+                    Ok(Err(e)) => Some(e),
+                    Err(_) => Some("timed out waiting for MCP SSE endpoint event".into()),
+                };
+                if let Some(err_msg) = handshake_err {
+                    closed.store(true, Ordering::SeqCst);
+                    if let Some(handle) = &shutdown_handle {
+                        handle.shutdown();
                     }
-                    Err(_) => {
-                        closed.store(true, Ordering::SeqCst);
-                        if let Some(handle) = &shutdown_handle {
-                            handle.shutdown();
-                        }
-                        return Err(McpError::Transport(
-                            "timed out waiting for MCP SSE endpoint event".into(),
-                        ));
-                    }
+                    return Err(McpError::Transport(err_msg));
                 }
 
                 TransportBackend::ServerSentEvents(SseState {
@@ -587,22 +525,22 @@ impl McpConnection {
         }
     }
 
-    /// Returns whether the server declared `capabilities.resources` during `initialize`.
-    pub fn supports_resources(&self) -> bool {
+    fn supports_capability(&self, key: &str) -> bool {
         self.server_capabilities
             .lock()
             .unwrap()
-            .get("resources")
+            .get(key)
             .is_some_and(|v| !v.is_null())
+    }
+
+    /// Returns whether the server declared `capabilities.resources` during `initialize`.
+    pub fn supports_resources(&self) -> bool {
+        self.supports_capability("resources")
     }
 
     /// Returns whether the server declared `capabilities.prompts` during `initialize`.
     pub fn supports_prompts(&self) -> bool {
-        self.server_capabilities
-            .lock()
-            .unwrap()
-            .get("prompts")
-            .is_some_and(|v| !v.is_null())
+        self.supports_capability("prompts")
     }
 
     /// Returns true if a `notifications/tools/list_changed` notification has invalidated the cache.
@@ -680,13 +618,7 @@ impl McpConnection {
             if let Some(arr) = res.get(field).and_then(Value::as_array) {
                 items.extend(arr.iter().cloned());
             }
-            let next = res
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            match next {
+            match non_empty_str(&res, "nextCursor") {
                 Some(next_cursor) if seen_cursors.insert(next_cursor.clone()) => {
                     cursor = Some(next_cursor);
                 }
@@ -696,76 +628,71 @@ impl McpConnection {
         Ok(items)
     }
 
-    /// List all tools across `nextCursor` pages. Automatically refreshes after
-    /// `notifications/tools/list_changed`.
-    pub fn list_tools(&self) -> Result<Vec<Value>, McpError> {
-        if !self.flags.tools_dirty.load(Ordering::SeqCst) {
-            if let Some(cached) = self.tools_cache.lock().unwrap().as_ref() {
+    fn cached_list<T: Clone>(
+        &self,
+        dirty: &AtomicBool,
+        cache: &Mutex<Option<Vec<T>>>,
+        method: &str,
+        field: &str,
+        optional: bool,
+        decode: impl FnMut(Value) -> Option<T>,
+    ) -> Result<Vec<T>, McpError> {
+        if !dirty.load(Ordering::SeqCst) {
+            if let Some(cached) = cache.lock().unwrap().as_ref() {
                 return Ok(cached.clone());
             }
         }
-        self.flags.tools_dirty.store(false, Ordering::SeqCst);
-        match self.list_paginated("tools/list", "tools", false) {
-            Ok(tools) => {
-                *self.tools_cache.lock().unwrap() = Some(tools.clone());
-                Ok(tools)
+        dirty.store(false, Ordering::SeqCst);
+        match self.list_paginated(method, field, optional) {
+            Ok(raw) => {
+                let parsed: Vec<T> = raw.into_iter().filter_map(decode).collect();
+                *cache.lock().unwrap() = Some(parsed.clone());
+                Ok(parsed)
             }
             Err(e) => {
-                self.flags.tools_dirty.store(true, Ordering::SeqCst);
+                dirty.store(true, Ordering::SeqCst);
                 Err(e)
             }
         }
+    }
+
+    /// List all tools across `nextCursor` pages. Automatically refreshes after
+    /// `notifications/tools/list_changed`.
+    pub fn list_tools(&self) -> Result<Vec<Value>, McpError> {
+        self.cached_list(
+            &self.flags.tools_dirty,
+            &self.tools_cache,
+            "tools/list",
+            "tools",
+            false,
+            Some,
+        )
     }
 
     /// List all resources across `nextCursor` pages. Automatically refreshes after
     /// `notifications/resources/list_changed`.
     pub fn list_resources(&self) -> Result<Vec<McpResource>, McpError> {
-        if !self.flags.resources_dirty.load(Ordering::SeqCst) {
-            if let Some(cached) = self.resources_cache.lock().unwrap().as_ref() {
-                return Ok(cached.clone());
-            }
-        }
-        self.flags.resources_dirty.store(false, Ordering::SeqCst);
-        match self.list_paginated("resources/list", "resources", true) {
-            Ok(raw) => {
-                let parsed: Vec<McpResource> = raw.into_iter().filter_map(decode_resource).collect();
-                *self.resources_cache.lock().unwrap() = Some(parsed.clone());
-                Ok(parsed)
-            }
-            Err(e) => {
-                self.flags.resources_dirty.store(true, Ordering::SeqCst);
-                Err(e)
-            }
-        }
+        self.cached_list(
+            &self.flags.resources_dirty,
+            &self.resources_cache,
+            "resources/list",
+            "resources",
+            true,
+            decode_resource,
+        )
     }
 
     /// List all resource templates across `nextCursor` pages. Automatically refreshes after
     /// `notifications/resources/list_changed`.
     pub fn list_resource_templates(&self) -> Result<Vec<McpResourceTemplate>, McpError> {
-        if !self.flags.resource_templates_dirty.load(Ordering::SeqCst) {
-            if let Some(cached) = self.resource_templates_cache.lock().unwrap().as_ref() {
-                return Ok(cached.clone());
-            }
-        }
-        self.flags
-            .resource_templates_dirty
-            .store(false, Ordering::SeqCst);
-        match self.list_paginated("resources/templates/list", "resourceTemplates", true) {
-            Ok(raw) => {
-                let parsed: Vec<McpResourceTemplate> = raw
-                    .into_iter()
-                    .filter_map(decode_resource_template)
-                    .collect();
-                *self.resource_templates_cache.lock().unwrap() = Some(parsed.clone());
-                Ok(parsed)
-            }
-            Err(e) => {
-                self.flags
-                    .resource_templates_dirty
-                    .store(true, Ordering::SeqCst);
-                Err(e)
-            }
-        }
+        self.cached_list(
+            &self.flags.resource_templates_dirty,
+            &self.resource_templates_cache,
+            "resources/templates/list",
+            "resourceTemplates",
+            true,
+            decode_resource_template,
+        )
     }
 
     /// Read the contents of a specific resource URI via `resources/read`.
@@ -786,23 +713,14 @@ impl McpConnection {
     /// List all prompt templates across `nextCursor` pages. Automatically refreshes after
     /// `notifications/prompts/list_changed`.
     pub fn list_prompts(&self) -> Result<Vec<McpPrompt>, McpError> {
-        if !self.flags.prompts_dirty.load(Ordering::SeqCst) {
-            if let Some(cached) = self.prompts_cache.lock().unwrap().as_ref() {
-                return Ok(cached.clone());
-            }
-        }
-        self.flags.prompts_dirty.store(false, Ordering::SeqCst);
-        match self.list_paginated("prompts/list", "prompts", true) {
-            Ok(raw) => {
-                let parsed: Vec<McpPrompt> = raw.into_iter().filter_map(decode_prompt).collect();
-                *self.prompts_cache.lock().unwrap() = Some(parsed.clone());
-                Ok(parsed)
-            }
-            Err(e) => {
-                self.flags.prompts_dirty.store(true, Ordering::SeqCst);
-                Err(e)
-            }
-        }
+        self.cached_list(
+            &self.flags.prompts_dirty,
+            &self.prompts_cache,
+            "prompts/list",
+            "prompts",
+            true,
+            decode_prompt,
+        )
     }
 
     /// Render a prompt template via `prompts/get`.
@@ -858,39 +776,14 @@ impl McpConnection {
             "params": params
         });
         match &self.backend {
-            TransportBackend::Stdio(s) => {
-                let mut g = s.stdin.lock().unwrap();
-                let Some(stdin) = g.as_mut() else {
-                    return Err(McpError::Transport("mcp stdio closed".into()));
-                };
-                writeln!(stdin, "{}", serde_json::to_string(&payload)?)?;
-                stdin.flush()?;
-                Ok(())
-            }
+            TransportBackend::Stdio(s) => s.write_payload(&payload),
             TransportBackend::StreamableHttp(http) => {
-                let bearer = resolve_bearer(&http.oauth, &http.server_id, &http.url)?;
-                let sid = http.session_id.lock().unwrap().clone();
-                let hmap = build_headers(
-                    &[
-                        ("content-type", "application/json"),
-                        ("accept", "application/json, text/event-stream"),
-                    ],
-                    &http.headers,
-                    bearer.as_deref(),
-                    sid.as_deref(),
-                );
+                let hmap = http.request_headers()?;
                 let _ = http.client.post(&http.url).headers(hmap).json(&payload).send();
                 Ok(())
             }
             TransportBackend::ServerSentEvents(sse) => {
-                let bearer = resolve_bearer(&sse.oauth, &sse.server_id, &sse.server_url)?;
-                let target = sse.post_url.lock().unwrap().clone();
-                let hmap = build_headers(
-                    &[("content-type", "application/json")],
-                    &sse.headers,
-                    bearer.as_deref(),
-                    None,
-                );
+                let (target, hmap) = sse.post_target_and_headers()?;
                 let _ = sse.client.post(&target).headers(hmap).json(&payload).send();
                 Ok(())
             }
@@ -960,34 +853,14 @@ impl McpConnection {
                     }
                     pending.insert(id, tx);
                 }
-                {
-                    let mut g = s.stdin.lock().unwrap();
-                    let Some(stdin) = g.as_mut() else {
-                        s.pending.lock().unwrap().remove(&id);
-                        return Err(McpError::Transport("mcp stdio closed".into()));
-                    };
-                    if let Err(e) = writeln!(stdin, "{}", serde_json::to_string(&payload)?)
-                        .and_then(|_| stdin.flush())
-                    {
-                        s.pending.lock().unwrap().remove(&id);
-                        return Err(McpError::Io(e));
-                    }
+                if let Err(e) = s.write_payload(&payload) {
+                    s.pending.lock().unwrap().remove(&id);
+                    return Err(e);
                 }
                 self.wait_for_pending_reply(&s.pending, id, rx, cancel.as_deref(), "stdio")
             }
             TransportBackend::StreamableHttp(http) => {
-                let bearer = resolve_bearer(&http.oauth, &http.server_id, &http.url)?;
-                let sid = http.session_id.lock().unwrap().clone();
-                let hmap = build_headers(
-                    &[
-                        ("content-type", "application/json"),
-                        ("accept", "application/json, text/event-stream"),
-                    ],
-                    &http.headers,
-                    bearer.as_deref(),
-                    sid.as_deref(),
-                );
-
+                let hmap = http.request_headers()?;
                 let execute_http = {
                     let client = http.client.clone();
                     let url = http.url.clone();
@@ -1008,36 +881,19 @@ impl McpConnection {
                     }
                 };
 
-                let outcome = if let Some(cancel_flag) = cancel.as_ref() {
+                let outcome = if let Some(cancel_flag) = cancel.as_deref() {
                     let (tx, rx) = mpsc::channel();
                     thread::spawn(move || {
                         let _ = tx.send(execute_http());
                     });
-                    let deadline = Instant::now() + RPC_TIMEOUT;
-                    loop {
-                        if cancel_flag.load(Ordering::SeqCst) {
-                            self.send_cancelled(id);
-                            return Err(McpError::Cancelled(format!(
-                                "mcp http request {id} cancelled"
-                            )));
-                        }
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            return Err(McpError::Transport(format!(
-                                "mcp http request {id} timed out after {}s",
-                                RPC_TIMEOUT.as_secs()
-                            )));
-                        }
-                        match rx.recv_timeout(remaining.min(CANCEL_POLL_INTERVAL)) {
-                            Ok(res) => break res?,
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                return Err(McpError::Transport(
-                                    "mcp http worker disconnected".into(),
-                                ));
-                            }
-                        }
-                    }
+                    self.wait_with_cancel(
+                        rx,
+                        id,
+                        Some(cancel_flag),
+                        "http",
+                        "mcp http worker disconnected",
+                        || {},
+                    )??
                 } else {
                     execute_http()?
                 };
@@ -1058,7 +914,7 @@ impl McpConnection {
                 if sse.closed.load(Ordering::SeqCst) {
                     return Err(McpError::Transport("mcp sse stream already closed".into()));
                 }
-                let bearer = resolve_bearer(&sse.oauth, &sse.server_id, &sse.server_url)?;
+                let (target, hmap) = sse.post_target_and_headers()?;
                 let (tx, rx) = mpsc::channel();
                 {
                     let mut pending = sse.pending.lock().unwrap();
@@ -1067,15 +923,7 @@ impl McpConnection {
                     }
                     pending.insert(id, tx);
                 }
-                let target = sse.post_url.lock().unwrap().clone();
-                let hmap = build_headers(
-                    &[("content-type", "application/json")],
-                    &sse.headers,
-                    bearer.as_deref(),
-                    None,
-                );
-                let send_res = sse.client.post(&target).headers(hmap).json(&payload).send();
-                match send_res {
+                match sse.client.post(&target).headers(hmap).json(&payload).send() {
                     Ok(resp) if !resp.status().is_success() => {
                         sse.pending.lock().unwrap().remove(&id);
                         return Err(McpError::Transport(format!(
@@ -1102,10 +950,31 @@ impl McpConnection {
         cancel: Option<&AtomicBool>,
         label: &str,
     ) -> Result<Value, McpError> {
+        self.wait_with_cancel(
+            rx,
+            id,
+            cancel,
+            label,
+            &format!("mcp {label} stream closed"),
+            || {
+                pending.lock().unwrap().remove(&id);
+            },
+        )?
+    }
+
+    fn wait_with_cancel<T>(
+        &self,
+        rx: mpsc::Receiver<T>,
+        id: u64,
+        cancel: Option<&AtomicBool>,
+        label: &str,
+        disconnect_msg: &str,
+        on_abort: impl FnOnce(),
+    ) -> Result<T, McpError> {
         let deadline = Instant::now() + RPC_TIMEOUT;
         loop {
             if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                pending.lock().unwrap().remove(&id);
+                on_abort();
                 self.send_cancelled(id);
                 return Err(McpError::Cancelled(format!(
                     "mcp {label} request {id} cancelled"
@@ -1113,7 +982,7 @@ impl McpConnection {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                pending.lock().unwrap().remove(&id);
+                on_abort();
                 return Err(McpError::Transport(format!(
                     "mcp {label} request {id} timed out after {}s",
                     RPC_TIMEOUT.as_secs()
@@ -1125,15 +994,92 @@ impl McpConnection {
                 remaining
             };
             match rx.recv_timeout(step) {
-                Ok(res) => return res,
+                Ok(res) => return Ok(res),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    pending.lock().unwrap().remove(&id);
-                    return Err(McpError::Transport(format!("mcp {label} stream closed")));
+                    on_abort();
+                    return Err(McpError::Transport(disconnect_msg.to_string()));
                 }
             }
         }
     }
+}
+
+fn resolve_same_origin_sse_endpoint(base_url: &str, raw_endpoint: &str) -> Result<String, String> {
+    let base = url::Url::parse(base_url)
+        .map_err(|e| format!("invalid MCP SSE endpoint '{raw_endpoint}': {e}"))?;
+    let resolved = base
+        .join(raw_endpoint)
+        .map_err(|e| format!("invalid MCP SSE endpoint '{raw_endpoint}': {e}"))?;
+    let same_origin = resolved.scheme() == base.scheme()
+        && resolved.host_str() == base.host_str()
+        && resolved.port_or_known_default() == base.port_or_known_default();
+    if !same_origin {
+        return Err(format!("rejected cross-origin MCP SSE endpoint '{resolved}'"));
+    }
+    Ok(resolved.to_string())
+}
+
+fn consume_sse_stream<R: BufRead>(
+    reader: &mut R,
+    stop: Option<&AtomicBool>,
+    flush_on_error: bool,
+    mut on_event: impl FnMut(&str, &str) -> ControlFlow<()>,
+) -> Result<(), &'static str> {
+    let mut line = String::new();
+    let mut current_event = String::new();
+    let mut data_lines: Vec<String> = Vec::new();
+    let mut event_data_bytes: usize = 0;
+
+    let mut flush = |ev: &mut String, data: &mut Vec<String>, bytes: &mut usize| -> bool {
+        *bytes = 0;
+        if data.is_empty() {
+            ev.clear();
+            return true;
+        }
+        let joined = data.join("\n");
+        let cont = on_event(ev, joined.trim()).is_continue();
+        ev.clear();
+        data.clear();
+        cont
+    };
+
+    while !stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        match read_bounded_line(reader, &mut line, MAX_MCP_FRAME_BYTES) {
+            BoundedLine::TimedOut => continue,
+            BoundedLine::TooLarge => return Err("frame exceeded 16 MiB limit"),
+            BoundedLine::Eof => {
+                let _ = flush(&mut current_event, &mut data_lines, &mut event_data_bytes);
+                break;
+            }
+            BoundedLine::Error => {
+                if flush_on_error {
+                    let _ = flush(&mut current_event, &mut data_lines, &mut event_data_bytes);
+                }
+                break;
+            }
+            BoundedLine::Line => {
+                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                if trimmed.is_empty() {
+                    if !flush(&mut current_event, &mut data_lines, &mut event_data_bytes) {
+                        break;
+                    }
+                } else if let Some(ev) = trimmed.strip_prefix("event:") {
+                    current_event = ev.trim().to_string();
+                } else if let Some(data) = trimmed.strip_prefix("data:") {
+                    let piece = data.strip_prefix(' ').unwrap_or(data);
+                    event_data_bytes =
+                        event_data_bytes.saturating_add(piece.len().saturating_add(1));
+                    if event_data_bytes > MAX_MCP_FRAME_BYTES {
+                        return Err("event exceeded 16 MiB limit");
+                    }
+                    data_lines.push(piece.to_string());
+                }
+                line.clear();
+            }
+        }
+    }
+    Ok(())
 }
 
 enum HttpRpcOutcome {
@@ -1163,14 +1109,9 @@ fn send_streamable_http_request(
         return Ok(HttpRpcOutcome::SessionExpired);
     }
     if !status.is_success() {
-        let mut err_bytes = Vec::new();
-        let _ = resp
-            .take(MAX_MCP_FRAME_BYTES as u64)
-            .read_to_end(&mut err_bytes);
-        let body = String::from_utf8_lossy(&err_bytes);
+        let snippet = read_error_snippet(resp, MAX_MCP_FRAME_BYTES as u64, 300);
         return Err(McpError::Transport(format!(
-            "mcp http status {status}: {}",
-            body.chars().take(300).collect::<String>()
+            "mcp http status {status}: {snippet}"
         )));
     }
     if let Some(new_sid) = resp
@@ -1188,73 +1129,30 @@ fn send_streamable_http_request(
         .unwrap_or(false);
     if is_sse {
         let mut reader = BufReader::new(resp);
-        let mut line = String::new();
-        let mut data_lines: Vec<String> = Vec::new();
-        let mut event_data_bytes: usize = 0;
-        loop {
-            match read_bounded_line(&mut reader, &mut line, MAX_MCP_FRAME_BYTES) {
-                BoundedLine::TimedOut => continue,
-                BoundedLine::TooLarge => {
-                    return Err(McpError::Transport(
-                        "streamable_http SSE frame exceeded 16 MiB limit".into(),
-                    ));
-                }
-                BoundedLine::Eof | BoundedLine::Error => {
-                    if !data_lines.is_empty() {
-                        let joined = data_lines.join("\n");
-                        if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
-                            dispatch_inline_notifications(&val, flags, progress_handlers);
-                            if let Some(res) = match_rpc_reply(&val, id) {
-                                return Ok(HttpRpcOutcome::Reply(res));
-                            }
-                        }
-                    }
-                    break;
-                }
-                BoundedLine::Line => {
-                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-                    if trimmed.is_empty() {
-                        if !data_lines.is_empty() {
-                            let joined = data_lines.join("\n");
-                            data_lines.clear();
-                            event_data_bytes = 0;
-                            if let Ok(val) = serde_json::from_str::<Value>(joined.trim()) {
-                                dispatch_inline_notifications(&val, flags, progress_handlers);
-                                if let Some(res) = match_rpc_reply(&val, id) {
-                                    return Ok(HttpRpcOutcome::Reply(res));
-                                }
-                            }
-                        }
-                    } else if let Some(data) = trimmed.strip_prefix("data:") {
-                        let piece = data.strip_prefix(' ').unwrap_or(data);
-                        event_data_bytes =
-                            event_data_bytes.saturating_add(piece.len().saturating_add(1));
-                        if event_data_bytes > MAX_MCP_FRAME_BYTES {
-                            return Err(McpError::Transport(
-                                "streamable_http SSE event exceeded 16 MiB limit".into(),
-                            ));
-                        }
-                        data_lines.push(piece.to_string());
-                    }
-                    line.clear();
+        let mut matched: Option<Result<Value, McpError>> = None;
+        consume_sse_stream(&mut reader, None, true, |_ev, data| {
+            if let Ok(val) = serde_json::from_str::<Value>(data) {
+                dispatch_inline_notifications(&val, flags, progress_handlers);
+                if let Some(res) = match_rpc_reply(&val, id) {
+                    matched = Some(res);
+                    return ControlFlow::Break(());
                 }
             }
-        }
-        return Err(McpError::Transport(
-            "streamable_http SSE response lacked matching JSON-RPC reply".into(),
-        ));
+            ControlFlow::Continue(())
+        })
+        .map_err(|reason| McpError::Transport(format!("streamable_http SSE {reason}")))?;
+        return matched.map(HttpRpcOutcome::Reply).ok_or_else(|| {
+            McpError::Transport(
+                "streamable_http SSE response lacked matching JSON-RPC reply".into(),
+            )
+        });
     }
-    let mut body = Vec::new();
-    resp.take((MAX_MCP_FRAME_BYTES as u64) + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| McpError::Transport(format!("failed reading json reply: {e}")))?;
-    if body.len() > MAX_MCP_FRAME_BYTES {
-        return Err(McpError::Transport(
-            "streamable_http JSON response exceeded 16 MiB limit".into(),
-        ));
-    }
-    let val: Value = serde_json::from_slice(&body)
-        .map_err(|e| McpError::Transport(format!("invalid json reply: {e}")))?;
+    let val = read_bounded_json(
+        resp,
+        MAX_MCP_FRAME_BYTES as u64,
+        "streamable_http",
+        McpError::Transport,
+    )?;
     dispatch_inline_notifications(&val, flags, progress_handlers);
     let reply = match_rpc_reply(&val, id)
         .ok_or_else(|| McpError::Transport("streamable_http JSON lacked matching id".into()))?;
@@ -1272,38 +1170,30 @@ fn attach_progress_token(params: &mut Value, token: &str) {
     }
 }
 
-fn text_field(val: &Value, key: &str) -> Option<String> {
-    val.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
 fn decode_resource(val: Value) -> Option<McpResource> {
-    let uri = text_field(&val, "uri")?;
-    let name = text_field(&val, "name").unwrap_or_else(|| uri.clone());
+    let uri = non_empty_str(&val, "uri")?;
+    let name = non_empty_str(&val, "name").unwrap_or_else(|| uri.clone());
     Some(McpResource {
         uri,
         name,
-        description: text_field(&val, "description"),
-        mime_type: text_field(&val, "mimeType"),
+        description: non_empty_str(&val, "description"),
+        mime_type: non_empty_str(&val, "mimeType"),
     })
 }
 
 fn decode_resource_template(val: Value) -> Option<McpResourceTemplate> {
-    let uri_template = text_field(&val, "uriTemplate")?;
-    let name = text_field(&val, "name").unwrap_or_else(|| uri_template.clone());
+    let uri_template = non_empty_str(&val, "uriTemplate")?;
+    let name = non_empty_str(&val, "name").unwrap_or_else(|| uri_template.clone());
     Some(McpResourceTemplate {
         uri_template,
         name,
-        description: text_field(&val, "description"),
-        mime_type: text_field(&val, "mimeType"),
+        description: non_empty_str(&val, "description"),
+        mime_type: non_empty_str(&val, "mimeType"),
     })
 }
 
 fn decode_resource_content(val: &Value, fallback_uri: &str) -> Option<McpResourceContent> {
-    let uri = text_field(val, "uri").unwrap_or_else(|| fallback_uri.to_string());
+    let uri = non_empty_str(val, "uri").unwrap_or_else(|| fallback_uri.to_string());
     let text = val.get("text").and_then(Value::as_str).map(ToString::to_string);
     let blob = val.get("blob").and_then(Value::as_str).map(ToString::to_string);
     if text.is_none() && blob.is_none() {
@@ -1311,37 +1201,37 @@ fn decode_resource_content(val: &Value, fallback_uri: &str) -> Option<McpResourc
     }
     Some(McpResourceContent {
         uri,
-        mime_type: text_field(val, "mimeType"),
+        mime_type: non_empty_str(val, "mimeType"),
         text,
         blob,
     })
 }
 
 fn decode_prompt(val: Value) -> Option<McpPrompt> {
-    let name = text_field(&val, "name")?;
+    let name = non_empty_str(&val, "name")?;
     let arguments = val
         .get("arguments")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|arg| {
-            let arg_name = text_field(arg, "name")?;
+            let arg_name = non_empty_str(arg, "name")?;
             Some(McpPromptArgument {
                 name: arg_name,
-                description: text_field(arg, "description"),
+                description: non_empty_str(arg, "description"),
                 required: arg.get("required").and_then(Value::as_bool).unwrap_or(false),
             })
         })
         .collect();
     Some(McpPrompt {
         name,
-        description: text_field(&val, "description"),
+        description: non_empty_str(&val, "description"),
         arguments,
     })
 }
 
 fn decode_prompt_message(val: &Value) -> Option<McpPromptMessage> {
-    let role = text_field(val, "role")?;
+    let role = non_empty_str(val, "role")?;
     let content = val.get("content")?.clone();
     Some(McpPromptMessage { role, content })
 }
@@ -1475,6 +1365,40 @@ impl<R: BufRead> Read for ChunkedBodyReader<R> {
     }
 }
 
+fn read_sse_header_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+    max_bytes: usize,
+    deadline: Instant,
+    shutdown_handle: &SseShutdownHandle,
+    label: &str,
+) -> Result<(), McpError> {
+    loop {
+        if Instant::now() >= deadline {
+            shutdown_handle.shutdown();
+            return Err(McpError::Transport(format!(
+                "timed out waiting for MCP SSE HTTP {label}"
+            )));
+        }
+        match read_bounded_line(reader, buf, max_bytes) {
+            BoundedLine::TimedOut => continue,
+            BoundedLine::TooLarge => {
+                shutdown_handle.shutdown();
+                return Err(McpError::Transport(format!(
+                    "mcp sse HTTP {label} exceeded header limit"
+                )));
+            }
+            BoundedLine::Eof | BoundedLine::Error => {
+                shutdown_handle.shutdown();
+                return Err(McpError::Transport(format!(
+                    "mcp sse connection closed before HTTP {label}"
+                )));
+            }
+            BoundedLine::Line => return Ok(()),
+        }
+    }
+}
+
 fn open_plain_http_sse(
     raw_url: &str,
     headers: &HeaderMap,
@@ -1540,33 +1464,16 @@ fn open_plain_http_sse(
 
     let mut reader = BufReader::new(stream);
     let header_deadline = Instant::now() + SSE_HANDSHAKE_TIMEOUT;
-    let mut header_bytes = 0usize;
     let mut status_line = String::new();
-    loop {
-        if Instant::now() >= header_deadline {
-            shutdown_handle.shutdown();
-            return Err(McpError::Transport(
-                "timed out waiting for MCP SSE HTTP response headers".into(),
-            ));
-        }
-        match read_bounded_line(&mut reader, &mut status_line, MAX_HTTP_HEADER_BYTES) {
-            BoundedLine::TimedOut => continue,
-            BoundedLine::TooLarge => {
-                shutdown_handle.shutdown();
-                return Err(McpError::Transport(
-                    "mcp sse HTTP status line exceeded header limit".into(),
-                ));
-            }
-            BoundedLine::Eof | BoundedLine::Error => {
-                shutdown_handle.shutdown();
-                return Err(McpError::Transport(
-                    "mcp sse connection closed before HTTP status line".into(),
-                ));
-            }
-            BoundedLine::Line => break,
-        }
-    }
-    header_bytes = header_bytes.saturating_add(status_line.len());
+    read_sse_header_line(
+        &mut reader,
+        &mut status_line,
+        MAX_HTTP_HEADER_BYTES,
+        header_deadline,
+        &shutdown_handle,
+        "status line",
+    )?;
+    let mut header_bytes = status_line.len();
     let status_code = status_line
         .split_whitespace()
         .nth(1)
@@ -1585,43 +1492,28 @@ fn open_plain_http_sse(
     let mut is_chunked = false;
     let mut hdr_line = String::new();
     loop {
-        if Instant::now() >= header_deadline {
-            shutdown_handle.shutdown();
-            return Err(McpError::Transport(
-                "timed out reading MCP SSE HTTP response headers".into(),
-            ));
-        }
         let max_rem = MAX_HTTP_HEADER_BYTES.saturating_sub(header_bytes);
-        match read_bounded_line(&mut reader, &mut hdr_line, max_rem) {
-            BoundedLine::TimedOut => continue,
-            BoundedLine::TooLarge => {
-                shutdown_handle.shutdown();
-                return Err(McpError::Transport(
-                    "mcp sse HTTP response headers exceeded 64 KiB limit".into(),
-                ));
-            }
-            BoundedLine::Eof | BoundedLine::Error => {
-                shutdown_handle.shutdown();
-                return Err(McpError::Transport(
-                    "mcp sse connection closed before end of HTTP headers".into(),
-                ));
-            }
-            BoundedLine::Line => {
-                header_bytes = header_bytes.saturating_add(hdr_line.len());
-                let trimmed = hdr_line.trim_end_matches(&['\r', '\n'][..]);
-                if trimmed.is_empty() {
-                    break;
-                }
-                if let Some((name, val)) = trimmed.split_once(':') {
-                    if name.trim().eq_ignore_ascii_case("transfer-encoding")
-                        && val.to_ascii_lowercase().contains("chunked")
-                    {
-                        is_chunked = true;
-                    }
-                }
-                hdr_line.clear();
+        read_sse_header_line(
+            &mut reader,
+            &mut hdr_line,
+            max_rem,
+            header_deadline,
+            &shutdown_handle,
+            "response headers",
+        )?;
+        header_bytes = header_bytes.saturating_add(hdr_line.len());
+        let trimmed = hdr_line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
             }
         }
+        hdr_line.clear();
     }
 
     let body_reader: Box<dyn BufRead + Send> = if is_chunked {
@@ -1650,13 +1542,11 @@ fn build_headers(
     session_id: Option<&str>,
 ) -> HeaderMap {
     let mut map = HeaderMap::new();
-    for (k, v) in defaults {
-        if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
-        {
-            map.insert(name, val);
-        }
-    }
-    for (k, v) in custom {
+    let pairs = defaults
+        .iter()
+        .map(|&(k, v)| (k, v))
+        .chain(custom.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    for (k, v) in pairs {
         if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
         {
             map.insert(name, val);
@@ -1807,46 +1697,38 @@ fn extract_rpc_result(val: Value) -> Result<Value, McpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::test_support::{
+        read_http_request, rpc_ok, spawn_mock_http_server, test_http_config, test_server_config,
+        test_sh_config, write_empty_http, write_json_http,
+    };
     use std::io::Read;
     use std::net::TcpListener;
 
-    fn read_http_request(stream: &mut std::net::TcpStream) -> (String, Value) {
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
-        let header_end = loop {
-            let n = stream.read(&mut tmp).unwrap();
-            if n == 0 {
-                break buf.len();
+    type ProgressLog = Arc<Mutex<Vec<(f64, Option<f64>, Option<String>)>>>;
+
+    fn wait_until(attempts: usize, interval: Duration, mut pred: impl FnMut() -> bool) -> bool {
+        for _ in 0..attempts {
+            if pred() {
+                return true;
             }
-            buf.extend_from_slice(&tmp[..n]);
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos + 4;
-            }
-        };
-        let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
-        let content_len = header_str
-            .lines()
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.eq_ignore_ascii_case("content-length")
-                    .then(|| v.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0);
-        while buf.len() < header_end + content_len {
-            let n = stream.read(&mut tmp).unwrap();
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&tmp[..n]);
+            thread::sleep(interval);
         }
-        let body = if content_len > 0 {
-            serde_json::from_slice(&buf[header_end..header_end + content_len])
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        };
-        (header_str, body)
+        false
+    }
+
+    fn cancel_on_progress_fixture() -> (Arc<AtomicBool>, ProgressLog, ProgressCallback) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = Arc::clone(&cancel);
+        let events: ProgressLog = Arc::new(Mutex::new(Vec::new()));
+        let events_cb = Arc::clone(&events);
+        let on_progress: ProgressCallback = Arc::new(move |p, total, msg| {
+            events_cb
+                .lock()
+                .unwrap()
+                .push((p, total, msg.map(ToString::to_string)));
+            cancel_trigger.store(true, Ordering::SeqCst);
+        });
+        (cancel, events, on_progress)
     }
 
     #[test]
@@ -1888,24 +1770,12 @@ mod tests {
 
         // Verify stdio child process does NOT receive parent API keys while receiving explicit cfg.env
         std::env::set_var("NOLA_TEST_SECRET_API_KEY", "super-secret-leak-check");
-        let mut custom_env = BTreeMap::new();
-        custom_env.insert("NOLA_EXPLICIT_VAR".into(), "allowed_val".into());
-        let cfg = McpServerConfig {
-            id: "envcheck".into(),
-            name: "EnvCheck".into(),
-            transport: McpTransport::Stdio,
-            enabled: true,
-            command: Some("/bin/sh".into()),
-            args: vec![
-                "-c".into(),
-                r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"secret":"%s","explicit":"%s"}}\n' "$NOLA_TEST_SECRET_API_KEY" "$NOLA_EXPLICIT_VAR""#.into(),
-            ],
-            env: custom_env,
-            url: None,
-            headers: BTreeMap::new(),
-            oauth_client_id: None,
-            oauth_scopes: vec![],
-        };
+        let mut cfg = test_sh_config(
+            "envcheck",
+            "EnvCheck",
+            r#"read line; printf '{"jsonrpc":"2.0","id":1,"result":{"secret":"%s","explicit":"%s"}}\n' "$NOLA_TEST_SECRET_API_KEY" "$NOLA_EXPLICIT_VAR""#,
+        );
+        cfg.env.insert("NOLA_EXPLICIT_VAR".into(), "allowed_val".into());
         let conn = McpConnection::open(&cfg, None).unwrap();
         let res = conn.request("ping", json!({})).unwrap();
         assert_eq!(res["secret"], "");
@@ -1923,130 +1793,96 @@ mod tests {
 
     #[test]
     fn pagination_resources_templates_and_prompts_over_streamable_http() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            for stream in listener.incoming().take(12) {
-                let mut stream = stream.unwrap();
-                let (_hdrs, req) = read_http_request(&mut stream);
-                let method = req["method"].as_str().unwrap_or("");
-                let id = req.get("id").cloned();
-                let cursor = req.pointer("/params/cursor").and_then(Value::as_str);
+        let (base, server) = spawn_mock_http_server(12, |stream, raw_req, _base| {
+            let req = raw_req.json_body();
+            let method = req["method"].as_str().unwrap_or("");
+            let id = req.get("id").cloned();
+            let cursor = req.pointer("/params/cursor").and_then(Value::as_str);
 
-                let resp_body = match (method, cursor) {
-                    ("initialize", _) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "protocolVersion": "2024-11-05",
-                            "capabilities": { "tools": {}, "resources": {}, "prompts": {} }
-                        }
-                    })
-                    .to_string(),
-                    ("notifications/initialized", _) => String::new(),
-                    ("tools/list", None) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "tools": [{"name": "t1", "description": "first", "inputSchema": {"type": "object"}}],
-                            "nextCursor": "p2"
-                        }
-                    })
-                    .to_string(),
-                    ("tools/list", Some("p2")) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "tools": [{"name": "t2", "description": "second", "inputSchema": {"type": "object"}}]
-                        }
-                    })
-                    .to_string(),
-                    ("resources/list", None) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resources": [{"uri": "file:///a.txt", "name": "a.txt", "mimeType": "text/plain"}],
-                            "nextCursor": "r2"
-                        }
-                    })
-                    .to_string(),
-                    ("resources/list", Some("r2")) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resources": [{"uri": "file:///b.txt", "name": "b.txt", "description": "doc B"}]
-                        }
-                    })
-                    .to_string(),
-                    ("resources/templates/list", None) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resourceTemplates": [{"uriTemplate": "repo://{owner}/{name}", "name": "Repo"}],
-                            "nextCursor": "rt2"
-                        }
-                    })
-                    .to_string(),
-                    ("resources/templates/list", Some("rt2")) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "resourceTemplates": [{"uriTemplate": "issue://{id}", "name": "Issue", "mimeType": "application/json"}]
-                        }
-                    })
-                    .to_string(),
-                    ("resources/read", _) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "contents": [{"uri": "file:///a.txt", "mimeType": "text/plain", "text": "hello resource"}]
-                        }
-                    })
-                    .to_string(),
-                    ("prompts/list", None) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "prompts": [{"name": "summarize", "description": "Summarize text", "arguments": [{"name": "topic", "required": true}]}],
-                            "nextCursor": "pr2"
-                        }
-                    })
-                    .to_string(),
-                    ("prompts/list", Some("pr2")) => json!({
-                        "jsonrpc": "2.0", "id": id,
-                        "result": {
-                            "prompts": [{"name": "review", "arguments": []}]
-                        }
-                    })
-                    .to_string(),
-                    ("prompts/get", _) => {
-                        assert_eq!(req["params"]["name"], "summarize");
-                        assert_eq!(req["params"]["arguments"]["topic"], "rust");
+            let reply = match (method, cursor) {
+                ("initialize", _) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": { "tools": {}, "resources": {}, "prompts": {} }
+                    }),
+                )),
+                ("notifications/initialized", _) => None,
+                ("tools/list", None) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "tools": [{"name": "t1", "description": "first", "inputSchema": {"type": "object"}}],
+                        "nextCursor": "p2"
+                    }),
+                )),
+                ("tools/list", Some("p2")) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "tools": [{"name": "t2", "description": "second", "inputSchema": {"type": "object"}}]
+                    }),
+                )),
+                ("resources/list", None) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "resources": [{"uri": "file:///a.txt", "name": "a.txt", "mimeType": "text/plain"}],
+                        "nextCursor": "r2"
+                    }),
+                )),
+                ("resources/list", Some("r2")) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "resources": [{"uri": "file:///b.txt", "name": "b.txt", "description": "doc B"}]
+                    }),
+                )),
+                ("resources/templates/list", None) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "resourceTemplates": [{"uriTemplate": "repo://{owner}/{name}", "name": "Repo"}],
+                        "nextCursor": "rt2"
+                    }),
+                )),
+                ("resources/templates/list", Some("rt2")) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "resourceTemplates": [{"uriTemplate": "issue://{id}", "name": "Issue", "mimeType": "application/json"}]
+                    }),
+                )),
+                ("resources/read", _) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "contents": [{"uri": "file:///a.txt", "mimeType": "text/plain", "text": "hello resource"}]
+                    }),
+                )),
+                ("prompts/list", None) => Some(rpc_ok(
+                    id,
+                    json!({
+                        "prompts": [{"name": "summarize", "description": "Summarize text", "arguments": [{"name": "topic", "required": true}]}],
+                        "nextCursor": "pr2"
+                    }),
+                )),
+                ("prompts/list", Some("pr2")) => Some(rpc_ok(
+                    id,
+                    json!({ "prompts": [{"name": "review", "arguments": []}] }),
+                )),
+                ("prompts/get", _) => {
+                    assert_eq!(req["params"]["name"], "summarize");
+                    assert_eq!(req["params"]["arguments"]["topic"], "rust");
+                    Some(rpc_ok(
+                        id,
                         json!({
-                            "jsonrpc": "2.0", "id": id,
-                            "result": {
-                                "messages": [{"role": "user", "content": {"type": "text", "text": "Summarize rust"}}]
-                            }
-                        })
-                        .to_string()
-                    }
-                    other => panic!("unexpected RPC: {other:?}"),
-                };
-
-                let http_resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp_body.len(),
-                    resp_body
-                );
-                let _ = stream.write_all(http_resp.as_bytes());
-                let _ = stream.flush();
+                            "messages": [{"role": "user", "content": {"type": "text", "text": "Summarize rust"}}]
+                        }),
+                    ))
+                }
+                other => panic!("unexpected RPC: {other:?}"),
+            };
+            match reply {
+                Some(body) => write_json_http(stream, "200 OK", &body),
+                None => write_empty_http(stream, "200 OK"),
             }
         });
 
-        let cfg = McpServerConfig {
-            id: "pag".into(),
-            name: "Paginated".into(),
-            transport: McpTransport::StreamableHttp,
-            enabled: true,
-            command: None,
-            args: vec![],
-            env: BTreeMap::new(),
-            url: Some(format!("http://{addr}/mcp")),
-            headers: BTreeMap::new(),
-            oauth_client_id: None,
-            oauth_scopes: vec![],
-        };
+        let cfg = test_http_config("pag", "Paginated", format!("{base}/mcp"));
         let conn = McpConnection::open(&cfg, None).unwrap();
         conn.initialize().unwrap();
         assert!(conn.supports_resources());
@@ -2122,31 +1958,12 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        let cfg = McpServerConfig {
-            id: "notify".into(),
-            name: "Notify".into(),
-            transport: McpTransport::Stdio,
-            enabled: true,
-            command: Some("/bin/sh".into()),
-            args: vec!["-c".into(), script.into()],
-            env: BTreeMap::new(),
-            url: None,
-            headers: BTreeMap::new(),
-            oauth_client_id: None,
-            oauth_scopes: vec![],
-        };
+        let cfg = test_sh_config("notify", "Notify", script);
         let conn = McpConnection::open(&cfg, None).unwrap();
 
         let t1 = conn.list_tools().unwrap();
         assert_eq!(t1[0]["name"], "tool_v1");
-        // Give reader thread a moment to ingest the trailing notification
-        for _ in 0..40 {
-            if conn.tools_list_dirty() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(conn.tools_list_dirty());
+        assert!(wait_until(40, Duration::from_millis(10), || conn.tools_list_dirty()));
         let t2 = conn.list_tools().unwrap();
         assert_eq!(t2[0]["name"], "tool_v2");
         // No notification emitted on v2 -> stays clean and cached
@@ -2156,25 +1973,13 @@ done
 
         let r1 = conn.list_resources().unwrap();
         assert_eq!(r1[0].uri, "mem://v1");
-        for _ in 0..40 {
-            if conn.resources_list_dirty() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(conn.resources_list_dirty());
+        assert!(wait_until(40, Duration::from_millis(10), || conn.resources_list_dirty()));
         let r2 = conn.list_resources().unwrap();
         assert_eq!(r2[0].uri, "mem://v2");
 
         let p1 = conn.list_prompts().unwrap();
         assert_eq!(p1[0].name, "prompt_v1");
-        for _ in 0..40 {
-            if conn.prompts_list_dirty() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(conn.prompts_list_dirty());
+        assert!(wait_until(40, Duration::from_millis(10), || conn.prompts_list_dirty()));
         let p2 = conn.list_prompts().unwrap();
         assert_eq!(p2[0].name, "prompt_v2");
     }
@@ -2200,35 +2005,10 @@ while IFS= read -r line; do
 done
 "#
         );
-        let cfg = McpServerConfig {
-            id: "cancel".into(),
-            name: "Cancel".into(),
-            transport: McpTransport::Stdio,
-            enabled: true,
-            command: Some("/bin/sh".into()),
-            args: vec!["-c".into(), script],
-            env: BTreeMap::new(),
-            url: None,
-            headers: BTreeMap::new(),
-            oauth_client_id: None,
-            oauth_scopes: vec![],
-        };
+        let cfg = test_sh_config("cancel", "Cancel", script);
         let conn = McpConnection::open(&cfg, None).unwrap();
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_trigger = Arc::clone(&cancel);
-        let progress_events = Arc::new(Mutex::new(Vec::<(f64, Option<f64>, Option<String>)>::new()));
-        let progress_events_cb = Arc::clone(&progress_events);
-
-        let on_progress: ProgressCallback = Arc::new(move |p, total, msg| {
-            progress_events_cb
-                .lock()
-                .unwrap()
-                .push((p, total, msg.map(ToString::to_string)));
-            // Trigger cancellation as soon as progress arrives!
-            cancel_trigger.store(true, Ordering::SeqCst);
-        });
-
+        let (cancel, progress_events, on_progress) = cancel_on_progress_fixture();
         let err = conn
             .call_tool_with_options("slow_op", json!({"x": 1}), Some(cancel), Some(on_progress))
             .unwrap_err();
@@ -2240,13 +2020,10 @@ done
 
         // Verify the child received `notifications/cancelled` with requestId & reason
         let mut recorded = String::new();
-        for _ in 0..40 {
+        wait_until(40, Duration::from_millis(20), || {
             recorded = std::fs::read_to_string(&marker_path).unwrap_or_default();
-            if !recorded.trim().is_empty() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+            !recorded.trim().is_empty()
+        });
         let cancelled_frame: Value = serde_json::from_str(recorded.trim()).unwrap();
         assert_eq!(cancelled_frame["method"], "notifications/cancelled");
         assert_eq!(cancelled_frame["params"]["requestId"], 1);
@@ -2269,7 +2046,7 @@ done
                 let mut stream = stream.unwrap();
                 let cancelled_flag = Arc::clone(&cancelled_flag_srv);
                 handles.push(thread::spawn(move || {
-                    let (_hdrs, req) = read_http_request(&mut stream);
+                    let req = read_http_request(&mut stream).json_body();
                     let method = req["method"].as_str().unwrap_or("");
                     if method == "tools/call" {
                         let tok = req
@@ -2295,18 +2072,13 @@ done
                         let _ = stream.write_all(frame.as_bytes());
                         let _ = stream.flush();
                         // Hold connection open briefly until cancelled arrives
-                        for _ in 0..40 {
-                            if cancelled_flag.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(20));
-                        }
+                        wait_until(40, Duration::from_millis(20), || {
+                            cancelled_flag.load(Ordering::SeqCst)
+                        });
                     } else if method == "notifications/cancelled" {
                         assert_eq!(req["params"]["requestId"], 1);
                         cancelled_flag.store(true, Ordering::SeqCst);
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        );
+                        write_empty_http(&mut stream, "202 Accepted");
                     }
                 }));
             }
@@ -2315,33 +2087,10 @@ done
             }
         });
 
-        let cfg = McpServerConfig {
-            id: "http-cancel".into(),
-            name: "HttpCancel".into(),
-            transport: McpTransport::StreamableHttp,
-            enabled: true,
-            command: None,
-            args: vec![],
-            env: BTreeMap::new(),
-            url: Some(format!("http://{addr}/mcp")),
-            headers: BTreeMap::new(),
-            oauth_client_id: None,
-            oauth_scopes: vec![],
-        };
+        let cfg = test_http_config("http-cancel", "HttpCancel", format!("http://{addr}/mcp"));
         let conn = McpConnection::open(&cfg, None).unwrap();
 
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_trigger = Arc::clone(&cancel);
-        let progress_seen = Arc::new(Mutex::new(Vec::new()));
-        let progress_seen_cb = Arc::clone(&progress_seen);
-        let on_progress: ProgressCallback = Arc::new(move |p, t, m| {
-            progress_seen_cb
-                .lock()
-                .unwrap()
-                .push((p, t, m.map(ToString::to_string)));
-            cancel_trigger.store(true, Ordering::SeqCst);
-        });
-
+        let (cancel, progress_seen, on_progress) = cancel_on_progress_fixture();
         let err = conn
             .call_tool_with_options("slow_http", json!({}), Some(cancel), Some(on_progress))
             .unwrap_err();
@@ -2363,19 +2112,7 @@ id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2024-11-05","capabilities":{}}}\n' "$id"
 exit 0
 "#;
-        let cfg = McpServerConfig {
-            id: "race-exit".into(),
-            name: "RaceExit".into(),
-            transport: McpTransport::Stdio,
-            enabled: true,
-            command: Some("/bin/sh".into()),
-            args: vec!["-c".into(), script.into()],
-            env: BTreeMap::new(),
-            url: None,
-            headers: BTreeMap::new(),
-            oauth_client_id: None,
-            oauth_scopes: vec![],
-        };
+        let cfg = test_sh_config("race-exit", "RaceExit", script);
         let conn = Arc::new(McpConnection::open(&cfg, None).unwrap());
         conn.initialize().unwrap();
 
@@ -2445,19 +2182,8 @@ exit 0
             }
         });
 
-        let cfg = McpServerConfig {
-            id: "sse-drop-test".into(),
-            name: "SSE Drop".into(),
-            transport: McpTransport::ServerSentEvents,
-            command: None,
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            url: Some(format!("http://{addr}/sse")),
-            headers: BTreeMap::new(),
-            enabled: true,
-            oauth_client_id: None,
-            oauth_scopes: Vec::new(),
-        };
+        let mut cfg = test_server_config("sse-drop-test", "SSE Drop", McpTransport::ServerSentEvents);
+        cfg.url = Some(format!("http://{addr}/sse"));
         let conn = McpConnection::open(&cfg, None).unwrap();
         let drop_started = Instant::now();
         drop(conn);

@@ -1,224 +1,110 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::test_support::TestAppEnv;
+
+fn ok(store: &Store, suite: &ModulesSuite, cmd: &str, args: &Value) -> Value {
+    dispatch_command(store, suite, cmd, args)
+        .unwrap_or_else(|e| panic!("daemon '{cmd}' failed: {e:?}"))
+}
+
+fn room_ok(store: &Store, suite: &ModulesSuite, args: &Value) -> Value {
+    dispatch_agent_room_command(store, suite, args)
+        .unwrap_or_else(|e| panic!("agent_room failed: {e:?}"))
+}
 
 #[test]
 fn daemon_model_agent_room_and_top_level_gap_commands_work() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // 1. Model domain commands
-    let acct = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"operation": "save_account", "id": "acct-1", "label": "Work"}),
-    )
-    .unwrap();
+    let acct = ok(&store, &suite, "model", &json!({"operation": "save_account", "id": "acct-1", "label": "Work"}));
     assert_eq!(acct["ok"], true);
     assert_eq!(acct["id"], "acct-1");
 
-    let conn = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let conn = ok(&store, &suite, "model", &json!({
             "operation": "save_connection",
             "id": "conn-1",
             "endpoint": "https://example.invalid/v1",
             "protocol": "siwc_responses",
             "models": ["gpt-5"]
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(conn["ok"], true);
 
-    let cap = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let cap = ok(&store, &suite, "model", &json!({
             "operation": "set_connection_capability_override",
             "connection_id": "conn-1",
             "model_id": "gpt-5",
             "capabilities": {"reasoning": true}
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(cap["ok"], true);
 
-    let catalog = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let catalog = ok(&store, &suite, "model", &json!({
             "operation": "refresh_connection_catalog",
             "connection_id": "conn-1",
             "models": ["gpt-5", "gpt-5-mini"]
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(catalog["models"].as_array().unwrap().len(), 2);
 
-    let cfg_models = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let cfg_models = ok(&store, &suite, "model", &json!({
             "operation": "configure_connection_models",
             "connection_id": "conn-1",
             "enabled_model_ids": ["conn-1:gpt-5"],
             "selected_model_id": "conn-1:gpt-5"
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(cfg_models["ok"], true);
 
     // 2. Agent room create + submission lifecycle
-    let room = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "create", "id": "room-1", "name": "War Room"}}),
-    )
-    .unwrap();
+    let room = room_ok(&store, &suite, &json!({"command": {"type": "create", "id": "room-1", "name": "War Room"}}));
     assert_eq!(room["room"]["id"], "room-1");
 
-    let sub = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submit", "room_id": "room-1", "content": "Review PR"}}),
-    )
-    .unwrap();
+    let sub = room_ok(&store, &suite, &json!({"command": {"type": "submit", "room_id": "room-1", "content": "Review PR"}}));
     let sub_id = sub["submission_id"].as_str().unwrap().to_string();
 
-    let got_sub = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submission", "submission_id": sub_id}}),
-    )
-    .unwrap();
+    let got_sub = room_ok(&store, &suite, &json!({"command": {"type": "submission", "submission_id": sub_id}}));
     assert_eq!(got_sub["submission_id"], sub_id);
 
-    let subs = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submissions", "room_id": "room-1"}}),
-    )
-    .unwrap();
+    let subs = room_ok(&store, &suite, &json!({"command": {"type": "submissions", "room_id": "room-1"}}));
     assert_eq!(subs.as_array().unwrap().len(), 1);
 
-    let sel = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "select_recipient", "room_id": "room-1", "submission_id": sub_id, "recipient_id": "reviewer"}}),
-    )
-    .unwrap();
+    let sel = room_ok(&store, &suite, &json!({"command": {"type": "select_recipient", "room_id": "room-1", "submission_id": sub_id, "recipient_id": "reviewer"}}));
     assert_eq!(sel["recipient_id"], "reviewer");
 
-    let prep = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "prepare_execution", "room_id": "room-1", "submission_id": sub_id}}),
-    )
-    .unwrap();
+    let prep = room_ok(&store, &suite, &json!({"command": {"type": "prepare_execution", "room_id": "room-1", "submission_id": sub_id}}));
     assert_eq!(prep["ready"], true);
 
-    let claimed = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "claim_execution", "room_id": "room-1", "submission_id": sub_id}}),
-    )
-    .unwrap();
+    let claimed = room_ok(&store, &suite, &json!({"command": {"type": "claim_execution", "room_id": "room-1", "submission_id": sub_id}}));
     assert_eq!(claimed["claimed"], true);
 
-    let intent = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "execution_intent", "room_id": "room-1"}}),
-    )
-    .unwrap();
+    let intent = room_ok(&store, &suite, &json!({"command": {"type": "execution_intent", "room_id": "room-1"}}));
     assert_eq!(intent["found"], true);
 
-    let reconciled = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "reconcile_execution", "submission_id": sub_id, "status": "completed"}}),
-    )
-    .unwrap();
+    let reconciled = room_ok(&store, &suite, &json!({"command": {"type": "reconcile_execution", "submission_id": sub_id, "status": "completed"}}));
     assert_eq!(reconciled["reconciled"], true);
 
-    let sub2 = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submit", "room_id": "room-1", "content": "Second"}}),
-    )
-    .unwrap();
+    let sub2 = room_ok(&store, &suite, &json!({"command": {"type": "submit", "room_id": "room-1", "content": "Second"}}));
     let sub2_id = sub2["submission_id"].as_str().unwrap().to_string();
-    let failed = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "fail_submission", "submission_id": sub2_id, "error": "boom"}}),
-    )
-    .unwrap();
+    let failed = room_ok(&store, &suite, &json!({"command": {"type": "fail_submission", "submission_id": sub2_id, "error": "boom"}}));
     assert_eq!(failed["failed"], true);
 
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submit", "room_id": "room-1", "content": "Third"}}),
-    )
-    .unwrap();
-    let cancelled = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "cancel_pending", "room_id": "room-1"}}),
-    )
-    .unwrap();
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "submit", "room_id": "room-1", "content": "Third"}}));
+    let cancelled = room_ok(&store, &suite, &json!({"command": {"type": "cancel_pending", "room_id": "room-1"}}));
     assert_eq!(cancelled["cancelled_count"], 1);
 
     // 3. Top-level commands
-    let g = dispatch_command(
-        &store,
-        &suite,
-        "upsert_permission_grant",
-        &json!({"conversation_id": "c1", "grant": {"id": "g1", "tool": "bash"}}),
-    )
-    .unwrap();
+    let g = ok(&store, &suite, "upsert_permission_grant", &json!({"conversation_id": "c1", "grant": {"id": "g1", "tool": "bash"}}));
     assert_eq!(g["grants"].as_array().unwrap().len(), 1);
 
-    let rg = dispatch_command(
-        &store,
-        &suite,
-        "revoke_permission_grant",
-        &json!({"conversation_id": "c1", "grant_id": "g1"}),
-    )
-    .unwrap();
+    let rg = ok(&store, &suite, "revoke_permission_grant", &json!({"conversation_id": "c1", "grant_id": "g1"}));
     assert_eq!(rg["revoked"], true);
 
-    let imp = dispatch_command(
-        &store,
-        &suite,
-        "import_conversation_transcript",
-        &json!({"conversation_id": "c1", "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]}),
-    )
-    .unwrap();
+    let imp = ok(&store, &suite, "import_conversation_transcript", &json!({"conversation_id": "c1", "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]}));
     assert_eq!(imp["imported_count"], 2);
 
-    let hist = dispatch_command(
-        &store,
-        &suite,
-        "query_canonical_history",
-        &json!({"conversation_id": "c1"}),
-    )
-    .unwrap();
+    let hist = ok(&store, &suite, "query_canonical_history", &json!({"conversation_id": "c1"}));
     assert_eq!(hist["total"], 2);
 
-    let adm = dispatch_command(
-        &store,
-        &suite,
-        "admit_host_output",
-        &json!({
+    let adm = ok(&store, &suite, "admit_host_output", &json!({
             "arguments": {
                 "routes": [{
                     "route": {
@@ -230,121 +116,53 @@ fn daemon_model_agent_room_and_top_level_gap_commands_work() {
                 }],
                 "preference": {"explicit": 2048}
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(adm["resolved"]["source"], "explicit_preference");
     assert_eq!(adm["resolved"]["tokens"], 2048);
 
-    let guid = dispatch_command(
-        &store,
-        &suite,
-        "submit_task_guidance",
-        &json!({"task_id": "t1", "guidance": "focus"}),
-    )
-    .unwrap();
+    let guid = ok(&store, &suite, "submit_task_guidance", &json!({"task_id": "t1", "guidance": "focus"}));
     assert_eq!(guid["ok"], true);
-    let load_guid = dispatch_command(
-        &store,
-        &suite,
-        "load_task_guidance_receipt",
-        &json!({"task_id": "t1"}),
-    )
-    .unwrap();
+    let load_guid = ok(&store, &suite, "load_task_guidance_receipt", &json!({"task_id": "t1"}));
     assert_eq!(load_guid["found"], true);
 
-    let cancel_owned = dispatch_command(
-        &store,
-        &suite,
-        "request_owned_cancellation",
-        &json!({"run_id": "run-1"}),
-    )
-    .unwrap();
+    let cancel_owned = ok(&store, &suite, "request_owned_cancellation", &json!({"run_id": "run-1"}));
     assert_eq!(cancel_owned["cancelled"], true);
 
-    let cur = dispatch_command(
-        &store,
-        &suite,
-        "current_run",
-        &json!({"conversation_id": "c1"}),
-    )
-    .unwrap();
+    let cur = ok(&store, &suite, "current_run", &json!({"conversation_id": "c1"}));
     assert_eq!(cur["active"], false);
 
-    let ctx_usage = dispatch_command(
-        &store,
-        &suite,
-        "local_run_context_usage",
-        &json!({"conversation_id": "c1"}),
-    )
-    .unwrap();
+    let ctx_usage = ok(&store, &suite, "local_run_context_usage", &json!({"conversation_id": "c1"}));
     assert_eq!(ctx_usage["conversation_id"], "c1");
 
-    let sources = dispatch_command(
-        &store,
-        &suite,
-        "read_conversation_tool_sources",
-        &json!({"conversation_id": "c1"}),
-    )
-    .unwrap();
+    let sources = ok(&store, &suite, "read_conversation_tool_sources", &json!({"conversation_id": "c1"}));
     assert!(sources["mcp_servers"].is_array());
 
-    let stg = dispatch_command(
-        &store,
-        &suite,
-        "stage_archive_manifest",
-        &json!({"entries": []}),
-    )
-    .unwrap();
+    let stg = ok(&store, &suite, "stage_archive_manifest", &json!({"entries": []}));
     assert_eq!(stg["staged"], true);
 
-    let beg = dispatch_command(&store, &suite, "begin_archive_restore", &json!({})).unwrap();
+    let beg = ok(&store, &suite, "begin_archive_restore", &json!({}));
     let rid = beg["restore_id"].as_str().unwrap().to_string();
-    let com = dispatch_command(
-        &store,
-        &suite,
-        "commit_archive_restore",
-        &json!({"restore_id": rid}),
-    )
-    .unwrap();
+    let com = ok(&store, &suite, "commit_archive_restore", &json!({"restore_id": rid}));
     assert_eq!(com["status"], "committed");
-    let rev = dispatch_command(&store, &suite, "archive_directory_revision", &json!({})).unwrap();
+    let rev = ok(&store, &suite, "archive_directory_revision", &json!({}));
     assert_eq!(rev, json!(2));
 
     // Canonical resolve_chat_model state machine & put_product_setting_checked CAS/validation
-    let bad_default = dispatch_command(
-        &store,
-        &suite,
-        "resolve_chat_model",
-        &json!({"intent": {"kind": "inherit"}, "default_value_json": "{}", "candidates": []}),
-    )
-    .unwrap();
+    let bad_default = ok(&store, &suite, "resolve_chat_model", &json!({"intent": {"kind": "inherit"}, "default_value_json": "{}", "candidates": []}));
     assert_eq!(bad_default, json!({"kind": "invalid_configuration"}));
-    let explicit_overrides_bad = dispatch_command(
-        &store,
-        &suite,
-        "resolve_chat_model",
-        &json!({
+    let explicit_overrides_bad = ok(&store, &suite, "resolve_chat_model", &json!({
             "intent": {"kind": "explicit", "profile_id": "api:valid"},
             "default_value_json": "{}",
             "candidates": [{"profile_id": "api:valid", "allowed_for_chat": true, "availability": "available"}]
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         explicit_overrides_bad,
         json!({"kind": "resolved", "profile_id": "api:valid", "origin": "conversation"})
     );
-    let unavail = dispatch_command(
-        &store,
-        &suite,
-        "resolve_chat_model",
-        &json!({
+    let unavail = ok(&store, &suite, "resolve_chat_model", &json!({
             "intent": {"kind": "explicit", "profile_id": "api:restricted"},
             "candidates": [{"profile_id": "api:restricted", "allowed_for_chat": false, "availability": "available"}]
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         unavail,
         json!({"kind": "unavailable", "profile_id": "api:restricted", "origin": "conversation", "reason": "not_allowed_for_chat"})
@@ -357,13 +175,7 @@ fn daemon_model_agent_room_and_top_level_gap_commands_work() {
     )
     .is_err());
     let valid_profile = r#"{"version":1,"selection":{"kind":"profile","profile_id":"local:b"}}"#;
-    let saved = dispatch_command(
-        &store,
-        &suite,
-        "put_product_setting_checked",
-        &json!({"key": "chat.default_model", "value_json": valid_profile, "updated_at_ms": 10}),
-    )
-    .unwrap();
+    let saved = ok(&store, &suite, "put_product_setting_checked", &json!({"key": "chat.default_model", "value_json": valid_profile, "updated_at_ms": 10}));
     assert_eq!(saved["revision"], 1);
     assert!(dispatch_command(
         &store,
@@ -373,87 +185,31 @@ fn daemon_model_agent_room_and_top_level_gap_commands_work() {
     )
     .is_err());
     let valid_auto = r#"{"version":1,"selection":{"kind":"automatic"}}"#;
-    let updated = dispatch_command(
-        &store,
-        &suite,
-        "put_product_setting_checked",
-        &json!({"key": "chat.default_model", "value_json": valid_auto, "expected_revision": 1, "updated_at_ms": 12}),
-    )
-    .unwrap();
+    let updated = ok(&store, &suite, "put_product_setting_checked", &json!({"key": "chat.default_model", "value_json": valid_auto, "expected_revision": 1, "updated_at_ms": 12}));
     assert_eq!(updated["revision"], 2);
-    let no_cand = dispatch_command(
-        &store,
-        &suite,
-        "resolve_chat_model",
-        &json!({"intent": {"kind": "inherit"}, "default_value_json": valid_auto, "candidates": []}),
-    )
-    .unwrap();
+    let no_cand = ok(&store, &suite, "resolve_chat_model", &json!({"intent": {"kind": "inherit"}, "default_value_json": valid_auto, "candidates": []}));
     assert_eq!(no_cand, json!({"kind": "no_automatic_candidate"}));
 
-    let up = dispatch_command(
-        &store,
-        &suite,
-        "begin_content_upload",
-        &json!({"owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}, "expected_utf8_bytes": 5}),
-    )
-    .unwrap();
+    let up = ok(&store, &suite, "begin_content_upload", &json!({"owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}, "expected_utf8_bytes": 5}));
     let uid = up["upload_id"].as_str().unwrap().to_string();
-    let app_c = dispatch_command(
-        &store,
-        &suite,
-        "append_content_chunk",
-        &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}, "offset_bytes": 0, "text": "hello"}),
-    )
-    .unwrap();
+    let app_c = ok(&store, &suite, "append_content_chunk", &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}, "offset_bytes": 0, "text": "hello"}));
     assert_eq!(app_c["committed_utf8_bytes"], 5);
-    let read_c = dispatch_command(
-        &store,
-        &suite,
-        "read_content_upload_chunk",
-        &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}, "offset_bytes": 0}),
-    )
-    .unwrap();
+    let read_c = ok(&store, &suite, "read_content_upload_chunk", &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}, "offset_bytes": 0}));
     assert_eq!(read_c["text"], "hello");
-    let seal = dispatch_command(
-        &store,
-        &suite,
-        "seal_content_upload",
-        &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}}),
-    )
-    .unwrap();
+    let seal = ok(&store, &suite, "seal_content_upload", &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}}));
     assert_eq!(seal["state"], "sealed");
-    let prog = dispatch_command(
-        &store,
-        &suite,
-        "content_upload_progress",
-        &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}}),
-    )
-    .unwrap();
+    let prog = ok(&store, &suite, "content_upload_progress", &json!({"upload_id": uid, "owner": {"conversation_id": "c1", "import_id": "imp1", "part_id": "p1"}}));
     assert_eq!(prog["state"], "sealed");
 
-    let rt = dispatch_command(
-        &store,
-        &suite,
-        "runtime_task",
-        &json!({"operation": "start", "task_id": "rt-1", "conversation_id": "c1"}),
-    )
-    .unwrap();
+    let rt = ok(&store, &suite, "runtime_task", &json!({"operation": "start", "task_id": "rt-1", "conversation_id": "c1"}));
     assert_eq!(rt["task"]["status"], "running");
-    let rt_list = dispatch_command(
-        &store,
-        &suite,
-        "runtime_task",
-        &json!({"operation": "list", "conversation_id": "c1"}),
-    )
-    .unwrap();
+    let rt_list = ok(&store, &suite, "runtime_task", &json!({"operation": "list", "conversation_id": "c1"}));
     assert_eq!(rt_list["tasks"].as_array().unwrap().len(), 1);
 }
 
 #[test]
 fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir, store, suite } = TestAppEnv::new();
 
     // 1. Real Sync Engine backed by Store sync_changes & sync_cursors
     store
@@ -467,37 +223,19 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
             resolved: false,
         })
         .unwrap();
-    let pending = dispatch_command(&store, &suite, "pending_sync_changes", &json!({})).unwrap();
+    let pending = ok(&store, &suite, "pending_sync_changes", &json!({}));
     assert_eq!(pending.as_array().unwrap().len(), 1);
     assert_eq!(pending[0]["id"], "chg-local-1");
 
-    let resolved = dispatch_command(
-        &store,
-        &suite,
-        "resolve_sync_change",
-        &json!({"id": "chg-local-1"}),
-    )
-    .unwrap();
+    let resolved = ok(&store, &suite, "resolve_sync_change", &json!({"id": "chg-local-1"}));
     assert_eq!(resolved, json!(true));
     let pending_after =
-        dispatch_command(&store, &suite, "pending_sync_changes", &json!({})).unwrap();
+        ok(&store, &suite, "pending_sync_changes", &json!({}));
     assert!(pending_after.as_array().unwrap().is_empty());
 
-    let saved_cur = dispatch_command(
-        &store,
-        &suite,
-        "save_sync_cursor",
-        &json!({"replica_id": "peer-a", "cursor": 42}),
-    )
-    .unwrap();
+    let saved_cur = ok(&store, &suite, "save_sync_cursor", &json!({"replica_id": "peer-a", "cursor": 42}));
     assert_eq!(saved_cur["cursor"], 42);
-    let got_cur = dispatch_command(
-        &store,
-        &suite,
-        "get_sync_cursor",
-        &json!({"replica_id": "peer-a"}),
-    )
-    .unwrap();
+    let got_cur = ok(&store, &suite, "get_sync_cursor", &json!({"replica_id": "peer-a"}));
     assert_eq!(got_cur["cursor"], 42);
 
     // apply_remote_sync_page applies idempotently and updates cursor
@@ -511,7 +249,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
             ]
         }
     });
-    let r1 = dispatch_command(&store, &suite, "apply_remote_sync_page", &page).unwrap();
+    let r1 = ok(&store, &suite, "apply_remote_sync_page", &page);
     assert_eq!(r1["applied"], 2);
     assert_eq!(r1["skipped"], 0);
     assert_eq!(r1["cursor"], 55);
@@ -521,7 +259,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     );
 
     // Re-applying same page MUST skip idempotently!
-    let r2 = dispatch_command(&store, &suite, "apply_remote_sync_page", &page).unwrap();
+    let r2 = ok(&store, &suite, "apply_remote_sync_page", &page);
     assert_eq!(r2["applied"], 0);
     assert_eq!(r2["skipped"], 2);
 
@@ -576,13 +314,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
         )
         .unwrap();
 
-    let branched = dispatch_command(
-        &store,
-        &suite,
-        "branch_conversation",
-        &json!({"conversation_id": "conv-src", "up_to_seq": e2.seq}),
-    )
-    .unwrap();
+    let branched = ok(&store, &suite, "branch_conversation", &json!({"conversation_id": "conv-src", "up_to_seq": e2.seq}));
     let new_id = branched["conversation"]["id"].as_str().unwrap().to_string();
     let new_state = store
         .get_kv(&format!("session_state:{new_id}"))
@@ -596,13 +328,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     );
 
     // truncate_conversation & prepare_edited_resend atomically trim session_state
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "prepare_edited_resend",
-        &json!({"conversation_id": "conv-src", "from_seq": e2.seq}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "prepare_edited_resend", &json!({"conversation_id": "conv-src", "from_seq": e2.seq}));
     let trimmed_state = store.get_kv("session_state:conv-src").unwrap().unwrap();
     assert_eq!(trimmed_state["history"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -632,13 +358,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
             .append_event(&projection_scope, "projection", json!({}), 100)
             .unwrap();
     }
-    let window = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_projection_window_v1",
-        &json!({"conversation_id":"conv-src","limit":1}),
-    )
-    .unwrap();
+    let window = ok(&store, &suite, "load_conversation_projection_window_v1", &json!({"conversation_id":"conv-src","limit":1}));
     assert_eq!(
         window["assistant_journal_heads"].as_array().unwrap().len(),
         1
@@ -649,13 +369,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
     assert_eq!(reply["parts"][0]["kind"], "error");
     assert_eq!(reply["parts"][0]["message"], "upstream unavailable");
     store.truncate_events_from("conv-src", failed.seq).unwrap();
-    let updated = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_projection_window_update_v1",
-        &json!({"conversation_id":"conv-src","after_sequence":window["event_sequence"],"limit":1}),
-    )
-    .unwrap();
+    let updated = ok(&store, &suite, "load_conversation_projection_window_update_v1", &json!({"conversation_id":"conv-src","after_sequence":window["event_sequence"],"limit":1}));
     assert!(
         updated["event_sequence"].as_u64().unwrap() > window["event_sequence"].as_u64().unwrap()
     );
@@ -672,13 +386,7 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
             &json!({"id": "pg-1", "session_id": "conv-src", "tool": "bash", "active": true}),
         )
         .unwrap();
-    let perm_proj = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_permission_projection_v1",
-        &json!({"conversation_id": "conv-src"}),
-    )
-    .unwrap();
+    let perm_proj = ok(&store, &suite, "load_conversation_permission_projection_v1", &json!({"conversation_id": "conv-src"}));
     assert_eq!(perm_proj["grants"].as_array().unwrap().len(), 1);
     assert_eq!(perm_proj["grants"][0]["id"], "pg-1");
 
@@ -698,169 +406,67 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
             }),
         )
         .unwrap();
-    let rec_run = dispatch_command(
-        &store,
-        &suite,
-        "inspect_run_recovery",
-        &json!({"conversation_id": "conv-src"}),
-    )
-    .unwrap();
+    let rec_run = ok(&store, &suite, "inspect_run_recovery", &json!({"conversation_id": "conv-src"}));
     assert_eq!(rec_run["recoverable"], true);
     assert_eq!(rec_run["state"], "interrupted");
 
-    let rec_eff = dispatch_command(
-        &store,
-        &suite,
-        "inspect_unknown_effect_recovery",
-        &json!({"conversation_id": "conv-src"}),
-    )
-    .unwrap();
+    let rec_eff = ok(&store, &suite, "inspect_unknown_effect_recovery", &json!({"conversation_id": "conv-src"}));
     assert_eq!(rec_eff["pending"], true);
 
-    let rec_owned = dispatch_command(
-        &store,
-        &suite,
-        "inspect_owned_task_recovery",
-        &json!({"conversation_id": "conv-src"}),
-    )
-    .unwrap();
+    let rec_owned = ok(&store, &suite, "inspect_owned_task_recovery", &json!({"conversation_id": "conv-src"}));
     assert_eq!(rec_owned["pending"], true);
 
     // 4. Direct event range / FTS historical reads
-    let hist_part = dispatch_command(
-        &store,
-        &suite,
-        "read_historical_part",
-        &json!({"conversation_id": "conv-src", "seq": 1}),
-    )
-    .unwrap();
+    let hist_part = ok(&store, &suite, "read_historical_part", &json!({"conversation_id": "conv-src", "seq": 1}));
     assert_eq!(hist_part["found"], true);
     assert_eq!(hist_part["content"], "first");
 
-    let range_fts = dispatch_command(
-        &store,
-        &suite,
-        "read_conversation_text_range",
-        &json!({"conversation_id": "conv-src", "query": "first"}),
-    )
-    .unwrap();
+    let range_fts = ok(&store, &suite, "read_conversation_text_range", &json!({"conversation_id": "conv-src", "query": "first"}));
     assert!(range_fts["text"].as_str().unwrap().contains("first"));
 
     // 5. Missing canonical & resource RPCs
-    let pdf = dispatch_command(
-        &store,
-        &suite,
-        "put_conversation_pdf_resource",
-        &json!({"conversation_id": "conv-src", "resource_id": "pdf-1", "filename": "spec.pdf", "data_base64": "JVBERi0=", "page_count": 3}),
-    )
-    .unwrap();
+    let pdf = ok(&store, &suite, "put_conversation_pdf_resource", &json!({"conversation_id": "conv-src", "resource_id": "pdf-1", "filename": "spec.pdf", "data_base64": "JVBERi0=", "page_count": 3}));
     assert_eq!(pdf["resource_id"], "pdf-1");
-    let pdf_read = dispatch_command(
-        &store,
-        &suite,
-        "read_conversation_resource",
-        &json!({"conversation_id": "conv-src", "resource_id": "pdf-1"}),
-    )
-    .unwrap();
+    let pdf_read = ok(&store, &suite, "read_conversation_resource", &json!({"conversation_id": "conv-src", "resource_id": "pdf-1"}));
     assert_eq!(pdf_read["resource"]["filename"], "spec.pdf");
-    let pdf_list = dispatch_command(
-        &store,
-        &suite,
-        "list_conversation_resources",
-        &json!({"conversation_id": "conv-src"}),
-    )
-    .unwrap();
+    let pdf_list = ok(&store, &suite, "list_conversation_resources", &json!({"conversation_id": "conv-src"}));
     assert_eq!(pdf_list["resources"].as_array().unwrap().len(), 1);
-    let pdf_del = dispatch_command(
-        &store,
-        &suite,
-        "delete_conversation_resource",
-        &json!({"conversation_id": "conv-src", "resource_id": "pdf-1"}),
-    )
-    .unwrap();
+    let pdf_del = ok(&store, &suite, "delete_conversation_resource", &json!({"conversation_id": "conv-src", "resource_id": "pdf-1"}));
     assert_eq!(pdf_del["deleted"], true);
 
-    let adm = dispatch_command(
-        &store,
-        &suite,
-        "admit_conversation_user_message",
-        &json!({"input": {"conversation_id": "conv-src", "message_id": "m-admit-1", "content": "queued hello"}}),
-    )
-    .unwrap();
+    let adm = ok(&store, &suite, "admit_conversation_user_message", &json!({"input": {"conversation_id": "conv-src", "message_id": "m-admit-1", "content": "queued hello"}}));
     assert_eq!(adm["admitted"], true);
 
-    let begun = dispatch_command(
-        &store,
-        &suite,
-        "begin_queued_user_turn",
-        &json!({"input": {"conversation_id": "conv-src", "command_id": "run-q-1", "core_config": {"model": "gpt-4o"}}}),
-    )
-    .unwrap();
+    let begun = ok(&store, &suite, "begin_queued_user_turn", &json!({"input": {"conversation_id": "conv-src", "command_id": "run-q-1", "core_config": {"model": "gpt-4o"}}}));
     assert_eq!(begun["run_id"], "run-q-1");
-    let active = dispatch_command(
-        &store,
-        &suite,
-        "active_run",
-        &json!({"conversation_id": "conv-src"}),
-    )
-    .unwrap();
+    let active = ok(&store, &suite, "active_run", &json!({"conversation_id": "conv-src"}));
     assert_eq!(active["active"], true);
     assert_eq!(active["run_id"], "run-q-1");
 
-    let exact = dispatch_command(
-        &store,
-        &suite,
-        "load_exact_run_invocation",
-        &json!({"conversation_id": "conv-src", "expected_run_id": "run-q-1", "assistant_message_id": "run-q-1:assistant"}),
-    )
-    .unwrap();
+    let exact = ok(&store, &suite, "load_exact_run_invocation", &json!({"conversation_id": "conv-src", "expected_run_id": "run-q-1", "assistant_message_id": "run-q-1:assistant"}));
     assert_eq!(exact["run_id"], "run-q-1");
     assert_eq!(
         exact["invocation_config_digest"].as_str().unwrap().len(),
         64
     );
 
-    let staged = dispatch_command(
-        &store,
-        &suite,
-        "stage_assistant_journal_content",
-        &json!({
+    let staged = ok(&store, &suite, "stage_assistant_journal_content", &json!({
             "input": {
                 "record": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1", "assistant_message_id": "run-q-1:assistant"}},
                 "part_id": "part-1",
                 "content": {"content_id": "c-1"},
                 "chunks": [{"text": "Hello journal world"}]
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(staged["staged"], true);
 
-    let j_parts = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_parts",
-        &json!({"snapshot": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1"}, "at": {"revision": "1"}}}),
-    )
-    .unwrap();
+    let j_parts = ok(&store, &suite, "read_assistant_journal_parts", &json!({"snapshot": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1"}, "at": {"revision": "1"}}}));
     assert_eq!(j_parts["parts"].as_array().unwrap().len(), 1);
 
-    let j_changes = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_part_changes",
-        &json!({"snapshot": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1"}, "at": {"revision": "1"}}, "base": {"revision": "0"}}),
-    )
-    .unwrap();
+    let j_changes = ok(&store, &suite, "read_assistant_journal_part_changes", &json!({"snapshot": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1"}, "at": {"revision": "1"}}, "base": {"revision": "0"}}));
     assert_eq!(j_changes["changes"].as_array().unwrap().len(), 1);
 
-    let j_range = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_range",
-        &json!({"snapshot": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1"}}, "part_id": "part-1", "content": {"content_id": "c-1"}, "offset_bytes": "6", "limit_bytes": 7}),
-    )
-    .unwrap();
+    let j_range = ok(&store, &suite, "read_assistant_journal_range", &json!({"snapshot": {"identity": {"conversation_id": "conv-src", "run_id": "run-q-1"}}, "part_id": "part-1", "content": {"content_id": "c-1"}, "offset_bytes": "6", "limit_bytes": 7}));
     assert_eq!(j_range["text"], "journal");
     assert_eq!(j_range["end_of_content"], false);
 
@@ -869,15 +475,10 @@ fn daemon_real_sync_engine_branch_state_recovery_and_canonical_rpcs() {
 
 #[test]
 fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // 1. Expert description preservation + explicit model_override clear + delete_agent alias with nested input
-    let exp = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({
+    let exp = room_ok(&store, &suite, &json!({
             "command": {
                 "type": "configure_agent",
                 "input": {
@@ -888,16 +489,11 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                     "model_override": "gpt-5"
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(exp["expert"]["description"], "Careful Rust code reviewer");
     assert_eq!(exp["expert"]["model_override"], "gpt-5");
 
-    let cleared = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({
+    let cleared = room_ok(&store, &suite, &json!({
             "command": {
                 "type": "configure_agent",
                 "input": {
@@ -905,77 +501,36 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                     "model_override": null
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         cleared["expert"]["description"],
         "Careful Rust code reviewer"
     );
     assert!(cleared["expert"]["model_override"].is_null());
 
-    let del_agent = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({
+    let del_agent = room_ok(&store, &suite, &json!({
             "command": {
                 "type": "delete_agent",
                 "input": {"id": "exp-1", "expert_id": "exp-1"}
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(del_agent["deleted"], true);
 
     // 2. Room session_id attach + detach/null clear + delete_room with nested input
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "create_room", "input": {"id": "rm-2", "name": "Ops"}}}),
-    )
-    .unwrap();
-    let attached = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "conversation_id": "conv-attach-1"}}}),
-    )
-    .unwrap();
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "create_room", "input": {"id": "rm-2", "name": "Ops"}}}));
+    let attached = room_ok(&store, &suite, &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "conversation_id": "conv-attach-1"}}}));
     assert_eq!(attached["room"]["session_id"], "conv-attach-1");
-    let detached = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "detach": true}}}),
-    )
-    .unwrap();
+    let detached = room_ok(&store, &suite, &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "detach": true}}}));
     assert_eq!(detached["room"]["session_id"], "");
-    let attached2 = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "session_id": "conv-attach-2"}}}),
-    )
-    .unwrap();
+    let attached2 = room_ok(&store, &suite, &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "session_id": "conv-attach-2"}}}));
     assert_eq!(attached2["room"]["session_id"], "conv-attach-2");
-    let cleared_null = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "session_id": null}}}),
-    )
-    .unwrap();
+    let cleared_null = room_ok(&store, &suite, &json!({"command": {"type": "update_room", "input": {"id": "rm-2", "session_id": null}}}));
     assert_eq!(cleared_null["room"]["session_id"], "");
-    let del_room = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "delete_room", "input": {"id": "rm-2", "room_id": "rm-2"}}}),
-    )
-    .unwrap();
+    let del_room = room_ok(&store, &suite, &json!({"command": {"type": "delete_room", "input": {"id": "rm-2", "room_id": "rm-2"}}}));
     assert_eq!(del_room["deleted"], true);
 
     // 3. All 6 mobile delegated task commands
-    let captured = dispatch_command(
-        &store,
-        &suite,
-        "capture_mobile_delegation_configuration",
-        &json!({
+    let captured = ok(&store, &suite, "capture_mobile_delegation_configuration", &json!({
             "config": {
                 "session_id": "parent-sess-1",
                 "tools": [{"function": {"name": "read_file"}}],
@@ -988,19 +543,13 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                 }
             },
             "settings": {"project_root": "ios-device"}
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         captured["turn_identity"]["delegation"]["project_root"],
         "ios-device"
     );
 
-    let prepared = dispatch_command(
-        &store,
-        &suite,
-        "prepare_mobile_delegated_task",
-        &json!({
+    let prepared = ok(&store, &suite, "prepare_mobile_delegated_task", &json!({
             "input": {
                 "request": {
                     "conversation_id": "parent-sess-1",
@@ -1012,9 +561,7 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                 },
                 "now_ms": 1000
             }
-        }),
-    )
-    .unwrap();
+        }));
     let task_id = prepared["prepared"]["task"]["id"]
         .as_str()
         .unwrap()
@@ -1025,24 +572,14 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
         "parent-sess-1"
     );
 
-    let child_cfg = dispatch_command(
-        &store,
-        &suite,
-        "load_mobile_task_child_configuration",
-        &json!({"task_id": task_id}),
-    )
-    .unwrap();
+    let child_cfg = ok(&store, &suite, "load_mobile_task_child_configuration", &json!({"task_id": task_id}));
     assert_eq!(
         child_cfg["session_id"],
         prepared["prepared"]["task"]["child_session_id"]
     );
     assert_eq!(child_cfg["host_catalog"]["host_id"], "ios-host-1");
 
-    let admitted = dispatch_command(
-        &store,
-        &suite,
-        "admit_mobile_task_child",
-        &json!({
+    let admitted = ok(&store, &suite, "admit_mobile_task_child", &json!({
             "input": {
                 "task_id": task_id,
                 "parent_conversation_id": "parent-sess-1",
@@ -1052,9 +589,7 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                 "candidate_config": child_cfg,
                 "current_tools": []
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(admitted["task_id"], task_id);
     assert_eq!(admitted["attempt"], 1);
     assert_eq!(admitted["cancellation_only"], false);
@@ -1063,11 +598,7 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
         child_cfg["session_id"]
     );
 
-    let guided = dispatch_command(
-        &store,
-        &suite,
-        "prepare_mobile_task_guidance",
-        &json!({
+    let guided = ok(&store, &suite, "prepare_mobile_task_guidance", &json!({
             "input": {
                 "request": {
                     "payload": {
@@ -1077,17 +608,11 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                 },
                 "now_ms": 2500
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(guided["type"], "tool_completed");
     assert_eq!(guided["outcome"], "succeeded");
 
-    let observed = dispatch_command(
-        &store,
-        &suite,
-        "observe_mobile_task",
-        &json!({
+    let observed = ok(&store, &suite, "observe_mobile_task", &json!({
             "input": {
                 "request": {
                     "payload": {
@@ -1098,9 +623,7 @@ fn daemon_expert_room_fixes_and_mobile_delegated_task_lifecycle() {
                 },
                 "now_ms": 3000
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(observed["terminal"], false);
     assert_eq!(observed["wait_ms"], 3000);
     assert_eq!(observed["response"]["type"], "tool_completed");
@@ -1116,72 +639,30 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
 
     // 1. Conversation creation, case-insensitive lookup, load_conversation vs projection_v1 parts, UTF-8 export slicing
     let conv_id = "11111111-2222-3333-4444-555555555555";
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "create_conversation",
-        &json!({"id": conv_id, "title": "V2 Contracts"}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "create_conversation", &json!({"id": conv_id, "title": "V2 Contracts"}));
     let utf8_text = "你好世界🌍".repeat(20);
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "import_conversation_transcript",
-        &json!({
+    let _ = ok(&store, &suite, "import_conversation_transcript", &json!({
             "conversation_id": conv_id,
             "messages": [{"id": "m-1", "role": "user", "parts": [{"id": "p-1", "kind": "text", "content_text": utf8_text}]}]
-        }),
-    )
-    .unwrap();
-    let loaded = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation",
-        &json!({"conversation_id": conv_id.to_uppercase()}),
-    )
-    .unwrap();
+        }));
+    let loaded = ok(&store, &suite, "load_conversation", &json!({"conversation_id": conv_id.to_uppercase()}));
     assert_eq!(loaded["messages"][0]["id"], "m-1");
     assert!(loaded["messages"][0]["parts"][0].get("id").is_some());
-    let proj = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_projection_v1",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let proj = ok(&store, &suite, "load_conversation_projection_v1", &json!({"conversation_id": conv_id}));
     let p0 = proj["messages"][0]["parts"][0].as_object().unwrap();
     assert_eq!(p0.len(), 5);
     assert!(p0.contains_key("part_id") && p0.contains_key("markdown") && !p0.contains_key("id"));
 
-    let page = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_export_page",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let page = ok(&store, &suite, "load_conversation_export_page", &json!({"conversation_id": conv_id}));
     assert_eq!(page["conversation"]["id"], conv_id);
-    let range = dispatch_command(
-        &store,
-        &suite,
-        "read_conversation_export_range",
-        &json!({"conversation_id": conv_id, "message_id": "m-1", "part_id": "p-1", "field": "content_text", "offset_bytes": 0, "limit_bytes": 10}),
-    )
-    .unwrap();
+    let range = ok(&store, &suite, "read_conversation_export_range", &json!({"conversation_id": conv_id, "message_id": "m-1", "part_id": "p-1", "field": "content_text", "offset_bytes": 0, "limit_bytes": 10}));
     assert_eq!(range["end_of_content"], false);
     assert!(range["text"].as_str().unwrap().len() <= 10);
 
     // 2. Capabilities + strict core_config validation + strict 2-key load_run_identity + permission projection control owner
-    let ui_cap = dispatch_command(&store, &suite, "read_ui_capability", &json!({})).unwrap();
+    let ui_cap = ok(&store, &suite, "read_ui_capability", &json!({}));
     assert_eq!(ui_cap["descriptor"]["id"], "render_ui");
-    let peer_cap = dispatch_command(
-        &store,
-        &suite,
-        "read_expert_exchange_capability",
-        &json!({}),
-    )
-    .unwrap();
+    let peer_cap = ok(&store, &suite, "read_expert_exchange_capability", &json!({}));
     assert_eq!(peer_cap["tool"]["function"]["name"], "delegate_expert");
     assert!(dispatch_command(
         &store,
@@ -1190,41 +671,17 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         &json!({"input": {"conversation_id": conv_id, "core_config": {"host_id": "bad"}, "submission": {"type": "user_input"}}}),
     )
     .is_err());
-    let begun = dispatch_command(
-        &store,
-        &suite,
-        "begin_assistant_turn",
-        &json!({"input": {"conversation_id": conv_id, "core_config": {"session_id": "s1", "model": "m1"}, "submission": {"type": "user_input", "submission_id": "run-1"}}}),
-    )
-    .unwrap();
+    let begun = ok(&store, &suite, "begin_assistant_turn", &json!({"input": {"conversation_id": conv_id, "core_config": {"session_id": "s1", "model": "m1"}, "submission": {"type": "user_input", "submission_id": "run-1"}}}));
     assert_eq!(begun["execution"]["control"]["session_id"], "s1");
-    let ident = dispatch_command(
-        &store,
-        &suite,
-        "load_run_identity",
-        &json!({"run_id": "run-1"}),
-    )
-    .unwrap();
+    let ident = ok(&store, &suite, "load_run_identity", &json!({"run_id": "run-1"}));
     assert_eq!(ident.as_object().unwrap().len(), 2);
     assert_eq!(ident["run_id"], "run-1");
-    let perm = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_permission_projection_v1",
-        &json!({"conversation_id": conv_id, "run_id": "run-1"}),
-    )
-    .unwrap();
+    let perm = ok(&store, &suite, "load_conversation_permission_projection_v1", &json!({"conversation_id": conv_id, "run_id": "run-1"}));
     assert_eq!(perm["session_id"], "s1");
     assert_eq!(perm["permissions"]["revision"], 1);
 
     // 3. In-place resend idempotency, fabricated compaction lineage rejection, compaction tight window rejection
-    let resend = dispatch_command(
-        &store,
-        &suite,
-        "prepare_in_place_resend",
-        &json!({"input": {"operation_id": "op-1", "conversation_id": conv_id, "message_id": "m-1", "edited_text": "edited"}}),
-    )
-    .unwrap();
+    let resend = ok(&store, &suite, "prepare_in_place_resend", &json!({"input": {"operation_id": "op-1", "conversation_id": conv_id, "message_id": "m-1", "edited_text": "edited"}}));
     assert_eq!(resend["run_id"], "op-1");
     assert!(resend.get("conversation_id").is_none());
     assert!(dispatch_command(
@@ -1244,17 +701,11 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
 
     // 4. Skill sync idempotency, hidden visibility CAS, tombstone non-resurrection
     let sync_in = json!({"command": {"type": "synchronize_built_ins", "inputs": [{"id": "s-bi", "source": "built_in", "display_name": "BuiltIn", "summary": "sum", "category": "general", "instructions_ref": "builtin://x", "instructions_text": "body", "required_tools": [], "default_mode": "inline", "version": "1.0.0"}]}});
-    let s1 = dispatch_command(&store, &suite, "skill", &sync_in).unwrap();
-    let s2 = dispatch_command(&store, &suite, "skill", &sync_in).unwrap();
+    let s1 = ok(&store, &suite, "skill", &sync_in);
+    let s2 = ok(&store, &suite, "skill", &sync_in);
     assert_eq!(s1[0]["revision"], 1);
     assert_eq!(s2[0]["revision"], 1);
-    let removed = dispatch_command(
-        &store,
-        &suite,
-        "skill",
-        &json!({"command": {"type": "remove_built_in", "id": "s-bi", "expected_revision": 1}}),
-    )
-    .unwrap();
+    let removed = ok(&store, &suite, "skill", &json!({"command": {"type": "remove_built_in", "id": "s-bi", "expected_revision": 1}}));
     assert_eq!(removed["record"]["enabled"], false);
     assert!(dispatch_command(
         &store,
@@ -1265,20 +716,8 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     .is_err());
 
     // 5. Memory snapshot conflict & read-back parity + auxiliary observe_source receipt unwrap
-    let m1 = dispatch_command(
-        &store,
-        &suite,
-        "memory",
-        &json!({"command": {"type": "replace", "expected": [], "candidates": [{"record": {"id": "mem-1", "content": "alpha", "kind": "preference"}}]}}),
-    )
-    .unwrap();
-    let m_list = dispatch_command(
-        &store,
-        &suite,
-        "memory",
-        &json!({"command": {"type": "list"}}),
-    )
-    .unwrap();
+    let m1 = ok(&store, &suite, "memory", &json!({"command": {"type": "replace", "expected": [], "candidates": [{"record": {"id": "mem-1", "content": "alpha", "kind": "preference"}}]}}));
+    let m_list = ok(&store, &suite, "memory", &json!({"command": {"type": "list"}}));
     assert_eq!(m1[0]["created_at_ms"], m_list["items"][0]["created_at_ms"]);
     assert!(dispatch_command(
         &store,
@@ -1288,32 +727,14 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     )
     .is_err());
 
-    let obs = dispatch_command(
-        &store,
-        &suite,
-        "auxiliary_invocation",
-        &json!({"command": {"type": "observe_source", "local_owner": {"kind": "account", "account_id": "a1"}, "observation": {"source_host_id": "h1", "operation_id": "op1", "attempt_id": "op1:physical", "receipt": {"operation": {"id": "op1", "scenario": "event_summary", "state": "running", "revision": 2, "attempts_started": 1}, "attempt": {"id": "op1:physical", "state": "running", "revision": 1}, "dispatch_permitted": false}}}}),
-    )
-    .unwrap();
+    let obs = ok(&store, &suite, "auxiliary_invocation", &json!({"command": {"type": "observe_source", "local_owner": {"kind": "account", "account_id": "a1"}, "observation": {"source_host_id": "h1", "operation_id": "op1", "attempt_id": "op1:physical", "receipt": {"operation": {"id": "op1", "scenario": "event_summary", "state": "running", "revision": 2, "attempts_started": 1}, "attempt": {"id": "op1:physical", "state": "running", "revision": 1}, "dispatch_permitted": false}}}}));
     assert_eq!(obs["attempt"]["id"], "op1:physical");
-    let slot = dispatch_command(
-        &store,
-        &suite,
-        "load_auxiliary_source_slot",
-        &json!({"local_owner": {"kind": "account", "account_id": "a1"}, "scenario": "event_summary"}),
-    )
-    .unwrap();
+    let slot = ok(&store, &suite, "load_auxiliary_source_slot", &json!({"local_owner": {"kind": "account", "account_id": "a1"}, "scenario": "event_summary"}));
     assert_eq!(slot["attempt_id"], "op1:physical");
 
     // 6. Compaction prepare_maintenance cannot_fit on tight 8K/4K window, expert preview_capture rejection & load_manifest(message_id),
     //    and permission request consumption + resource-scoped allow_conversation grant reuse vs different-file re-prompt.
-    let tight_plan = dispatch_command(
-        &store,
-        &suite,
-        "context",
-        &json!({"command": {"type": "prepare_maintenance", "source": {"conversation_id": conv_id}, "input": {"mode": "force_summary", "messages": [{"id": "m-1", "role": "user", "content": "a"}, {"id": "m-2", "role": "assistant", "content": "b"}, {"id": "m-3", "role": "user", "content": "c"}], "budget": {"context_window_tokens": 8000, "reserved_output_tokens": 4096, "keep_recent_messages": 1}}}}),
-    )
-    .unwrap();
+    let tight_plan = ok(&store, &suite, "context", &json!({"command": {"type": "prepare_maintenance", "source": {"conversation_id": conv_id}, "input": {"mode": "force_summary", "messages": [{"id": "m-1", "role": "user", "content": "a"}, {"id": "m-2", "role": "assistant", "content": "b"}, {"id": "m-3", "role": "user", "content": "c"}], "budget": {"context_window_tokens": 8000, "reserved_output_tokens": 4096, "keep_recent_messages": 1}}}}));
     assert_eq!(tight_plan["output"]["action"], "cannot_fit");
 
     let preview_err = dispatch_command(
@@ -1324,48 +745,18 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     )
     .unwrap_err();
     assert_eq!(preview_err.0, "requires_main_agent_turn");
-    let missing_manifest = dispatch_command(
-        &store,
-        &suite,
-        "native_expert_host_operation",
-        &json!({"operation": {"kind": "load_manifest", "conversation_id": conv_id, "message_id": "m-1"}}),
-    )
-    .unwrap();
+    let missing_manifest = ok(&store, &suite, "native_expert_host_operation", &json!({"operation": {"kind": "load_manifest", "conversation_id": conv_id, "message_id": "m-1"}}));
     assert!(missing_manifest.is_null());
 
-    let perm_begun = dispatch_command(
-        &store,
-        &suite,
-        "begin_assistant_turn",
-        &json!({"input": {"conversation_id": conv_id, "core_config": {"session_id": "s-perm", "model": "m1", "host_catalog": {"capabilities": {"device_read_file": {"permission_domain": "files_read"}}}}, "submission": {"type": "user_input", "submission_id": "run-perm"}}}),
-    )
-    .unwrap();
+    let perm_begun = ok(&store, &suite, "begin_assistant_turn", &json!({"input": {"conversation_id": conv_id, "core_config": {"session_id": "s-perm", "model": "m1", "host_catalog": {"capabilities": {"device_read_file": {"permission_domain": "files_read"}}}}, "submission": {"type": "user_input", "submission_id": "run-perm"}}}));
     assert_eq!(perm_begun["execution"]["control"]["session_id"], "s-perm");
-    let reqs0 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-perm"}}),
-    )
-    .unwrap();
+    let reqs0 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}}));
     let m0_id = reqs0["requests"][0]["request_id"]
         .as_str()
         .unwrap()
         .to_string();
-    dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": m0_id, "sequence": 2, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "c1", "name": "device_read_file", "arguments": {"uri": "file:///a.txt"}}]}}}}),
-    )
-    .unwrap();
-    let reqs1 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-perm"}}),
-    )
-    .unwrap();
+    ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": m0_id, "sequence": 2, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "c1", "name": "device_read_file", "arguments": {"uri": "file:///a.txt"}}]}}}}));
+    let reqs1 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}}));
     assert_eq!(reqs1["requests"].as_array().unwrap().len(), 1);
     assert_eq!(
         reqs1["requests"][0]["payload"]["type"],
@@ -1375,59 +766,23 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         .as_str()
         .unwrap()
         .to_string();
-    dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_commit_active_submission",
-        &json!({"input": {"run_id": "run-perm", "submission": {"type": "permission_response", "request_id": perm_id, "decision": "allow_conversation", "grant": {"scope": "conversation"}}}}),
-    )
-    .unwrap();
-    let reqs2 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-perm"}}),
-    )
-    .unwrap();
+    ok(&store, &suite, "reduce_and_commit_active_submission", &json!({"input": {"run_id": "run-perm", "submission": {"type": "permission_response", "request_id": perm_id, "decision": "allow_conversation", "grant": {"scope": "conversation"}}}}));
+    let reqs2 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}}));
     assert_eq!(reqs2["requests"].as_array().unwrap().len(), 1);
     assert_eq!(reqs2["requests"][0]["payload"]["type"], "execute_tool");
     let t1_id = reqs2["requests"][0]["request_id"]
         .as_str()
         .unwrap()
         .to_string();
-    dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": t1_id, "sequence": 3, "payload": {"type": "tool_completed", "call_id": "c1", "output":{"contract":"nola.tool_result.v1","data":{"receipt":"first-call-result"}}}}}}),
-    )
-    .unwrap();
-    let reqs3 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-perm"}}),
-    )
-    .unwrap();
+    ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": t1_id, "sequence": 3, "payload": {"type": "tool_completed", "call_id": "c1", "output":{"contract":"nola.tool_result.v1","data":{"receipt":"first-call-result"}}}}}}));
+    let reqs3 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}}));
     let m1_id = reqs3["requests"][0]["request_id"]
         .as_str()
         .unwrap()
         .to_string();
     // Same URI reuses conversation grant without re-prompting; different URI must ask permission again.
-    dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": m1_id, "sequence": 4, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "c2", "name": "device_read_file", "arguments": {"uri": "file:///a.txt"}}, {"call_id": "c3", "name": "device_read_file", "arguments": {"uri": "file:///b.txt"}}]}}}}),
-    )
-    .unwrap();
-    let reqs4 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-perm"}}),
-    )
-    .unwrap();
+    ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-perm", "response": {"request_id": m1_id, "sequence": 4, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "c2", "name": "device_read_file", "arguments": {"uri": "file:///a.txt"}}, {"call_id": "c3", "name": "device_read_file", "arguments": {"uri": "file:///b.txt"}}]}}}}));
+    let reqs4 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-perm"}}));
     let types: Vec<&str> = reqs4["requests"]
         .as_array()
         .unwrap()
@@ -1439,14 +794,8 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
     // Handle a mixed batch in reverse order. Only one continuation may be
     // dispatched, retaining the prior tool round and the real per-call outcomes.
     let denied = &reqs4["requests"][1];
-    dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_commit_active_submission",
-        &json!({"input":{"run_id":"run-perm","submission":{"type":"permission_response",
-            "request_id":denied["payload"]["permission_request_id"],"decision":"deny"}}}),
-    )
-    .unwrap();
+    ok(&store, &suite, "reduce_and_commit_active_submission", &json!({"input":{"run_id":"run-perm","submission":{"type":"permission_response",
+            "request_id":denied["payload"]["permission_request_id"],"decision":"deny"}}}));
     let snapshot = store.get_kv("committed_run:run-perm").unwrap().unwrap();
     assert_eq!(
         snapshot["requests"]
@@ -1462,7 +811,7 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
             "type":"tool_completed","call_id":"c2","outcome":"failed",
             "output":{"contract":"nola.tool_result.v1","data":{"error":"test_read_failed"}}}}}});
     for _ in 0..2 {
-        dispatch_command(&store, &suite, "reduce_and_accept_host_response", &failed).unwrap();
+        ok(&store, &suite, "reduce_and_accept_host_response", &failed);
     }
     let snapshot = store.get_kv("committed_run:run-perm").unwrap().unwrap();
     let models: Vec<_> = snapshot["requests"]
@@ -1490,78 +839,24 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         "source_host_id": "h-j", "client_id": "c-j", "conversation_id": conv_id,
         "submission_id": "run-j", "user_message_id": "u-j", "assistant_message_id": "a-j"
     });
-    let reg = dispatch_command(
-        &store,
-        &suite,
-        "register_source_submission",
-        &json!({"identity": j_sub_id, "request": {"conversationId": conv_id}}),
-    )
-    .unwrap();
+    let reg = ok(&store, &suite, "register_source_submission", &json!({"identity": j_sub_id, "request": {"conversationId": conv_id}}));
     assert_eq!(reg["created"], true);
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "begin_assistant_turn",
-        &json!({"input": {"conversation_id": conv_id, "user_message_id": "u-j", "assistant_message_id": "a-j", "user_text": "hello", "core_config": {"session_id": "s-j", "model": "m1", "turn_identity": {"host_dependencies":[]}, "permission_rules": {"rules": [{"capability_id": "fixture_read", "decision": "ask"}]}}, "submission": {"type": "user_input", "submission_id": "run-j"}}}),
-    )
-    .unwrap();
-    let adm_head = dispatch_command(
-        &store,
-        &suite,
-        "local_run_message_admission_head",
-        &json!({"conversation_id": conv_id, "run_id": "run-j"}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "begin_assistant_turn", &json!({"input": {"conversation_id": conv_id, "user_message_id": "u-j", "assistant_message_id": "a-j", "user_text": "hello", "core_config": {"session_id": "s-j", "model": "m1", "turn_identity": {"host_dependencies":[]}, "permission_rules": {"rules": [{"capability_id": "fixture_read", "decision": "ask"}]}}, "submission": {"type": "user_input", "submission_id": "run-j"}}}));
+    let adm_head = ok(&store, &suite, "local_run_message_admission_head", &json!({"conversation_id": conv_id, "run_id": "run-j"}));
     assert_eq!(adm_head["sequence"], "1");
-    let rec_state = dispatch_command(
-        &store,
-        &suite,
-        "run_message_admission_reception_state",
-        &json!({"source_host_id": "h-j", "through": adm_head}),
-    )
-    .unwrap();
-    let adm_page = dispatch_command(
-        &store,
-        &suite,
-        "read_run_message_admissions",
-        &json!({"after": rec_state, "through": adm_head}),
-    )
-    .unwrap();
+    let rec_state = ok(&store, &suite, "run_message_admission_reception_state", &json!({"source_host_id": "h-j", "through": adm_head}));
+    let adm_page = ok(&store, &suite, "read_run_message_admissions", &json!({"after": rec_state, "through": adm_head}));
     assert_eq!(adm_page["complete"], true);
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "receive_run_message_admissions",
-        &json!({"source_host_id": "h-j", "page": adm_page}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "receive_run_message_admissions", &json!({"source_host_id": "h-j", "page": adm_page}));
     // Model emits reasoning delta, then rule-gated permission, then after lease expiry recovers with fresh delivery, resolves permission, completes tool & answer, and seals.
-    let j_reqs0 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
-    )
-    .unwrap();
+    let j_reqs0 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}));
     let jm0_id = j_reqs0["requests"][0]["request_id"]
         .as_str()
         .unwrap()
         .to_string();
     assert_eq!(j_reqs0["requests"][0]["attempt_started"], false);
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm0_id, "payload": {"type": "model_attempt_started", "provider": "local", "model": "m1", "reason": "initial"}}}}),
-    )
-    .unwrap();
-    let j_reqs0_again = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1005, "lease_expires_at_ms": 2005}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm0_id, "payload": {"type": "model_attempt_started", "provider": "local", "model": "m1", "reason": "initial"}}}}));
+    let j_reqs0_again = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1005, "lease_expires_at_ms": 2005}}));
     assert_eq!(j_reqs0_again["requests"][0], j_reqs0["requests"][0]);
     let jm0_r_pid = j_reqs0["requests"][0]["payload"]["reasoning_part_id"]
         .as_str()
@@ -1571,28 +866,10 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         .as_str()
         .unwrap()
         .to_string();
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm0_id, "payload": {"type": "model_delta", "channel": "reasoning", "part_id": jm0_r_pid, "delta": "thinking"}}}}),
-    )
-    .unwrap();
-    let perm_tr = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm0_id, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "jc1", "name": "fixture_read", "arguments": {}}]}}}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm0_id, "payload": {"type": "model_delta", "channel": "reasoning", "part_id": jm0_r_pid, "delta": "thinking"}}}}));
+    let perm_tr = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm0_id, "payload": {"type": "model_completed", "items": [], "tool_calls": [{"call_id": "jc1", "name": "fixture_read", "arguments": {}}]}}}}));
     assert_eq!(perm_tr["control"]["turn_status"], "awaiting_permission");
-    let awaiting_proj = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_projection_v1",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let awaiting_proj = ok(&store, &suite, "load_conversation_projection_v1", &json!({"conversation_id": conv_id}));
     assert_eq!(
         awaiting_proj["active_run"]["state"],
         "waiting_for_permission"
@@ -1604,18 +881,11 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         .any(|m| m["message_id"] == "a-j" && m["state"] == "running"));
     let messages = awaiting_proj["messages"].as_array().unwrap();
     for offset in 0..=messages.len() {
-        let page = dispatch_command(&store, &suite, "load_conversation_projection_page_v1",
-            &json!({"conversation_id":conv_id,"offset":offset,"limit":1})).unwrap();
+        let page = ok(&store, &suite, "load_conversation_projection_page_v1", &json!({"conversation_id":conv_id,"offset":offset,"limit":1}));
         let expected = messages.get(offset).into_iter().collect::<Vec<_>>();
         assert_eq!(page["messages"].as_array().unwrap().iter().collect::<Vec<_>>(), expected);
     }
-    let j_preqs = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
-    )
-    .unwrap();
+    let j_preqs = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}));
     assert_eq!(
         j_preqs["requests"][0]["payload"]["type"],
         "request_permission"
@@ -1624,53 +894,29 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         j_preqs["requests"][0]["payload"]["allow_conversation"],
         true
     );
-    let inspected_perm = dispatch_command(
-        &store,
-        &suite,
-        "inspect_mobile_permission_request",
-        &json!({"request": j_preqs["requests"][0], "now_ms": 1500}),
-    )
-    .unwrap();
+    let inspected_perm = ok(&store, &suite, "inspect_mobile_permission_request", &json!({"request": j_preqs["requests"][0], "now_ms": 1500}));
     assert_eq!(inspected_perm["conversation_id"], conv_id);
     assert_eq!(inspected_perm["run_id"], "run-j");
     assert_eq!(inspected_perm["payload"], j_preqs["requests"][0]["payload"]);
-    let exact_j = dispatch_command(
-        &store,
-        &suite,
-        "load_exact_run_invocation",
-        &json!({"conversation_id": conv_id, "expected_run_id": "run-j", "assistant_message_id": "a-j"}),
-    )
-    .unwrap();
+    let exact_j = ok(&store, &suite, "load_exact_run_invocation", &json!({"conversation_id": conv_id, "expected_run_id": "run-j", "assistant_message_id": "a-j"}));
     assert!(exact_j.get("recovery_context").is_none());
-    let recovery = dispatch_command(&store, &suite, "load_exact_run_invocation", &json!({
+    let recovery = ok(&store, &suite, "load_exact_run_invocation", &json!({
         "conversation_id": conv_id, "expected_run_id": "run-j",
         "assistant_message_id": "a-j", "include_recovery_context": true
-    })).unwrap();
+    }));
     assert_eq!(recovery["recovery_context"], json!({"input_origin":"interactive_user","host_dependencies":[]}));
     let mut stale = j_preqs["requests"][0].clone();
     stale["payload"]["capability_id"] = json!("different");
     assert!(dispatch_command(&store, &suite, "inspect_mobile_permission_request", &json!({"request":stale})).is_err());
-    let auth_receipt = dispatch_command(
-        &store,
-        &suite,
-        "validate_mobile_run_recovery_authority",
-        &json!({
+    let auth_receipt = ok(&store, &suite, "validate_mobile_run_recovery_authority", &json!({
             "conversation_id": conv_id,
             "expected_run_id": "run-j",
             "assistant_message_id": "a-j",
             "expected_invocation_config_digest": exact_j["invocation_config_digest"]
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(auth_receipt.as_object().unwrap().len(), 4);
     assert_eq!(auth_receipt["run_id"], "run-j");
-    let perm_proj_j = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_permission_projection_v1",
-        &json!({"conversation_id": conv_id, "run_id": "run-j"}),
-    )
-    .unwrap();
+    let perm_proj_j = ok(&store, &suite, "load_conversation_permission_projection_v1", &json!({"conversation_id": conv_id, "run_id": "run-j"}));
     let pend0 = &perm_proj_j["permissions"]["pending"][0];
     assert_eq!(pend0["allow_conversation"], true);
     assert!(
@@ -1678,38 +924,14 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
             && pend0["rationale"].is_string()
             && pend0["evaluation"].is_object()
     );
-    let sched = dispatch_command(
-        &store,
-        &suite,
-        "load_runtime_effect_work_schedule",
-        &json!({"input": {"conversation_ids": [conv_id], "now_ms": 3000}}),
-    )
-    .unwrap();
+    let sched = ok(&store, &suite, "load_runtime_effect_work_schedule", &json!({"input": {"conversation_ids": [conv_id], "now_ms": 3000}}));
     assert_eq!(sched["runs"][0]["reason"], "recover_expired_lease");
-    let exec_st = dispatch_command(
-        &store,
-        &suite,
-        "load_host_execution_state",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let exec_st = ok(&store, &suite, "load_host_execution_state", &json!({"conversation_id": conv_id}));
     assert!(exec_st["control"]["revision"].as_u64().unwrap() >= 1);
     assert_eq!(exec_st["control"]["turn_status"], "awaiting_permission");
-    let recov = dispatch_command(
-        &store,
-        &suite,
-        "recover_expired_run_deliveries",
-        &json!({"conversation_id": conv_id, "expected_run_id": "run-j", "interrupted_at_ms": 3000}),
-    )
-    .unwrap();
+    let recov = ok(&store, &suite, "recover_expired_run_deliveries", &json!({"conversation_id": conv_id, "expected_run_id": "run-j", "interrupted_at_ms": 3000}));
     assert_eq!(recov["recovered_count"], 1);
-    let j_preqs2 = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-j", "worker_generation": "g2", "lease_owner": "o2", "claimed_at_ms": 3001, "lease_expires_at_ms": 5000}}),
-    )
-    .unwrap();
+    let j_preqs2 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j", "worker_generation": "g2", "lease_owner": "o2", "claimed_at_ms": 3001, "lease_expires_at_ms": 5000}}));
     let jp_req_id = j_preqs2["requests"][0]["request_id"]
         .as_str()
         .unwrap()
@@ -1718,20 +940,8 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         .as_str()
         .unwrap()
         .to_string();
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jp_req_id, "payload": {"type": "permission_resolved", "request_id": jp_perm_id, "resolution": {"decision": "allow_once"}}}}}),
-    )
-    .unwrap();
-    let jt_reqs = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-j"}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jp_req_id, "payload": {"type": "permission_resolved", "request_id": jp_perm_id, "resolution": {"decision": "allow_once"}}}}}));
+    let jt_reqs = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j"}}));
     assert_eq!(
         jt_reqs["requests"][0]["payload"]["permission_profile"],
         "workspace_auto"
@@ -1740,60 +950,18 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         .as_str()
         .unwrap()
         .to_string();
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jt_id, "payload": {"type": "tool_completed", "call_id": "jc1", "output": {"text": "ok"}, "artifacts": []}}}}),
-    )
-    .unwrap();
-    let jm1_reqs = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-j"}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jt_id, "payload": {"type": "tool_completed", "call_id": "jc1", "output": {"text": "ok"}, "artifacts": []}}}}));
+    let jm1_reqs = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-j"}}));
     let jm1_id = jm1_reqs["requests"][0]["request_id"]
         .as_str()
         .unwrap()
         .to_string();
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm1_id, "payload": {"type": "model_committed_delta", "part_id": jm0_t_pid, "delta": "Final answer"}}}}),
-    )
-    .unwrap();
-    let term_tr = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm1_id, "payload": {"type": "model_completed", "items": [{"type": "message", "id": jm0_t_pid, "role": "assistant", "content": "Final answer"}], "tool_calls": []}}}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm1_id, "payload": {"type": "model_committed_delta", "part_id": jm0_t_pid, "delta": "Final answer"}}}}));
+    let term_tr = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-j", "response": {"request_id": jm1_id, "payload": {"type": "model_completed", "items": [{"type": "message", "id": jm0_t_pid, "role": "assistant", "content": "Final answer"}], "tool_calls": []}}}}));
     assert_eq!(term_tr["control"]["turn_status"], "completed");
-    let j_heads = dispatch_command(
-        &store,
-        &suite,
-        "local_run_assistant_journal_heads",
-        &json!({"conversation_id": conv_id, "run_id": "run-j", "limit": 64}),
-    )
-    .unwrap();
-    let snap = dispatch_command(
-        &store,
-        &suite,
-        "open_assistant_journal_snapshot",
-        &json!({"at": j_heads[0]}),
-    )
-    .unwrap();
-    let j_parts = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_parts",
-        &json!({"snapshot": snap, "max_records": 64}),
-    )
-    .unwrap();
+    let j_heads = ok(&store, &suite, "local_run_assistant_journal_heads", &json!({"conversation_id": conv_id, "run_id": "run-j", "limit": 64}));
+    let snap = ok(&store, &suite, "open_assistant_journal_snapshot", &json!({"at": j_heads[0]}));
+    let j_parts = ok(&store, &suite, "read_assistant_journal_parts", &json!({"snapshot": snap, "max_records": 64}));
     assert!(j_parts["parts"].as_array().unwrap().len() >= 3);
     let text_part = j_parts["parts"]
         .as_array()
@@ -1801,21 +969,9 @@ fn daemon_v2_cross_platform_canonical_contracts_hold() {
         .iter()
         .find(|p| p["metadata"]["kind"] == "text")
         .unwrap();
-    let j_range = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_range",
-        &json!({"snapshot": snap, "part_id": text_part["part_id"], "content": text_part["bodies"][0], "offset_bytes": "0", "limit_bytes": 1024}),
-    )
-    .unwrap();
+    let j_range = ok(&store, &suite, "read_assistant_journal_range", &json!({"snapshot": snap, "part_id": text_part["part_id"], "content": text_part["bodies"][0], "offset_bytes": "0", "limit_bytes": 1024}));
     assert_eq!(j_range["text"], "Final answer");
-    let seal = dispatch_command(
-        &store,
-        &suite,
-        "local_assistant_run_terminal_seal",
-        &json!({"conversation_id": conv_id, "run_id": "run-j"}),
-    )
-    .unwrap();
+    let seal = ok(&store, &suite, "local_assistant_run_terminal_seal", &json!({"conversation_id": conv_id, "run_id": "run-j"}));
     assert_eq!(seal["protocol_version"], 1);
     assert_eq!(seal["result"]["value"]["kind"], "answered");
 
@@ -1830,94 +986,46 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
 
     // Create conversation
     let conv_id = "conv-contract-1";
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "create_conversation",
-        &json!({"conversation_id": conv_id, "title": "Initial"}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "create_conversation", &json!({"conversation_id": conv_id, "title": "Initial"}));
 
     // 2a. list_open_user_input_waits returns top-level JSON array
-    let waits = dispatch_command(
-        &store,
-        &suite,
-        "list_open_user_input_waits",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let waits = ok(&store, &suite, "list_open_user_input_waits", &json!({"conversation_id": conv_id}));
     assert!(waits.is_array());
 
     // 2c. count_checkpoints returns top-level integer
-    let cp_count = dispatch_command(
-        &store,
-        &suite,
-        "context",
-        &json!({"command": {"type": "count_checkpoints", "conversation_id": conv_id}}),
-    )
-    .unwrap();
+    let cp_count = ok(&store, &suite, "context", &json!({"command": {"type": "count_checkpoints", "conversation_id": conv_id}}));
     assert_eq!(cp_count, json!(0));
 
     // 2b. projection_snapshot (conversation + conversations), projection_cursor_wait, projection_event_suffix
-    let snap = dispatch_command(
-        &store,
-        &suite,
-        "projection_snapshot",
-        &json!({
+    let snap = ok(&store, &suite, "projection_snapshot", &json!({
             "scope": {"type": "conversation", "conversation_id": conv_id},
             "page": {"offset": 0, "limit": 64}
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(snap["records"][0]["entity_type"], "conversation_projection");
     assert_eq!(snap["records"][0]["entity_id"], conv_id);
     assert_eq!(snap["page"]["has_more"], false);
     let init_seq = snap["cursor"]["sequence"].as_u64().unwrap();
 
-    let list_snap = dispatch_command(
-        &store,
-        &suite,
-        "projection_snapshot",
-        &json!({"scope": {"type": "conversations"}}),
-    )
-    .unwrap();
+    let list_snap = ok(&store, &suite, "projection_snapshot", &json!({"scope": {"type": "conversations"}}));
     assert_eq!(
         list_snap["records"][0]["entity_type"],
         "conversation_summary"
     );
     assert_eq!(list_snap["records"][0]["payload"]["id"], conv_id);
 
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "rename_conversation",
-        &json!({"conversation_id": conv_id, "title": "Renamed Live"}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "rename_conversation", &json!({"conversation_id": conv_id, "title": "Renamed Live"}));
 
-    let waited = dispatch_command(
-        &store,
-        &suite,
-        "projection_cursor_wait",
-        &json!({
+    let waited = ok(&store, &suite, "projection_cursor_wait", &json!({
             "after": {"scope": {"type": "conversation", "conversation_id": conv_id}, "sequence": init_seq},
             "wait_ms": 50
-        }),
-    )
-    .unwrap();
+        }));
     assert!(waited["sequence"].as_u64().unwrap() > init_seq);
 
-    let suffix = dispatch_command(
-        &store,
-        &suite,
-        "projection_event_suffix",
-        &json!({
+    let suffix = ok(&store, &suite, "projection_event_suffix", &json!({
             "scope": {"type": "conversation", "conversation_id": conv_id},
             "after": {"scope": {"type": "conversation", "conversation_id": conv_id}, "sequence": init_seq},
             "limit": 256
-        }),
-    )
-    .unwrap();
+        }));
     let events = suffix["events"].as_array().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["mutation"]["type"], "conversation");
@@ -1932,13 +1040,7 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
             .append_event(&format!("__proj__:{conv_id}"), "projection", json!({}), 1)
             .unwrap();
     }
-    let reset = dispatch_command(
-        &store,
-        &suite,
-        "projection_event_suffix",
-        &json!({"conversation_id": conv_id, "after_seq": 1}),
-    )
-    .unwrap();
+    let reset = ok(&store, &suite, "projection_event_suffix", &json!({"conversation_id": conv_id, "after_seq": 1}));
     assert_eq!(reset["resync_required"], true);
     assert_eq!(
         reset["events"][0]["mutation"]["mutation"]["type"],
@@ -1950,23 +1052,11 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
     );
 
     // 3. Missing daemon RPCs
-    let room_null = dispatch_command(
-        &store,
-        &suite,
-        "reconcile_room_routing",
-        &json!({"room_id": "r1", "submission_id": "missing", "at_ms": 100}),
-    )
-    .unwrap();
+    let room_null = ok(&store, &suite, "reconcile_room_routing", &json!({"room_id": "r1", "submission_id": "missing", "at_ms": 100}));
     assert!(room_null.is_null());
 
     let owner = json!({"conversation_id": conv_id, "message_id": "m1", "part_id": "p1"});
-    let deriv = dispatch_command(
-        &store,
-        &suite,
-        "read_conversation_part_derivation",
-        &json!({"owner": owner, "expected_conversation_revision": 2}),
-    )
-    .unwrap();
+    let deriv = ok(&store, &suite, "read_conversation_part_derivation", &json!({"owner": owner, "expected_conversation_revision": 2}));
     assert!(deriv.is_null());
 
     store
@@ -1975,19 +1065,13 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
             &json!("hello tool source"),
         )
         .unwrap();
-    let ts_range = dispatch_command(
-        &store,
-        &suite,
-        "read_conversation_tool_source_range",
-        &json!({
+    let ts_range = ok(&store, &suite, "read_conversation_tool_source_range", &json!({
             "owner": owner,
             "source_item_id": "item-1",
             "expected_conversation_revision": 2,
             "offset_bytes": 0,
             "limit_bytes": 5
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(ts_range["text"], "hello");
     assert_eq!(ts_range["next_offset_bytes"], 5);
     assert_eq!(ts_range["total_utf8_bytes"], 17);
@@ -2000,48 +1084,18 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
         "entry_count": "1",
         "seal_digest": "a".repeat(64)
     });
-    let r1 = dispatch_command(
-        &store,
-        &suite,
-        "begin_receive_assistant_run_terminal",
-        &json!({"source_host_id": "host-1", "seal": seal}),
-    )
-    .unwrap();
+    let r1 = ok(&store, &suite, "begin_receive_assistant_run_terminal", &json!({"source_host_id": "host-1", "seal": seal}));
     assert_eq!(r1["manifest_complete"], false);
     assert_eq!(r1["committed"], false);
-    let r2 = dispatch_command(
-        &store,
-        &suite,
-        "stage_assistant_run_terminal_manifest",
-        &json!({"source_host_id": "host-1", "page": {"seal": seal, "after_entry": "0", "next_entry": "1", "complete": true, "entries": []}}),
-    )
-    .unwrap();
+    let r2 = ok(&store, &suite, "stage_assistant_run_terminal_manifest", &json!({"source_host_id": "host-1", "page": {"seal": seal, "after_entry": "0", "next_entry": "1", "complete": true, "entries": []}}));
     assert_eq!(r2["manifest_complete"], true);
-    let r3 = dispatch_command(
-        &store,
-        &suite,
-        "commit_received_assistant_run_terminal",
-        &json!({"source_host_id": "host-1", "seal": seal}),
-    )
-    .unwrap();
+    let r3 = ok(&store, &suite, "commit_received_assistant_run_terminal", &json!({"source_host_id": "host-1", "seal": seal}));
     assert_eq!(r3["committed"], true);
 
     // list_conversation_auxiliary_sources + runtime_task list_all
-    let aux = dispatch_command(
-        &store,
-        &suite,
-        "list_conversation_auxiliary_sources",
-        &json!({"conversation_id": conv_id, "limit": 16}),
-    )
-    .unwrap();
+    let aux = ok(&store, &suite, "list_conversation_auxiliary_sources", &json!({"conversation_id": conv_id, "limit": 16}));
     assert!(aux["references"].is_array());
-    let all_tasks = dispatch_command(
-        &store,
-        &suite,
-        "runtime_task",
-        &json!({"command": {"type": "list_all"}}),
-    )
-    .unwrap();
+    let all_tasks = ok(&store, &suite, "runtime_task", &json!({"command": {"type": "list_all"}}));
     assert!(all_tasks.is_array());
 
     // Agent command queue lease cycle
@@ -2051,99 +1105,39 @@ fn daemon_p0_p1_macos_ios_android_contracts_work() {
             &json!([{"command_id": "cmd-1", "payload_json": "{\"type\":\"test\"}"}]),
         )
         .unwrap();
-    let claimed = dispatch_command(
-        &store,
-        &suite,
-        "claim_next_agent_command",
-        &json!({"session_id": conv_id, "lease_owner": "w1", "now_ms": 1000, "lease_until_ms": 5000}),
-    )
-    .unwrap();
+    let claimed = ok(&store, &suite, "claim_next_agent_command", &json!({"session_id": conv_id, "lease_owner": "w1", "now_ms": 1000, "lease_until_ms": 5000}));
     assert_eq!(claimed["command_id"], "cmd-1");
     assert_eq!(claimed["delivery_attempt"], 1);
-    let rel = dispatch_command(
-        &store,
-        &suite,
-        "release_agent_command_lease",
-        &json!({"session_id": conv_id, "command_id": "cmd-1", "lease_owner": "w1"}),
-    )
-    .unwrap();
+    let rel = ok(&store, &suite, "release_agent_command_lease", &json!({"session_id": conv_id, "command_id": "cmd-1", "lease_owner": "w1"}));
     assert_eq!(rel["released"], true);
 
     // UI tool, wake plan, task cancellation strict 2-key receipt, process owners, guidance, admission
-    let ui_res = dispatch_command(
-        &store,
-        &suite,
-        "execute_ui_tool",
-        &json!({"input": {"effect_id": "e1", "request_id": "r1", "delivery": {}, "now_ms": 1000}}),
-    )
-    .unwrap();
+    let ui_res = ok(&store, &suite, "execute_ui_tool", &json!({"input": {"effect_id": "e1", "request_id": "r1", "delivery": {}, "now_ms": 1000}}));
     assert_eq!(ui_res["type"], "completed");
 
-    let wake = dispatch_command(
-        &store,
-        &suite,
-        "load_mobile_task_wake_plan",
-        &json!({"now_ms": 1000}),
-    )
-    .unwrap();
+    let wake = ok(&store, &suite, "load_mobile_task_wake_plan", &json!({"now_ms": 1000}));
     assert!(wake["candidates"].is_array());
 
-    let cancel_eff = dispatch_command(
-        &store,
-        &suite,
-        "execute_task_cancellation_for_effect",
-        &json!({"request": {"payload": {"type": "cancel_task", "task_id": "t-1"}}, "now_ms": 1000}),
-    )
-    .unwrap();
+    let cancel_eff = ok(&store, &suite, "execute_task_cancellation_for_effect", &json!({"request": {"payload": {"type": "cancel_task", "task_id": "t-1"}}, "now_ms": 1000}));
     assert_eq!(cancel_eff.as_object().unwrap().len(), 2);
     assert_eq!(cancel_eff["kind"], "applied");
     assert_eq!(cancel_eff["cancel_requested"], true);
 
-    let plan = dispatch_command(
-        &store,
-        &suite,
-        "inspect_cancellation_process_owners",
-        &json!({
+    let plan = ok(&store, &suite, "inspect_cancellation_process_owners", &json!({
             "identity": {"conversation_id": conv_id, "expected_run_id": "r1", "assistant_message_id": "a1"},
             "control": {"session_id": conv_id, "turn_id": "r1", "payload": {"target_effect_id": "eff-9"}}
-        }),
-    )
-    .unwrap();
-    let validated = dispatch_command(
-        &store,
-        &suite,
-        "validate_cancellation_process_observations",
-        &json!({"plan": plan, "current_process": {}, "observations": []}),
-    )
-    .unwrap();
+        }));
+    let validated = ok(&store, &suite, "validate_cancellation_process_observations", &json!({"plan": plan, "current_process": {}, "observations": []}));
     assert_eq!(validated["effect_id"], "eff-9");
     assert_eq!(validated["session_id"], conv_id);
 
-    let guidance = dispatch_command(
-        &store,
-        &suite,
-        "queue_task_guidance",
-        &json!({"task_id": "t-1", "message_id": "gm-1", "parent_session_id": conv_id, "parent_turn_id": "r1", "content": "focus", "enqueued_at_epoch_ms": 1234}),
-    )
-    .unwrap();
+    let guidance = ok(&store, &suite, "queue_task_guidance", &json!({"task_id": "t-1", "message_id": "gm-1", "parent_session_id": conv_id, "parent_turn_id": "r1", "content": "focus", "enqueued_at_epoch_ms": 1234}));
     assert_eq!(guidance["status"], "accepted");
 
-    let adm = dispatch_command(
-        &store,
-        &suite,
-        "receive_remote_expert_parent_admission",
-        &json!({"expected_source_host_id": "h1", "expected_source_store_epoch": "ep1", "admission": {"source_store_epoch": "ep1", "conversation_id": conv_id, "run_id": "r1"}}),
-    )
-    .unwrap();
+    let adm = ok(&store, &suite, "receive_remote_expert_parent_admission", &json!({"expected_source_host_id": "h1", "expected_source_store_epoch": "ep1", "admission": {"source_store_epoch": "ep1", "conversation_id": conv_id, "run_id": "r1"}}));
     assert_eq!(adm["admitted"], true);
 
-    let no_ident = dispatch_command(
-        &store,
-        &suite,
-        "read_admitted_remote_run_identity",
-        &json!({"source_host_id": "h1", "client_id": "c1", "conversation_id": conv_id, "run_id": "r1", "assistant_message_id": "a1"}),
-    )
-    .unwrap();
+    let no_ident = ok(&store, &suite, "read_admitted_remote_run_identity", &json!({"source_host_id": "h1", "client_id": "c1", "conversation_id": conv_id, "run_id": "r1", "assistant_message_id": "a1"}));
     assert!(no_ident.is_null());
 }
 
@@ -2208,16 +1202,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     let partial: nola_types::ModelCapabilities =
         serde_json::from_value(json!({"reasoning": true})).unwrap();
     assert!(!partial.sampling_parameters);
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // 1. Save account + connection (matching MacModelConnectionService.create)
-    let acct = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let acct = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_account",
                 "input": {
@@ -2228,16 +1216,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "state": "ready"
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(acct["revision"], 1);
 
-    let conn = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let conn = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "input": {
@@ -2251,18 +1233,12 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "enabled": true
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(conn["revision"], 1);
     assert_eq!(conn["document"]["connection"]["id"], "conn-openrouter");
 
     // 2. Refresh catalog with AppleModelCatalogDiscovery entries (keyed by `model_id`, not `id`)
-    let refreshed = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let refreshed = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "refresh_connection_catalog",
                 "connection_id": "conn-openrouter",
@@ -2298,9 +1274,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     }
                 ]
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(refreshed["revision"], 2);
     assert_eq!(
         refreshed["document"]["catalog"]["models"]
@@ -2316,13 +1290,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
 
     // 2b. Before any model is enabled (zero canonical `model` records), `list_profiles` must
     // return an empty array and MUST NOT fall back to Web-UI camelCase profiles missing canonical fields.
-    let before_enable_profiles = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let before_enable_profiles = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     assert!(
         before_enable_profiles["profiles"]
             .as_array()
@@ -2333,11 +1301,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     );
 
     // 3. Disconnect & reconnect preserves catalog
-    let disconnected = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let disconnected = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "input": {
@@ -2351,9 +1315,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "enabled": false
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         disconnected["document"]["catalog"]["models"]
             .as_array()
@@ -2361,11 +1323,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
             .len(),
         2
     );
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "input": {
@@ -2379,16 +1337,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "enabled": true
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     // 4. Enable both models -> materializes canonical `model` profiles readable by macOS
-    let enabled = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let enabled = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "configure_connection_models",
                 "connection_id": "conn-openrouter",
@@ -2398,18 +1350,10 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                 ],
                 "selected_model_id": Value::Null
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(enabled["ok"], true);
 
-    let listed = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let listed = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     let profiles = listed["profiles"].as_array().unwrap();
     assert_eq!(profiles.len(), 2);
     for p in profiles {
@@ -2431,11 +1375,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     }
 
     // 5. Override capability returns full snapshot and updates profile
-    let overridden = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let overridden = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "set_connection_capability_override",
                 "connection_id": "conn-openrouter",
@@ -2448,9 +1388,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "samplingParameters": false
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         overridden["document"]["connection"]["id"],
         "conn-openrouter"
@@ -2461,38 +1399,20 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     );
 
     // 6. Uncheck one model -> soft-deletes it from active list_profiles
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "configure_connection_models",
                 "connection_id": "conn-openrouter",
                 "enabled_model_ids": ["chat_completions:openrouter/free"],
                 "selected_model_id": Value::Null
             }
-        }),
-    )
-    .unwrap();
-    let listed_after = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+        }));
+    let listed_after = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     assert_eq!(listed_after["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(listed_after["profiles"][0]["model_name"], "openrouter/free");
 
     // 7. Verify snapshot slimness (no duplicate catalog inside document.connection or top-level)
-    let fetched = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "get_connection", "id": "conn-openrouter"}}),
-    )
-    .unwrap();
+    let fetched = ok(&store, &suite, "model", &json!({"command": {"type": "get_connection", "id": "conn-openrouter"}}));
     assert!(
         fetched["document"]["connection"].get("catalog").is_none(),
         "document.connection must not duplicate catalog payload"
@@ -2510,11 +1430,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     );
 
     // 8. Save connection with clear_catalog=true resets catalog on endpoint change
-    let edited = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let edited = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "clear_catalog": true,
@@ -2529,9 +1445,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "enabled": true
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         edited["document"]["connection"]["display_name"],
         "OpenRouter Renamed"
@@ -2539,11 +1453,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
     assert!(edited["document"]["catalog"].is_null());
 
     // 9. delete_connection removes connection, soft-deletes linked profiles, cleans applied_config & unreferenced account
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_account",
                 "input": {
@@ -2554,34 +1464,20 @@ fn model_connection_discover_enable_and_override_roundtrip() {
                     "state": "ready"
                 }
             }
-        }),
-    )
-    .unwrap();
-    let deleted = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+        }));
+    let deleted = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "delete_connection",
                 "id": "conn-openrouter",
                 "delete_account": true
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(deleted["ok"], true);
     assert_eq!(deleted["deleted"], true);
     assert_eq!(deleted["removed_profiles"], 1);
     assert_eq!(deleted["deleted_account_id"], "acct-openrouter");
 
-    let conns_after_delete = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_connections"}}),
-    )
-    .unwrap();
+    let conns_after_delete = ok(&store, &suite, "model", &json!({"command": {"type": "list_connections"}}));
     assert!(
         !conns_after_delete["connections"]
             .as_array()
@@ -2590,13 +1486,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
             .any(|c| c["document"]["connection"]["id"] == "conn-openrouter"),
         "deleted connection must not reappear in list_connections"
     );
-    let profiles_after_delete = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let profiles_after_delete = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     assert!(
         !profiles_after_delete["profiles"]
             .as_array()
@@ -2606,13 +1496,7 @@ fn model_connection_discover_enable_and_override_roundtrip() {
         "profiles belonging to deleted connection must be soft-deleted, got: {}",
         profiles_after_delete["profiles"]
     );
-    let accts_after_delete = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_accounts"}}),
-    )
-    .unwrap();
+    let accts_after_delete = ok(&store, &suite, "model", &json!({"command": {"type": "list_accounts"}}));
     assert!(
         accts_after_delete["accounts"]
             .as_array()
@@ -2678,9 +1562,7 @@ fn automation_occurrence_has_one_winner_across_connections() {
 
 #[test]
 fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir, store, suite } = TestAppEnv::new();
 
     let now = now_ms();
     store
@@ -2743,13 +1625,7 @@ fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
 
     // Default feed excludes ordinary idle chat sessions (`conv-done`), while surfacing
     // waiting items (`attention`), running background tasks (`running`), and automation outcomes (`outcome`).
-    let all = dispatch_command(
-        &store,
-        &suite,
-        "list_activity",
-        &json!({"needs_response": false}),
-    )
-    .unwrap();
+    let all = ok(&store, &suite, "list_activity", &json!({"needs_response": false}));
     let entries = all["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 3);
     assert_eq!(entries[0]["id"], "conv-wait");
@@ -2767,49 +1643,25 @@ fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
     );
 
     // Explicit source == "conversation" preserves 2.0.0 compatibility and includes idle chats
-    let conv_only = dispatch_command(
-        &store,
-        &suite,
-        "list_activity",
-        &json!({"source": "conversation"}),
-    )
-    .unwrap();
+    let conv_only = ok(&store, &suite, "list_activity", &json!({"source": "conversation"}));
     let conv_entries = conv_only["entries"].as_array().unwrap();
     assert!(conv_entries.iter().any(|e| e["id"] == "conv-done"));
 
     // source == "background" includes durable_task + automation_run
-    let bg_only = dispatch_command(
-        &store,
-        &suite,
-        "list_activity",
-        &json!({"source": "background"}),
-    )
-    .unwrap();
+    let bg_only = ok(&store, &suite, "list_activity", &json!({"source": "background"}));
     let bg_entries = bg_only["entries"].as_array().unwrap();
     assert_eq!(bg_entries.len(), 2);
     assert!(bg_entries.iter().any(|e| e["id"] == "bg-task-1"));
     assert!(bg_entries.iter().any(|e| e["id"] == "auto-run-1"));
 
     // needs_response == true filters ONLY to waiting/attention items
-    let waiting_only = dispatch_command(
-        &store,
-        &suite,
-        "list_activity",
-        &json!({"needs_response": true}),
-    )
-    .unwrap();
+    let waiting_only = ok(&store, &suite, "list_activity", &json!({"needs_response": true}));
     let wait_entries = waiting_only["entries"].as_array().unwrap();
     assert_eq!(wait_entries.len(), 1);
     assert_eq!(wait_entries[0]["id"], "conv-wait");
 
     // source == "automation" filters strictly to automation runs
-    let auto_only = dispatch_command(
-        &store,
-        &suite,
-        "list_activity",
-        &json!({"source": "automation"}),
-    )
-    .unwrap();
+    let auto_only = ok(&store, &suite, "list_activity", &json!({"source": "automation"}));
     let auto_entries = auto_only["entries"].as_array().unwrap();
     assert_eq!(auto_entries.len(), 1);
     assert_eq!(auto_entries[0]["source"], "automation");
@@ -2817,9 +1669,7 @@ fn list_activity_includes_waiting_and_automation_runs_and_filters_by_source() {
 
 #[test]
 fn query_automation_occurrences_computes_real_scheduled_timestamps() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // 2026-06-01T08:00:00Z (Monday)
     let after_ms = chrono::DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
@@ -2828,11 +1678,7 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
     let through_ms = after_ms + 65 * 86_400_000;
 
     // Daily at 09:30 UTC
-    let daily = dispatch_command(
-        &store,
-        &suite,
-        "query_automation_occurrences",
-        &json!({
+    let daily = ok(&store, &suite, "query_automation_occurrences", &json!({
             "input": {
                 "automation_id": "a-daily",
                 "frequency": "daily",
@@ -2842,9 +1688,7 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
                 "through_ms": through_ms,
                 "limit": 2
             }
-        }),
-    )
-    .unwrap();
+        }));
     let occs = daily["occurrences"].as_array().unwrap();
     assert_eq!(occs.len(), 2);
     let expected_first = chrono::DateTime::parse_from_rfc3339("2026-06-01T09:30:00Z")
@@ -2857,11 +1701,7 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
     );
 
     // Weekly on Wednesday (ISO 3) at 10:00 UTC
-    let weekly = dispatch_command(
-        &store,
-        &suite,
-        "query_automation_occurrences",
-        &json!({
+    let weekly = ok(&store, &suite, "query_automation_occurrences", &json!({
             "input": {
                 "automation_id": "a-weekly",
                 "frequency": "weekly",
@@ -2872,9 +1712,7 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
                 "through_ms": through_ms,
                 "limit": 1
             }
-        }),
-    )
-    .unwrap();
+        }));
     let expected_wed = chrono::DateTime::parse_from_rfc3339("2026-06-03T10:00:00Z")
         .unwrap()
         .timestamp_millis();
@@ -2900,13 +1738,7 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
         for (k, v) in extra.as_object().unwrap() {
             inp[k] = v.clone();
         }
-        let res = dispatch_command(
-            &store,
-            &suite,
-            "query_automation_occurrences",
-            &json!({"input": inp}),
-        )
-        .unwrap();
+        let res = ok(&store, &suite, "query_automation_occurrences", &json!({"input": inp}));
         let arr = res["occurrences"].as_array().unwrap();
         assert_eq!(
             arr.len(),
@@ -2923,9 +1755,7 @@ fn query_automation_occurrences_computes_real_scheduled_timestamps() {
 
 #[test]
 fn load_today_facts_and_model_connections_and_draft_ds_override() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir, store, suite } = TestAppEnv::new();
 
     let now = now_ms();
     store
@@ -2939,7 +1769,7 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
             updated_at_ms: now,
         })
         .unwrap();
-    let today = dispatch_command(&store, &suite, "load_today_facts", &json!({})).unwrap();
+    let today = ok(&store, &suite, "load_today_facts", &json!({}));
     assert!(today["date"].is_string());
     assert!(today["facts"].is_array());
     let conv = &today["conversations"][0];
@@ -2977,13 +1807,7 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
     });
     crate::config::save_applied_config(&store, &cfg).unwrap();
 
-    let listed = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_connections"}}),
-    )
-    .unwrap();
+    let listed = ok(&store, &suite, "model", &json!({"command": {"type": "list_connections"}}));
     let conns = listed["connections"].as_array().unwrap();
     let cfg_snap = conns
         .iter()
@@ -2996,22 +1820,12 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
     );
     assert_eq!(cfg_snap["document"]["connection"]["enabled"], true);
 
-    let got = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "get_connection", "id": "cfg-only"}}),
-    )
-    .unwrap();
+    let got = ok(&store, &suite, "model", &json!({"command": {"type": "get_connection", "id": "cfg-only"}}));
     assert_eq!(got["document"]["format_version"], 1);
     assert_eq!(got["document"]["connection"]["id"], "cfg-only");
 
     // import_connection also syncs cfg.llm.connections
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "import_connection",
                 "connection": {
@@ -3024,28 +1838,20 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
                 },
                 "models": ["llama-3.3"]
             }
-        }),
-    )
-    .unwrap();
+        }));
     let reloaded = crate::config::load_active_config(&store);
     assert!(reloaded.llm.connections.iter().any(|c| c.id == "imp-conn"));
 
     suite.upsert_record("data_source", "ds-1", &json!({"id":"ds-1"})).unwrap();
     // Draft conversation data_source override succeeds without persisted session
-    let ds_ov = dispatch_command(
-        &store,
-        &suite,
-        "data_source",
-        &json!({
+    let ds_ov = ok(&store, &suite, "data_source", &json!({
             "command": {
                 "type": "set_conversation_override",
                 "conversation_id": "unsaved-draft-1",
                 "source_id": "ds-1",
                 "value": "enabled"
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(ds_ov, json!(true));
 
     // Exercise the two clients' selection endpoints with a verified copy of the same source.
@@ -3079,7 +1885,7 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
         }
         suite.upsert_record("data_source", "ds-1", &record).unwrap();
         let invoke = |command: Value| {
-            dispatch_command(&store, &suite, "data_source", &json!({"command":command})).unwrap()
+            ok(&store, &suite, "data_source", &json!({"command":command}))
         };
         invoke(
             json!({"type":"set_conversation_override", "conversation_id":"unsaved-draft-1", "source_id":"ds-1", "value":selection}),
@@ -3096,9 +1902,9 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
     // A targeted edit replaces this source's older explicit deny without touching peers.
     let key = "conv_data_sources:unsaved-draft-1";
     store.set_kv(key, &json!({"disabled":["peer", {"sourceId":"ds-1"}], "enabledIds":["unrelated"]})).unwrap();
-    dispatch_command(&store, &suite, "data_source", &json!({"command":{
+    ok(&store, &suite, "data_source", &json!({"command":{
         "type":"set_conversation_override","conversation_id":"unsaved-draft-1","source_id":"ds-1","value":"enabled"
-    }})).unwrap();
+    }}));
     assert_eq!(store.get_kv(key).unwrap(), Some(json!({"disabled":["peer"], "enabledIds":["unrelated"]})));
     // Both a direct conversation and its expert must inherit the parent's data restrictions.
     let parent = "source-parent";
@@ -3115,11 +1921,11 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
         let record = json!({"id":"ds-1","kind":kind,"configuration":config,"access_policy":"defaultEnabled","privacy":"local-only","lifecycle":"ready",
             "validation":{"status":"verified"},"read_state":{"status":"ready","content_reference":{"id":"synthetic"}}});
         suite.upsert_record("data_source", "ds-1", &record).unwrap();
-        let resolve = |cloud| dispatch_command(&store,&suite,"data_source",&json!({"command":{"type":"resolve_for_conversation","conversation_id":child,"discloses_to_cloud":cloud}})).unwrap()[0].clone();
+        let resolve = |cloud| ok(&store, &suite, "data_source", &json!({"command":{"type":"resolve_for_conversation","conversation_id":child,"discloses_to_cloud":cloud}}))[0].clone();
         assert_eq!(resolve(true)["policy_reason"], "cloud_disclosure_denied");
         assert_eq!(resolve(false)["usable"], true);
         assert!(!super::conversation_source_allowed(&store,child,"ds-1",true).unwrap());
-        let set = |allowed| dispatch_command(&store,&suite,"set_conversation_access",&json!({"conversation_id":parent,"group":blocked_group,"allowed":allowed})).unwrap();
+        let set = |allowed| ok(&store, &suite, "set_conversation_access", &json!({"conversation_id":parent,"group":blocked_group,"allowed":allowed}));
         set(false);
         let denied = resolve(false);
         assert_eq!(denied["policy_reason"], "conversation_access_denied");
@@ -3142,9 +1948,7 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
 
 #[test]
 fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // 1. prepare_in_place_resend normalizes experts with non-null participant_id & context_conversation_id
     store
@@ -3155,11 +1959,7 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
             100,
         )
         .unwrap();
-    let in_place = dispatch_command(
-        &store,
-        &suite,
-        "prepare_in_place_resend",
-        &json!({
+    let in_place = ok(&store, &suite, "prepare_in_place_resend", &json!({
             "input": {
                 "operation_id": "op-1",
                 "conversation_id": "conv-1",
@@ -3167,18 +1967,12 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
                 "edited_text": "hello",
                 "selected_experts": [{"agent_id": "analyst", "participant_id": Value::Null, "context_conversation_id": Value::Null}]
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert!(in_place["experts"][0]["participant_id"].is_string());
     assert!(in_place["experts"][0]["context_conversation_id"].is_string());
 
     // 2. prepare_edited_resend & load_prepared_edited_resend return ApplePreparedEditedResend directly
-    let edited = dispatch_command(
-        &store,
-        &suite,
-        "prepare_edited_resend",
-        &json!({
+    let edited = ok(&store, &suite, "prepare_edited_resend", &json!({
             "input": {
                 "operation_id": "ed-1",
                 "source_conversation_id": "conv-src",
@@ -3190,9 +1984,7 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
                 "title": "Branched",
                 "created_at_ms": 1000
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(edited["input"]["target_conversation_id"], "conv-tgt");
     assert_eq!(edited["source"]["conversation_id"], "conv-src");
     assert!(edited["user_message_id"].is_string());
@@ -3200,23 +1992,11 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
     assert_eq!(edited["run_id"], "ed-1");
     assert!(edited["admitted_run_id"].is_null());
 
-    let loaded_ed = dispatch_command(
-        &store,
-        &suite,
-        "load_prepared_edited_resend",
-        &json!({"conversation_id": "conv-tgt"}),
-    )
-    .unwrap();
+    let loaded_ed = ok(&store, &suite, "load_prepared_edited_resend", &json!({"conversation_id": "conv-tgt"}));
     assert_eq!(loaded_ed["run_id"], "ed-1");
 
     // 3. host_expert_template_operation: readable_templates + peer ops
-    let readable = dispatch_command(
-        &store,
-        &suite,
-        "host_expert_template_operation",
-        &json!({"operation": {"kind": "readable_templates", "authority": {"actor": {"kind": "local_user", "id": "local"}, "request_host_id": Value::Null}}}),
-    )
-    .unwrap();
+    let readable = ok(&store, &suite, "host_expert_template_operation", &json!({"operation": {"kind": "readable_templates", "authority": {"actor": {"kind": "local_user", "id": "local"}, "request_host_id": Value::Null}}}));
     assert!(readable["revision"].as_i64().unwrap() >= 1);
     assert!(readable["templates"].is_array());
 
@@ -3327,13 +2107,7 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
     assert!(store.get_kv("peer_task:x").unwrap().is_none());
 
     // 4. Goal execution contracts matching MacApplicationPort
-    let goal_prep = dispatch_command(
-        &store,
-        &suite,
-        "prepare_goal_execution",
-        &json!({"conversation_id": "conv-g1", "goal_id": "goal-1"}),
-    )
-    .unwrap();
+    let goal_prep = ok(&store, &suite, "prepare_goal_execution", &json!({"conversation_id": "conv-g1", "goal_id": "goal-1"}));
     assert_eq!(goal_prep["identity"]["conversation_id"], "conv-g1");
     assert_eq!(goal_prep["identity"]["goal_id"], "goal-1");
     assert_eq!(
@@ -3341,13 +2115,7 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
         "native"
     );
     let goal_run_id = goal_prep["identity"]["run_id"].as_str().unwrap();
-    let goal_owner = dispatch_command(
-        &store,
-        &suite,
-        "load_goal_execution_owner",
-        &json!({"conversation_id": "conv-g1", "goal_id": "goal-1", "run_id": goal_run_id}),
-    )
-    .unwrap();
+    let goal_owner = ok(&store, &suite, "load_goal_execution_owner", &json!({"conversation_id": "conv-g1", "goal_id": "goal-1", "run_id": goal_run_id}));
     assert_eq!(goal_owner["goal_id"], "goal-1");
     assert_eq!(goal_owner["run_id"], goal_run_id);
     assert!(!goal_owner["contract_id"].as_str().unwrap().is_empty());
@@ -3372,34 +2140,22 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
             }),
         )
         .unwrap();
-    let interrupted = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_commit_active_submission",
-        &json!({
+    let interrupted = ok(&store, &suite, "reduce_and_commit_active_submission", &json!({
             "input": {
                 "conversation_id": "conv-1",
                 "run_id": "run-int",
                 "submission": {"type": "interrupt", "cancellation_id": "c-1", "reason": "user_stop"}
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(interrupted["control"]["turn_status"], "cancelled");
 
-    let trace_page = dispatch_command(
-        &store,
-        &suite,
-        "load_exact_run_trace_replay",
-        &json!({
+    let trace_page = ok(&store, &suite, "load_exact_run_trace_replay", &json!({
             "conversation_id": "conv-1",
             "run_id": "run-int",
             "assistant_message_id": "run-int:assistant",
             "after_sequence": 0,
             "limit": 256
-        }),
-    )
-    .unwrap();
+        }));
     let keys: HashSet<&str> = trace_page
         .as_object()
         .unwrap()
@@ -3411,11 +2167,7 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
         HashSet::from(["trace_id", "through_sequence", "next_sequence", "events"])
     );
 
-    let child_win = dispatch_command(
-        &store,
-        &suite,
-        "load_task_child_conversation_window",
-        &json!({
+    let child_win = ok(&store, &suite, "load_task_child_conversation_window", &json!({
             "destination": {
                 "task_id": "t-1",
                 "parent_conversation_id": "conv-1",
@@ -3424,22 +2176,14 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
                 "child_run_id": "cr-1"
             },
             "limit": 30
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(child_win["projection"]["conversation_id"], "child-conv-1");
     assert_eq!(
         child_win["projection"]["execution_ownership"]["kind"],
         "task_child"
     );
 
-    let orphan = dispatch_command(
-        &store,
-        &suite,
-        "recover_observed_orphaned_run",
-        &json!({"conversation_id": "conv-1", "expected_run_id": "run-int"}),
-    )
-    .unwrap();
+    let orphan = ok(&store, &suite, "recover_observed_orphaned_run", &json!({"conversation_id": "conv-1", "expected_run_id": "run-int"}));
     assert_eq!(orphan["recovered"], true);
 
     // Memory worker job lifecycle
@@ -3449,21 +2193,9 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
             &json!([{"id": "mj-1", "conversation_id": "conv-1", "status": "pending"}]),
         )
         .unwrap();
-    let jobs = dispatch_command(
-        &store,
-        &suite,
-        "query_claimable_memory_jobs",
-        &json!({"input": {"conversation_id": "conv-1", "now_epoch_ms": now_ms()}}),
-    )
-    .unwrap();
+    let jobs = ok(&store, &suite, "query_claimable_memory_jobs", &json!({"input": {"conversation_id": "conv-1", "now_epoch_ms": now_ms()}}));
     assert_eq!(jobs.as_array().unwrap().len(), 1);
-    let plan = dispatch_command(
-        &store,
-        &suite,
-        "build_memory_worker_plan",
-        &json!({"input": {"conversation_id": "conv-1", "job_id": "mj-1"}}),
-    )
-    .unwrap();
+    let plan = ok(&store, &suite, "build_memory_worker_plan", &json!({"input": {"conversation_id": "conv-1", "job_id": "mj-1"}}));
     assert!(plan["input_watermark"].is_string());
 
     for sub in [
@@ -3471,22 +2203,14 @@ fn resend_expert_host_peer_and_missing_ffi_commands_and_goals_work() {
         json!({"type": "heartbeat_memory_worker", "job_id": "mj-1", "ownership_token": "tok-1"}),
         json!({"type": "memory_worker_completed", "job_id": "mj-1", "ownership_token": "tok-1", "completion_watermark": "seq:0", "output": {"memories": []}}),
     ] {
-        let res = dispatch_command(
-            &store,
-            &suite,
-            "reduce_and_commit_idle_submission",
-            &json!({"input": {"conversation_id": "conv-1", "submission": sub}}),
-        )
-        .unwrap();
+        let res = ok(&store, &suite, "reduce_and_commit_idle_submission", &json!({"input": {"conversation_id": "conv-1", "submission": sub}}));
         assert_eq!(res["ok"], true);
     }
 }
 
 #[test]
 fn list_profiles_overlays_fresher_connection_catalog_without_rediscover() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // Seed a connection whose catalog already has /props reasoning metadata (observed_at_ms = 2000),
     // while the stored model profile is stale from an earlier sync (updated_at_ms = 1000, reasoning=false).
@@ -3560,13 +2284,7 @@ fn list_profiles_overlays_fresher_connection_catalog_without_rediscover() {
         )
         .unwrap();
 
-    let listed = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let listed = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     let prof = &listed["items"][0];
     let src: Value = serde_json::from_str(prof["source_json"].as_str().unwrap()).unwrap();
     assert_eq!(src["executionCapabilities"]["reasoning"], true);
@@ -3589,11 +2307,7 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
     // 1. Create account & connection
-    let acct = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let acct = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_account",
                 "input": {
@@ -3604,16 +2318,10 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     "state": "ready"
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(acct["ok"], true);
 
-    let saved_conn = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let saved_conn = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "input": {
@@ -3626,17 +2334,11 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     "enabled": true
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(saved_conn["document"]["connection"]["id"], "conn-lifecycle");
 
     // 2. Refresh catalog WITHOUT reasoning (reasoning=false, reasoning_levels=[])
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "refresh_connection_catalog",
                 "connection_id": "conn-lifecycle",
@@ -3656,16 +2358,10 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     }
                 }]
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     // 3. Enable model via configure_connection_models
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "configure_connection_models",
                 "connection_id": "conn-lifecycle",
@@ -3673,29 +2369,17 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                 "enabled_model_ids": ["chat_completions:qwen3-32b-local"],
                 "selected_model_id": "chat_completions:qwen3-32b-local"
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     // 4. Verify list_profiles has NO reasoning control initially
-    let list_initial = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let list_initial = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     let p_init = &list_initial["profiles"][0];
     let src_init: Value = serde_json::from_str(p_init["source_json"].as_str().unwrap()).unwrap();
     assert_eq!(src_init["executionCapabilities"]["reasoning"], false);
     assert!(src_init.get("reasoning").is_none_or(Value::is_null));
 
     // 5. Refresh catalog with `/props` reasoning levels ["none","low","medium","high"] WITHOUT re-enabling!
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "refresh_connection_catalog",
                 "connection_id": "conn-lifecycle",
@@ -3715,18 +2399,10 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     }
                 }]
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     // 6. Verify list_profiles IMMEDIATELY exposes reasoning effort control!
-    let list_after_refresh = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let list_after_refresh = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     let src_refreshed: Value = serde_json::from_str(
         list_after_refresh["profiles"][0]["source_json"]
             .as_str()
@@ -3741,11 +2417,7 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
     );
 
     // 7. set_connection_capability_override toggling reasoning=false -> list_profiles removes reasoning!
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "set_connection_capability_override",
                 "connection_id": "conn-lifecycle",
@@ -3759,16 +2431,8 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     "samplingParameters": false
                 }
             }
-        }),
-    )
-    .unwrap();
-    let list_disabled_r = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+        }));
+    let list_disabled_r = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     let src_disabled: Value = serde_json::from_str(
         list_disabled_r["profiles"][0]["source_json"]
             .as_str()
@@ -3782,11 +2446,7 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
     );
 
     // 8. set_connection_capability_override toggling reasoning=true -> list_profiles restores reasoning!
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "set_connection_capability_override",
                 "connection_id": "conn-lifecycle",
@@ -3800,16 +2460,8 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     "samplingParameters": false
                 }
             }
-        }),
-    )
-    .unwrap();
-    let list_restored_r = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+        }));
+    let list_restored_r = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     let src_restored: Value = serde_json::from_str(
         list_restored_r["profiles"][0]["source_json"]
             .as_str()
@@ -3824,11 +2476,7 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
     );
 
     // 9. save_connection with clear_catalog=true clears stale catalog & capability_assessments
-    let cleared = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let cleared = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "clear_catalog": true,
@@ -3842,55 +2490,29 @@ fn real_scenario_model_connection_full_lifecycle_reasoning_discovery_override_cl
                     "enabled": true
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert!(cleared["document"]["catalog"].is_null());
     assert!(cleared["document"]["capability_assessments"]
         .as_array()
         .is_none_or(|a| a.is_empty()));
 
     // 10. delete_connection removes connection + enabled profiles + unreferenced account cleanly
-    let del = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let del = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "delete_connection",
                 "id": "conn-lifecycle",
                 "delete_account": true
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(del["deleted"], true);
     assert_eq!(del["removed_profiles"], 1);
     assert_eq!(del["deleted_account_id"], "acct-lifecycle");
 
-    let conns_after = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_connections"}}),
-    )
-    .unwrap();
+    let conns_after = ok(&store, &suite, "model", &json!({"command": {"type": "list_connections"}}));
     assert!(conns_after["connections"].as_array().unwrap().is_empty());
-    let profs_after = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let profs_after = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     assert!(profs_after["profiles"].as_array().unwrap().is_empty());
-    let accts_after = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_accounts"}}),
-    )
-    .unwrap();
+    let accts_after = ok(&store, &suite, "model", &json!({"command": {"type": "list_accounts"}}));
     assert!(accts_after["accounts"].as_array().unwrap().is_empty());
 }
 
@@ -3901,11 +2523,7 @@ fn real_scenario_500_model_openrouter_catalog_stress_test_latency_and_json_slimn
     crate::config::save_applied_config(&store, &crate::config::AppliedConfig::default()).unwrap();
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_connection",
                 "input": {
@@ -3917,9 +2535,7 @@ fn real_scenario_500_model_openrouter_catalog_stress_test_latency_and_json_slimn
                     "enabled": true
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     // Build 500 unique models + 10 intentional duplicates to exercise dedup & throughput
     let mut models: Vec<Value> = (0..500)
@@ -3946,26 +2562,14 @@ fn real_scenario_500_model_openrouter_catalog_stress_test_latency_and_json_slimn
     }
 
     let start = std::time::Instant::now();
-    let refreshed = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let refreshed = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "refresh_connection_catalog",
                 "connection_id": "conn-or-500",
                 "models": models
             }
-        }),
-    )
-    .unwrap();
-    let listed = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_connections"}}),
-    )
-    .unwrap();
+        }));
+    let listed = ok(&store, &suite, "model", &json!({"command": {"type": "list_connections"}}));
     let elapsed = start.elapsed();
 
     assert!(
@@ -4008,47 +2612,21 @@ fn real_scenario_500_model_openrouter_catalog_stress_test_latency_and_json_slimn
 
 #[test]
 fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     let conv_id = "conv-perm-2mode";
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "create_conversation",
-        &json!({"id": conv_id, "title": "Strict 2-Mode"}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "create_conversation", &json!({"id": conv_id, "title": "Strict 2-Mode"}));
 
     // 1. set_conversation_permission accepts strictly "cautious" and "allow_all"
-    let r_allow = dispatch_command(
-        &store,
-        &suite,
-        "set_conversation_permission",
-        &json!({"conversation_id": conv_id, "permission_profile": "allow_all"}),
-    )
-    .unwrap();
+    let r_allow = ok(&store, &suite, "set_conversation_permission", &json!({"conversation_id": conv_id, "permission_profile": "allow_all"}));
     assert_eq!(r_allow["status"], "committed");
     assert_eq!(r_allow["permission_profile"], "allow_all");
 
-    let r_ws_auto = dispatch_command(
-        &store,
-        &suite,
-        "set_conversation_permission",
-        &json!({"conversation_id": conv_id, "permission_profile": "workspace_auto"}),
-    )
-    .unwrap();
+    let r_ws_auto = ok(&store, &suite, "set_conversation_permission", &json!({"conversation_id": conv_id, "permission_profile": "workspace_auto"}));
     assert_eq!(r_ws_auto["status"], "committed");
     assert_eq!(r_ws_auto["permission_profile"], "workspace_auto");
 
-    let r_cautious = dispatch_command(
-        &store,
-        &suite,
-        "set_conversation_permission",
-        &json!({"conversation_id": conv_id, "permission_profile": "cautious"}),
-    )
-    .unwrap();
+    let r_cautious = ok(&store, &suite, "set_conversation_permission", &json!({"conversation_id": conv_id, "permission_profile": "cautious"}));
     assert_eq!(r_cautious["status"], "committed");
     assert_eq!(r_cautious["permission_profile"], "cautious");
 
@@ -4067,13 +2645,7 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
     }
 
     // 2. patch_conversation_configuration accepts cautious/allow_all/null and rejects accept_edits
-    let p_ok = dispatch_command(
-        &store,
-        &suite,
-        "patch_conversation_configuration",
-        &json!({"conversation_id": conv_id, "permissionProfile": "allow_all"}),
-    )
-    .unwrap();
+    let p_ok = ok(&store, &suite, "patch_conversation_configuration", &json!({"conversation_id": conv_id, "permissionProfile": "allow_all"}));
     assert!(p_ok.is_object());
     let p_bad = dispatch_command(
         &store,
@@ -4085,25 +2657,13 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
         p_bad.is_err(),
         "patch_conversation_configuration must reject 'accept_edits'"
     );
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "patch_conversation_configuration",
-        &json!({"conversation_id": conv_id, "permissionProfile": Value::Null}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "patch_conversation_configuration", &json!({"conversation_id": conv_id, "permissionProfile": Value::Null}));
 
     // 3. Stale/corrupted KV value `"accept_edits"` normalizes strictly to `"workspace_auto"` on read!
     store
         .set_kv(&format!("conv_perm:{conv_id}"), &json!("accept_edits"))
         .unwrap();
-    let proj = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_permission_projection_v1",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let proj = ok(&store, &suite, "load_conversation_permission_projection_v1", &json!({"conversation_id": conv_id}));
     assert_eq!(proj["permission_profile"], "workspace_auto");
 
     // Delivery must respect both the admitted plan and the latest conversation setting.
@@ -4117,11 +2677,7 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
         ("old_plan", "accept_edits", Value::Null, "workspace_auto"),
     ] {
         let run_id = format!("run-perm-{case}");
-        let _ = dispatch_command(
-            &store,
-            &suite,
-            "begin_assistant_turn",
-            &json!({
+        let _ = ok(&store, &suite, "begin_assistant_turn", &json!({
                 "input": {
                     "conversation_id": conv_id,
                     "core_config": {
@@ -4131,25 +2687,13 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
                     },
                     "submission": {"type": "user_input", "submission_id": run_id}
                 }
-            }),
-        )
-        .unwrap();
-        let reqs0 = dispatch_command(
-            &store,
-            &suite,
-            "claim_committed_host_requests",
-            &json!({"input": {"run_id": run_id}}),
-        )
-        .unwrap();
+            }));
+        let reqs0 = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": run_id}}));
         let m0_id = reqs0["requests"][0]["request_id"]
             .as_str()
             .unwrap()
             .to_string();
-        let _ = dispatch_command(
-            &store,
-            &suite,
-            "reduce_and_accept_host_response",
-            &json!({
+        let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({
                 "input": {
                     "conversation_id": conv_id,
                     "run_id": run_id,
@@ -4162,17 +2706,9 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
                         }
                     }
                 }
-            }),
-        )
-        .unwrap();
+            }));
         store.set_kv(&format!("conv_perm:{conv_id}"), &stored_profile).unwrap();
-        let treqs = dispatch_command(
-            &store,
-            &suite,
-            "claim_committed_host_requests",
-            &json!({"input": {"run_id": run_id}}),
-        )
-        .unwrap();
+        let treqs = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": run_id}}));
         assert_eq!(treqs["requests"][0]["payload"]["type"], "execute_tool");
         assert_eq!(
             treqs["requests"][0]["payload"]["permission_profile"], expected_wire,
@@ -4183,10 +2719,8 @@ fn real_scenario_strict_two_mode_permission_enforcement_across_daemon_commands()
 
 #[test]
 fn conversation_access_applies_at_model_and_device_delivery() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
-    let call = |cmd, args| dispatch_command(&store, &suite, cmd, &args).unwrap();
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
+    let call = |cmd, args| ok(&store, &suite, cmd, &args);
     let set = |group, allowed| {
         call(
             "set_conversation_access",
@@ -4324,11 +2858,7 @@ fn real_scenario_multi_connection_model_isolation_and_shared_account_retention_o
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
     // 1 shared account referenced by 2 connections
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({
+    let _ = ok(&store, &suite, "model", &json!({
             "command": {
                 "type": "save_account",
                 "input": {
@@ -4339,16 +2869,10 @@ fn real_scenario_multi_connection_model_isolation_and_shared_account_retention_o
                     "state": "ready"
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     for (cid, model_id) in [("conn-a", "model-a"), ("conn-b", "model-b")] {
-        let _ = dispatch_command(
-            &store,
-            &suite,
-            "model",
-            &json!({
+        let _ = ok(&store, &suite, "model", &json!({
                 "command": {
                     "type": "save_connection",
                     "input": {
@@ -4361,155 +2885,83 @@ fn real_scenario_multi_connection_model_isolation_and_shared_account_retention_o
                         "enabled": true
                     }
                 }
-            }),
-        )
-        .unwrap();
-        let _ = dispatch_command(
-            &store,
-            &suite,
-            "model",
-            &json!({
+            }));
+        let _ = ok(&store, &suite, "model", &json!({
                 "command": {
                     "type": "refresh_connection_catalog",
                     "connection_id": cid,
                     "models": [{"model_id": model_id, "protocol": "chat_completions"}]
                 }
-            }),
-        )
-        .unwrap();
-        let _ = dispatch_command(
-            &store,
-            &suite,
-            "model",
-            &json!({
+            }));
+        let _ = ok(&store, &suite, "model", &json!({
                 "command": {
                     "type": "configure_connection_models",
                     "connection_id": cid,
                     "enabled_model_ids": [format!("chat_completions:{model_id}")]
                 }
-            }),
-        )
-        .unwrap();
+            }));
     }
 
     // Deleting conn-a removes conn-a + model-a, keeps conn-b + model-b AND retains acct-shared!
-    let del_a = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "delete_connection", "id": "conn-a", "delete_account": true}}),
-    )
-    .unwrap();
+    let del_a = ok(&store, &suite, "model", &json!({"command": {"type": "delete_connection", "id": "conn-a", "delete_account": true}}));
     assert_eq!(del_a["removed_profiles"], 1);
     assert!(del_a["deleted_account_id"].is_null());
 
-    let profs_mid = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_profiles"}}),
-    )
-    .unwrap();
+    let profs_mid = ok(&store, &suite, "model", &json!({"command": {"type": "list_profiles"}}));
     assert_eq!(profs_mid["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(profs_mid["profiles"][0]["model_name"], "model-b");
 
-    let accts_mid = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "list_accounts"}}),
-    )
-    .unwrap();
+    let accts_mid = ok(&store, &suite, "model", &json!({"command": {"type": "list_accounts"}}));
     assert_eq!(accts_mid["accounts"].as_array().unwrap().len(), 1);
 
     // Deleting conn-b now deletes the unreferenced acct-shared cleanly!
-    let del_b = dispatch_command(
-        &store,
-        &suite,
-        "model",
-        &json!({"command": {"type": "delete_connection", "id": "conn-b", "delete_account": true}}),
-    )
-    .unwrap();
+    let del_b = ok(&store, &suite, "model", &json!({"command": {"type": "delete_connection", "id": "conn-b", "delete_account": true}}));
     assert_eq!(del_b["removed_profiles"], 1);
     assert_eq!(del_b["deleted_account_id"], "acct-shared");
 }
 
 #[test]
 fn real_scenario_conversation_lifecycle_projection_and_cas_conflict() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     let conv_id = "conv-cas-proj";
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "create_conversation",
-        &json!({"id": conv_id, "title": "CAS Test"}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "create_conversation", &json!({"id": conv_id, "title": "CAS Test"}));
 
     // First permission change with expected_revision=1 succeeds -> revision=2
-    let ok1 = dispatch_command(
-        &store,
-        &suite,
-        "set_conversation_permission",
-        &json!({
+    let ok1 = ok(&store, &suite, "set_conversation_permission", &json!({
             "conversation_id": conv_id,
             "permission_profile": "allow_all",
             "expected_revision": 1
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(ok1["status"], "committed");
     assert_eq!(ok1["configuration_revision"], 2);
 
     // Stale expected_revision=1 returns structured conflict without overwriting!
-    let conflict = dispatch_command(
-        &store,
-        &suite,
-        "set_conversation_permission",
-        &json!({
+    let conflict = ok(&store, &suite, "set_conversation_permission", &json!({
             "conversation_id": conv_id,
             "permission_profile": "cautious",
             "expected_revision": 1
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(conflict["status"], "conflict");
     assert_eq!(conflict["actual_revision"], 2);
 
     // Verify stored permission is still allow_all
-    let perm = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_permission_projection_v1",
-        &json!({"conversation_id": conv_id}),
-    )
-    .unwrap();
+    let perm = ok(&store, &suite, "load_conversation_permission_projection_v1", &json!({"conversation_id": conv_id}));
     assert_eq!(perm["permission_profile"], "allow_all");
 
     // Matching expected_revision=2 succeeds -> revision=3
-    let ok2 = dispatch_command(
-        &store,
-        &suite,
-        "set_conversation_permission",
-        &json!({
+    let ok2 = ok(&store, &suite, "set_conversation_permission", &json!({
             "conversation_id": conv_id,
             "permission_profile": "cautious",
             "expected_revision": 2
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(ok2["status"], "committed");
     assert_eq!(ok2["configuration_revision"], 3);
 }
 
 #[test]
 fn real_scenario_agent_room_multi_expert_submission_routing_and_reconciliation() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     for (id, name, role, desc) in [
         (
@@ -4525,113 +2977,43 @@ fn real_scenario_agent_room_multi_expert_submission_routing_and_reconciliation()
             "Regression & integration test specialist",
         ),
     ] {
-        let _ = dispatch_agent_room_command(
-            &store,
-            &suite,
-            &json!({
+        let _ = room_ok(&store, &suite, &json!({
                 "command": {
                     "type": "configure_agent",
                     "input": {"id": id, "name": name, "role": role, "description": desc}
                 }
-            }),
-        )
-        .unwrap();
+            }));
     }
 
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "create_room", "input": {"id": "room-release", "name": "Release War Room"}}}),
-    )
-    .unwrap();
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "create_room", "input": {"id": "room-release", "name": "Release War Room"}}}));
 
     // Submit 3 tasks: #1 completed, #2 failed, #3 cancelled via cancel_pending
-    let s1 = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submit", "room_id": "room-release", "content": "Audit schema"}}),
-    )
-    .unwrap()["submission_id"]
+    let s1 = room_ok(&store, &suite, &json!({"command": {"type": "submit", "room_id": "room-release", "content": "Audit schema"}}))["submission_id"]
         .as_str()
         .unwrap()
         .to_string();
-    let s2 = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submit", "room_id": "room-release", "content": "Run stress suite"}}),
-    )
-    .unwrap()["submission_id"]
+    let s2 = room_ok(&store, &suite, &json!({"command": {"type": "submit", "room_id": "room-release", "content": "Run stress suite"}}))["submission_id"]
         .as_str()
         .unwrap()
         .to_string();
-    let s3 = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submit", "room_id": "room-release", "content": "Pending low-priority item"}}),
-    )
-    .unwrap()["submission_id"]
+    let s3 = room_ok(&store, &suite, &json!({"command": {"type": "submit", "room_id": "room-release", "content": "Pending low-priority item"}}))["submission_id"]
         .as_str()
         .unwrap()
         .to_string();
 
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "select_recipient", "room_id": "room-release", "submission_id": s1, "recipient_id": "exp-arch"}}),
-    )
-    .unwrap();
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "prepare_execution", "room_id": "room-release", "submission_id": s1}}),
-    )
-    .unwrap();
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "claim_execution", "room_id": "room-release", "submission_id": s1}}),
-    )
-    .unwrap();
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "reconcile_execution", "submission_id": s1, "status": "completed"}}),
-    )
-    .unwrap();
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "select_recipient", "room_id": "room-release", "submission_id": s1, "recipient_id": "exp-arch"}}));
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "prepare_execution", "room_id": "room-release", "submission_id": s1}}));
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "claim_execution", "room_id": "room-release", "submission_id": s1}}));
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "reconcile_execution", "submission_id": s1, "status": "completed"}}));
 
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "select_recipient", "room_id": "room-release", "submission_id": s2, "recipient_id": "exp-qa"}}),
-    )
-    .unwrap();
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "claim_execution", "room_id": "room-release", "submission_id": s2}}),
-    )
-    .unwrap();
-    let _ = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "fail_submission", "submission_id": s2, "error": "timeout"}}),
-    )
-    .unwrap();
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "select_recipient", "room_id": "room-release", "submission_id": s2, "recipient_id": "exp-qa"}}));
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "claim_execution", "room_id": "room-release", "submission_id": s2}}));
+    let _ = room_ok(&store, &suite, &json!({"command": {"type": "fail_submission", "submission_id": s2, "error": "timeout"}}));
 
-    let cancelled = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "cancel_pending", "room_id": "room-release"}}),
-    )
-    .unwrap();
+    let cancelled = room_ok(&store, &suite, &json!({"command": {"type": "cancel_pending", "room_id": "room-release"}}));
     assert_eq!(cancelled["cancelled_count"], 1);
 
-    let all_subs = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({"command": {"type": "submissions", "room_id": "room-release"}}),
-    )
-    .unwrap();
+    let all_subs = room_ok(&store, &suite, &json!({"command": {"type": "submissions", "room_id": "room-release"}}));
     let arr = all_subs.as_array().unwrap();
     assert_eq!(arr.len(), 3);
     assert!(arr
@@ -4647,9 +3029,7 @@ fn real_scenario_agent_room_multi_expert_submission_routing_and_reconciliation()
 
 #[test]
 fn real_scenario_assistant_journal_multi_part_streaming_revision_diff_and_utf8_range_reads() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     let conv_id = "conv-j-utf8";
     let run_id = "run-j-utf8";
@@ -4709,33 +3089,15 @@ fn real_scenario_assistant_journal_multi_part_streaming_revision_diff_and_utf8_r
     let _seal = build_and_store_terminal_seal(&store, &run_state, &format!("{asst_id}:text"));
 
     // Open snapshot at latest cursor (c4) and diff against base cursor (c1)
-    let snap_final = dispatch_command(
-        &store,
-        &suite,
-        "open_assistant_journal_snapshot",
-        &json!({"at": c4}),
-    )
-    .unwrap();
-    let changes = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_part_changes",
-        &json!({"snapshot": snap_final, "base": c1}),
-    )
-    .unwrap();
+    let snap_final = ok(&store, &suite, "open_assistant_journal_snapshot", &json!({"at": c4}));
+    let changes = ok(&store, &suite, "read_assistant_journal_part_changes", &json!({"snapshot": snap_final, "base": c1}));
     assert!(
         changes["changes"].as_array().unwrap().len() >= 3,
         "diff from seq 1 -> seq 4 must include tool, reasoning:1, and text parts"
     );
 
     // Reassemble multi-byte UTF-8 text via small 9-byte range slices!
-    let parts = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_parts",
-        &json!({"snapshot": snap_final, "max_records": 32}),
-    )
-    .unwrap();
+    let parts = ok(&store, &suite, "read_assistant_journal_parts", &json!({"snapshot": snap_final, "max_records": 32}));
     let text_part = parts["parts"]
         .as_array()
         .unwrap()
@@ -4746,19 +3108,13 @@ fn real_scenario_assistant_journal_multi_part_streaming_revision_diff_and_utf8_r
     let mut offset: u64 = 0;
     let mut reconstructed = String::new();
     loop {
-        let r = dispatch_command(
-            &store,
-            &suite,
-            "read_assistant_journal_range",
-            &json!({
+        let r = ok(&store, &suite, "read_assistant_journal_range", &json!({
                 "snapshot": snap_final,
                 "part_id": text_part["part_id"],
                 "content": text_part["bodies"][0],
                 "offset_bytes": offset.to_string(),
                 "limit_bytes": 9
-            }),
-        )
-        .unwrap();
+            }));
         let chunk = r["text"].as_str().unwrap();
         reconstructed.push_str(chunk);
         if r["end_of_content"].as_bool().unwrap() {
@@ -4768,21 +3124,13 @@ fn real_scenario_assistant_journal_multi_part_streaming_revision_diff_and_utf8_r
     }
     assert_eq!(reconstructed, utf8_markdown);
 
-    let seal = dispatch_command(
-        &store,
-        &suite,
-        "local_assistant_run_terminal_seal",
-        &json!({"conversation_id": conv_id, "run_id": run_id}),
-    )
-    .unwrap();
+    let seal = ok(&store, &suite, "local_assistant_run_terminal_seal", &json!({"conversation_id": conv_id, "run_id": run_id}));
     assert_eq!(seal["result"]["value"]["kind"], "answered");
 }
 
 #[test]
 fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     let conv_id = "conv-o1-journal";
     let run_id = "run-o1-journal";
@@ -4913,20 +3261,8 @@ fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
     );
 
     // Indexed reads return ONLY this run's part and full content.
-    let snap = dispatch_command(
-        &store,
-        &suite,
-        "open_assistant_journal_snapshot",
-        &json!({"at": final_cursor}),
-    )
-    .unwrap();
-    let parts = dispatch_command(
-        &store,
-        &suite,
-        "read_assistant_journal_parts",
-        &json!({"snapshot": snap, "max_records": 32}),
-    )
-    .unwrap();
+    let snap = ok(&store, &suite, "open_assistant_journal_snapshot", &json!({"at": final_cursor}));
+    let parts = ok(&store, &suite, "read_assistant_journal_parts", &json!({"snapshot": snap, "max_records": 32}));
     let arr = parts["parts"].as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["part_id"], format!("{asst_id}:reasoning:0"));
@@ -4948,22 +3284,10 @@ fn streaming_journal_storage_is_o1_bounded_roots_and_indexed_records() {
 
 #[test]
 fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
-    let created = dispatch_command(
-        &store,
-        &suite,
-        "create_conversation",
-        &json!({"title": "Reasoning seal test"}),
-    )
-    .unwrap();
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
+    let created = ok(&store, &suite, "create_conversation", &json!({"title": "Reasoning seal test"}));
     let conv_id = created["id"].as_str().unwrap().to_string();
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "begin_assistant_turn",
-        &json!({
+    let _ = ok(&store, &suite, "begin_assistant_turn", &json!({
             "input": {
                 "conversation_id": conv_id,
                 "user_message_id": "u-seal-r",
@@ -4972,16 +3296,8 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
                 "core_config": {"session_id": "s-seal-r", "model": "qwen3"},
                 "submission": {"type": "user_input", "submission_id": "run-seal-r"}
             }
-        }),
-    )
-    .unwrap();
-    let claimed = dispatch_command(
-        &store,
-        &suite,
-        "claim_committed_host_requests",
-        &json!({"input": {"run_id": "run-seal-r", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}),
-    )
-    .unwrap();
+        }));
+    let claimed = ok(&store, &suite, "claim_committed_host_requests", &json!({"input": {"run_id": "run-seal-r", "worker_generation": "g1", "lease_owner": "o1", "claimed_at_ms": 1000, "lease_expires_at_ms": 2000}}));
     let req_id = claimed["requests"][0]["request_id"]
         .as_str()
         .unwrap()
@@ -4996,13 +3312,7 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
         .to_string();
 
     // 1. Streaming reasoning delta publishes state="running".
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-seal-r", "response": {"request_id": req_id, "payload": {"type": "model_delta", "channel": "reasoning", "part_id": r_pid, "delta": "Step 1: analyze"}}}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-seal-r", "response": {"request_id": req_id, "payload": {"type": "model_delta", "channel": "reasoning", "part_id": r_pid, "delta": "Step 1: analyze"}}}}));
     let r_live = store
         .get_module_record::<Value>(
             "assistant_journal_part",
@@ -5013,13 +3323,7 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
     assert_eq!(r_live["metadata"]["data"]["state"], "running");
 
     // 2. First body text delta MUST immediately seal reasoning to state="completed".
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {"conversation_id": conv_id, "run_id": "run-seal-r", "response": {"request_id": req_id, "payload": {"type": "model_delta", "channel": "text", "part_id": t_pid, "delta": "Here is the answer."}}}}),
-    )
-    .unwrap();
+    let _ = ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {"conversation_id": conv_id, "run_id": "run-seal-r", "response": {"request_id": req_id, "payload": {"type": "model_delta", "channel": "text", "part_id": t_pid, "delta": "Here is the answer."}}}}));
     let r_after_text = store
         .get_module_record::<Value>(
             "assistant_journal_part",
@@ -5032,19 +3336,13 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
         "reasoning part must transition to completed as soon as body text streaming begins"
     );
 
-    dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_accept_host_response",
-        &json!({"input": {
+    ok(&store, &suite, "reduce_and_accept_host_response", &json!({"input": {
             "conversation_id": conv_id, "run_id": "run-seal-r",
             "response": {"request_id": req_id, "payload": {
                 "type": "failed",
                 "error": {"code": "invalid_input", "message": "Unsupported model parameter"}
             }}
-        }}),
-    )
-    .unwrap();
+        }}));
     let (messages, _) = crate::web_api::reconstruct_v2_messages(&store, &conv_id);
     let failed = messages.last().unwrap();
     assert_eq!(failed["id"], "a-seal-r");
@@ -5056,15 +3354,10 @@ fn reasoning_part_seals_to_completed_immediately_when_text_delta_starts() {
 
 #[test]
 fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
 
     // 1. Save an expert with editable systemPrompt, selected allowedTools, and subagentCallable=true via defaults.
-    let saved = dispatch_agent_room_command(
-        &store,
-        &suite,
-        &json!({
+    let saved = room_ok(&store, &suite, &json!({
             "command": {
                 "type": "configure_agent",
                 "input": {
@@ -5078,9 +3371,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
                     }
                 }
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(
         saved["expert"]["system_prompt"],
         "Audit every SSRF and auth boundary with exact file:line citations."
@@ -5091,11 +3382,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
     );
 
     // 2. Capture parent mobile delegation config with a broader tool catalog.
-    let _ = dispatch_command(
-        &store,
-        &suite,
-        "capture_mobile_delegation_configuration",
-        &json!({
+    let _ = ok(&store, &suite, "capture_mobile_delegation_configuration", &json!({
             "config": {
                 "session_id": "parent-exp-1",
                 "tools": [
@@ -5108,9 +3395,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
                 "context_window": {"context_window_tokens": 128000, "reserved_output_tokens": 4096},
                 "turn_identity": {}
             }
-        }),
-    )
-    .unwrap();
+        }));
 
     let missing = dispatch_command(
         &store,
@@ -5129,11 +3414,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
         .is_empty());
 
     // 3. Delegate directly to the saved expert as a mobile subagent: verify prompt + scoped tools are materialized!
-    let prepared = dispatch_command(
-        &store,
-        &suite,
-        "prepare_mobile_delegated_task",
-        &json!({
+    let prepared = ok(&store, &suite, "prepare_mobile_delegated_task", &json!({
             "input": {
                 "request": {
                     "conversation_id": "parent-exp-1",
@@ -5148,9 +3429,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
                 },
                 "now_ms": 2000
             }
-        }),
-    )
-    .unwrap();
+        }));
     let task_id = prepared["prepared"]["task"]["id"]
         .as_str()
         .unwrap()
@@ -5158,13 +3437,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
     assert_eq!(prepared["prepared"]["task"]["expert_id"], "exp-sec-1");
     assert_eq!(prepared["prepared"]["task"]["expert_name"], "Security Pro");
 
-    let child_cfg = dispatch_command(
-        &store,
-        &suite,
-        "load_mobile_task_child_configuration",
-        &json!({"task_id": task_id}),
-    )
-    .unwrap();
+    let child_cfg = ok(&store, &suite, "load_mobile_task_child_configuration", &json!({"task_id": task_id}));
     assert_eq!(
         child_cfg["expert_system_prompt"],
         "Audit every SSRF and auth boundary with exact file:line citations."
@@ -5178,13 +3451,7 @@ fn editable_expert_prompt_tool_suite_and_subagent_delegation_roundtrip() {
     assert_eq!(scoped_tool_names, vec!["read_file", "grep", "web_search"]);
 
     // 4. load_conversation_task_projection_v1 surfaces the delegated expert task for the right sidebar tree.
-    let proj = dispatch_command(
-        &store,
-        &suite,
-        "load_conversation_task_projection_v1",
-        &json!({"conversation_id": "parent-exp-1"}),
-    )
-    .unwrap();
+    let proj = ok(&store, &suite, "load_conversation_task_projection_v1", &json!({"conversation_id": "parent-exp-1"}));
     let order = proj["task_projection"]["order"].as_array().unwrap();
     assert_eq!(order.len(), 1);
     let projected = &proj["task_projection"]["tasks"][&task_id];
@@ -5310,7 +3577,7 @@ fn p0_7_daemon_startup_reconciles_orphaned_runs_durable_tasks_and_emits_projecti
     // A model stream which may already have reached its provider stays inspectable
     // across repeated sweeps, without issuing the effect again to the same worker.
     let suite = ModulesSuite::new(store.clone(), std::env::temp_dir(), None);
-    let call = |name, args| dispatch_command(&store, &suite, name, &args).unwrap();
+    let call = |name, args| ok(&store, &suite, name, &args);
     let conversation = "restart-pending-model";
     let run = "restart-issued";
     call("begin_assistant_turn", json!({"conversation_id":conversation,
@@ -5369,10 +3636,8 @@ fn p0_7_daemon_startup_reconciles_orphaned_runs_durable_tasks_and_emits_projecti
 
 #[test]
 fn sealed_mobile_deliveries_cannot_resume_or_interrupt_the_next_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
-    let call = |command, args| dispatch_command(&store, &suite, command, &args).unwrap();
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
+    let call = |command, args| ok(&store, &suite, command, &args);
     for terminal in ["incomplete", "failed", "cancelled", "waiting_permission"] {
         let conversation = format!("conv-{terminal}");
         let run = format!("old-{terminal}");
@@ -5476,41 +3741,23 @@ fn daemon_conversation_runtime_snapshot_returns_live_state() {
             delta: "hello".into(),
         },
     );
-    let patched = dispatch_command(
-        &store,
-        &suite,
-        "conversation_control_patch",
-        &json!({
+    let patched = ok(&store, &suite, "conversation_control_patch", &json!({
             "conversation_id": conv_id,
             "draft_text": "draft from daemon",
             "plan_mode": true,
             "permission_profile": "allow_all",
             "projection_cursor": 9
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(patched["control"]["draft_text"], "draft from daemon");
     assert_eq!(patched["control"]["plan_mode"], true);
     assert_eq!(patched["control"]["permission_profile"], "allow_all");
     assert_eq!(patched["control"]["projection_cursor"], 9);
 
-    let ctrl = dispatch_command(
-        &store,
-        &suite,
-        "conversation_control_get",
-        &json!({ "conversation_id": conv_id }),
-    )
-    .unwrap();
+    let ctrl = ok(&store, &suite, "conversation_control_get", &json!({ "conversation_id": conv_id }));
     assert_eq!(ctrl["draft_text"], "draft from daemon");
     assert_eq!(ctrl["plan_mode"], true);
 
-    let snap = dispatch_command(
-        &store,
-        &suite,
-        "conversation_runtime_snapshot",
-        &json!({ "conversation_id": conv_id }),
-    )
-    .unwrap();
+    let snap = ok(&store, &suite, "conversation_runtime_snapshot", &json!({ "conversation_id": conv_id }));
     assert_eq!(snap["schema_version"], 1);
     assert_eq!(snap["conversation_id"], conv_id);
     assert_eq!(snap["phase"], "running");
@@ -5524,9 +3771,7 @@ fn daemon_conversation_runtime_snapshot_returns_live_state() {
 
 #[test]
 fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir, store, suite } = TestAppEnv::new();
 
     // RC-6a: reconcile_orphaned_runs_on_startup reconciles queued/pending/active exact_run_invocation
     store
@@ -5587,11 +3832,7 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
             }),
         )
         .unwrap();
-    let resp = dispatch_command(
-        &store,
-        &suite,
-        "reduce_and_commit_active_submission",
-        &json!({
+    let resp = ok(&store, &suite, "reduce_and_commit_active_submission", &json!({
             "input": {
                 "conversation_id": conv_int,
                 "run_id": "run-int-2",
@@ -5599,9 +3840,7 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
                 "invocation_config_digest": "original",
                 "submission": {"type": "interrupt", "cancellation_id": "c-2"}
             }
-        }),
-    )
-    .unwrap();
+        }));
     assert_eq!(resp["control"]["turn_status"], "cancelled");
     assert!(resp["control"]["active_turn_id"].is_null());
     assert_eq!(
@@ -5645,20 +3884,14 @@ fn rc6_rc8_orphan_reconcile_interrupt_clear_and_case_insensitive_edited_resend()
             100,
         )
         .unwrap();
-    dispatch_command(
-        &store,
-        &suite,
-        "prepare_edited_resend",
-        &json!({
+    ok(&store, &suite, "prepare_edited_resend", &json!({
             "input": {
                 "operation_id": "op-rc8",
                 "source_conversation_id": "conv-uppercase",
                 "source_message_id": "msg-edit",
                 "edited_text": "second edited"
             }
-        }),
-    )
-    .unwrap();
+        }));
     let remaining = store.read_event_range("CONV-UPPERCASE", 1, 10).unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].payload["id"], "msg-keep");
@@ -5671,13 +3904,7 @@ fn default_skills_and_starter_experts_seed_once_with_nine_locales() {
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
     // 1. Fresh store exposes all 6 built-in default skills with valid UUIDs.
-    let skills_res = dispatch_command(
-        &store,
-        &suite,
-        "skill",
-        &json!({"command": {"type": "list"}}),
-    )
-    .unwrap();
+    let skills_res = ok(&store, &suite, "skill", &json!({"command": {"type": "list"}}));
     let skills = skills_res["skills"].as_array().unwrap();
     assert_eq!(skills.len(), 6, "expected 6 default built-in skills");
     for s in skills {
@@ -5689,25 +3916,13 @@ fn default_skills_and_starter_experts_seed_once_with_nine_locales() {
     }
 
     // 2. Fresh agent directory seeds 4 starter experts once and never resurrects deleted ones.
-    let dir_res = dispatch_command(
-        &store,
-        &suite,
-        "agent_room",
-        &json!({"command": {"type": "directory"}}),
-    )
-    .unwrap();
+    let dir_res = ok(&store, &suite, "agent_room", &json!({"command": {"type": "directory"}}));
     let agents = dir_res["agents"].as_array().unwrap();
     assert_eq!(agents.len(), 4, "expected 4 starter experts");
     let first_id = agents[0]["id"].as_str().unwrap().to_string();
     assert!(suite.delete_record("expert_peer", &first_id).unwrap());
 
-    let dir_after_delete = dispatch_command(
-        &store,
-        &suite,
-        "agent_room",
-        &json!({"command": {"type": "directory"}}),
-    )
-    .unwrap();
+    let dir_after_delete = ok(&store, &suite, "agent_room", &json!({"command": {"type": "directory"}}));
     assert_eq!(
         dir_after_delete["agents"].as_array().unwrap().len(),
         3,
@@ -5715,13 +3930,7 @@ fn default_skills_and_starter_experts_seed_once_with_nine_locales() {
     );
 
     // 3. Role templates cover all 9 supported Nola locales.
-    let roles_res = dispatch_command(
-        &store,
-        &suite,
-        "agent_room",
-        &json!({"command": {"type": "role_templates"}}),
-    )
-    .unwrap();
+    let roles_res = ok(&store, &suite, "agent_room", &json!({"command": {"type": "role_templates"}}));
     let templates = roles_res["templates"].as_array().unwrap();
     assert_eq!(templates.len(), 7);
     for locale in ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"] {
@@ -5742,9 +3951,7 @@ fn default_skills_and_starter_experts_seed_once_with_nine_locales() {
 
 #[test]
 fn github_skill_daemon_domain_actions_validate_and_enforce_policy_offline() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let TestAppEnv { dir, store, suite } = TestAppEnv::new();
 
     // 1. Empty query rejected
     let err = dispatch_command(
@@ -5818,10 +4025,8 @@ fn github_skill_daemon_domain_actions_validate_and_enforce_policy_offline() {
 
 #[test]
 fn batch1_daemon_and_run_journal_permission_decision_parity_allow_all_and_macos_grants() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
-    let call = |command, args| dispatch_command(&store, &suite, command, &args).unwrap();
+    let TestAppEnv { dir, store, suite } = TestAppEnv::new();
+    let call = |command, args| ok(&store, &suite, command, &args);
 
     // 1. `daemon.rs` resolve_wait accepts `allow_conversation` as session-scoped grant (not denied!).
     let conv_wait = "conv-daemon-wait-parity";

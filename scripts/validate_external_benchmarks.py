@@ -164,8 +164,15 @@ def _validate_common(root: Path, expected_name: str) -> tuple[dict[str, Any], li
     return manifest, typed_cases
 
 
-def _validate_longmemeval(root: Path) -> None:
+def _validate_longmemeval(root: Path, *, require_materialized: bool = False) -> bool:
     manifest, cases = _validate_common(root, "longmemeval")
+    cases_dir = root / "cases"
+    materialized = cases_dir.is_dir() and any(cases_dir.iterdir())
+    if not materialized and require_materialized:
+        raise ValidationError(
+            f"{cases_dir}: LongMemEval cases are not materialized; run "
+            "'python3 evals/benchmarks/longmemeval/prepare.py prepare'"
+        )
     counts: Counter[str] = Counter()
     non_abstention_counts: Counter[str] = Counter()
     abstention_types: set[str] = set()
@@ -186,16 +193,17 @@ def _validate_longmemeval(root: Path) -> None:
             non_abstention_counts[question_type] += 1
         path = _safe_child(root, item.get("source_path"), f"{location}.source_path")
         expected = _require_sha256(item.get("sha256"), f"{location}.sha256")
-        if not path.is_file():
-            raise ValidationError(f"{location}.source_path: case file does not exist: {path}")
-        if _file_sha256(path) != expected:
-            raise ValidationError(f"{location}: case file hash mismatch")
-        case = _load_object(path)
-        upstream_id = case.get("question_id") or case.get("id")
-        if upstream_id != item["id"]:
-            raise ValidationError(f"{location}: case file id does not match manifest")
-        if case.get("question_type") != question_type:
-            raise ValidationError(f"{location}: case file question_type does not match manifest")
+        if materialized:
+            if not path.is_file():
+                raise ValidationError(f"{location}.source_path: case file does not exist: {path}")
+            if _file_sha256(path) != expected:
+                raise ValidationError(f"{location}: case file hash mismatch")
+            case = _load_object(path)
+            upstream_id = case.get("question_id") or case.get("id")
+            if upstream_id != item["id"]:
+                raise ValidationError(f"{location}: case file id does not match manifest")
+            if case.get("question_type") != question_type:
+                raise ValidationError(f"{location}: case file question_type does not match manifest")
     missing = sorted(LONGMEMEVAL_QUESTION_TYPES - counts.keys())
     if missing:
         raise ValidationError(f"manifest.cases: missing LongMemEval question types: {', '.join(missing)}")
@@ -215,10 +223,18 @@ def _validate_longmemeval(root: Path) -> None:
         raise ValidationError(
             "manifest.selection.non_abstention_per_question_type: does not match selected cases"
         )
+    return materialized
 
 
-def _validate_terminal_bench(root: Path) -> None:
+def _validate_terminal_bench(root: Path, *, require_materialized: bool = False) -> bool:
     manifest, cases = _validate_common(root, "terminal-bench")
+    tasks_dir = root / "tasks"
+    materialized = tasks_dir.is_dir() and any(tasks_dir.iterdir())
+    if not materialized and require_materialized:
+        raise ValidationError(
+            f"{tasks_dir}: Terminal-Bench tasks are not materialized; run "
+            "'python3 evals/benchmarks/terminal-bench/materialize.py <upstream-checkout>'"
+        )
     categories: Counter[str] = Counter()
     difficulties: Counter[str] = Counter()
     for index, item in enumerate(cases):
@@ -227,10 +243,11 @@ def _validate_terminal_bench(root: Path) -> None:
         difficulties[_require_string(item, "difficulty", location)] += 1
         task_root = _safe_child(root, item.get("source_path"), f"{location}.source_path")
         expected_tree = _require_sha256(item.get("sha256"), f"{location}.sha256")
-        if not task_root.is_dir():
-            raise ValidationError(f"{location}.source_path: task directory does not exist: {task_root}")
-        if _tree_sha256(task_root) != expected_tree:
-            raise ValidationError(f"{location}: task tree hash mismatch")
+        if materialized:
+            if not task_root.is_dir():
+                raise ValidationError(f"{location}.source_path: task directory does not exist: {task_root}")
+            if _tree_sha256(task_root) != expected_tree:
+                raise ValidationError(f"{location}: task tree hash mismatch")
         required_files = item.get("required_files")
         if not isinstance(required_files, list) or not required_files:
             raise ValidationError(f"{location}.required_files: must be a non-empty list")
@@ -252,10 +269,11 @@ def _validate_terminal_bench(root: Path) -> None:
             paths.add(relative)
             path = _safe_child(task_root, relative, f"{file_location}.path")
             expected = _require_sha256(file_item.get("sha256"), f"{file_location}.sha256")
-            if not path.is_file():
-                raise ValidationError(f"{file_location}.path: file does not exist: {path}")
-            if _file_sha256(path) != expected:
-                raise ValidationError(f"{file_location}: file hash mismatch")
+            if materialized:
+                if not path.is_file():
+                    raise ValidationError(f"{file_location}.path: file does not exist: {path}")
+                if _file_sha256(path) != expected:
+                    raise ValidationError(f"{file_location}: file hash mismatch")
         missing_roles = sorted(TERMINAL_REQUIRED_ROLES - roles)
         if missing_roles:
             raise ValidationError(f"{location}.required_files: missing roles: {', '.join(missing_roles)}")
@@ -268,23 +286,45 @@ def _validate_terminal_bench(root: Path) -> None:
         raise ValidationError("manifest.selection.category_quotas: must match by_category")
     if selection.get("source_pool_count") != 66:
         raise ValidationError("manifest.selection.source_pool_count: must be 66")
+    return materialized
 
 
-def validate(root: Path) -> None:
-    _validate_longmemeval(root / "longmemeval")
-    _validate_terminal_bench(root / "terminal-bench")
+def validate(root: Path, *, require_materialized: bool = False) -> dict[str, bool]:
+    return {
+        "longmemeval": _validate_longmemeval(
+            root / "longmemeval", require_materialized=require_materialized
+        ),
+        "terminal-bench": _validate_terminal_bench(
+            root / "terminal-bench", require_materialized=require_materialized
+        ),
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    parser.add_argument(
+        "--require-materialized",
+        action="store_true",
+        help="fail when benchmark cases/tasks directories have not been materialized locally",
+    )
     args = parser.parse_args()
     try:
-        validate(args.root.resolve())
+        materialized = validate(
+            args.root.resolve(), require_materialized=args.require_materialized
+        )
     except ValidationError as error:
         print(f"external benchmark validation failed: {error}", file=sys.stderr)
         return 1
-    print(f"external benchmark validation passed: 2 benchmarks, 40 cases ({args.root})")
+    unmaterialized = sorted(name for name, ready in materialized.items() if not ready)
+    if unmaterialized:
+        print(
+            f"external benchmark validation passed: 2 benchmarks, 40 manifest cases "
+            f"({args.root}; unmaterialized: {', '.join(unmaterialized)}; "
+            f"run prepare.py / materialize.py to populate local task data)"
+        )
+    else:
+        print(f"external benchmark validation passed: 2 benchmarks, 40 cases ({args.root})")
     return 0
 
 

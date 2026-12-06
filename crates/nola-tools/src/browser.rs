@@ -30,6 +30,7 @@ use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use url::{Host, Url};
 
+use crate::process_util::{configure_process_group, kill_process_group};
 use crate::{canonicalize_nearest_ancestor, path_within_workspace, ToolContext, ToolHandler};
 
 const MAX_BRIDGE_ITEMS: usize = 256;
@@ -39,6 +40,54 @@ const MAX_NETWORK_ENTRIES: usize = 512;
 const MAX_DIALOG_ENTRIES: usize = 16;
 const MAX_NETWORK_BODY_BYTES: usize = 64 * 1024;
 const DEFAULT_CDP_OP_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn push_capped<T>(q: &mut VecDeque<T>, item: T, cap: usize) {
+    while q.len() >= cap {
+        q.pop_front();
+    }
+    q.push_back(item);
+}
+
+fn str_or<'a>(v: &'a Value, key: &str, default: &'a str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or(default)
+}
+
+fn trimmed_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn trimmed_str_any<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| trimmed_str(v, k))
+}
+
+fn bool_or(v: &Value, key: &str, default: bool) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn u64_or(v: &Value, key: &str, default: u64) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(default)
+}
+
+fn loopback_http_client(timeout_secs: u64) -> Result<Client, String> {
+    Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn png_attachment(filename: &str, bytes: &[u8], pre_b64: Option<&str>) -> MediaAttachment {
+    MediaAttachment {
+        mime_type: "image/png".into(),
+        filename: filename.into(),
+        sha256: sha256_hex(bytes),
+        raw_bytes_len: bytes.len(),
+        bytes_base64: pre_b64.map(ToString::to_string).unwrap_or_else(|| B64.encode(bytes)),
+    }
+}
 
 /// Returns true iff an environment variable name looks like a secret/credential
 /// that should be scrubbed before spawning external helper subprocesses.
@@ -160,10 +209,7 @@ impl NativeBrowserBridge {
             }),
         };
         let mut q = self.pending.lock().unwrap();
-        while q.len() >= MAX_BRIDGE_ITEMS {
-            q.pop_front();
-        }
-        q.push_back(envelope);
+        push_capped(&mut q, envelope, MAX_BRIDGE_ITEMS);
         id
     }
 
@@ -185,24 +231,22 @@ impl NativeBrowserBridge {
         }
         let id = self.enqueue(command);
         let deadline = Instant::now() + timeout;
+        let remove_pending = || {
+            self.pending
+                .lock()
+                .unwrap()
+                .retain(|item| str_or(item, "command_id", "") != id);
+        };
         loop {
             if let Some(res) = self.take_result(&id) {
                 return Ok(res);
             }
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                let mut q = self.pending.lock().unwrap();
-                q.retain(|item| {
-                    item.get("command_id").and_then(|v| v.as_str()) != Some(id.as_str())
-                });
-                return Err(format!(
-                    "attached browser bridge cancelled while waiting for command {id}"
-                ));
+                remove_pending();
+                return Err(format!("attached browser bridge cancelled while waiting for command {id}"));
             }
             if Instant::now() >= deadline {
-                let mut q = self.pending.lock().unwrap();
-                q.retain(|item| {
-                    item.get("command_id").and_then(|v| v.as_str()) != Some(id.as_str())
-                });
+                remove_pending();
                 return Err(format!(
                     "attached browser bridge timed out after {}ms waiting for command {id}",
                     timeout.as_millis()
@@ -222,10 +266,7 @@ impl NativeBrowserBridge {
         if let Some(pos) = r.iter().position(|(k, _)| k == &command_id) {
             r.remove(pos);
         }
-        while r.len() >= MAX_BRIDGE_ITEMS {
-            r.pop_front();
-        }
-        r.push_back((command_id, result));
+        push_capped(&mut r, (command_id, result), MAX_BRIDGE_ITEMS);
     }
 
     pub fn take_result(&self, command_id: &str) -> Option<Value> {
@@ -391,199 +432,163 @@ struct CdpEventBuffers {
 }
 
 impl CdpEventBuffers {
+    fn find_network_mut(&mut self, req_id: &str) -> Option<&mut NetworkRecord> {
+        (!req_id.is_empty()).then(|| {
+            self.network_entries
+                .iter_mut()
+                .rev()
+                .find(|r| r.request_id == req_id)
+        })?
+    }
+
+    fn record_duration(rec: &mut NetworkRecord, ts: Option<f64>) {
+        if let Some(t) = ts {
+            if rec.started_ts > 0.0 {
+                rec.duration_ms = Some(((t - rec.started_ts) * 1000.0).max(0.0));
+            }
+        }
+    }
+
+    fn query_ring<T>(
+        ring: &mut VecDeque<T>,
+        limit: usize,
+        clear: bool,
+        mut filter_map: impl FnMut(&T) -> Option<Value>,
+    ) -> (Vec<Value>, usize) {
+        let total = ring.len();
+        let mut matched: Vec<Value> = ring.iter().filter_map(&mut filter_map).collect();
+        if matched.len() > limit {
+            matched = matched.split_off(matched.len() - limit);
+        }
+        if clear {
+            ring.clear();
+        }
+        (matched, total)
+    }
+
     fn push_event(&mut self, ev: Value) {
-        let method = ev.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let method = str_or(&ev, "method", "");
         let p = ev.get("params").unwrap_or(&Value::Null);
         match method {
             "Runtime.consoleAPICalled" => {
                 let args_txt = p
                     .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .map(format_cdp_remote_arg)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().map(format_cdp_remote_arg).collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
                 let (url, line, column, stack) = format_cdp_stack_frames(p.get("stackTrace"));
-                let level = normalize_console_level(
-                    p.get("type").and_then(|v| v.as_str()).unwrap_or("log"),
+                push_capped(
+                    &mut self.console_entries,
+                    json!({
+                        "source": "cdp_runtime",
+                        "level": normalize_console_level(str_or(p, "type", "log")),
+                        "text": args_txt.chars().take(2000).collect::<String>(),
+                        "url": url,
+                        "line": line,
+                        "column": column,
+                        "stack": stack,
+                        "timestamp": p.get("timestamp")
+                    }),
+                    MAX_CONSOLE_ENTRIES,
                 );
-                let entry = json!({
-                    "source": "cdp_runtime",
-                    "level": level,
-                    "text": args_txt.chars().take(2000).collect::<String>(),
-                    "url": url,
-                    "line": line,
-                    "column": column,
-                    "stack": stack,
-                    "timestamp": p.get("timestamp")
-                });
-                while self.console_entries.len() >= MAX_CONSOLE_ENTRIES {
-                    self.console_entries.pop_front();
-                }
-                self.console_entries.push_back(entry);
             }
             "Log.entryAdded" => {
                 if let Some(ent) = p.get("entry") {
                     let (stack_url, stack_line, stack_col, stack) =
                         format_cdp_stack_frames(ent.get("stackTrace"));
-                    let url = ent
-                        .get("url")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or(stack_url);
-                    let line = ent.get("lineNumber").and_then(|v| v.as_i64()).or(stack_line);
-                    let entry = json!({
-                        "source": "cdp_log",
-                        "level": normalize_console_level(ent.get("level").and_then(|v| v.as_str()).unwrap_or("info")),
-                        "text": ent.get("text").and_then(|v| v.as_str()).unwrap_or("").chars().take(2000).collect::<String>(),
-                        "url": url,
-                        "line": line,
-                        "column": stack_col,
-                        "stack": stack,
-                        "timestamp": ent.get("timestamp")
-                    });
-                    while self.console_entries.len() >= MAX_CONSOLE_ENTRIES {
-                        self.console_entries.pop_front();
-                    }
-                    self.console_entries.push_back(entry);
+                    let url = trimmed_str(ent, "url").map(ToString::to_string).unwrap_or(stack_url);
+                    push_capped(
+                        &mut self.console_entries,
+                        json!({
+                            "source": "cdp_log",
+                            "level": normalize_console_level(str_or(ent, "level", "info")),
+                            "text": str_or(ent, "text", "").chars().take(2000).collect::<String>(),
+                            "url": url,
+                            "line": ent.get("lineNumber").and_then(Value::as_i64).or(stack_line),
+                            "column": stack_col,
+                            "stack": stack,
+                            "timestamp": ent.get("timestamp")
+                        }),
+                        MAX_CONSOLE_ENTRIES,
+                    );
                 }
             }
             "Runtime.exceptionThrown" => {
                 let details = p.get("exceptionDetails").unwrap_or(&Value::Null);
                 let (stack_url, stack_line, stack_col, stack) =
                     format_cdp_stack_frames(details.get("stackTrace"));
-                let text = details
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Uncaught exception");
+                let text = str_or(details, "text", "Uncaught exception");
                 let description = details
                     .pointer("/exception/description")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| details.pointer("/exception/value").and_then(|v| v.as_str()))
+                    .and_then(Value::as_str)
+                    .or_else(|| details.pointer("/exception/value").and_then(Value::as_str))
                     .unwrap_or(text);
-                let url = details
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or(stack_url);
-                let line = details
-                    .get("lineNumber")
-                    .and_then(|v| v.as_i64())
-                    .or(stack_line);
-                let column = details
-                    .get("columnNumber")
-                    .and_then(|v| v.as_i64())
-                    .or(stack_col);
-                let entry = json!({
-                    "source": "cdp_exception",
-                    "level": "exception",
-                    "text": text.chars().take(1000).collect::<String>(),
-                    "description": description.chars().take(2000).collect::<String>(),
-                    "url": url,
-                    "line": line,
-                    "column": column,
-                    "stack": stack,
-                    "timestamp": p.get("timestamp")
-                });
-                while self.console_entries.len() >= MAX_CONSOLE_ENTRIES {
-                    self.console_entries.pop_front();
-                }
-                self.console_entries.push_back(entry);
+                let url = trimmed_str(details, "url").map(ToString::to_string).unwrap_or(stack_url);
+                push_capped(
+                    &mut self.console_entries,
+                    json!({
+                        "source": "cdp_exception",
+                        "level": "exception",
+                        "text": text.chars().take(1000).collect::<String>(),
+                        "description": description.chars().take(2000).collect::<String>(),
+                        "url": url,
+                        "line": details.get("lineNumber").and_then(Value::as_i64).or(stack_line),
+                        "column": details.get("columnNumber").and_then(Value::as_i64).or(stack_col),
+                        "stack": stack,
+                        "timestamp": p.get("timestamp")
+                    }),
+                    MAX_CONSOLE_ENTRIES,
+                );
             }
             "Network.requestWillBeSent" => {
-                let req_id = p
-                    .get("requestId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let req_id = str_or(p, "requestId", "").to_string();
                 let rq = p.get("request").unwrap_or(&Value::Null);
-                let url = rq
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let method_str = rq
-                    .get("method")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("GET")
-                    .to_string();
-                let resource_type = p
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Other")
-                    .to_string();
-                let started_ts = p.get("timestamp").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let url = str_or(rq, "url", "").to_string();
+                let method_str = str_or(rq, "method", "GET").to_string();
+                let resource_type = str_or(p, "type", "Other").to_string();
+                let started_ts = p.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
                 let req_headers = rq.get("headers").cloned().unwrap_or_else(|| json!({}));
-                if !req_id.is_empty() {
-                    if let Some(existing) = self
-                        .network_entries
-                        .iter_mut()
-                        .rev()
-                        .find(|r| r.request_id == req_id)
-                    {
-                        existing.url = url;
-                        existing.method = method_str;
-                        if !resource_type.is_empty() {
-                            existing.resource_type = resource_type;
-                        }
-                        existing.request_headers = req_headers;
-                        return;
+                if let Some(existing) = self.find_network_mut(&req_id) {
+                    existing.url = url;
+                    existing.method = method_str;
+                    if !resource_type.is_empty() {
+                        existing.resource_type = resource_type;
                     }
+                    existing.request_headers = req_headers;
+                    return;
                 }
-                while self.network_entries.len() >= MAX_NETWORK_ENTRIES {
-                    self.network_entries.pop_front();
-                }
-                self.network_entries.push_back(NetworkRecord {
-                    request_id: req_id,
-                    url,
-                    method: method_str,
-                    resource_type,
-                    status: None,
-                    status_text: None,
-                    failed: false,
-                    error_text: None,
-                    started_ts,
-                    duration_ms: None,
-                    mime_type: None,
-                    request_headers: req_headers,
-                    response_headers: json!({}),
-                    finished: false,
-                });
+                push_capped(
+                    &mut self.network_entries,
+                    NetworkRecord {
+                        request_id: req_id,
+                        url,
+                        method: method_str,
+                        resource_type,
+                        status: None,
+                        status_text: None,
+                        failed: false,
+                        error_text: None,
+                        started_ts,
+                        duration_ms: None,
+                        mime_type: None,
+                        request_headers: req_headers,
+                        response_headers: json!({}),
+                        finished: false,
+                    },
+                    MAX_NETWORK_ENTRIES,
+                );
             }
             "Network.responseReceived" => {
-                let req_id = p.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
+                let req_id = str_or(p, "requestId", "");
                 let rs = p.get("response").unwrap_or(&Value::Null);
-                let status = rs
-                    .get("status")
-                    .and_then(|v| v.as_u64())
-                    .map(|s| s.min(u16::MAX as u64) as u16);
-                let status_text = rs
-                    .get("statusText")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-                let mime_type = rs
-                    .get("mimeType")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
+                let status = rs.get("status").and_then(Value::as_u64).map(|s| s.min(u16::MAX as u64) as u16);
+                let status_text = rs.get("statusText").and_then(Value::as_str).map(ToString::to_string);
+                let mime_type = rs.get("mimeType").and_then(Value::as_str).map(ToString::to_string);
                 let resp_headers = rs.get("headers").cloned().unwrap_or_else(|| json!({}));
-                let resource_type = p
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let ts = p.get("timestamp").and_then(|v| v.as_f64());
+                let resource_type = str_or(p, "type", "").to_string();
+                let ts = p.get("timestamp").and_then(Value::as_f64);
 
-                if let Some(rec) = self
-                    .network_entries
-                    .iter_mut()
-                    .rev()
-                    .find(|r| !req_id.is_empty() && r.request_id == req_id)
-                {
+                if let Some(rec) = self.find_network_mut(req_id) {
                     rec.status = status;
                     rec.status_text = status_text;
                     rec.mime_type = mime_type;
@@ -591,125 +596,85 @@ impl CdpEventBuffers {
                     if !resource_type.is_empty() {
                         rec.resource_type = resource_type;
                     }
-                    if let Some(t) = ts {
-                        if rec.started_ts > 0.0 {
-                            rec.duration_ms = Some(((t - rec.started_ts) * 1000.0).max(0.0));
-                        }
-                    }
+                    Self::record_duration(rec, ts);
                 } else {
-                    while self.network_entries.len() >= MAX_NETWORK_ENTRIES {
-                        self.network_entries.pop_front();
-                    }
-                    self.network_entries.push_back(NetworkRecord {
-                        request_id: req_id.to_string(),
-                        url: rs
-                            .get("url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        method: String::new(),
-                        resource_type: if resource_type.is_empty() {
-                            "Other".into()
-                        } else {
-                            resource_type
+                    push_capped(
+                        &mut self.network_entries,
+                        NetworkRecord {
+                            request_id: req_id.to_string(),
+                            url: str_or(rs, "url", "").to_string(),
+                            method: String::new(),
+                            resource_type: if resource_type.is_empty() { "Other".into() } else { resource_type },
+                            status,
+                            status_text,
+                            failed: false,
+                            error_text: None,
+                            started_ts: ts.unwrap_or(0.0),
+                            duration_ms: None,
+                            mime_type,
+                            request_headers: json!({}),
+                            response_headers: resp_headers,
+                            finished: false,
                         },
-                        status,
-                        status_text,
-                        failed: false,
-                        error_text: None,
-                        started_ts: ts.unwrap_or(0.0),
-                        duration_ms: None,
-                        mime_type,
-                        request_headers: json!({}),
-                        response_headers: resp_headers,
-                        finished: false,
-                    });
+                        MAX_NETWORK_ENTRIES,
+                    );
                 }
             }
             "Network.loadingFinished" => {
-                let req_id = p.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
-                let ts = p.get("timestamp").and_then(|v| v.as_f64());
-                if let Some(rec) = self
-                    .network_entries
-                    .iter_mut()
-                    .rev()
-                    .find(|r| !req_id.is_empty() && r.request_id == req_id)
-                {
+                let req_id = str_or(p, "requestId", "");
+                let ts = p.get("timestamp").and_then(Value::as_f64);
+                if let Some(rec) = self.find_network_mut(req_id) {
                     rec.finished = true;
-                    if let Some(t) = ts {
-                        if rec.started_ts > 0.0 {
-                            rec.duration_ms = Some(((t - rec.started_ts) * 1000.0).max(0.0));
-                        }
-                    }
+                    Self::record_duration(rec, ts);
                 }
             }
             "Network.loadingFailed" => {
-                let req_id = p.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
-                let err_text = p
-                    .get("errorText")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("loading failed")
-                    .to_string();
-                let ts = p.get("timestamp").and_then(|v| v.as_f64());
-                let resource_type = p
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Other")
-                    .to_string();
-                if let Some(rec) = self
-                    .network_entries
-                    .iter_mut()
-                    .rev()
-                    .find(|r| !req_id.is_empty() && r.request_id == req_id)
-                {
+                let req_id = str_or(p, "requestId", "");
+                let err_text = str_or(p, "errorText", "loading failed").to_string();
+                let ts = p.get("timestamp").and_then(Value::as_f64);
+                let resource_type = str_or(p, "type", "Other").to_string();
+                if let Some(rec) = self.find_network_mut(req_id) {
                     rec.failed = true;
                     rec.finished = true;
                     rec.error_text = Some(err_text);
-                    if let Some(t) = ts {
-                        if rec.started_ts > 0.0 {
-                            rec.duration_ms = Some(((t - rec.started_ts) * 1000.0).max(0.0));
-                        }
-                    }
+                    Self::record_duration(rec, ts);
                 } else {
-                    while self.network_entries.len() >= MAX_NETWORK_ENTRIES {
-                        self.network_entries.pop_front();
-                    }
-                    self.network_entries.push_back(NetworkRecord {
-                        request_id: req_id.to_string(),
-                        url: String::new(),
-                        method: String::new(),
-                        resource_type,
-                        status: None,
-                        status_text: None,
-                        failed: true,
-                        error_text: Some(err_text),
-                        started_ts: ts.unwrap_or(0.0),
-                        duration_ms: None,
-                        mime_type: None,
-                        request_headers: json!({}),
-                        response_headers: json!({}),
-                        finished: true,
-                    });
+                    push_capped(
+                        &mut self.network_entries,
+                        NetworkRecord {
+                            request_id: req_id.to_string(),
+                            url: String::new(),
+                            method: String::new(),
+                            resource_type,
+                            status: None,
+                            status_text: None,
+                            failed: true,
+                            error_text: Some(err_text),
+                            started_ts: ts.unwrap_or(0.0),
+                            duration_ms: None,
+                            mime_type: None,
+                            request_headers: json!({}),
+                            response_headers: json!({}),
+                            finished: true,
+                        },
+                        MAX_NETWORK_ENTRIES,
+                    );
                 }
             }
             "Page.javascriptDialogOpening" => {
-                while self.dialogs.len() >= MAX_DIALOG_ENTRIES {
-                    self.dialogs.pop_front();
-                }
-                self.dialogs.push_back(json!({
-                    "type": p.get("type").and_then(|v| v.as_str()).unwrap_or("alert"),
-                    "message": p.get("message").and_then(|v| v.as_str()).unwrap_or(""),
-                    "default_prompt": p.get("defaultPrompt").and_then(|v| v.as_str()).unwrap_or(""),
-                    "url": p.get("url").and_then(|v| v.as_str()).unwrap_or(""),
-                    "timestamp_ms": nola_types::now_ms()
-                }));
+                push_capped(
+                    &mut self.dialogs,
+                    json!({
+                        "type": str_or(p, "type", "alert"),
+                        "message": str_or(p, "message", ""),
+                        "default_prompt": str_or(p, "defaultPrompt", ""),
+                        "url": str_or(p, "url", ""),
+                        "timestamp_ms": nola_types::now_ms()
+                    }),
+                    MAX_DIALOG_ENTRIES,
+                );
             }
-            _ => {
-                while self.events.len() >= MAX_CDP_BUFFERED_EVENTS {
-                    self.events.pop_front();
-                }
-                self.events.push_back(ev);
-            }
+            _ => push_capped(&mut self.events, ev, MAX_CDP_BUFFERED_EVENTS),
         }
     }
 
@@ -720,51 +685,24 @@ impl CdpEventBuffers {
         limit: usize,
         clear: bool,
     ) -> (Vec<Value>, usize) {
-        let total = self.console_entries.len();
         let level_norm = level.map(normalize_console_level);
-        let filter_lc = filter
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase());
-
-        let mut matched: Vec<Value> = self
-            .console_entries
-            .iter()
-            .filter(|entry| {
-                if let Some(ref want_lvl) = level_norm {
-                    let got = entry
-                        .get("level")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !got.eq_ignore_ascii_case(want_lvl) {
-                        return false;
-                    }
+        let filter_lc = filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+        Self::query_ring(&mut self.console_entries, limit, clear, |entry| {
+            if let Some(ref want_lvl) = level_norm {
+                if !str_or(entry, "level", "").eq_ignore_ascii_case(want_lvl) {
+                    return None;
                 }
-                if let Some(ref sub) = filter_lc {
-                    let txt = entry.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                    let desc = entry
-                        .get("description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let url = entry.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                    if !txt.to_ascii_lowercase().contains(sub)
-                        && !desc.to_ascii_lowercase().contains(sub)
-                        && !url.to_ascii_lowercase().contains(sub)
-                    {
-                        return false;
-                    }
+            }
+            if let Some(ref sub) = filter_lc {
+                let any_hit = ["text", "description", "url"]
+                    .iter()
+                    .any(|k| str_or(entry, k, "").to_ascii_lowercase().contains(sub));
+                if !any_hit {
+                    return None;
                 }
-                true
-            })
-            .cloned()
-            .collect();
-        if matched.len() > limit {
-            matched = matched.split_off(matched.len() - limit);
-        }
-        if clear {
-            self.console_entries.clear();
-        }
-        (matched, total)
+            }
+            Some(entry.clone())
+        })
     }
 
     fn query_network(
@@ -777,58 +715,27 @@ impl CdpEventBuffers {
         limit: usize,
         clear: bool,
     ) -> (Vec<Value>, usize) {
-        let total = self.network_entries.len();
-        let url_lc = url_filter
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase());
-        let method_uc = method_filter
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_uppercase());
-        let rtype_lc = resource_type_filter
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase());
-
-        let mut matched: Vec<Value> = self
-            .network_entries
-            .iter()
-            .filter(|rec| {
-                if failed_only && !(rec.failed || rec.status.is_some_and(|s| s >= 400)) {
-                    return false;
-                }
-                if let Some(ms) = min_status {
-                    if !rec.status.is_some_and(|s| s >= ms) {
-                        return false;
-                    }
-                }
-                if let Some(ref sub) = url_lc {
-                    if !rec.url.to_ascii_lowercase().contains(sub) {
-                        return false;
-                    }
-                }
-                if let Some(ref m) = method_uc {
-                    if !rec.method.eq_ignore_ascii_case(m) {
-                        return false;
-                    }
-                }
-                if let Some(ref rt) = rtype_lc {
-                    if !rec.resource_type.eq_ignore_ascii_case(rt) {
-                        return false;
-                    }
-                }
-                true
-            })
-            .map(NetworkRecord::to_json)
-            .collect();
-        if matched.len() > limit {
-            matched = matched.split_off(matched.len() - limit);
-        }
-        if clear {
-            self.network_entries.clear();
-        }
-        (matched, total)
+        let url_lc = url_filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+        let method_uc = method_filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_uppercase);
+        let rtype_lc = resource_type_filter.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+        Self::query_ring(&mut self.network_entries, limit, clear, |rec| {
+            if failed_only && !(rec.failed || rec.status.is_some_and(|s| s >= 400)) {
+                return None;
+            }
+            if min_status.is_some_and(|ms| !rec.status.is_some_and(|s| s >= ms)) {
+                return None;
+            }
+            if url_lc.as_ref().is_some_and(|sub| !rec.url.to_ascii_lowercase().contains(sub)) {
+                return None;
+            }
+            if method_uc.as_ref().is_some_and(|m| !rec.method.eq_ignore_ascii_case(m)) {
+                return None;
+            }
+            if rtype_lc.as_ref().is_some_and(|rt| !rec.resource_type.eq_ignore_ascii_case(rt)) {
+                return None;
+            }
+            Some(rec.to_json())
+        })
     }
 
     fn in_flight_network_count(&self) -> usize {
@@ -1149,12 +1056,21 @@ impl CdpSocket {
         }
     }
 
+    fn cdp(
+        &mut self,
+        method: &str,
+        params: Value,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Value, String> {
+        self.send_cmd(method, params, cancel, DEFAULT_CDP_OP_TIMEOUT)
+    }
+
     fn eval_value(
         &mut self,
         expression: &str,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, String> {
-        let res = self.send_cmd(
+        let res = self.cdp(
             "Runtime.evaluate",
             json!({
                 "expression": expression,
@@ -1162,12 +1078,83 @@ impl CdpSocket {
                 "awaitPromise": true
             }),
             cancel,
-            DEFAULT_CDP_OP_TIMEOUT,
         )?;
-        Ok(res
-            .pointer("/result/value")
-            .cloned()
-            .unwrap_or(Value::Null))
+        Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
+    }
+
+    fn eval_str(&mut self, expression: &str, cancel: Option<&AtomicBool>) -> String {
+        self.eval_value(expression, cancel)
+            .ok()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+            .unwrap_or_default()
+    }
+
+    fn dispatch_click(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: i64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        self.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y}), cancel)?;
+        self.cdp(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count}),
+            cancel,
+        )?;
+        self.cdp(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count}),
+            cancel,
+        )?;
+        Ok(())
+    }
+
+    fn dispatch_key(
+        &mut self,
+        spec: &KeySpec,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), String> {
+        let mut down = json!({
+            "type": "keyDown",
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.vk,
+            "nativeVirtualKeyCode": spec.vk,
+            "modifiers": spec.modifiers
+        });
+        if let Some(ref txt) = spec.text {
+            down["text"] = json!(txt);
+            down["unmodifiedText"] = json!(txt);
+        }
+        let up = json!({
+            "type": "keyUp",
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.vk,
+            "nativeVirtualKeyCode": spec.vk,
+            "modifiers": spec.modifiers
+        });
+        self.cdp("Input.dispatchKeyEvent", down, cancel)?;
+        self.cdp("Input.dispatchKeyEvent", up, cancel)?;
+        Ok(())
+    }
+
+    /// Resolve element center coordinates; returns `Ok(Ok(info))` if found,
+    /// `Ok(Err(not_found_payload))` if not found, or `Err(transport_error)`.
+    fn resolve_center(
+        &mut self,
+        ref_id: Option<&str>,
+        selector: Option<&str>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Result<Value, Value>, String> {
+        let info = self.eval_value(&resolve_center_js(ref_id, selector), cancel)?;
+        if info.get("ok") == Some(&Value::Bool(true)) {
+            Ok(Ok(info))
+        } else {
+            Ok(Err(info))
+        }
     }
 }
 
@@ -1283,54 +1270,53 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
     };
 })()"#;
 
+const FRAME_OFFSET_JS: &str = r#"function liveFrameOffset(el, fallbackX, fallbackY) {
+    let ox = 0, oy = 0, walked = false;
+    try {
+        let win = el.ownerDocument?.defaultView;
+        while (win && win !== window) {
+            const fe = win.frameElement;
+            if (!fe) break;
+            const fr = fe.getBoundingClientRect();
+            ox += fr.left; oy += fr.top; walked = true; win = win.parent;
+        }
+    } catch (_) {}
+    return walked ? { ox, oy } : { ox: fallbackX || 0, oy: fallbackY || 0 };
+}"#;
+
 /// Draws Set-of-Mark numbered bounding boxes (`e1`, `e2`, ...) for `window.__nolaRefs`.
-const SOM_SHOW_OVERLAY_JS: &str = r#"(() => {
+fn som_show_overlay_js() -> String {
+    format!(
+        r#"(() => {{
     const old = document.getElementById('__nola_som_overlay');
     if (old) old.remove();
-    const refs = window.__nolaRefs || {};
+    const refs = window.__nolaRefs || {{}};
     const host = document.createElement('div');
     host.id = '__nola_som_overlay';
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
-    function computeFrameOffset(el, fallbackX, fallbackY) {
-        let ox = 0, oy = 0;
-        let win = el.ownerDocument?.defaultView;
-        let walked = false;
-        try {
-            while (win && win !== window) {
-                const fe = win.frameElement;
-                if (!fe) break;
-                const fr = fe.getBoundingClientRect();
-                ox += fr.left;
-                oy += fr.top;
-                walked = true;
-                win = win.parent;
-            }
-        } catch (_) {}
-        return walked ? { ox, oy } : { ox: fallbackX || 0, oy: fallbackY || 0 };
-    }
+    {FRAME_OFFSET_JS}
     let count = 0;
-    for (const [ref, entry] of Object.entries(refs)) {
+    for (const [ref, entry] of Object.entries(refs)) {{
         const el = entry && entry.el ? entry.el : entry;
         if (!el || !el.isConnected || !el.getBoundingClientRect) continue;
         const r = el.getBoundingClientRect();
-        const off = computeFrameOffset(el, entry?.frameOffsetX, entry?.frameOffsetY);
-        const left = off.ox + r.left;
-        const top = off.oy + r.top;
-        const right = left + r.width;
-        const bottom = top + r.height;
-        if (r.width < 2 || r.height < 2 || bottom < 0 || top > window.innerHeight || right < 0 || left > window.innerWidth) continue;
+        const off = liveFrameOffset(el, entry?.frameOffsetX, entry?.frameOffsetY);
+        const left = off.ox + r.left, top = off.oy + r.top;
+        if (r.width < 2 || r.height < 2 || top + r.height < 0 || top > window.innerHeight || left + r.width < 0 || left > window.innerWidth) continue;
         const box = document.createElement('div');
-        box.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:${r.width}px;height:${r.height}px;border:2px solid #e11d48;border-radius:3px;box-sizing:border-box;`;
+        box.style.cssText = `position:fixed;left:${{left}}px;top:${{top}}px;width:${{r.width}}px;height:${{r.height}}px;border:2px solid #e11d48;border-radius:3px;box-sizing:border-box;`;
         const tag = document.createElement('span');
         tag.textContent = ref;
         tag.style.cssText = 'position:absolute;left:-2px;top:-16px;background:#e11d48;color:#fff;font:700 10px/14px monospace;padding:0 3px;border-radius:2px;';
         box.appendChild(tag);
         host.appendChild(box);
         count += 1;
-    }
+    }}
     document.documentElement.appendChild(host);
     return count;
-})()"#;
+}})()"#
+    )
+}
 
 const SOM_HIDE_OVERLAY_JS: &str = r#"(() => {
     const old = document.getElementById('__nola_som_overlay');
@@ -1345,23 +1331,7 @@ fn resolve_element_with_offset_js(ref_id: Option<&str>, selector: Option<&str>) 
         r#"(() => {{
             const refId = {ref_json};
             const sel = {sel_json};
-            function liveFrameOffset(el, fallbackX, fallbackY) {{
-                let ox = 0, oy = 0;
-                let win = el.ownerDocument?.defaultView;
-                let walked = false;
-                try {{
-                    while (win && win !== window) {{
-                        const fe = win.frameElement;
-                        if (!fe) break;
-                        const fr = fe.getBoundingClientRect();
-                        ox += fr.left;
-                        oy += fr.top;
-                        walked = true;
-                        win = win.parent;
-                    }}
-                }} catch (_) {{}}
-                return walked ? {{ ox, oy }} : {{ ox: fallbackX || 0, oy: fallbackY || 0 }};
-            }}
+            {FRAME_OFFSET_JS}
             if (refId && window.__nolaRefs && window.__nolaRefs[refId]) {{
                 const entry = window.__nolaRefs[refId];
                 const el = entry && entry.el ? entry.el : entry;
@@ -1387,8 +1357,7 @@ fn resolve_element_with_offset_js(ref_id: Option<&str>, selector: Option<&str>) 
                                 const doc = node.contentDocument;
                                 if (doc) {{
                                     const fr = node.getBoundingClientRect();
-                                    const fx = cur.ox + fr.left;
-                                    const fy = cur.oy + fr.top;
+                                    const fx = cur.ox + fr.left, fy = cur.oy + fr.top;
                                     const found = doc.querySelector(sel);
                                     if (found) return {{ el: found, ox: fx, oy: fy }};
                                     stack.push({{ root: doc, ox: fx, oy: fy }});
@@ -1416,28 +1385,16 @@ fn resolve_center_js(ref_id: Option<&str>, selector: Option<&str>) -> String {
             if (!hit || !hit.el) return {{ ok: false, error: 'element not found (call snapshot first for fresh ref IDs or verify selector)' }};
             const e = hit.el;
             e.scrollIntoView({{ block: 'center', inline: 'center' }});
-            let ox = 0, oy = 0, walked = false;
-            try {{
-                let win = e.ownerDocument?.defaultView;
-                while (win && win !== window) {{
-                    const fe = win.frameElement;
-                    if (!fe) break;
-                    const fr = fe.getBoundingClientRect();
-                    ox += fr.left;
-                    oy += fr.top;
-                    walked = true;
-                    win = win.parent;
-                }}
-            }} catch (_) {{}}
-            if (!walked) {{ ox = hit.ox || 0; oy = hit.oy || 0; }}
+            {FRAME_OFFSET_JS}
+            const off = liveFrameOffset(e, hit.ox, hit.oy);
             const r = e.getBoundingClientRect();
             if (r.width < 1 && r.height < 1) return {{ ok: false, error: 'element has zero size / is hidden' }};
             return {{
                 ok: true,
-                x: ox + r.left + r.width / 2,
-                y: oy + r.top + r.height / 2,
-                left: ox + r.left,
-                top: oy + r.top,
+                x: off.ox + r.left + r.width / 2,
+                y: off.oy + r.top + r.height / 2,
+                left: off.ox + r.left,
+                top: off.oy + r.top,
                 width: r.width,
                 height: r.height,
                 tag: e.tagName.toLowerCase(),
@@ -1533,48 +1490,8 @@ impl ManagedBrowserSession {
     }
 }
 
-#[cfg(unix)]
-fn browser_child_exited_without_reap(pid: libc::pid_t) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    #[cfg(target_os = "linux")]
-    let exited_pid = unsafe { info.si_pid() };
-    #[cfg(not(target_os = "linux"))]
-    let exited_pid = info.si_pid;
-    rc == 0 && exited_pid == pid
-}
-
 fn terminate_browser_child(ch: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pgid = ch.id() as libc::pid_t;
-        if pgid > 0 {
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
-            }
-            let grace_deadline = Instant::now() + Duration::from_millis(250);
-            while Instant::now() < grace_deadline {
-                if browser_child_exited_without_reap(pgid) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            // Terminate the entire browser process group (renderer/GPU/utility helpers)
-            // before reaping `ch` so the PGID cannot be recycled prematurely.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
-    }
-    let _ = ch.kill();
-    let _ = ch.wait();
+    kill_process_group(ch, Duration::from_millis(250));
 }
 
 impl Drop for ManagedBrowserSession {
@@ -1694,11 +1611,7 @@ impl BrowserManager {
         cmd.arg("about:blank")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        configure_process_group(&mut cmd);
 
         let child = cmd.spawn().map_err(|e| {
             if !persistent_profile {
@@ -1707,11 +1620,7 @@ impl BrowserManager {
             format!("failed to launch {bin}: {e}")
         })?;
 
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = loopback_http_client(2)?;
         let version_url = format!("http://127.0.0.1:{port}/json/version");
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut ready = false;
@@ -1791,11 +1700,7 @@ impl BrowserManager {
 
     fn list_tabs(&self) -> Result<Vec<Value>, String> {
         let port = self.cdp_port()?;
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = loopback_http_client(5)?;
         let resp = client
             .get(format!("http://127.0.0.1:{port}/json/list"))
             .send()
@@ -1803,7 +1708,7 @@ impl BrowserManager {
         let tabs: Vec<Value> = resp.json().map_err(|e| e.to_string())?;
         Ok(tabs
             .into_iter()
-            .filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("page"))
+            .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
             .collect())
     }
 
@@ -1812,32 +1717,23 @@ impl BrowserManager {
         if tabs.is_empty() {
             return Err("no active browser page targets".into());
         }
-        let target_id_arg = args.get("target_id").and_then(|v| v.as_str());
+        let target_id_arg = args.get("target_id").and_then(Value::as_str);
         let index_arg = args
             .get("tab_index")
             .or_else(|| args.get("index"))
-            .and_then(|v| v.as_u64())
+            .and_then(Value::as_u64)
             .map(|n| n as usize);
-        let url_sub = args
-            .get("url_substring")
-            .or_else(|| args.get("url"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let url_sub = trimmed_str_any(args, &["url_substring", "url"]);
 
         let found = if let Some(tid) = target_id_arg {
-            tabs.iter()
-                .enumerate()
-                .find(|(_, t)| t.get("id").and_then(|v| v.as_str()) == Some(tid))
+            tabs.iter().enumerate().find(|(_, t)| t.get("id").and_then(Value::as_str) == Some(tid))
         } else if let Some(idx) = index_arg {
             tabs.get(idx).map(|t| (idx, t))
         } else if let Some(sub) = url_sub {
             let sub_lc = sub.to_ascii_lowercase();
             tabs.iter().enumerate().find(|(_, t)| {
-                let u = t.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                u.to_ascii_lowercase().contains(&sub_lc)
-                    || title.to_ascii_lowercase().contains(&sub_lc)
+                str_or(t, "url", "").to_ascii_lowercase().contains(&sub_lc)
+                    || str_or(t, "title", "").to_ascii_lowercase().contains(&sub_lc)
             })
         } else {
             return Err(
@@ -1847,32 +1743,23 @@ impl BrowserManager {
         };
 
         let Some((idx, tab)) = found else {
-            return Err(format!(
-                "no matching browser page found among {} open tab(s)",
-                tabs.len()
-            ));
+            return Err(format!("no matching browser page found among {} open tab(s)", tabs.len()));
         };
         let tid = tab
             .get("id")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .ok_or_else(|| "selected tab missing id".to_string())?
             .to_string();
         let port = self.cdp_port()?;
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let _ = client
-            .get(format!("http://127.0.0.1:{port}/json/activate/{tid}"))
-            .send();
+        let client = loopback_http_client(3)?;
+        let _ = client.get(format!("http://127.0.0.1:{port}/json/activate/{tid}")).send();
         self.set_active_target_id(Some(tid.clone()));
         Ok(json!({
             "ok": true,
             "index": idx,
             "target_id": tid,
-            "url": tab.get("url").and_then(|v| v.as_str()).unwrap_or(""),
-            "title": tab.get("title").and_then(|v| v.as_str()).unwrap_or("")
+            "url": str_or(tab, "url", ""),
+            "title": str_or(tab, "title", "")
         }))
     }
 
@@ -1884,98 +1771,65 @@ impl BrowserManager {
         let active_id = self.active_target_id();
         let chosen = active_id
             .as_deref()
-            .and_then(|tid| {
-                tabs.iter()
-                    .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid))
-            })
+            .and_then(|tid| tabs.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(tid)))
             .or_else(|| tabs.first())
             .ok_or_else(|| "no active browser page target".to_string())?;
 
-        if let Some(tid) = chosen.get("id").and_then(|v| v.as_str()) {
+        if let Some(tid) = chosen.get("id").and_then(Value::as_str) {
             self.set_active_target_id(Some(tid.to_string()));
         }
         chosen
             .get("webSocketDebuggerUrl")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(ToString::to_string)
             .ok_or_else(|| "selected browser tab missing webSocketDebuggerUrl".to_string())
     }
 
-    fn new_tab(&self, url: &str, cancel: Option<&AtomicBool>) -> Result<Value, String> {
-        let ws_url = self.resolve_active_ws_url()?;
-        let new_tid = {
-            let mut g = self.session.lock().unwrap();
-            let session = g.as_mut().ok_or_else(|| {
-                "browser is not running; call browser with action='start' first".to_string()
-            })?;
-            let needs_reconnect = session.cdp.as_ref().is_none_or(|c| c.ws_url != ws_url);
-            if needs_reconnect {
-                session.cdp = Some(CdpSocket::connect(&ws_url)?);
-            }
-            let sock = session.cdp.as_mut().unwrap();
-            let res = sock.send_cmd(
-                "Target.createTarget",
-                json!({ "url": url }),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
-            let tid = res
-                .get("targetId")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "CDP Target.createTarget returned no targetId".to_string())?
-                .to_string();
-            let _ = sock.send_cmd(
-                "Target.activateTarget",
-                json!({ "targetId": tid }),
-                cancel,
-                Duration::from_secs(3),
-            );
-            tid
-        };
-        self.set_active_target_id(Some(new_tid.clone()));
-        Ok(json!({
-            "ok": true,
-            "target_id": new_tid,
-            "url": url
-        }))
+    fn with_connected_session<T>(
+        &self,
+        ws_url: &str,
+        f: impl FnOnce(&mut ManagedBrowserSession) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut g = self.session.lock().unwrap();
+        let session = g
+            .as_mut()
+            .ok_or_else(|| "browser is not running; call browser with action='start' first".to_string())?;
+        if session.cdp.as_ref().is_none_or(|c| c.ws_url != ws_url) {
+            session.cdp = Some(CdpSocket::connect(ws_url)?);
+        }
+        f(session)
     }
 
-    fn close_tab(
-        &self,
-        target_id: Option<&str>,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Value, String> {
+    fn new_tab(&self, url: &str, cancel: Option<&AtomicBool>) -> Result<Value, String> {
+        let ws_url = self.resolve_active_ws_url()?;
+        let new_tid = self.with_connected_session(&ws_url, |session| {
+            let sock = session.cdp.as_mut().unwrap();
+            let res = sock.cdp("Target.createTarget", json!({ "url": url }), cancel)?;
+            let tid = res
+                .get("targetId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "CDP Target.createTarget returned no targetId".to_string())?
+                .to_string();
+            let _ = sock.send_cmd("Target.activateTarget", json!({ "targetId": tid }), cancel, Duration::from_secs(3));
+            Ok(tid)
+        })?;
+        self.set_active_target_id(Some(new_tid.clone()));
+        Ok(json!({ "ok": true, "target_id": new_tid, "url": url }))
+    }
+
+    fn close_tab(&self, target_id: Option<&str>, cancel: Option<&AtomicBool>) -> Result<Value, String> {
         let tabs = self.list_tabs()?;
-        let active = self.active_target_id();
         let tid = target_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .or(active.clone())
-            .or_else(|| {
-                tabs.first()
-                    .and_then(|t| t.get("id").and_then(|v| v.as_str()))
-                    .map(ToString::to_string)
-            })
+            .or_else(|| self.active_target_id())
+            .or_else(|| tabs.first().and_then(|t| t.get("id").and_then(Value::as_str)).map(ToString::to_string))
             .ok_or_else(|| "no active browser tab to close".to_string())?;
 
         let ws_url = self.resolve_active_ws_url()?;
-        {
-            let mut g = self.session.lock().unwrap();
-            let session = g.as_mut().ok_or_else(|| {
-                "browser is not running; call browser with action='start' first".to_string()
-            })?;
-            let needs_reconnect = session.cdp.as_ref().is_none_or(|c| c.ws_url != ws_url);
-            if needs_reconnect {
-                session.cdp = Some(CdpSocket::connect(&ws_url)?);
-            }
-            let sock = session.cdp.as_mut().unwrap();
-            let res = sock.send_cmd(
-                "Target.closeTarget",
-                json!({ "targetId": tid }),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
+        self.with_connected_session(&ws_url, |session| {
+            let res = session.cdp.as_mut().unwrap().cdp("Target.closeTarget", json!({ "targetId": tid }), cancel)?;
             if res.get("success") == Some(&Value::Bool(false)) {
                 return Err(format!("failed to close browser tab '{tid}'"));
             }
@@ -1983,17 +1837,13 @@ impl BrowserManager {
                 session.active_target_id = None;
                 session.cdp = None;
             }
-        }
-        let next_active = self
-            .list_tabs()
-            .ok()
-            .and_then(|remaining| {
-                remaining
-                    .into_iter()
-                    .find_map(|t| t.get("id").and_then(|v| v.as_str()).map(ToString::to_string))
-            });
+            Ok(())
+        })?;
         if self.active_target_id().is_none() {
-            self.set_active_target_id(next_active.clone());
+            let next_active = self.list_tabs().ok().and_then(|remaining| {
+                remaining.into_iter().find_map(|t| t.get("id").and_then(Value::as_str).map(ToString::to_string))
+            });
+            self.set_active_target_id(next_active);
         }
         Ok(json!({
             "ok": true,
@@ -2014,43 +1864,27 @@ impl BrowserManager {
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, String> {
         let ws_url = self.resolve_active_ws_url()?;
-        let mut g = self.session.lock().unwrap();
-        let session = g
-            .as_mut()
-            .ok_or_else(|| "browser is not running; call browser with action='start' first".to_string())?;
-
-        let needs_reconnect = session
-            .cdp
-            .as_ref()
-            .is_none_or(|c| c.ws_url != ws_url);
-        if needs_reconnect {
-            session.cdp = Some(CdpSocket::connect(&ws_url)?);
-        }
-
-        let res = {
-            let sock = session.cdp.as_mut().unwrap();
-            run_cdp_op(sock, op, params, workspace_root, screenshot_out, cancel)
-        };
-        match res {
-            Ok(v) => Ok(v),
-            Err(first_err)
-                if !first_err.contains("cancelled")
-                    && (first_err.contains("ws ")
-                        || first_err.contains("closed")
-                        || first_err.contains("Broken pipe")) =>
-            {
-                session.cdp = None;
-                if is_idempotent_read_cdp_op(op) {
-                    // Transparent single reconnect ONLY for read-only inspection actions
-                    session.cdp = Some(CdpSocket::connect(&ws_url)?);
-                    let sock = session.cdp.as_mut().unwrap();
-                    run_cdp_op(sock, op, params, workspace_root, screenshot_out, cancel)
-                } else {
-                    Err(first_err)
+        self.with_connected_session(&ws_url, |session| {
+            let res = run_cdp_op(session.cdp.as_mut().unwrap(), op, params, workspace_root, screenshot_out, cancel);
+            match res {
+                Ok(v) => Ok(v),
+                Err(first_err)
+                    if !first_err.contains("cancelled")
+                        && (first_err.contains("ws ")
+                            || first_err.contains("closed")
+                            || first_err.contains("Broken pipe")) =>
+                {
+                    session.cdp = None;
+                    if is_idempotent_read_cdp_op(op) {
+                        session.cdp = Some(CdpSocket::connect(&ws_url)?);
+                        run_cdp_op(session.cdp.as_mut().unwrap(), op, params, workspace_root, screenshot_out, cancel)
+                    } else {
+                        Err(first_err)
+                    }
                 }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        }
+        })
     }
 }
 
@@ -2207,74 +2041,34 @@ fn run_cdp_op(
     screenshot_out: Option<&Path>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Value, String> {
-    let ref_id = params
-        .get("ref")
-        .or_else(|| params.get("ref_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let selector = params
-        .get("selector")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let ref_id = trimmed_str_any(params, &["ref", "ref_id"]);
+    let selector = trimmed_str(params, "selector");
 
     match op {
         "navigate" => {
             let url = params
                 .get("url")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .ok_or_else(|| "browser navigate requires 'url'".to_string())?;
-            let wait_until = params
-                .get("wait_until")
-                .and_then(|v| v.as_str())
-                .unwrap_or("load");
-            let timeout_ms = params
-                .get("timeout_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(10_000)
-                .clamp(200, 30_000);
-            let prev_url = sock
-                .eval_value("location.href", cancel)
-                .ok()
-                .and_then(|v| v.as_str().map(ToString::to_string))
-                .unwrap_or_default();
+            let wait_until = str_or(params, "wait_until", "load");
+            let timeout_ms = u64_or(params, "timeout_ms", 10_000).clamp(200, 30_000);
+            let prev_url = sock.eval_str("location.href", cancel);
             // Clear stale page lifecycle events so we never mistake a previous load for this one
             sock.buffers.events.retain(|ev| {
                 !matches!(
-                    ev.get("method").and_then(|v| v.as_str()),
-                    Some(
-                        "Page.loadEventFired"
-                            | "Page.domContentEventFired"
-                            | "Page.frameStoppedLoading"
-                    )
+                    ev.get("method").and_then(Value::as_str),
+                    Some("Page.loadEventFired" | "Page.domContentEventFired" | "Page.frameStoppedLoading")
                 )
             });
-            let nav = sock.send_cmd(
-                "Page.navigate",
-                json!({ "url": url }),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
-            if let Some(err_text) = nav
-                .get("errorText")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            let nav = sock.cdp("Page.navigate", json!({ "url": url }), cancel)?;
+            if let Some(err_text) = trimmed_str(&nav, "errorText") {
                 return Err(format!("browser navigate failed ({url}): {err_text}"));
             }
-            let same_document = nav.get("loaderId").is_none();
-            if wait_until != "none" && !same_document {
-                let target_event = if wait_until == "domcontentloaded" {
-                    "Page.domContentEventFired"
+            if wait_until != "none" && nav.get("loaderId").is_some() {
+                let (target_event, target_state) = if wait_until == "domcontentloaded" {
+                    ("Page.domContentEventFired", "interactive")
                 } else {
-                    "Page.loadEventFired"
-                };
-                let target_state = if wait_until == "domcontentloaded" {
-                    "interactive"
-                } else {
-                    "complete"
+                    ("Page.loadEventFired", "complete")
                 };
                 let started = Instant::now();
                 let deadline = started + Duration::from_millis(timeout_ms);
@@ -2283,168 +2077,95 @@ fn run_cdp_op(
                         return Err("browser navigate cancelled".into());
                     }
                     sock.drain_events(Duration::from_millis(60), cancel);
-                    let saw_event = sock.buffers.events.iter().any(|ev| {
-                        let m = ev.get("method").and_then(|v| v.as_str()).unwrap_or("");
-                        m == target_event
-                            || (wait_until == "domcontentloaded" && m == "Page.loadEventFired")
-                    });
-                    if saw_event {
+                    if sock.buffers.events.iter().any(|ev| {
+                        let m = str_or(ev, "method", "");
+                        m == target_event || (wait_until == "domcontentloaded" && m == "Page.loadEventFired")
+                    }) {
                         break;
                     }
-                    // Fallback check only after URL changes or 150ms elapsed to avoid racing previous page's readyState
                     if started.elapsed() >= Duration::from_millis(150) {
-                        let cur = sock
-                            .eval_value("location.href", cancel)
-                            .ok()
-                            .and_then(|v| v.as_str().map(ToString::to_string))
-                            .unwrap_or_default();
-                        let url_changed = !cur.is_empty() && cur != prev_url;
-                        if url_changed || started.elapsed() >= Duration::from_millis(500) {
-                            let ready = sock
-                                .eval_value("document.readyState", cancel)
-                                .ok()
-                                .and_then(|v| v.as_str().map(ToString::to_string))
-                                .unwrap_or_default();
-                            if ready == "complete"
-                                || (target_state == "interactive" && ready == "interactive")
-                            {
+                        let cur = sock.eval_str("location.href", cancel);
+                        if (!cur.is_empty() && cur != prev_url) || started.elapsed() >= Duration::from_millis(500) {
+                            let ready = sock.eval_str("document.readyState", cancel);
+                            if ready == "complete" || (target_state == "interactive" && ready == "interactive") {
                                 break;
                             }
                         }
                     }
                 }
             }
-            let title = sock
-                .eval_value("document.title", cancel)
-                .ok()
-                .and_then(|v| v.as_str().map(ToString::to_string))
-                .unwrap_or_default();
-            let current_url = sock
-                .eval_value("location.href", cancel)
-                .ok()
-                .and_then(|v| v.as_str().map(ToString::to_string))
-                .unwrap_or_else(|| url.to_string());
-            Ok(json!({
-                "ok": true,
-                "url": current_url,
-                "title": title,
-                "frameId": nav.get("frameId")
-            }))
+            let title = sock.eval_str("document.title", cancel);
+            let cur_url = sock.eval_str("location.href", cancel);
+            let current_url = if cur_url.is_empty() { url.to_string() } else { cur_url };
+            Ok(json!({ "ok": true, "url": current_url, "title": title, "frameId": nav.get("frameId") }))
         }
-        "go_back" => {
-            let hist = sock.send_cmd("Page.getNavigationHistory", json!({}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-            let idx = hist.get("currentIndex").and_then(|v| v.as_i64()).unwrap_or(0);
-            let entries = hist.get("entries").and_then(|v| v.as_array());
-            if idx <= 0 {
-                return Ok(json!({"ok": false, "error": "no previous history entry"}));
-            }
-            if let Some(entry_id) = entries
-                .and_then(|arr| arr.get((idx - 1) as usize))
-                .and_then(|e| e.get("id"))
-                .and_then(|v| v.as_i64())
-            {
-                sock.send_cmd("Page.navigateToHistoryEntry", json!({"entryId": entry_id}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-                Ok(json!({"ok": true, "direction": "back"}))
+        "go_back" | "go_forward" => {
+            let is_back = op == "go_back";
+            let hist = sock.cdp("Page.getNavigationHistory", json!({}), cancel)?;
+            let idx = hist.get("currentIndex").and_then(Value::as_i64).unwrap_or(0);
+            let target_idx = if is_back { idx - 1 } else { idx + 1 };
+            let entry_id = (target_idx >= 0)
+                .then(|| hist.get("entries").and_then(Value::as_array)?.get(target_idx as usize)?.get("id")?.as_i64())
+                .flatten();
+            if let Some(id) = entry_id {
+                sock.cdp("Page.navigateToHistoryEntry", json!({"entryId": id}), cancel)?;
+                Ok(json!({"ok": true, "direction": if is_back { "back" } else { "forward" }}))
             } else {
-                Ok(json!({"ok": false, "error": "previous history entry unavailable"}))
-            }
-        }
-        "go_forward" => {
-            let hist = sock.send_cmd("Page.getNavigationHistory", json!({}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-            let idx = hist.get("currentIndex").and_then(|v| v.as_i64()).unwrap_or(0);
-            let entries = hist.get("entries").and_then(|v| v.as_array());
-            if let Some(entry_id) = entries
-                .and_then(|arr| arr.get((idx + 1) as usize))
-                .and_then(|e| e.get("id"))
-                .and_then(|v| v.as_i64())
-            {
-                sock.send_cmd("Page.navigateToHistoryEntry", json!({"entryId": entry_id}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-                Ok(json!({"ok": true, "direction": "forward"}))
-            } else {
-                Ok(json!({"ok": false, "error": "no forward history entry"}))
+                Ok(json!({"ok": false, "error": if is_back { "no previous history entry" } else { "no forward history entry" }}))
             }
         }
         "reload" => {
-            let ignore_cache = params.get("ignore_cache").and_then(|v| v.as_bool()).unwrap_or(false);
-            sock.send_cmd("Page.reload", json!({"ignoreCache": ignore_cache}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+            sock.cdp("Page.reload", json!({"ignoreCache": bool_or(params, "ignore_cache", false)}), cancel)?;
             Ok(json!({"ok": true, "reloaded": true}))
         }
         "handle_dialog" => {
-            let accept = params.get("accept").and_then(|v| v.as_bool()).unwrap_or(true);
+            let accept = bool_or(params, "accept", true);
             let mut p = json!({ "accept": accept });
-            if let Some(txt) = params.get("prompt_text").and_then(|v| v.as_str()) {
+            if let Some(txt) = params.get("prompt_text").and_then(Value::as_str) {
                 p["promptText"] = json!(txt);
             }
-            sock.send_cmd("Page.handleJavaScriptDialog", p, cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+            sock.cdp("Page.handleJavaScriptDialog", p, cancel)?;
             Ok(json!({"ok": true, "accept": accept}))
         }
-        "snapshot" => {
-            let snap = sock.eval_value(SNAPSHOT_AND_INDEX_JS, cancel)?;
-            Ok(snap)
-        }
+        "snapshot" => sock.eval_value(SNAPSHOT_AND_INDEX_JS, cancel),
         "click" => {
-            let button = params.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            let button = str_or(params, "button", "left");
             let click_count = params
                 .get("click_count")
                 .or_else(|| params.get("clicks"))
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .unwrap_or(1)
                 .clamp(1, 3);
             let (x, y, meta_tag) = if let (Some(px), Some(py)) = (
-                params.get("x").and_then(|v| v.as_f64()),
-                params.get("y").and_then(|v| v.as_f64()),
+                params.get("x").and_then(Value::as_f64),
+                params.get("y").and_then(Value::as_f64),
             ) {
                 (px, py, "coordinate".to_string())
             } else {
-                let info = sock.eval_value(&resolve_center_js(ref_id, selector), cancel)?;
-                if info.get("ok") != Some(&Value::Bool(true)) {
-                    return Ok(info);
-                }
+                let info = match sock.resolve_center(ref_id, selector, cancel)? {
+                    Ok(v) => v,
+                    Err(not_found) => return Ok(not_found),
+                };
                 (
-                    info.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    info.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    info.get("tag").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    info["x"].as_f64().unwrap_or(0.0),
+                    info["y"].as_f64().unwrap_or(0.0),
+                    str_or(&info, "tag", "").to_string(),
                 )
             };
-            sock.send_cmd(
-                "Input.dispatchMouseEvent",
-                json!({"type": "mouseMoved", "x": x, "y": y}),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
-            sock.send_cmd(
-                "Input.dispatchMouseEvent",
-                json!({"type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count}),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
-            sock.send_cmd(
-                "Input.dispatchMouseEvent",
-                json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count}),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
+            sock.dispatch_click(x, y, button, click_count, cancel)?;
             Ok(json!({"ok": true, "x": x, "y": y, "tag": meta_tag, "button": button, "click_count": click_count}))
         }
         "type_text" | "type" => {
-            let text = params
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let clear = params.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
-            let submit = params.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+            let text = str_or(params, "text", "");
+            let clear = bool_or(params, "clear", false);
+            let submit = bool_or(params, "submit", false);
 
             if ref_id.is_some() || selector.is_some() {
-                let info = sock.eval_value(&resolve_center_js(ref_id, selector), cancel)?;
-                if info.get("ok") != Some(&Value::Bool(true)) {
-                    return Ok(info);
-                }
-                let x = info.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let y = info.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                // Real click focuses controlled inputs & contenteditable editors reliably
-                sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-                sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-                sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+                let info = match sock.resolve_center(ref_id, selector, cancel)? {
+                    Ok(v) => v,
+                    Err(not_found) => return Ok(not_found),
+                };
+                sock.dispatch_click(info["x"].as_f64().unwrap_or(0.0), info["y"].as_f64().unwrap_or(0.0), "left", 1, cancel)?;
                 if clear {
                     let finder = resolve_element_js(ref_id, selector);
                     let clear_js = format!(
@@ -2464,48 +2185,32 @@ fn run_cdp_op(
                         }})()"#
                     );
                     let _ = sock.eval_value(&clear_js, cancel);
-                    let _ = sock.send_cmd("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8}), cancel, DEFAULT_CDP_OP_TIMEOUT);
-                    let _ = sock.send_cmd("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8}), cancel, DEFAULT_CDP_OP_TIMEOUT);
+                    let _ = sock.dispatch_key(&resolve_key_spec("Backspace", None)?, cancel);
                 }
             }
             if !text.is_empty() {
-                sock.send_cmd("Input.insertText", json!({ "text": text }), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+                sock.cdp("Input.insertText", json!({ "text": text }), cancel)?;
             }
             if submit {
-                sock.send_cmd("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-                sock.send_cmd("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+                sock.dispatch_key(&resolve_key_spec("Enter", None)?, cancel)?;
             }
             Ok(json!({"ok": true, "typed_len": text.chars().count(), "submitted": submit}))
         }
         "upload_file" => {
             let mut raw_paths: Vec<String> = Vec::new();
-            if let Some(p) = params.get("path").and_then(|v| v.as_str()) {
-                if !p.trim().is_empty() {
-                    raw_paths.push(p.trim().to_string());
-                }
+            if let Some(p) = trimmed_str(params, "path") {
+                raw_paths.push(p.to_string());
             }
-            if let Some(arr) = params.get("paths").and_then(|v| v.as_array()) {
-                for item in arr {
-                    if let Some(p) = item.as_str() {
-                        if !p.trim().is_empty() {
-                            raw_paths.push(p.trim().to_string());
-                        }
-                    }
-                }
+            if let Some(arr) = params.get("paths").and_then(Value::as_array) {
+                raw_paths.extend(arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string));
             }
             if raw_paths.is_empty() {
                 return Err("browser upload_file requires 'path' or 'paths'".into());
             }
             let mut verified_files = Vec::with_capacity(raw_paths.len());
             for raw in &raw_paths {
-                let candidate = {
-                    let p = Path::new(raw);
-                    if p.is_absolute() {
-                        p.to_path_buf()
-                    } else {
-                        workspace_root.join(p)
-                    }
-                };
+                let p = Path::new(raw);
+                let candidate = if p.is_absolute() { p.to_path_buf() } else { workspace_root.join(p) };
                 let canonical = canonicalize_nearest_ancestor(&candidate);
                 if !path_within_workspace(workspace_root, &canonical) {
                     return Err(format!("upload_file path '{}' escapes workspace boundary", raw));
@@ -2517,66 +2222,28 @@ fn run_cdp_op(
                 }
                 verified_files.push(canonical.display().to_string());
             }
-            let _ = sock.send_cmd("DOM.enable", json!({}), cancel, DEFAULT_CDP_OP_TIMEOUT);
-            let _ = sock.send_cmd("DOM.getDocument", json!({"depth": 1}), cancel, DEFAULT_CDP_OP_TIMEOUT);
-            let finder = resolve_element_js(ref_id, selector);
-            let eval_res = sock.send_cmd(
-                "Runtime.evaluate",
-                json!({ "expression": finder, "returnByValue": false }),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
-            let Some(object_id) = eval_res.pointer("/result/objectId").and_then(|v| v.as_str()) else {
+            let _ = sock.cdp("DOM.enable", json!({}), cancel);
+            let _ = sock.cdp("DOM.getDocument", json!({"depth": 1}), cancel);
+            let eval_res = sock.cdp("Runtime.evaluate", json!({ "expression": resolve_element_js(ref_id, selector), "returnByValue": false }), cancel)?;
+            let Some(object_id) = eval_res.pointer("/result/objectId").and_then(Value::as_str) else {
                 return Ok(json!({"ok": false, "error": "file input element not found"}));
             };
-            sock.send_cmd(
-                "DOM.setFileInputFiles",
-                json!({ "objectId": object_id, "files": verified_files }),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
+            sock.cdp("DOM.setFileInputFiles", json!({ "objectId": object_id, "files": verified_files }), cancel)?;
             Ok(json!({"ok": true, "files": verified_files}))
         }
         "eval" => {
-            let expr = params
-                .get("expression")
-                .or_else(|| params.get("script"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let val = sock.eval_value(expr, cancel)?;
-            Ok(json!({"ok": true, "value": val}))
+            let expr = params.get("expression").or_else(|| params.get("script")).and_then(Value::as_str).unwrap_or("");
+            Ok(json!({"ok": true, "value": sock.eval_value(expr, cancel)?}))
         }
         "scroll" => {
-            let dy = params.get("delta_y").and_then(|v| v.as_i64()).unwrap_or(0);
-            let dx = params.get("delta_x").and_then(|v| v.as_i64()).unwrap_or(0);
+            let dy = params.get("delta_y").and_then(Value::as_i64).unwrap_or(0);
+            let dx = params.get("delta_x").and_then(Value::as_i64).unwrap_or(0);
             let js = format!("(()=>{{window.scrollBy({dx},{dy});return {{ok:true,scrollX:Math.round(window.scrollX),scrollY:Math.round(window.scrollY)}};}})()");
             sock.eval_value(&js, cancel)
         }
         "press_key" => {
-            let raw_key = params.get("key").and_then(|v| v.as_str()).unwrap_or("");
-            let spec = resolve_key_spec(raw_key, params.get("modifiers"))?;
-            let mut down = json!({
-                "type": "keyDown",
-                "key": spec.key,
-                "code": spec.code,
-                "windowsVirtualKeyCode": spec.vk,
-                "nativeVirtualKeyCode": spec.vk,
-                "modifiers": spec.modifiers
-            });
-            if let Some(ref txt) = spec.text {
-                down["text"] = json!(txt);
-                down["unmodifiedText"] = json!(txt);
-            }
-            let up = json!({
-                "type": "keyUp",
-                "key": spec.key,
-                "code": spec.code,
-                "windowsVirtualKeyCode": spec.vk,
-                "nativeVirtualKeyCode": spec.vk,
-                "modifiers": spec.modifiers
-            });
-            sock.send_cmd("Input.dispatchKeyEvent", down, cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-            sock.send_cmd("Input.dispatchKeyEvent", up, cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+            let spec = resolve_key_spec(str_or(params, "key", ""), params.get("modifiers"))?;
+            sock.dispatch_key(&spec, cancel)?;
             Ok(json!({
                 "ok": true,
                 "key": spec.key,
@@ -2586,44 +2253,43 @@ fn run_cdp_op(
             }))
         }
         "hover" => {
-            let info = sock.eval_value(&resolve_center_js(ref_id, selector), cancel)?;
-            if info.get("ok") != Some(&Value::Bool(true)) {
-                return Ok(info);
-            }
-            let x = info.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let y = info.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+            let info = match sock.resolve_center(ref_id, selector, cancel)? {
+                Ok(v) => v,
+                Err(not_found) => return Ok(not_found),
+            };
+            let (x, y) = (info["x"].as_f64().unwrap_or(0.0), info["y"].as_f64().unwrap_or(0.0));
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y}), cancel)?;
             Ok(json!({"ok": true, "x": x, "y": y, "tag": info.get("tag")}))
         }
         "drag" => {
-            let src_ref = params.get("source_ref").or_else(|| params.get("ref")).and_then(|v| v.as_str());
-            let src_sel = params.get("source_selector").or_else(|| params.get("selector")).and_then(|v| v.as_str());
-            let dst_ref = params.get("target_ref").and_then(|v| v.as_str());
-            let dst_sel = params.get("target_selector").or_else(|| params.get("to_selector")).and_then(|v| v.as_str());
-            let c1 = sock.eval_value(&resolve_center_js(src_ref, src_sel), cancel)?;
-            if c1.get("ok") != Some(&Value::Bool(true)) {
-                return Ok(c1);
-            }
-            let c2 = sock.eval_value(&resolve_center_js(dst_ref, dst_sel), cancel)?;
-            if c2.get("ok") != Some(&Value::Bool(true)) {
-                return Ok(c2);
-            }
+            let src_ref = params.get("source_ref").or_else(|| params.get("ref")).and_then(Value::as_str);
+            let src_sel = params.get("source_selector").or_else(|| params.get("selector")).and_then(Value::as_str);
+            let dst_ref = params.get("target_ref").and_then(Value::as_str);
+            let dst_sel = params.get("target_selector").or_else(|| params.get("to_selector")).and_then(Value::as_str);
+            let c1 = match sock.resolve_center(src_ref, src_sel, cancel)? {
+                Ok(v) => v,
+                Err(not_found) => return Ok(not_found),
+            };
+            let c2 = match sock.resolve_center(dst_ref, dst_sel, cancel)? {
+                Ok(v) => v,
+                Err(not_found) => return Ok(not_found),
+            };
             let (x1, y1) = (c1["x"].as_f64().unwrap_or(0.0), c1["y"].as_f64().unwrap_or(0.0));
             let (x2, y2) = (c2["x"].as_f64().unwrap_or(0.0), c2["y"].as_f64().unwrap_or(0.0));
-            sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x1, "y": y1}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-            sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x1, "y": y1, "button": "left", "clickCount": 1}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x1, "y": y1}), cancel)?;
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x1, "y": y1, "button": "left", "clickCount": 1}), cancel)?;
             for s in 1..=5 {
                 let ix = x1 + (x2 - x1) * (s as f64) / 5.0;
                 let iy = y1 + (y2 - y1) * (s as f64) / 5.0;
-                sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": ix, "y": iy, "buttons": 1}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+                sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": ix, "y": iy, "buttons": 1}), cancel)?;
             }
-            sock.send_cmd("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1}), cancel)?;
             Ok(json!({"ok": true, "from": [x1, y1], "to": [x2, y2]}))
         }
         "select_option" => {
             let finder = resolve_element_js(ref_id, selector);
-            let val_json = serde_json::to_string(&params.get("value").and_then(|v| v.as_str())).unwrap_or_else(|_| "null".into());
-            let lbl_json = serde_json::to_string(&params.get("label").or_else(|| params.get("text")).and_then(|v| v.as_str())).unwrap_or_else(|_| "null".into());
+            let val_json = serde_json::to_string(&params.get("value").and_then(Value::as_str)).unwrap_or_else(|_| "null".into());
+            let lbl_json = serde_json::to_string(&params.get("label").or_else(|| params.get("text")).and_then(Value::as_str)).unwrap_or_else(|_| "null".into());
             let js = format!(
                 r#"(() => {{
                     const e = {finder};
@@ -2648,7 +2314,7 @@ fn run_cdp_op(
         }
         "set_checked" => {
             let finder = resolve_element_js(ref_id, selector);
-            let checked = params.get("checked").and_then(|v| v.as_bool()).unwrap_or(true);
+            let checked = bool_or(params, "checked", true);
             let js = format!(
                 r#"(() => {{
                     const e = {finder};
@@ -2662,26 +2328,12 @@ fn run_cdp_op(
             sock.eval_value(&js, cancel)
         }
         "wait_for" => {
-            let sel = params.get("selector").and_then(|v| v.as_str());
-            let txt = params.get("text").and_then(|v| v.as_str());
-            let url_contains = params
-                .get("url_contains")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let hidden = params
-                .get("hidden")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let network_idle = params
-                .get("network_idle")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let timeout_ms = params
-                .get("timeout_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(5000)
-                .clamp(100, 30_000);
+            let sel = params.get("selector").and_then(Value::as_str);
+            let txt = params.get("text").and_then(Value::as_str);
+            let url_contains = trimmed_str(params, "url_contains");
+            let hidden = bool_or(params, "hidden", false);
+            let network_idle = bool_or(params, "network_idle", false);
+            let timeout_ms = u64_or(params, "timeout_ms", 5000).clamp(100, 30_000);
             let sel_json = serde_json::to_string(&sel).unwrap_or_else(|_| "null".into());
             let txt_json = serde_json::to_string(&txt).unwrap_or_else(|_| "null".into());
             let url_json = serde_json::to_string(&url_contains).unwrap_or_else(|_| "null".into());
@@ -2695,16 +2347,13 @@ fn run_cdp_op(
                     if (sel) {{
                         const el = document.querySelector(sel);
                         if (wantHidden) {{
-                            if (!el) {{
-                                selOk = true;
-                            }} else {{
+                            if (!el) {{ selOk = true; }}
+                            else {{
                                 const r = el.getBoundingClientRect();
                                 const cs = window.getComputedStyle(el);
                                 selOk = !cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0 || (r.width < 1 && r.height < 1);
                             }}
-                        }} else {{
-                            selOk = Boolean(el);
-                        }}
+                        }} else {{ selOk = Boolean(el); }}
                     }}
                     const txtOk = txt ? ((document.body?.innerText || '').includes(txt)) : true;
                     const urlOk = urlSub ? (location.href.includes(urlSub)) : true;
@@ -2722,15 +2371,12 @@ fn run_cdp_op(
                 if network_idle {
                     sock.drain_events(Duration::from_millis(50), cancel);
                     if sock.buffers.in_flight_network_count() == 0 {
-                        if idle_since.is_none() {
-                            idle_since = Some(Instant::now());
-                        }
+                        idle_since.get_or_insert_with(Instant::now);
                     } else {
                         idle_since = None;
                     }
                 }
-                let idle_ok = !network_idle
-                    || idle_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(500));
+                let idle_ok = !network_idle || idle_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(500));
                 if idle_ok && sock.eval_value(&js, cancel).ok() == Some(Value::Bool(true)) {
                     matched = true;
                     break;
@@ -2751,67 +2397,45 @@ fn run_cdp_op(
             }))
         }
         "accessibility_snapshot" => {
-            let _ = sock.send_cmd("Accessibility.enable", json!({}), cancel, DEFAULT_CDP_OP_TIMEOUT);
-            let tree = sock.send_cmd("Accessibility.getFullAXTree", json!({"depth": 6}), cancel, DEFAULT_CDP_OP_TIMEOUT)?;
-            let mut nodes = Vec::new();
-            if let Some(arr) = tree.get("nodes").and_then(|v| v.as_array()) {
-                for n in arr.iter().take(250) {
-                    if n.get("ignored").and_then(|v| v.as_bool()).unwrap_or(false) {
-                        continue;
-                    }
-                    let role = n.pointer("/role/value").and_then(|v| v.as_str()).unwrap_or("");
-                    let name = n.pointer("/name/value").and_then(|v| v.as_str()).unwrap_or("");
-                    if !role.is_empty() || !name.is_empty() {
-                        nodes.push(json!({
-                            "nodeId": n.get("nodeId"),
-                            "role": role,
-                            "name": name.chars().take(120).collect::<String>(),
-                            "value": n.pointer("/value/value")
-                        }));
-                    }
-                }
-            }
+            let _ = sock.cdp("Accessibility.enable", json!({}), cancel);
+            let tree = sock.cdp("Accessibility.getFullAXTree", json!({"depth": 6}), cancel)?;
+            let nodes: Vec<Value> = tree
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .take(250)
+                        .filter(|n| !bool_or(n, "ignored", false))
+                        .filter_map(|n| {
+                            let role = n.pointer("/role/value").and_then(Value::as_str).unwrap_or("");
+                            let name = n.pointer("/name/value").and_then(Value::as_str).unwrap_or("");
+                            (!role.is_empty() || !name.is_empty()).then(|| json!({
+                                "nodeId": n.get("nodeId"),
+                                "role": role,
+                                "name": name.chars().take(120).collect::<String>(),
+                                "value": n.pointer("/value/value")
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             Ok(json!({"ok": true, "node_count": nodes.len(), "nodes": nodes}))
         }
         "console_logs" => {
-            let dur_ms = params
-                .get("duration_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(200)
-                .min(5000);
+            let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
             if dur_ms > 0 {
                 sock.drain_events(Duration::from_millis(dur_ms), cancel);
             }
-            let level = params.get("level").and_then(|v| v.as_str());
-            let filter = params
-                .get("filter")
-                .or_else(|| params.get("text"))
-                .and_then(|v| v.as_str());
-            let limit = params
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(100)
-                .clamp(1, MAX_CONSOLE_ENTRIES as u64) as usize;
-            let clear = params
-                .get("clear")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let level = params.get("level").and_then(Value::as_str);
+            let filter = params.get("filter").or_else(|| params.get("text")).and_then(Value::as_str);
+            let limit = u64_or(params, "limit", 100).clamp(1, MAX_CONSOLE_ENTRIES as u64) as usize;
+            let clear = bool_or(params, "clear", false);
             let (logs, total_buffered) = sock.buffers.query_console(level, filter, limit, clear);
             let dialogs: Vec<Value> = sock.buffers.dialogs.iter().cloned().collect();
-            Ok(json!({
-                "ok": true,
-                "count": logs.len(),
-                "total_buffered": total_buffered,
-                "logs": logs,
-                "dialogs": dialogs
-            }))
+            Ok(json!({ "ok": true, "count": logs.len(), "total_buffered": total_buffered, "logs": logs, "dialogs": dialogs }))
         }
         "network_events" => {
-            let dur_ms = params
-                .get("duration_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(200)
-                .min(5000);
+            let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
             let resources = sock
                 .eval_value(
                     "performance.getEntriesByType('resource').slice(-100).map(e=>({name:e.name,initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
@@ -2821,41 +2445,19 @@ fn run_cdp_op(
             if dur_ms > 0 {
                 sock.drain_events(Duration::from_millis(dur_ms), cancel);
             }
-            let failed_only = params
-                .get("failed_only")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let min_status = params
-                .get("min_status")
-                .and_then(|v| v.as_u64())
-                .map(|s| s.min(u16::MAX as u64) as u16);
-            let url_filter = params
-                .get("filter")
-                .or_else(|| params.get("url_contains"))
-                .and_then(|v| v.as_str());
-            let method_filter = params.get("method").and_then(|v| v.as_str());
-            let resource_type_filter = params.get("resource_type").and_then(|v| v.as_str());
-            let limit = params
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(100)
-                .clamp(1, MAX_NETWORK_ENTRIES as u64) as usize;
-            let clear = params
-                .get("clear")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let failed_only = bool_or(params, "failed_only", false);
+            let min_status = params.get("min_status").and_then(Value::as_u64).map(|s| s.min(u16::MAX as u64) as u16);
+            let url_filter = params.get("filter").or_else(|| params.get("url_contains")).and_then(Value::as_str);
+            let method_filter = params.get("method").and_then(Value::as_str);
+            let resource_type_filter = params.get("resource_type").and_then(Value::as_str);
+            let limit = u64_or(params, "limit", 100).clamp(1, MAX_NETWORK_ENTRIES as u64) as usize;
+            let clear = bool_or(params, "clear", false);
             let (live, total_buffered) = sock.buffers.query_network(
-                failed_only,
-                min_status,
-                url_filter,
-                method_filter,
-                resource_type_filter,
-                limit,
-                clear,
+                failed_only, min_status, url_filter, method_filter, resource_type_filter, limit, clear,
             );
             Ok(json!({
                 "ok": true,
-                "resource_count": resources.as_array().map(|a| a.len()).unwrap_or(0),
+                "resource_count": resources.as_array().map(Vec::len).unwrap_or(0),
                 "live_count": live.len(),
                 "total_buffered": total_buffered,
                 "resources": resources,
@@ -2863,31 +2465,17 @@ fn run_cdp_op(
             }))
         }
         "network_body" => {
-            let request_id = params
-                .get("request_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let request_id = trimmed_str(params, "request_id")
                 .ok_or_else(|| "browser network_body requires 'request_id'".to_string())?;
-            let res = sock.send_cmd(
-                "Network.getResponseBody",
-                json!({ "requestId": request_id }),
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            )?;
-            let raw_body = res.get("body").and_then(|v| v.as_str()).unwrap_or("");
-            let base64_encoded = res
-                .get("base64Encoded")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let total_bytes = raw_body.len();
+            let res = sock.cdp("Network.getResponseBody", json!({ "requestId": request_id }), cancel)?;
+            let raw_body = str_or(&res, "body", "");
             let (body_slice, truncated) = truncate_utf8_bytes(raw_body, MAX_NETWORK_BODY_BYTES);
             Ok(json!({
                 "ok": true,
                 "request_id": request_id,
                 "body": body_slice,
-                "base64_encoded": base64_encoded,
-                "total_bytes": total_bytes,
+                "base64_encoded": bool_or(&res, "base64Encoded", false),
+                "total_bytes": raw_body.len(),
                 "truncated": truncated
             }))
         }
@@ -2898,32 +2486,21 @@ fn run_cdp_op(
             sock.eval_value(&inspect_element_js(ref_id, selector), cancel)
         }
         "storage" => {
-            let cookies_res = sock
-                .send_cmd("Network.getCookies", json!({}), cancel, DEFAULT_CDP_OP_TIMEOUT)
-                .unwrap_or_else(|_| json!({ "cookies": [] }));
+            let cookies_res = sock.cdp("Network.getCookies", json!({}), cancel).unwrap_or_else(|_| json!({ "cookies": [] }));
             let cookies: Vec<Value> = cookies_res
                 .get("cookies")
-                .and_then(|v| v.as_array())
+                .and_then(Value::as_array)
                 .map(|arr| {
-                    arr.iter()
-                        .take(200)
-                        .map(|c| {
-                            let val = c.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                            let (preview, truncated) = truncate_utf8_bytes(val, 512);
-                            json!({
-                                "name": c.get("name"),
-                                "value": preview,
-                                "value_len": val.len(),
-                                "value_truncated": truncated,
-                                "domain": c.get("domain"),
-                                "path": c.get("path"),
-                                "httpOnly": c.get("httpOnly"),
-                                "secure": c.get("secure"),
-                                "sameSite": c.get("sameSite"),
-                                "expires": c.get("expires")
-                            })
+                    arr.iter().take(200).map(|c| {
+                        let val = str_or(c, "value", "");
+                        let (preview, truncated) = truncate_utf8_bytes(val, 512);
+                        json!({
+                            "name": c.get("name"), "value": preview, "value_len": val.len(),
+                            "value_truncated": truncated, "domain": c.get("domain"), "path": c.get("path"),
+                            "httpOnly": c.get("httpOnly"), "secure": c.get("secure"),
+                            "sameSite": c.get("sameSite"), "expires": c.get("expires")
                         })
-                        .collect()
+                    }).collect()
                 })
                 .unwrap_or_default();
             let web_storage = sock
@@ -2937,16 +2514,10 @@ fn run_cdp_op(
                                     const k = s.key(i);
                                     if (k !== null) out[k] = String(s.getItem(k) || '').slice(0, 1024);
                                 }
-                            } catch (e) {
-                                return { __error: String(e) };
-                            }
+                            } catch (e) { return { __error: String(e) }; }
                             return out;
                         }
-                        return {
-                            origin: location.origin || '',
-                            localStorage: readStore(window.localStorage),
-                            sessionStorage: readStore(window.sessionStorage)
-                        };
+                        return { origin: location.origin || '', localStorage: readStore(window.localStorage), sessionStorage: readStore(window.sessionStorage) };
                     })()"#,
                     cancel,
                 )
@@ -2961,105 +2532,51 @@ fn run_cdp_op(
             }))
         }
         "emulate" => {
-            let reset = params
-                .get("reset")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
             let mut applied = serde_json::Map::new();
             applied.insert("ok".into(), Value::Bool(true));
-            if reset {
-                sock.send_cmd(
-                    "Emulation.clearDeviceMetricsOverride",
-                    json!({}),
-                    cancel,
-                    DEFAULT_CDP_OP_TIMEOUT,
-                )?;
-                let _ = sock.send_cmd(
-                    "Emulation.setEmulatedMedia",
-                    json!({ "media": "", "features": [] }),
-                    cancel,
-                    DEFAULT_CDP_OP_TIMEOUT,
-                );
+            if bool_or(params, "reset", false) {
+                sock.cdp("Emulation.clearDeviceMetricsOverride", json!({}), cancel)?;
+                let _ = sock.cdp("Emulation.setEmulatedMedia", json!({ "media": "", "features": [] }), cancel);
                 applied.insert("reset".into(), Value::Bool(true));
                 return Ok(Value::Object(applied));
             }
-            let width = params.get("width").and_then(|v| v.as_i64());
-            let height = params.get("height").and_then(|v| v.as_i64());
-            let dsf = params
-                .get("device_scale_factor")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0);
-            let mobile = params
-                .get("mobile")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let width = params.get("width").and_then(Value::as_i64);
+            let height = params.get("height").and_then(Value::as_i64);
+            let dsf = params.get("device_scale_factor").and_then(Value::as_f64).unwrap_or(1.0);
+            let mobile = bool_or(params, "mobile", false);
             if width.is_some() || height.is_some() {
                 let w = width.unwrap_or(1280).clamp(200, 7680);
                 let h = height.unwrap_or(720).clamp(200, 4320);
-                sock.send_cmd(
+                sock.cdp(
                     "Emulation.setDeviceMetricsOverride",
-                    json!({
-                        "width": w,
-                        "height": h,
-                        "deviceScaleFactor": dsf.clamp(0.5, 4.0),
-                        "mobile": mobile
-                    }),
+                    json!({ "width": w, "height": h, "deviceScaleFactor": dsf.clamp(0.5, 4.0), "mobile": mobile }),
                     cancel,
-                    DEFAULT_CDP_OP_TIMEOUT,
                 )?;
                 applied.insert("width".into(), json!(w));
                 applied.insert("height".into(), json!(h));
                 applied.insert("device_scale_factor".into(), json!(dsf));
                 applied.insert("mobile".into(), json!(mobile));
             }
-            if let Some(scheme) = params
-                .get("color_scheme")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(scheme) = trimmed_str(params, "color_scheme") {
                 let norm = match scheme.to_ascii_lowercase().as_str() {
                     "dark" => "dark",
                     "light" => "light",
                     "no-preference" => "no-preference",
-                    other => {
-                        return Err(format!(
-                            "unsupported color_scheme '{other}'; expected 'dark' or 'light'"
-                        ));
-                    }
+                    other => return Err(format!("unsupported color_scheme '{other}'; expected 'dark' or 'light'")),
                 };
-                sock.send_cmd(
-                    "Emulation.setEmulatedMedia",
-                    json!({
-                        "features": [{
-                            "name": "prefers-color-scheme",
-                            "value": norm
-                        }]
-                    }),
-                    cancel,
-                    DEFAULT_CDP_OP_TIMEOUT,
-                )?;
+                sock.cdp("Emulation.setEmulatedMedia", json!({ "features": [{ "name": "prefers-color-scheme", "value": norm }] }), cancel)?;
                 applied.insert("color_scheme".into(), json!(norm));
             }
             Ok(Value::Object(applied))
         }
         "screenshot" => {
-            let annotate = params
-                .get("annotate")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let full_page = params
-                .get("full_page")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let annotate = bool_or(params, "annotate", false);
+            let full_page = bool_or(params, "full_page", false);
             let mut annotated_count = 0u64;
             if annotate {
                 let _ = sock.eval_value(SNAPSHOT_AND_INDEX_JS, cancel);
-                annotated_count = sock
-                    .eval_value(SOM_SHOW_OVERLAY_JS, cancel)
-                    .ok()
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                let overlay_js = som_show_overlay_js();
+                annotated_count = sock.eval_value(&overlay_js, cancel).ok().and_then(|v| v.as_u64()).unwrap_or(0);
             }
             let mut cap_params = json!({ "format": "png" });
             if full_page {
@@ -3068,54 +2585,36 @@ fn run_cdp_op(
             }
             let mut clipped = false;
             if ref_id.is_some() || selector.is_some() {
-                let info = sock.eval_value(&resolve_center_js(ref_id, selector), cancel)?;
-                if info.get("ok") != Some(&Value::Bool(true)) {
-                    if annotate {
-                        let _ = sock.eval_value(SOM_HIDE_OVERLAY_JS, cancel);
+                let info = match sock.resolve_center(ref_id, selector, cancel)? {
+                    Ok(v) => v,
+                    Err(not_found) => {
+                        if annotate {
+                            let _ = sock.eval_value(SOM_HIDE_OVERLAY_JS, cancel);
+                        }
+                        return Ok(not_found);
                     }
-                    return Ok(info);
-                }
-                let left = info.get("left").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let top = info.get("top").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let width = info.get("width").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
-                let height = info.get("height").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+                };
                 cap_params["clip"] = json!({
-                    "x": left.max(0.0),
-                    "y": top.max(0.0),
-                    "width": width,
-                    "height": height,
+                    "x": info["left"].as_f64().unwrap_or(0.0).max(0.0),
+                    "y": info["top"].as_f64().unwrap_or(0.0).max(0.0),
+                    "width": info["width"].as_f64().unwrap_or(1.0).max(1.0),
+                    "height": info["height"].as_f64().unwrap_or(1.0).max(1.0),
                     "scale": 1
                 });
                 clipped = true;
             }
-            let cap_res = sock.send_cmd(
-                "Page.captureScreenshot",
-                cap_params,
-                cancel,
-                DEFAULT_CDP_OP_TIMEOUT,
-            );
+            let cap_res = sock.cdp("Page.captureScreenshot", cap_params, cancel);
             if annotate {
                 let _ = sock.eval_value(SOM_HIDE_OVERLAY_JS, cancel);
             }
             let cap = cap_res?;
-            let b64 = cap
-                .get("data")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "CDP Page.captureScreenshot returned no data".to_string())?;
-            let raw = B64
-                .decode(b64)
-                .map_err(|e| format!("invalid base64 screenshot from CDP: {e}"))?;
-            let out_path = screenshot_out
-                .ok_or_else(|| "missing screenshot output path".to_string())?;
-            fs::write(out_path, &raw)
-                .map_err(|e| format!("failed to write browser screenshot: {e}"))?;
+            let b64 = cap.get("data").and_then(Value::as_str).ok_or_else(|| "CDP Page.captureScreenshot returned no data".to_string())?;
+            let raw = B64.decode(b64).map_err(|e| format!("invalid base64 screenshot from CDP: {e}"))?;
+            let out_path = screenshot_out.ok_or_else(|| "missing screenshot output path".to_string())?;
+            fs::write(out_path, &raw).map_err(|e| format!("failed to write browser screenshot: {e}"))?;
             Ok(json!({
-                "ok": true,
-                "bytes": raw.len(),
-                "annotated": annotate,
-                "annotated_refs": annotated_count,
-                "full_page": full_page,
-                "element_clipped": clipped
+                "ok": true, "bytes": raw.len(), "annotated": annotate,
+                "annotated_refs": annotated_count, "full_page": full_page, "element_clipped": clipped
             }))
         }
         other => Err(format!("unsupported CDP op '{other}'")),
@@ -3207,49 +2706,39 @@ fn allocate_loopback_port() -> Result<u16, String> {
     Ok(listener.local_addr().map_err(|e| e.to_string())?.port())
 }
 
+const MANAGED_CDP_ACTIONS: &[&str] = &[
+    "navigate", "go_back", "go_forward", "reload", "snapshot", "click", "type_text", "type",
+    "eval", "scroll", "press_key", "hover", "drag", "select_option", "set_checked", "upload_file",
+    "handle_dialog", "wait_for", "accessibility_snapshot", "console_logs", "network_events",
+    "network_body", "inspect_element", "storage", "emulate",
+];
+
+const ATTACHED_EXTRA_ACTIONS: &[&str] = &["screenshot", "tabs", "new_tab", "close_tab", "switch_page"];
+
+fn cdp_payload_result(
+    payload: Value,
+    err_code: &str,
+    default_err: &str,
+    ok_summary: impl Into<String>,
+) -> ToolExecutionResult {
+    if payload.get("ok") == Some(&Value::Bool(false)) {
+        let msg = str_or(&payload, "error", default_err).to_string();
+        ToolExecutionResult::err_structured(err_code, msg, Some(payload))
+    } else {
+        ToolExecutionResult::ok_structured(payload, ok_summary)
+    }
+}
+
 pub struct BrowserTool;
 
 impl ToolHandler for BrowserTool {
     fn spec(&self) -> ToolSpec {
+        let mut all_actions: Vec<&str> = vec!["start", "status"];
+        all_actions.extend_from_slice(MANAGED_CDP_ACTIONS);
+        all_actions.extend_from_slice(ATTACHED_EXTRA_ACTIONS);
+        all_actions.push("stop");
         let mut props = match json!({
-            "action": {
-                "type": "string",
-                "enum": [
-                    "start",
-                    "status",
-                    "navigate",
-                    "go_back",
-                    "go_forward",
-                    "reload",
-                    "snapshot",
-                    "click",
-                    "type_text",
-                    "type",
-                    "eval",
-                    "scroll",
-                    "press_key",
-                    "hover",
-                    "drag",
-                    "select_option",
-                    "set_checked",
-                    "upload_file",
-                    "handle_dialog",
-                    "wait_for",
-                    "accessibility_snapshot",
-                    "console_logs",
-                    "network_events",
-                    "network_body",
-                    "inspect_element",
-                    "storage",
-                    "emulate",
-                    "screenshot",
-                    "tabs",
-                    "new_tab",
-                    "close_tab",
-                    "switch_page",
-                    "stop"
-                ]
-            },
+            "action": { "type": "string", "enum": all_actions },
             "target": {
                 "type": "string",
                 "enum": ["managed", "attached"],
@@ -3333,34 +2822,18 @@ impl ToolHandler for BrowserTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("status");
-        let target = args
-            .get("target")
-            .and_then(|v| v.as_str())
-            .unwrap_or("managed");
+        let action = str_or(&args, "action", "status");
+        let target = str_or(&args, "target", "managed");
 
         if action == "navigate" {
-            let Some(u) = args.get("url").and_then(|v| v.as_str()) else {
-                return ToolExecutionResult::err_structured(
-                    "missing_param",
-                    "browser navigate requires 'url'",
-                    None,
-                );
+            let Some(u) = args.get("url").and_then(Value::as_str) else {
+                return ToolExecutionResult::err_structured("missing_param", "browser navigate requires 'url'", None);
             };
             if let Err(e) = validate_browser_url(u, ctx.network_allowed) {
                 return ToolExecutionResult::err_structured("browser_url_blocked", e, None);
             }
-        }
-        if action == "new_tab" {
-            if let Some(u) = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "about:blank")
-            {
+        } else if action == "new_tab" {
+            if let Some(u) = trimmed_str(&args, "url").filter(|&s| s != "about:blank") {
                 if let Err(e) = validate_browser_url(u, ctx.network_allowed) {
                     return ToolExecutionResult::err_structured("browser_url_blocked", e, None);
                 }
@@ -3368,45 +2841,9 @@ impl ToolHandler for BrowserTool {
         }
 
         if target == "attached"
-            && matches!(
-                action,
-                "navigate"
-                    | "go_back"
-                    | "go_forward"
-                    | "reload"
-                    | "click"
-                    | "type"
-                    | "type_text"
-                    | "eval"
-                    | "screenshot"
-                    | "snapshot"
-                    | "scroll"
-                    | "press_key"
-                    | "hover"
-                    | "drag"
-                    | "select_option"
-                    | "set_checked"
-                    | "upload_file"
-                    | "handle_dialog"
-                    | "wait_for"
-                    | "accessibility_snapshot"
-                    | "console_logs"
-                    | "network_events"
-                    | "network_body"
-                    | "inspect_element"
-                    | "storage"
-                    | "emulate"
-                    | "tabs"
-                    | "new_tab"
-                    | "close_tab"
-                    | "switch_page"
-            )
+            && (MANAGED_CDP_ACTIONS.contains(&action) || ATTACHED_EXTRA_ACTIONS.contains(&action))
         {
-            let timeout_ms = args
-                .get("timeout_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(15_000)
-                .clamp(100, 30_000);
+            let timeout_ms = u64_or(&args, "timeout_ms", 15_000).clamp(100, 30_000);
             let mut cmd = args.clone();
             if let Some(obj) = cmd.as_object_mut() {
                 obj.insert("action".into(), Value::String(action.to_string()));
@@ -3419,228 +2856,90 @@ impl ToolHandler for BrowserTool {
             ) {
                 Ok(v) => {
                     let payload = v.get("result").filter(|r| r.is_object()).unwrap_or(&v);
-                    if payload.get("ok") == Some(&Value::Bool(false)) {
-                        let msg = payload
-                            .get("error")
-                            .and_then(|e| e.as_str())
-                            .unwrap_or("attached browser action failed")
-                            .to_string();
-                        ToolExecutionResult::err_structured(
-                            "browser_action_failed",
-                            msg,
-                            Some(payload.clone()),
-                        )
-                    } else {
-                        let mut res = ToolExecutionResult::ok_structured(
-                            payload.clone(),
-                            format!("Attached browser {action} completed"),
-                        );
-                        if action == "screenshot" {
-                            let raw_b64 = payload
-                                .get("image_base64")
-                                .or_else(|| payload.get("data"))
-                                .or_else(|| payload.get("screenshot_data_url"))
-                                .or_else(|| v.get("image_base64"))
-                                .or_else(|| v.get("data"))
-                                .or_else(|| v.get("screenshot_data_url"))
-                                .and_then(|s| s.as_str())
-                                .map(|s| {
-                                    s.split_once(";base64,")
-                                        .map(|(_, b)| b)
-                                        .unwrap_or(s)
-                                        .trim()
-                                });
-                            if let Some(b64) = raw_b64 {
-                                if let Ok(bytes) = B64.decode(b64) {
-                                    res = res.with_media(vec![MediaAttachment {
-                                        mime_type: "image/png".into(),
-                                        filename: "attached_browser_screenshot.png".into(),
-                                        sha256: sha256_hex(&bytes),
-                                        raw_bytes_len: bytes.len(),
-                                        bytes_base64: b64.to_string(),
-                                    }]);
-                                }
+                    let mut res = cdp_payload_result(
+                        payload.clone(),
+                        "browser_action_failed",
+                        "attached browser action failed",
+                        format!("Attached browser {action} completed"),
+                    );
+                    if !res.is_error && action == "screenshot" {
+                        let raw_b64 = ["image_base64", "data", "screenshot_data_url"]
+                            .iter()
+                            .find_map(|k| payload.get(*k).or_else(|| v.get(*k)).and_then(Value::as_str))
+                            .map(|s| s.split_once(";base64,").map(|(_, b)| b).unwrap_or(s).trim());
+                        if let Some(b64) = raw_b64 {
+                            if let Ok(bytes) = B64.decode(b64) {
+                                res = res.with_media(vec![png_attachment("attached_browser_screenshot.png", &bytes, Some(b64))]);
                             }
                         }
-                        res
                     }
+                    res
                 }
                 Err(e) => ToolExecutionResult::err_structured("attached_browser_error", e, None),
             };
         }
 
         match action {
-            "status" => ToolExecutionResult::ok_structured(
-                ctx.browser.status(),
-                "Checked browser automation status",
-            ),
-            "start" => {
-                let headless = args
-                    .get("headless")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
-                let profile = args.get("profile").and_then(Value::as_str).filter(|name| !name.trim().is_empty());
-                match ctx.browser.start(headless, profile) {
-                    Ok(v) => ToolExecutionResult::ok_structured(
-                        v,
-                        "Started managed Chromium CDP session",
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("browser_start_error", e, None),
-                }
-            }
-            "stop" => {
-                ToolExecutionResult::ok_structured(ctx.browser.stop(), "Stopped managed browser")
-            }
+            "status" => ToolExecutionResult::ok_structured(ctx.browser.status(), "Checked browser automation status"),
+            "start" => match ctx.browser.start(bool_or(&args, "headless", true), trimmed_str(&args, "profile")) {
+                Ok(v) => ToolExecutionResult::ok_structured(v, "Started managed Chromium CDP session"),
+                Err(e) => ToolExecutionResult::err_structured("browser_start_error", e, None),
+            },
+            "stop" => ToolExecutionResult::ok_structured(ctx.browser.stop(), "Stopped managed browser"),
             "tabs" => match ctx.browser.list_tabs() {
                 Ok(tabs) => {
                     let count = tabs.len();
-                    let active = ctx.browser.active_target_id();
                     ToolExecutionResult::ok_structured(
-                        json!({"count": count, "active_target_id": active, "tabs": tabs}),
+                        json!({"count": count, "active_target_id": ctx.browser.active_target_id(), "tabs": tabs}),
                         format!("Listed {count} browser tab(s)"),
                     )
                 }
                 Err(e) => ToolExecutionResult::err_structured("browser_error", e, None),
             },
-            "new_tab" => {
-                let url = args
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("about:blank");
-                match ctx.browser.new_tab(url, ctx.cancel.as_deref()) {
-                    Ok(v) => ToolExecutionResult::ok_structured(v, "Opened new browser tab"),
-                    Err(e) => ToolExecutionResult::err_structured("browser_tab_error", e, None),
-                }
-            }
-            "close_tab" => {
-                let target_id = args.get("target_id").and_then(|v| v.as_str());
-                match ctx.browser.close_tab(target_id, ctx.cancel.as_deref()) {
-                    Ok(v) => ToolExecutionResult::ok_structured(v, "Closed browser tab"),
-                    Err(e) => ToolExecutionResult::err_structured("browser_tab_error", e, None),
-                }
-            }
+            "new_tab" => match ctx.browser.new_tab(trimmed_str(&args, "url").unwrap_or("about:blank"), ctx.cancel.as_deref()) {
+                Ok(v) => ToolExecutionResult::ok_structured(v, "Opened new browser tab"),
+                Err(e) => ToolExecutionResult::err_structured("browser_tab_error", e, None),
+            },
+            "close_tab" => match ctx.browser.close_tab(args.get("target_id").and_then(Value::as_str), ctx.cancel.as_deref()) {
+                Ok(v) => ToolExecutionResult::ok_structured(v, "Closed browser tab"),
+                Err(e) => ToolExecutionResult::err_structured("browser_tab_error", e, None),
+            },
             "switch_page" => match ctx.browser.switch_page(&args) {
                 Ok(v) => ToolExecutionResult::ok_structured(v, "Switched active browser page"),
                 Err(e) => ToolExecutionResult::err_structured("browser_switch_error", e, None),
             },
-            "navigate"
-            | "go_back"
-            | "go_forward"
-            | "reload"
-            | "snapshot"
-            | "click"
-            | "type_text"
-            | "type"
-            | "eval"
-            | "scroll"
-            | "press_key"
-            | "hover"
-            | "drag"
-            | "select_option"
-            | "set_checked"
-            | "upload_file"
-            | "handle_dialog"
-            | "wait_for"
-            | "accessibility_snapshot"
-            | "console_logs"
-            | "network_events"
-            | "network_body"
-            | "inspect_element"
-            | "storage"
-            | "emulate" => {
-                if action == "press_key"
-                    && args
-                        .get("key")
-                        .and_then(|v| v.as_str())
-                        .is_none_or(|s| s.is_empty())
-                {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "browser press_key requires non-empty 'key'",
-                        None,
-                    );
+            a if MANAGED_CDP_ACTIONS.contains(&a) => {
+                if action == "press_key" && args.get("key").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    return ToolExecutionResult::err_structured("missing_param", "browser press_key requires non-empty 'key'", None);
                 }
-                match ctx.browser.execute_cdp_action(
-                    action,
-                    &args,
-                    &ctx.workspace_root,
-                    None,
-                    ctx.cancel.as_deref(),
-                ) {
-                    Ok(v) => {
-                        if v.get("ok") == Some(&Value::Bool(false)) {
-                            let msg = v
-                                .get("error")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("browser action failed")
-                                .to_string();
-                            ToolExecutionResult::err_structured(
-                                "browser_action_failed",
-                                msg,
-                                Some(v),
-                            )
-                        } else {
-                            ToolExecutionResult::ok_structured(
-                                v,
-                                format!("Browser {action} completed"),
-                            )
-                        }
-                    }
+                match ctx.browser.execute_cdp_action(action, &args, &ctx.workspace_root, None, ctx.cancel.as_deref()) {
+                    Ok(v) => cdp_payload_result(v, "browser_action_failed", "browser action failed", format!("Browser {action} completed")),
                     Err(e) => ToolExecutionResult::err_structured("browser_action_error", e, None),
                 }
             }
             "screenshot" => {
-                let out_path =
-                    std::env::temp_dir().join(format!("nola-browser-shot-{}.png", new_id()));
-                let exec_res = ctx.browser.execute_cdp_action(
-                    "screenshot",
-                    &args,
-                    &ctx.workspace_root,
-                    Some(&out_path),
-                    ctx.cancel.as_deref(),
-                );
-                match exec_res {
+                let out_path = std::env::temp_dir().join(format!("nola-browser-shot-{}.png", new_id()));
+                let res = match ctx.browser.execute_cdp_action(
+                    "screenshot", &args, &ctx.workspace_root, Some(&out_path), ctx.cancel.as_deref(),
+                ) {
                     Ok(v) => {
-                        if v.get("ok") == Some(&Value::Bool(false)) {
-                            let _ = fs::remove_file(&out_path);
-                            let msg = v
-                                .get("error")
-                                .and_then(|e| e.as_str())
-                                .unwrap_or("browser screenshot failed")
-                                .to_string();
-                            return ToolExecutionResult::err_structured(
-                                "browser_screenshot_error",
-                                msg,
-                                Some(v),
-                            );
+                        let out = cdp_payload_result(v, "browser_screenshot_error", "browser screenshot failed", "Captured browser screenshot");
+                        if out.is_error {
+                            out
+                        } else {
+                            let media = fs::read(&out_path)
+                                .ok()
+                                .map(|b| vec![png_attachment("browser_screenshot.png", &b, None)])
+                                .unwrap_or_default();
+                            out.with_media(media)
                         }
-                        let mut media = Vec::new();
-                        if let Ok(bytes) = fs::read(&out_path) {
-                            media.push(MediaAttachment {
-                                mime_type: "image/png".into(),
-                                filename: "browser_screenshot.png".into(),
-                                sha256: sha256_hex(&bytes),
-                                raw_bytes_len: bytes.len(),
-                                bytes_base64: B64.encode(&bytes),
-                            });
-                        }
-                        let _ = fs::remove_file(&out_path);
-                        ToolExecutionResult::ok_structured(v, "Captured browser screenshot")
-                            .with_media(media)
                     }
-                    Err(e) => {
-                        let _ = fs::remove_file(&out_path);
-                        ToolExecutionResult::err_structured("browser_screenshot_error", e, None)
-                    }
-                }
+                    Err(e) => ToolExecutionResult::err_structured("browser_screenshot_error", e, None),
+                };
+                let _ = fs::remove_file(&out_path);
+                res
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported browser action '{other}'"),
-                None,
-            ),
+            other => ToolExecutionResult::err_structured("invalid_action", format!("unsupported browser action '{other}'"), None),
         }
     }
 }

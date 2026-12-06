@@ -20,6 +20,7 @@ use crate::gemini::GeminiAdapter;
 use crate::openai_chat::OpenAiChatAdapter;
 use crate::openai_responses::OpenAiResponsesAdapter;
 use crate::siwc::SiwcResponsesAdapter;
+use crate::streaming::allows_tool_calls;
 
 #[derive(Debug, Error)]
 pub enum LlmError {
@@ -265,147 +266,64 @@ impl From<&LlmError> for nola_types::CanonicalError {
 
         let user_message = err.user_friendly_message();
         let debug_detail = err.to_string();
-
-        match err {
-            LlmError::Status { status, body } => {
-                if matches!(*status, 400 | 413 | 422) && is_context_overflow_body(body) {
-                    return CanonicalError::new(
-                        "context_overflow",
-                        ErrorCategory::Validation,
-                        user_message,
-                    )
-                    .with_http_status(*status)
-                    .with_retryable(false)
-                    .with_recovery_action(RecoveryAction::SwitchModel)
-                    .with_debug_detail(debug_detail);
-                }
-                match *status {
-                    401 => CanonicalError::new("unauthorized", ErrorCategory::Auth, user_message)
-                        .with_http_status(401)
-                        .with_retryable(false)
-                        .with_recovery_action(RecoveryAction::Reauthenticate)
-                        .with_debug_detail(debug_detail),
-                    403 => CanonicalError::new("forbidden", ErrorCategory::Auth, user_message)
-                        .with_http_status(403)
-                        .with_retryable(false)
-                        .with_recovery_action(RecoveryAction::Reauthenticate)
-                        .with_debug_detail(debug_detail),
-                    404 => CanonicalError::new(
-                        "model_not_found",
-                        ErrorCategory::NotFound,
-                        user_message,
-                    )
-                    .with_http_status(404)
-                    .with_retryable(false)
-                    .with_recovery_action(RecoveryAction::ConfigureModel)
-                    .with_debug_detail(debug_detail),
-                    408 => CanonicalError::new(
-                        "network_timeout",
-                        ErrorCategory::Network,
-                        user_message,
-                    )
-                    .with_http_status(408)
-                    .with_retryable(true)
-                    .with_recovery_action(RecoveryAction::Retry)
-                    .with_debug_detail(debug_detail),
-                    429 => CanonicalError::new(
-                        "rate_limited",
-                        ErrorCategory::RateLimit,
-                        user_message,
-                    )
-                    .with_http_status(429)
-                    .with_retryable(true)
-                    .with_recovery_action(RecoveryAction::WaitAndRetry)
-                    .with_debug_detail(debug_detail),
-                    500..=599 => CanonicalError::new(
-                        "upstream_error",
-                        ErrorCategory::Upstream,
-                        user_message,
-                    )
-                    .with_http_status(*status)
-                    .with_retryable(true)
-                    .with_recovery_action(RecoveryAction::Retry)
-                    .with_debug_detail(debug_detail),
-                    400..=499 => CanonicalError::new(
-                        "invalid_request",
-                        ErrorCategory::Validation,
-                        user_message,
-                    )
-                    .with_http_status(*status)
-                    .with_retryable(false)
-                    .with_recovery_action(RecoveryAction::EditAndRetry)
-                    .with_debug_detail(debug_detail),
-                    _ => CanonicalError::new(
-                        "upstream_error",
-                        ErrorCategory::Upstream,
-                        user_message,
-                    )
-                    .with_http_status(*status)
-                    .with_retryable(false)
-                    .with_recovery_action(RecoveryAction::Retry)
-                    .with_debug_detail(debug_detail),
-                }
+        let build = |code: &str,
+                     category: ErrorCategory,
+                     http_status: Option<u16>,
+                     retryable: bool,
+                     action: RecoveryAction,
+                     with_debug: bool| {
+            let mut e = CanonicalError::new(code, category, user_message)
+                .with_retryable(retryable)
+                .with_recovery_action(action);
+            if let Some(status) = http_status {
+                e = e.with_http_status(status);
             }
+            if with_debug {
+                e = e.with_debug_detail(debug_detail);
+            }
+            e
+        };
+
+        let (code, category, http_status, retryable, action, with_debug) = match err {
+            LlmError::Status { status, body }
+                if matches!(*status, 400 | 413 | 422) && is_context_overflow_body(body) =>
+            {
+                (
+                    "context_overflow",
+                    ErrorCategory::Validation,
+                    Some(*status),
+                    false,
+                    RecoveryAction::SwitchModel,
+                    true,
+                )
+            }
+            LlmError::Status { status, .. } => match *status {
+                401 => ("unauthorized", ErrorCategory::Auth, Some(401), false, RecoveryAction::Reauthenticate, true),
+                403 => ("forbidden", ErrorCategory::Auth, Some(403), false, RecoveryAction::Reauthenticate, true),
+                404 => ("model_not_found", ErrorCategory::NotFound, Some(404), false, RecoveryAction::ConfigureModel, true),
+                408 => ("network_timeout", ErrorCategory::Network, Some(408), true, RecoveryAction::Retry, true),
+                429 => ("rate_limited", ErrorCategory::RateLimit, Some(429), true, RecoveryAction::WaitAndRetry, true),
+                500..=599 => ("upstream_error", ErrorCategory::Upstream, Some(*status), true, RecoveryAction::Retry, true),
+                400..=499 => ("invalid_request", ErrorCategory::Validation, Some(*status), false, RecoveryAction::EditAndRetry, true),
+                _ => ("upstream_error", ErrorCategory::Upstream, Some(*status), false, RecoveryAction::Retry, true),
+            },
             LlmError::Http(msg) => {
                 let lower = msg.to_ascii_lowercase();
-                let is_timeout = lower.contains("timed out") || lower.contains("timeout");
-                let (code, status) = if is_timeout {
+                let (code, status) = if lower.contains("timed out") || lower.contains("timeout") {
                     ("network_timeout", 504)
                 } else {
                     ("network_error", 503)
                 };
-                CanonicalError::new(code, ErrorCategory::Network, user_message)
-                    .with_http_status(status)
-                    .with_retryable(true)
-                    .with_recovery_action(RecoveryAction::CheckNetwork)
-                    .with_debug_detail(debug_detail)
+                (code, ErrorCategory::Network, Some(status), true, RecoveryAction::CheckNetwork, true)
             }
-            LlmError::Cancelled => {
-                CanonicalError::new("cancelled", ErrorCategory::Cancelled, user_message)
-                    .with_retryable(false)
-                    .with_recovery_action(RecoveryAction::None)
-            }
-            LlmError::RepetitiveReasoning => CanonicalError::new(
-                "repetitive_reasoning",
-                ErrorCategory::Upstream,
-                user_message,
-            )
-            .with_retryable(false)
-            .with_recovery_action(RecoveryAction::EditAndRetry)
-            .with_debug_detail(debug_detail),
-            LlmError::Wire(_) => CanonicalError::new(
-                "upstream_wire_error",
-                ErrorCategory::Upstream,
-                user_message,
-            )
-            .with_retryable(true)
-            .with_recovery_action(RecoveryAction::Retry)
-            .with_debug_detail(debug_detail),
-            LlmError::Media(_) => CanonicalError::new(
-                "invalid_media",
-                ErrorCategory::Validation,
-                user_message,
-            )
-            .with_retryable(false)
-            .with_recovery_action(RecoveryAction::EditAndRetry)
-            .with_debug_detail(debug_detail),
-            LlmError::Io(_) => CanonicalError::new(
-                "network_io_error",
-                ErrorCategory::Network,
-                user_message,
-            )
-            .with_retryable(true)
-            .with_recovery_action(RecoveryAction::CheckNetwork)
-            .with_debug_detail(debug_detail),
-            LlmError::Json(_) => CanonicalError::new(
-                "upstream_invalid_json",
-                ErrorCategory::Upstream,
-                user_message,
-            )
-            .with_retryable(true)
-            .with_recovery_action(RecoveryAction::Retry)
-            .with_debug_detail(debug_detail),
-        }
+            LlmError::Cancelled => ("cancelled", ErrorCategory::Cancelled, None, false, RecoveryAction::None, false),
+            LlmError::RepetitiveReasoning => ("repetitive_reasoning", ErrorCategory::Upstream, None, false, RecoveryAction::EditAndRetry, true),
+            LlmError::Wire(_) => ("upstream_wire_error", ErrorCategory::Upstream, None, true, RecoveryAction::Retry, true),
+            LlmError::Media(_) => ("invalid_media", ErrorCategory::Validation, None, false, RecoveryAction::EditAndRetry, true),
+            LlmError::Io(_) => ("network_io_error", ErrorCategory::Network, None, true, RecoveryAction::CheckNetwork, true),
+            LlmError::Json(_) => ("upstream_invalid_json", ErrorCategory::Upstream, None, true, RecoveryAction::Retry, true),
+        };
+        build(code, category, http_status, retryable, action, with_debug)
     }
 }
 
@@ -615,7 +533,9 @@ pub trait ProviderWireAdapter: Send + Sync {
         route: &ModelRouteConfig,
         req: &StructuredModelRequest,
         stream: bool,
-    ) -> Result<BuiltHttpRequest, LlmError>;
+    ) -> Result<BuiltHttpRequest, LlmError> {
+        self.build_request_with_params(route, req, &GenerationParams::default(), stream)
+    }
     fn build_request_with_params(
         &self,
         route: &ModelRouteConfig,
@@ -635,7 +555,9 @@ pub trait ProviderWireAdapter: Send + Sync {
         route: &ModelRouteConfig,
         reader: &mut dyn BufRead,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError>;
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        self.parse_sse_stream_cancellable(route, reader, None, on_delta)
+    }
     fn parse_sse_stream_cancellable(
         &self,
         route: &ModelRouteConfig,
@@ -731,10 +653,7 @@ pub fn finalize_response(
     usage: TokenUsage,
     continuation: Option<ProviderContinuation>,
 ) -> NormalizedModelResponse {
-    if matches!(
-        stop_reason,
-        ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-    ) {
+    if !allows_tool_calls(stop_reason) {
         tool_calls.clear();
     } else if !tool_calls.is_empty() {
         stop_reason = ModelStopReason::ToolCalls;

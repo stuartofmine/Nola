@@ -28,14 +28,6 @@ export function validHostToken(value: string, options?: { hostname?: string }): 
     return length >= minLength;
 }
 
-export function loginLanguage(languages: readonly string[]): 'zh' | 'en' {
-    for (const value of languages) {
-        if (/^zh(?:-|$)/i.test(value)) return 'zh';
-        if (/^en(?:-|$)/i.test(value)) return 'en';
-    }
-    return 'en';
-}
-
 export function loginErrorKind(code: string): 'invalid' | 'limited' | 'registration' | 'session' | 'handoff' | 'network' {
     if (['invalid_token', 'invalid_host_token'].includes(code)) return 'invalid';
     if (['rate_limited', 'too_many_login_attempts'].includes(code)) return 'limited';

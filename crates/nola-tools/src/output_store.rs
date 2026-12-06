@@ -17,25 +17,15 @@ use nola_types::{
 use regex::RegexBuilder;
 use serde_json::{json, Value};
 
+use crate::file_pipeline::{clip_read_line, err_res, req_str};
 use crate::{ToolContext, ToolHandler};
 
 pub const DEFAULT_SPILL_THRESHOLD_BYTES: usize = 24 * 1024;
 const PREVIEW_HEAD_CHARS: usize = 2_400;
 const PREVIEW_TAIL_CHARS: usize = 1_600;
-const MAX_LINE_CHARS: usize = 2_000;
 const MAX_READ_RESPONSE_BYTES: usize = 24 * 1024;
 
 static OUTPUT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn clip_line(line: &str) -> String {
-    let char_count = line.chars().count();
-    if char_count <= MAX_LINE_CHARS {
-        line.to_string()
-    } else {
-        let prefix: String = line.chars().take(MAX_LINE_CHARS).collect();
-        format!("{prefix}... [line truncated: {char_count} chars]")
-    }
-}
 
 /// Slice a UTF-8 string strictly on character boundaries starting at or after `offset`
 /// and returning up to `max_bytes` (guaranteeing forward progress of at least 1 char when `start < len`).
@@ -336,6 +326,11 @@ impl OutputStore {
         self.read_range_scoped(&self.default_session_id, output_id, start_line, end_line)
     }
 
+    fn read_stored_text(&self, session_id: &str, output_id: &str) -> Result<String, String> {
+        let path = self.resolve_output_path_scoped(session_id, output_id)?;
+        fs::read_to_string(&path).map_err(|e| format!("failed to read stored output: {e}"))
+    }
+
     pub fn read_range_scoped(
         &self,
         session_id: &str,
@@ -343,9 +338,7 @@ impl OutputStore {
         start_line: usize,
         end_line: usize,
     ) -> Result<Value, String> {
-        let path = self.resolve_output_path_scoped(session_id, output_id)?;
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read stored output: {e}"))?;
+        let text = self.read_stored_text(session_id, output_id)?;
         let lines: Vec<&str> = text.lines().collect();
         let total_lines = lines.len();
         let start = start_line.max(1);
@@ -365,7 +358,7 @@ impl OutputStore {
                 .skip(start.saturating_sub(1))
                 .take(requested_end.saturating_sub(start).saturating_add(1))
             {
-                let formatted = format!("{}: {}", i + 1, clip_line(line));
+                let formatted = format!("{}: {}", i + 1, clip_read_line(line));
                 if !rendered.is_empty() && bytes_used + formatted.len() + 1 > MAX_READ_RESPONSE_BYTES
                 {
                     byte_capped = true;
@@ -393,9 +386,7 @@ impl OutputStore {
         offset: usize,
         max_bytes: usize,
     ) -> Result<Value, String> {
-        let path = self.resolve_output_path_scoped(session_id, output_id)?;
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read stored output: {e}"))?;
+        let text = self.read_stored_text(session_id, output_id)?;
         let size_bytes = text.len();
         let cap = max_bytes.clamp(1, MAX_READ_RESPONSE_BYTES);
         let (slice, actual_offset, next_offset) = utf8_byte_slice(&text, offset, cap);
@@ -420,9 +411,7 @@ impl OutputStore {
         output_id: &str,
         tail_lines: usize,
     ) -> Result<Value, String> {
-        let path = self.resolve_output_path_scoped(session_id, output_id)?;
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read stored output: {e}"))?;
+        let text = self.read_stored_text(session_id, output_id)?;
         let total = text.lines().count();
         let count = tail_lines.clamp(1, 400);
         let start = total.saturating_sub(count).saturating_add(1).max(1);
@@ -445,20 +434,18 @@ impl OutputStore {
         pattern: &str,
         max_matches: usize,
     ) -> Result<Value, String> {
-        let path = self.resolve_output_path_scoped(session_id, output_id)?;
+        let text = self.read_stored_text(session_id, output_id)?;
         let re = RegexBuilder::new(pattern)
             .case_insensitive(true)
             .build()
             .map_err(|e| format!("invalid regex: {e}"))?;
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read stored output: {e}"))?;
         let mut hits = Vec::new();
         let mut bytes_used = 0usize;
         let limit = max_matches.clamp(1, 200);
         let mut truncated = false;
         for (i, line) in text.lines().enumerate() {
             if re.is_match(line) {
-                let clipped = clip_line(line);
+                let clipped = clip_read_line(line);
                 if !hits.is_empty() && bytes_used + clipped.len() + 32 > MAX_READ_RESPONSE_BYTES {
                     truncated = true;
                     break;
@@ -540,120 +527,61 @@ impl ToolHandler for ToolOutputTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("list") {
-            "list" => {
-                let items = ctx.output_store.list_scoped(&ctx.session_id);
-                let count = items.len();
-                ToolExecutionResult::ok_structured(
-                    json!({"count": count, "outputs": items}),
-                    format!("Listed {count} stored tool output(s)"),
-                )
-            }
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
+        if action == "list" {
+            let items = ctx.output_store.list_scoped(&ctx.session_id);
+            let count = items.len();
+            return ToolExecutionResult::ok_structured(
+                json!({"count": count, "outputs": items}),
+                format!("Listed {count} stored tool output(s)"),
+            );
+        }
+        let id = match req_str(&args, "output_id", "missing 'output_id'") {
+            Ok(id) => id,
+            Err(e) => return e,
+        };
+        let u64_arg = |k: &str, def: u64| args.get(k).and_then(Value::as_u64).unwrap_or(def) as usize;
+        match action {
             "read" => {
-                let Some(id) = args.get("output_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'output_id'",
-                        None,
-                    );
-                };
-                let start = args.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-                let end = args
-                    .get("end_line")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(start.saturating_add(199) as u64) as usize;
-                match ctx
-                    .output_store
-                    .read_range_scoped(&ctx.session_id, id, start, end)
-                {
-                    Ok(v) => ToolExecutionResult::ok_structured(
-                        v,
-                        format!("Read lines {start}-{end} of {id}"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("output_read_error", e, None),
+                let start = u64_arg("start_line", 1);
+                let end = u64_arg("end_line", start.saturating_add(199) as u64);
+                match ctx.output_store.read_range_scoped(&ctx.session_id, id, start, end) {
+                    Ok(v) => ToolExecutionResult::ok_structured(v, format!("Read lines {start}-{end} of {id}")),
+                    Err(e) => err_res("output_read_error", e),
                 }
             }
             "slice" => {
-                let Some(id) = args.get("output_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'output_id'",
-                        None,
-                    );
-                };
-                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let max_bytes = args
-                    .get("max_bytes")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(8_192) as usize;
-                match ctx
-                    .output_store
-                    .read_bytes_scoped(&ctx.session_id, id, offset, max_bytes)
-                {
+                let offset = u64_arg("offset", 0);
+                let max_bytes = u64_arg("max_bytes", 8_192);
+                match ctx.output_store.read_bytes_scoped(&ctx.session_id, id, offset, max_bytes) {
                     Ok(v) => {
                         let returned = v["bytes_returned"].as_u64().unwrap_or(0);
-                        ToolExecutionResult::ok_structured(
-                            v,
-                            format!("Sliced {returned} bytes from {id} at offset {offset}"),
-                        )
+                        ToolExecutionResult::ok_structured(v, format!("Sliced {returned} bytes from {id} at offset {offset}"))
                     }
-                    Err(e) => ToolExecutionResult::err_structured("output_read_error", e, None),
+                    Err(e) => err_res("output_read_error", e),
                 }
             }
             "tail" => {
-                let Some(id) = args.get("output_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'output_id'",
-                        None,
-                    );
-                };
-                let tail_lines = args
-                    .get("tail_lines")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(100) as usize;
-                match ctx
-                    .output_store
-                    .read_tail_scoped(&ctx.session_id, id, tail_lines)
-                {
-                    Ok(v) => ToolExecutionResult::ok_structured(
-                        v,
-                        format!("Read last {tail_lines} lines of {id}"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("output_read_error", e, None),
+                let tail_lines = u64_arg("tail_lines", 100);
+                match ctx.output_store.read_tail_scoped(&ctx.session_id, id, tail_lines) {
+                    Ok(v) => ToolExecutionResult::ok_structured(v, format!("Read last {tail_lines} lines of {id}")),
+                    Err(e) => err_res("output_read_error", e),
                 }
             }
             "search" => {
-                let Some(id) = args.get("output_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'output_id'",
-                        None,
-                    );
+                let pattern = match req_str(&args, "pattern", "missing 'pattern'") {
+                    Ok(p) => p,
+                    Err(e) => return e,
                 };
-                let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'pattern'",
-                        None,
-                    );
-                };
-                match ctx
-                    .output_store
-                    .search_scoped(&ctx.session_id, id, pattern, 100)
-                {
+                match ctx.output_store.search_scoped(&ctx.session_id, id, pattern, 100) {
                     Ok(v) => {
                         let c = v["count"].as_u64().unwrap_or(0);
                         ToolExecutionResult::ok_structured(v, format!("Found {c} matches in {id}"))
                     }
-                    Err(e) => ToolExecutionResult::err_structured("output_search_error", e, None),
+                    Err(e) => err_res("output_search_error", e),
                 }
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported tool_output action '{other}'"),
-                None,
-            ),
+            other => err_res("invalid_action", format!("unsupported tool_output action '{other}'")),
         }
     }
 }

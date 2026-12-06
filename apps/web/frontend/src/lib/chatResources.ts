@@ -42,18 +42,3 @@ export function parseConversationPdfResources(value: unknown, conversationId: st
     if (new Set(resources.map(item => item.resourceId)).size !== resources.length) throw new Error('chatResource.invalidResponse');
     return resources;
 }
-
-export function validatePdfFile(file: Pick<File, 'name' | 'size' | 'type'>): void {
-    if (!file.name.trim() || file.name.length > 256 || file.size < 1 || file.size > MAX_PDF_BYTES
-        || !file.name.toLowerCase().endsWith('.pdf') || (file.type !== '' && file.type !== 'application/pdf')) throw new Error('chatResource.invalidFile');
-}
-
-export async function pdfFileBase64(file: File): Promise<string> {
-    validatePdfFile(file);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.length !== file.size) throw new Error('chatResource.invalidFile');
-    // Chunking avoids spreading an 8 MiB array onto the JS call stack.
-    let binary = '';
-    for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-    return btoa(binary);
-}

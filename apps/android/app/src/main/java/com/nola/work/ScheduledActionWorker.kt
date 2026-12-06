@@ -1,5 +1,6 @@
 package com.nola.work
 
+import com.nola.core.NolaJson
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -68,10 +69,7 @@ class ScheduledActionWorker @AssistedInject constructor(
     private val conversationRepo: ConversationRepository,
 ) : CoroutineWorker(context, workerParams) {
 
-    private val json = Json {
-        explicitNulls = false
-        encodeDefaults = true
-    }
+    private val json = NolaJson.StrictNoNulls
 
     override suspend fun doWork(): Result {
         return try {

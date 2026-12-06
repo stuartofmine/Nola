@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
-    import { errorMessage } from '../lib/api';
+    import { errorMessage, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
     import {
@@ -349,12 +349,6 @@
         wikiDraft = '';
         knowledgeNotice = '';
         knowledgeError = '';
-    }
-
-    function isAbortError(cause: unknown): boolean {
-        return cause instanceof DOMException
-            ? cause.name === 'AbortError'
-            : cause instanceof Error && cause.name === 'AbortError';
     }
 
     function nextTabSignal(): AbortSignal {

@@ -335,25 +335,6 @@ internal fun decodeAgentCoreCapabilityActivationEnvelope(
     )
 }
 
-internal fun decodeAgentCoreSkillRuntimeProjection(
-    value: JsonElement?,
-    expectedSessionId: String,
-): AgentCoreSkillRuntimeProjection? {
-    val source = value as? JsonObject ?: return null
-    val runsObject = source.objectValue("runs") ?: JsonObject(emptyMap())
-    val runs = runsObject.mapValues { (_, value) ->
-        (value as? JsonObject)?.toSkillRun() ?: return null
-    }
-    if (runs.any { (id, run) -> id != run.runId || run.ownerSessionId != expectedSessionId }) return null
-    return AgentCoreSkillRuntimeProjection(
-        sessionId = expectedSessionId,
-        revision = source.longValue("revision") ?: 0,
-        catalogRevision = source.objectValue("catalog")?.longValue("revision") ?: 0,
-        order = runs.keys.sorted(),
-        runs = runs,
-    )
-}
-
 private fun JsonObject.toSkillRuntimeUpdate(): AgentCoreSkillRuntimeUpdate? {
     return when (stringValue("type")) {
         "catalog_replaced" -> AgentCoreSkillRuntimeUpdate.CatalogReplaced(longValue("revision") ?: return null)
