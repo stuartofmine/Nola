@@ -2,7 +2,7 @@
 //! OpenAI Responses wire adapter (`responses`).
 //! Shared by `SiwcResponsesAdapter` with clean continuation replay and strict media limits.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::BufRead;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -10,28 +10,35 @@ use std::sync::Arc;
 use nola_types::{
     GenerationParams, HistoryMessage, MediaAttachment, ModelProtocol, ModelRouteConfig,
     ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse,
-    ProviderContinuation, StructuredModelRequest, TokenUsage,
+    StructuredModelRequest,
 };
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    collect_request_media, finalize_response, format_tail_reminders, join_frozen_system_prefix,
+    finalize_response, format_tail_reminders, join_frozen_system_prefix,
     normalized_wire_reasoning_effort, parse_tool_arguments, BuiltHttpRequest, LlmError,
     ProtocolMediaLimits, ProviderWireAdapter,
 };
 use crate::openai_chat::parse_openai_usage;
-use crate::sse::{ReasoningProgressGuard, SseReader};
+use crate::streaming::{
+    allows_tool_calls, bearer_headers, build_continuation, finalize_partial_tool_calls,
+    for_each_sse_frame, non_empty_string, normalized_media_mime, owned_str, resolve_v1_endpoint,
+    str_field, validate_request_media, SseFrame, SseResponseAccumulator,
+};
 
 pub struct OpenAiResponsesAdapter;
 
-fn responses_endpoint(base: &str) -> String {
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with("/responses") {
-        trimmed.to_string()
-    } else if trimmed.ends_with("/v1") {
-        format!("{trimmed}/responses")
+fn map_responses_incomplete_reason(obj: &Value, status: &str) -> Option<ModelStopReason> {
+    let reason = obj
+        .get("incomplete_details")
+        .and_then(|d| str_field(d, "reason"))
+        .unwrap_or("");
+    if status == "incomplete" && reason == "max_output_tokens" {
+        Some(ModelStopReason::OutputLimit)
+    } else if reason == "content_filter" {
+        Some(ModelStopReason::ContentFilter)
     } else {
-        format!("{trimmed}/v1/responses")
+        None
     }
 }
 
@@ -41,12 +48,7 @@ fn responses_media_parts(text: &str, media: &[MediaAttachment]) -> Vec<Value> {
         parts.push(json!({"type": "input_text", "text": text}));
     }
     for att in media {
-        let raw_mime = att.mime_type.trim().to_ascii_lowercase();
-        let mime = if raw_mime == "image/jpg" {
-            "image/jpeg"
-        } else {
-            raw_mime.as_str()
-        };
+        let mime = normalized_media_mime(&att.mime_type);
         let data_url = format!("data:{mime};base64,{}", att.bytes_base64);
         if mime == "application/pdf" {
             parts.push(json!({
@@ -72,8 +74,7 @@ pub(crate) fn build_responses_body(
     stream: bool,
     force_store_false: bool,
 ) -> Result<Value, LlmError> {
-    let all_media = collect_request_media(req);
-    ProtocolMediaLimits::OPENAI.validate_all(&all_media, &route.capabilities)?;
+    validate_request_media(ProtocolMediaLimits::OPENAI, req, &route.capabilities)?;
 
     let _ = params;
     let mut input: Vec<Value> = Vec::new();
@@ -272,13 +273,9 @@ pub(crate) fn decode_responses_body(
     route: &ModelRouteConfig,
     body: &Value,
 ) -> Result<NormalizedModelResponse, LlmError> {
-    let response_id = body.get("id").and_then(|v| v.as_str()).map(ToString::to_string);
-    let response_model = body
-        .get("model")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-
-    let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("completed");
+    let response_id = owned_str(body, "id");
+    let response_model = owned_str(body, "model");
+    let status = str_field(body, "status").unwrap_or("completed");
     if status == "failed" || status == "cancelled" {
         let err = body
             .get("error")
@@ -286,22 +283,12 @@ pub(crate) fn decode_responses_body(
             .unwrap_or_else(|| status.to_string());
         return Err(LlmError::Wire(format!("responses API {status}: {err}")));
     }
-    let incomplete_reason = body
-        .get("incomplete_details")
-        .and_then(|d| d.get("reason"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let stop_reason = if status == "incomplete" && incomplete_reason == "max_output_tokens" {
-        ModelStopReason::OutputLimit
-    } else if incomplete_reason == "content_filter" {
-        ModelStopReason::ContentFilter
-    } else {
-        ModelStopReason::Stop
-    };
+    let stop_reason =
+        map_responses_incomplete_reason(body, status).unwrap_or(ModelStopReason::Stop);
 
     let output = body
         .get("output")
-        .and_then(|v| v.as_array())
+        .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
 
@@ -309,18 +296,15 @@ pub(crate) fn decode_responses_body(
     let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
     let mut cont_items = Vec::new();
+    let allow_tools = allows_tool_calls(stop_reason);
 
-    let allow_tool_calls = !matches!(
-        stop_reason,
-        ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-    );
     for item in &output {
         cont_items.push(item.clone());
-        match item.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+        match str_field(item, "type").unwrap_or("") {
             "message" => {
-                if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
+                if let Some(parts) = item.get("content").and_then(Value::as_array) {
                     for p in parts {
-                        if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                        if let Some(t) = str_field(p, "text") {
                             content.push_str(t);
                         }
                     }
@@ -328,39 +312,26 @@ pub(crate) fn decode_responses_body(
             }
             "reasoning" => {
                 let before_len = reasoning.len();
-                if let Some(summary) = item.get("summary").and_then(|v| v.as_array()) {
-                    for s in summary {
-                        if let Some(t) = s.get("text").and_then(|v| v.as_str()) {
-                            reasoning.push_str(t);
-                        }
-                    }
-                }
-                if reasoning.len() == before_len {
-                    if let Some(parts) = item.get("content").and_then(|v| v.as_array()) {
+                for key in ["summary", "content"] {
+                    if let Some(parts) = item.get(key).and_then(Value::as_array) {
                         for p in parts {
-                            if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                            if let Some(t) = str_field(p, "text") {
                                 reasoning.push_str(t);
                             }
                         }
                     }
+                    if reasoning.len() > before_len {
+                        break;
+                    }
                 }
             }
-            "function_call" if allow_tool_calls => {
-                let call_id = item
-                    .get("call_id")
-                    .or_else(|| item.get("id"))
-                    .and_then(|v| v.as_str())
+            "function_call" if allow_tools => {
+                let call_id = str_field(item, "call_id")
+                    .or_else(|| str_field(item, "id"))
                     .unwrap_or("call_0")
                     .to_string();
-                let name = item
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let raw_args = item
-                    .get("arguments")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("{}");
+                let name = str_field(item, "name").unwrap_or("").to_string();
+                let raw_args = str_field(item, "arguments").unwrap_or("{}");
                 if !name.is_empty() {
                     tool_calls.push(ModelToolCall {
                         call_id,
@@ -373,30 +344,21 @@ pub(crate) fn decode_responses_body(
         }
     }
 
-    let continuation = if cont_items.is_empty() || !allow_tool_calls {
-        None
-    } else {
-        Some(ProviderContinuation {
-            protocol,
-            model: route.model.clone(),
-            response_id: response_id.clone(),
-            items: cont_items,
-        })
-    };
-
-    let usage = parse_openai_usage(body.get("usage"));
+    let continuation = build_continuation(
+        protocol,
+        &route.model,
+        response_id.as_deref(),
+        cont_items,
+        stop_reason,
+    );
     Ok(finalize_response(
         response_id,
         response_model,
         content,
-        if reasoning.is_empty() {
-            None
-        } else {
-            Some(reasoning)
-        },
+        non_empty_string(reasoning),
         tool_calls,
         stop_reason,
-        usage,
+        parse_openai_usage(body.get("usage")),
         continuation,
     ))
 }
@@ -408,84 +370,88 @@ pub(crate) fn parse_responses_sse(
     cancel: Option<Arc<AtomicBool>>,
     on_delta: &mut dyn FnMut(ModelStreamDelta),
 ) -> Result<NormalizedModelResponse, LlmError> {
-    let mut sse = SseReader::new(reader).with_cancel(cancel);
-    let mut reasoning_guard = ReasoningProgressGuard::new();
+    let mut acc = SseResponseAccumulator::new();
     let mut final_response_obj: Option<Value> = None;
-    let mut content = String::new();
-    let mut reasoning = String::new();
-    let mut stop_reason = ModelStopReason::Stop;
-    let mut usage = TokenUsage::default();
     let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut call_index: HashMap<String, usize> = HashMap::new();
     let mut item_id_to_call_id: HashMap<String, String> = HashMap::new();
-    let mut saw_terminal = false;
 
-    while let Some(ev) = sse.next_event()? {
-        let trimmed = ev.data.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed == "[DONE]" {
-            saw_terminal = true;
-            continue;
-        }
-        let payload: Value = serde_json::from_str(trimmed)?;
-        let kind = payload
-            .get("type")
-            .and_then(|v| v.as_str())
-            .or(ev.event.as_deref())
+    for_each_sse_frame(reader, cancel, |frame| {
+        let (event, payload) = match frame {
+            SseFrame::Done => {
+                acc.saw_terminal = true;
+                return Ok(());
+            }
+            SseFrame::Json { event, payload } => (event, payload),
+        };
+        let kind = str_field(&payload, "type")
+            .or(event.as_deref())
             .unwrap_or("");
         match kind {
             "error" | "response.failed" => {
+                let err_obj = payload
+                    .get("error")
+                    .or_else(|| payload.get("response").and_then(|r| r.get("error")))
+                    .unwrap_or(&payload);
+                let err_code = str_field(err_obj, "code")
+                    .or_else(|| str_field(err_obj, "type"))
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let transient_status = match err_code.as_str() {
+                    "rate_limit_exceeded" | "rate_limit_error" => Some(429),
+                    "server_error" | "overloaded_error" | "service_unavailable"
+                    | "api_connection_error" | "internal_error" => Some(503),
+                    "timeout" | "request_timeout" => Some(504),
+                    _ => err_obj
+                        .get("status")
+                        .and_then(Value::as_u64)
+                        .and_then(|s| u16::try_from(s).ok())
+                        .filter(|s| matches!(*s, 408 | 429 | 500 | 502 | 503 | 504 | 529)),
+                };
+                if let Some(status) = transient_status {
+                    return Err(LlmError::Status {
+                        status,
+                        body: format!("responses SSE error ({kind}): {payload}"),
+                    });
+                }
                 return Err(LlmError::Wire(format!("responses SSE error ({kind}): {payload}")));
             }
             "response.output_text.delta" => {
-                if let Some(d) = payload.get("delta").and_then(|v| v.as_str()) {
-                    content.push_str(d);
-                    on_delta(ModelStreamDelta::Text(d.to_string()));
+                if let Some(d) = str_field(&payload, "delta") {
+                    acc.push_text(d, on_delta);
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                if let Some(d) = payload.get("delta").and_then(|v| v.as_str()) {
-                    reasoning_guard.observe_reasoning(d)?;
-                    reasoning.push_str(d);
-                    on_delta(ModelStreamDelta::Reasoning(d.to_string()));
+                if let Some(d) = str_field(&payload, "delta") {
+                    acc.push_reasoning(d, on_delta)?;
                 }
             }
             "response.output_item.added" => {
-                if let Some(item) = payload.get("item") {
-                    if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
-                        let cid = item
-                            .get("call_id")
-                            .or_else(|| item.get("id"))
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("call_{}", calls.len()));
-                        if let Some(item_id) = item.get("id").and_then(|v| v.as_str()) {
-                            item_id_to_call_id.insert(item_id.to_string(), cid.clone());
-                        }
-                        let name = item
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if let Some(&idx) = call_index.get(&cid) {
-                            calls[idx].1 = name.clone();
-                        } else {
-                            let idx = calls.len();
-                            call_index.insert(cid.clone(), idx);
-                            calls.push((cid.clone(), name.clone(), String::new()));
-                        }
-                        on_delta(ModelStreamDelta::ToolCallStart { call_id: cid, name });
+                if let Some(item) = payload
+                    .get("item")
+                    .filter(|i| str_field(i, "type") == Some("function_call"))
+                {
+                    let cid = str_field(item, "call_id")
+                        .or_else(|| str_field(item, "id"))
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("call_{}", calls.len()));
+                    if let Some(item_id) = str_field(item, "id") {
+                        item_id_to_call_id.insert(item_id.to_string(), cid.clone());
                     }
+                    let name = str_field(item, "name").unwrap_or("").to_string();
+                    if let Some(&idx) = call_index.get(&cid) {
+                        calls[idx].1 = name.clone();
+                    } else {
+                        call_index.insert(cid.clone(), calls.len());
+                        calls.push((cid.clone(), name.clone(), String::new()));
+                    }
+                    on_delta(ModelStreamDelta::ToolCallStart { call_id: cid, name });
                 }
             }
             "response.function_call_arguments.delta" => {
-                let raw_id = payload
-                    .get("call_id")
-                    .or_else(|| payload.get("item_id"))
-                    .and_then(|v| v.as_str())
+                let raw_id = str_field(&payload, "call_id")
+                    .or_else(|| str_field(&payload, "item_id"))
                     .filter(|s| !s.is_empty());
                 let cid = match raw_id {
                     Some(raw) => item_id_to_call_id
@@ -497,16 +463,12 @@ pub(crate) fn parse_responses_sse(
                         .map(|(id, _, _)| id.clone())
                         .unwrap_or_else(|| format!("call_{}", calls.len())),
                 };
-                if let Some(d) = payload.get("delta").and_then(|v| v.as_str()) {
-                    let idx = match call_index.get(&cid) {
-                        Some(&idx) => idx,
-                        None => {
-                            let idx = calls.len();
-                            call_index.insert(cid.clone(), idx);
-                            calls.push((cid.clone(), String::new(), String::new()));
-                            idx
-                        }
-                    };
+                if let Some(d) = str_field(&payload, "delta") {
+                    let idx = *call_index.entry(cid.clone()).or_insert_with(|| {
+                        let idx = calls.len();
+                        calls.push((cid.clone(), String::new(), String::new()));
+                        idx
+                    });
                     calls[idx].2.push_str(d);
                     on_delta(ModelStreamDelta::ToolCallArgsDelta {
                         call_id: cid,
@@ -515,94 +477,47 @@ pub(crate) fn parse_responses_sse(
                 }
             }
             "response.completed" | "response.incomplete" => {
-                saw_terminal = true;
+                acc.saw_terminal = true;
                 if kind == "response.incomplete" {
-                    stop_reason = ModelStopReason::OutputLimit;
+                    acc.stop_reason = ModelStopReason::OutputLimit;
                 }
                 if let Some(resp) = payload.get("response") {
-                    usage = parse_openai_usage(resp.get("usage"));
+                    acc.usage = parse_openai_usage(resp.get("usage"));
                     final_response_obj = Some(resp.clone());
                 }
             }
             _ => {}
         }
-    }
+        Ok(())
+    })?;
 
-    let mut response_id: Option<String> = None;
-    let mut response_model: Option<String> = None;
     if let Some(resp) = final_response_obj {
-        let status = resp
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("completed");
+        let status = str_field(&resp, "status").unwrap_or("completed");
         let has_output = resp
             .get("output")
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty());
         if has_output || status == "failed" || status == "cancelled" {
             let mut decoded = decode_responses_body(protocol, route, &resp)?;
-            if decoded.content.is_empty() && !content.is_empty() {
-                decoded.content = content;
+            if decoded.content.is_empty() && !acc.content.is_empty() {
+                decoded.content = acc.content;
             }
-            if decoded.reasoning.as_deref().is_none_or(str::is_empty) && !reasoning.is_empty() {
-                decoded.reasoning = Some(reasoning);
+            if decoded.reasoning.as_deref().is_none_or(str::is_empty) && !acc.reasoning.is_empty() {
+                decoded.reasoning = Some(acc.reasoning);
             }
             return Ok(decoded);
         }
-        response_id = resp
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        response_model = resp
-            .get("model")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        let incomplete_reason = resp
-            .get("incomplete_details")
-            .and_then(|d| d.get("reason"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if status == "incomplete" && incomplete_reason == "max_output_tokens" {
-            stop_reason = ModelStopReason::OutputLimit;
-        } else if incomplete_reason == "content_filter" {
-            stop_reason = ModelStopReason::ContentFilter;
+        acc.response_id = owned_str(&resp, "id");
+        acc.response_model = owned_str(&resp, "model");
+        if let Some(sr) = map_responses_incomplete_reason(&resp, status) {
+            acc.stop_reason = sr;
         }
     }
-    if !saw_terminal {
-        return Err(LlmError::Wire(
-            "responses SSE stream ended prematurely without completion event".into(),
-        ));
-    }
+    acc.require_terminal("responses SSE stream ended prematurely without completion event")?;
 
-    let mut tool_calls = Vec::new();
-    if !matches!(
-        stop_reason,
-        ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-    ) {
-        for (call_id, name, raw_args) in calls {
-            if !name.is_empty() {
-                tool_calls.push(ModelToolCall {
-                    call_id,
-                    name,
-                    arguments: parse_tool_arguments(&raw_args)?,
-                });
-            }
-        }
-    }
-    Ok(finalize_response(
-        response_id,
-        response_model.or_else(|| Some(route.model.clone())),
-        content,
-        if reasoning.is_empty() {
-            None
-        } else {
-            Some(reasoning)
-        },
-        tool_calls,
-        stop_reason,
-        usage,
-        None,
-    ))
+    let tool_calls = finalize_partial_tool_calls(acc.stop_reason, calls)?;
+    acc.set_model_if_none(Some(&route.model));
+    Ok(acc.finalize(tool_calls, None))
 }
 
 impl ProviderWireAdapter for OpenAiResponsesAdapter {
@@ -612,15 +527,6 @@ impl ProviderWireAdapter for OpenAiResponsesAdapter {
 
     fn media_limits(&self) -> ProtocolMediaLimits {
         ProtocolMediaLimits::OPENAI
-    }
-
-    fn build_request(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-    ) -> Result<BuiltHttpRequest, LlmError> {
-        self.build_request_with_params(route, req, &GenerationParams::default(), stream)
     }
 
     fn build_request_with_params(
@@ -638,17 +544,9 @@ impl ProviderWireAdapter for OpenAiResponsesAdapter {
             stream,
             false,
         )?;
-        let mut headers = BTreeMap::new();
-        headers.insert("content-type".into(), "application/json".into());
-        if !route.api_key.trim().is_empty() {
-            headers.insert(
-                "authorization".into(),
-                format!("Bearer {}", route.api_key.trim()),
-            );
-        }
         Ok(BuiltHttpRequest {
-            url: responses_endpoint(&route.endpoint),
-            headers,
+            url: resolve_v1_endpoint(&route.endpoint, "/responses"),
+            headers: bearer_headers(&route.api_key),
             body,
         })
     }
@@ -659,15 +557,6 @@ impl ProviderWireAdapter for OpenAiResponsesAdapter {
         body: &Value,
     ) -> Result<NormalizedModelResponse, LlmError> {
         decode_responses_body(ModelProtocol::OpenAiResponses, route, body)
-    }
-
-    fn parse_sse_stream(
-        &self,
-        route: &ModelRouteConfig,
-        reader: &mut dyn BufRead,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        self.parse_sse_stream_cancellable(route, reader, None, on_delta)
     }
 
     fn parse_sse_stream_cancellable(

@@ -10,7 +10,6 @@ import java.util.UUID
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 const val AGENT_CORE_RESOURCE_ACCESS_SCHEMA_VERSION = 1
 const val AGENT_CORE_RESOURCE_ACCESS_ABI_VERSION = 1
@@ -95,11 +94,7 @@ private data class AgentCoreResourceAccessResponse(
 )
 
 object AgentCoreResourceAccess {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = true
-    }
+    private val json = NolaJson.WireNoNulls
 
     val isAvailable: Boolean
         get() = runCatching {

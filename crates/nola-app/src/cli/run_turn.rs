@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Headless & host-bridge agent turn execution, streaming, and route override helpers.
 
+use crate::json_args::JsonValueExt;
 use super::*;
 
 #[derive(Default)]
@@ -36,14 +37,7 @@ pub(super) struct HostRunOverrides {
 }
 
 pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
-    if let Some(s) = req
-        .get("reasoning_effort")
-        .or_else(|| req.get("reasoningEffort"))
-        .or_else(|| req.get("reasoning_tier"))
-        .or_else(|| req.get("reasoningTier"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(s) = req.str_non_empty(&["reasoning_effort", "reasoningEffort", "reasoning_tier", "reasoningTier"])
     {
         return Some(s.to_string());
     }
@@ -51,13 +45,7 @@ pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
         if let Some(s) = r.as_str().map(str::trim).filter(|s| !s.is_empty()) {
             return Some(s.to_string());
         }
-        if let Some(s) = r
-            .get("effort")
-            .or_else(|| r.get("value"))
-            .or_else(|| r.get("level"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(s) = r.str_non_empty(&["effort", "value", "level"])
         {
             return Some(s.to_string());
         }
@@ -66,12 +54,7 @@ pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
         .get("reasoning_selection")
         .or_else(|| req.get("reasoningSelection"))
     {
-        if let Some(s) = sel
-            .get("effort")
-            .or_else(|| sel.get("value"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(s) = sel.str_non_empty(&["effort", "value"])
         {
             return Some(s.to_string());
         }
@@ -159,14 +142,11 @@ pub(super) fn parse_permission_decision(msg: &Value) -> Option<HostPermissionDec
 }
 
 pub(super) fn parse_permission_allow(msg: &Value) -> Option<bool> {
-    if let Some(b) = msg
-        .get("allow")
-        .or_else(|| msg.get("approved"))
-        .and_then(|v| v.as_bool())
+    if let Some(b) = msg.bool_any(&["allow", "approved"])
     {
         return Some(b);
     }
-    if let Some(d) = msg.get("decision").and_then(|v| v.as_str()) {
+    if let Some(d) = msg.str_any(&["decision"]) {
         return Some(matches!(
             d.trim().to_ascii_lowercase().as_str(),
             "allow"
@@ -181,14 +161,11 @@ pub(super) fn parse_permission_allow(msg: &Value) -> Option<bool> {
         ));
     }
     if let Some(res) = msg.get("resolution") {
-        if let Some(b) = res
-            .get("allow")
-            .or_else(|| res.get("approved"))
-            .and_then(|v| v.as_bool())
+        if let Some(b) = res.bool_any(&["allow", "approved"])
         {
             return Some(b);
         }
-        if let Some(d) = res.get("decision").and_then(|v| v.as_str()) {
+        if let Some(d) = res.str_any(&["decision"]) {
             return Some(matches!(
                 d.trim().to_ascii_lowercase().as_str(),
                 "allow"
@@ -202,7 +179,7 @@ pub(super) fn parse_permission_allow(msg: &Value) -> Option<bool> {
                     | "yes"
             ));
         }
-        if res.get("type").and_then(|v| v.as_str()) == Some("intervention") {
+        if res.str_any(&["type"]) == Some("intervention") {
             return Some(false);
         }
     }
@@ -210,20 +187,12 @@ pub(super) fn parse_permission_allow(msg: &Value) -> Option<bool> {
 }
 
 pub(super) fn parse_user_input_answer(msg: &Value, req_id: Option<&str>) -> Option<Option<String>> {
-    let cancelled = msg
-        .get("cancelled")
-        .or_else(|| msg.get("canceled"))
-        .and_then(|v| v.as_bool())
+    let cancelled = msg.bool_any(&["cancelled", "canceled"])
         .unwrap_or(false);
     if cancelled {
         return Some(None);
     }
-    if let Some(s) = msg
-        .get("answer")
-        .or_else(|| msg.get("response"))
-        .or_else(|| msg.get("text"))
-        .or_else(|| msg.get("value"))
-        .and_then(|v| v.as_str())
+    if let Some(s) = msg.str_any(&["answer", "response", "text", "value"])
     {
         return Some(Some(s.to_string()));
     }
@@ -239,11 +208,7 @@ pub(super) fn parse_user_input_answer(msg: &Value, req_id: Option<&str>) -> Opti
                 if let Some(s) = v.as_str() {
                     return Some(Some(s.to_string()));
                 }
-                if let Some(s) = v
-                    .get("text")
-                    .or_else(|| v.get("answer"))
-                    .or_else(|| v.get("value"))
-                    .and_then(|x| x.as_str())
+                if let Some(s) = v.str_any(&["text", "answer", "value"])
                 {
                     return Some(Some(s.to_string()));
                 }
@@ -254,9 +219,9 @@ pub(super) fn parse_user_input_answer(msg: &Value, req_id: Option<&str>) -> Opti
                 .iter()
                 .filter_map(|item| {
                     item.as_str()
-                        .or_else(|| item.get("text").and_then(|v| v.as_str()))
-                        .or_else(|| item.get("answer").and_then(|v| v.as_str()))
-                        .or_else(|| item.get("value").and_then(|v| v.as_str()))
+                        .or_else(|| item.str_any(&["text"]))
+                        .or_else(|| item.str_any(&["answer"]))
+                        .or_else(|| item.str_any(&["value"]))
                         .map(ToString::to_string)
                 })
                 .collect();
@@ -286,24 +251,17 @@ pub(super) fn handle_run_subcommand(
         let req: Value = serde_json::from_str(raw.trim())
             .map_err(|e| format!("invalid host request JSON on stdin: {e}"))?;
 
-        if req
-            .get("operation")
-            .or_else(|| req.get("type"))
-            .and_then(|v| v.as_str())
+        if req.str_any(&["operation", "type"])
             .is_some_and(|op| op.eq_ignore_ascii_case("cancel"))
         {
-            let sid = req
-                .get("conversation_id")
-                .or_else(|| req.get("session_id"))
-                .or_else(|| req.get("conversationId"))
-                .and_then(|v| v.as_str())
+            let sid = req.str_any(&["conversation_id", "session_id", "conversationId"])
                 .filter(|s| !s.trim().is_empty())
                 .or(opts.session_id.as_deref())
                 .unwrap_or("");
             if sid.is_empty() {
                 return Err("cancel requires a session_id".into());
             }
-            let key = match req.get("expected_run_id").and_then(Value::as_str) {
+            let key = match req.str_any(&["expected_run_id"]) {
                 Some(run) => format!("cancel_requested_run:{sid}:{run}"),
                 None => format!("cancel_requested:{sid}"),
             };
@@ -321,10 +279,7 @@ pub(super) fn handle_run_subcommand(
             return Ok(0);
         }
 
-        if req
-            .get("operation")
-            .or_else(|| req.get("type"))
-            .and_then(|v| v.as_str())
+        if req.str_any(&["operation", "type"])
             .is_some_and(|op| op.eq_ignore_ascii_case("goal_control"))
         {
             let receipt = handle_host_goal_control_request(store, suite, &req)?;
@@ -333,63 +288,32 @@ pub(super) fn handle_run_subcommand(
             return Ok(0);
         }
 
-        let prompt = req
-            .get("prompt")
-            .or_else(|| req.get("message"))
-            .or_else(|| req.get("user_message"))
-            .or_else(|| req.get("input"))
-            .or_else(|| req.get("text"))
-            .and_then(|v| v.as_str())
+        let prompt = req.str_any(&["prompt", "message", "user_message", "input", "text"])
             .map(ToString::to_string)
             .or_else(|| opts.prompt.clone())
             .or_else(|| (!rest.is_empty()).then(|| rest.join(" ")))
             .ok_or("host request missing 'prompt' or 'message'")?;
-        let session_id = req
-            .get("conversation_id")
-            .or_else(|| req.get("session_id"))
-            .or_else(|| req.get("conversationId"))
-            .and_then(|v| v.as_str())
+        let session_id = req.str_any(&["conversation_id", "session_id", "conversationId"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string)
             .or_else(|| opts.session_id.clone());
-        let resume = req.get("resume").and_then(|v| v.as_bool()).or_else(|| {
+        let resume = req.bool_any(&["resume"]).or_else(|| {
             session_id
                 .as_deref()
                 .and_then(|id| store.get_session(id).ok().flatten())
                 .map(|_| true)
         });
-        let model_id = req
-            .get("model_id")
-            .or_else(|| req.get("model"))
-            .or_else(|| req.get("modelId"))
-            .and_then(|v| v.as_str())
+        let model_id = req.str_any(&["model_id", "model", "modelId"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
-        let endpoint = req
-            .get("endpoint")
-            .or_else(|| req.get("base_url"))
-            .or_else(|| req.get("baseURL"))
-            .and_then(|v| v.as_str())
+        let endpoint = req.str_any(&["endpoint", "base_url", "baseURL"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
-        let api_key = req
-            .get("api_key")
-            .or_else(|| req.get("apiKey"))
-            .or_else(|| req.get("credential"))
-            .and_then(|v| v.as_str())
+        let api_key = req.str_any(&["api_key", "apiKey", "credential"])
             .map(ToString::to_string);
-        let protocol = req
-            .get("model_protocol")
-            .or_else(|| req.get("modelProtocol"))
-            .or_else(|| req.get("protocol"))
-            .or_else(|| req.get("wire_protocol"))
-            .or_else(|| req.get("wireProtocol"))
-            .and_then(|v| v.as_str())
+        let protocol = req.str_any(&["model_protocol", "modelProtocol", "protocol", "wire_protocol", "wireProtocol"])
             .map(ToString::to_string);
-        let permission_profile = req
-            .get("permission_profile")
-            .or_else(|| req.get("permissionProfile"))
-            .and_then(|v| v.as_str())
+        let permission_profile = req.str_any(&["permission_profile", "permissionProfile"])
             .and_then(|s| PermissionProfile::parse_strict(s).ok());
         let reasoning_effort = extract_reasoning_effort_from_req(&req);
         let temperature = req.get("temperature").and_then(|v| v.as_f64());
@@ -397,82 +321,45 @@ pub(super) fn handle_run_subcommand(
             .get("top_p")
             .or_else(|| req.get("topP"))
             .and_then(|v| v.as_f64());
-        let top_k = req
-            .get("top_k")
-            .or_else(|| req.get("topK"))
-            .and_then(|v| v.as_u64())
+        let top_k = req.u64_any(&["top_k", "topK"])
             .filter(|&n| n >= 1)
             .and_then(|n| u32::try_from(n).ok());
-        let max_output_tokens = req
-            .get("max_output_tokens")
-            .or_else(|| req.get("maxOutputTokens"))
-            .and_then(|v| v.as_u64())
+        let max_output_tokens = req.u64_any(&["max_output_tokens", "maxOutputTokens"])
             .map(|n| n as usize);
-        let max_iterations = req
-            .get("max_iterations")
-            .or_else(|| req.get("maxIterations"))
-            .and_then(|v| v.as_u64())
+        let max_iterations = req.u64_any(&["max_iterations", "maxIterations"])
             .map(|n| n as usize);
-        let context_window_tokens = req
-            .get("context_window_tokens")
-            .or_else(|| req.get("contextWindowTokens"))
-            .or_else(|| req.get("context_window"))
-            .and_then(|v| v.as_u64())
+        let context_window_tokens = req.u64_any(&["context_window_tokens", "contextWindowTokens", "context_window"])
             .map(|n| n as usize);
 
-        let submission_id = req
-            .get("submission_id")
-            .or_else(|| req.get("run_id"))
-            .and_then(|v| v.as_str())
+        let submission_id = req.str_any(&["submission_id", "run_id"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
-        let user_message_id = req
-            .get("user_message_id")
-            .and_then(|v| v.as_str())
+        let user_message_id = req.str_any(&["user_message_id"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
-        let assistant_message_id = req
-            .get("assistant_message_id")
-            .and_then(|v| v.as_str())
+        let assistant_message_id = req.str_any(&["assistant_message_id"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
-        let connection_id = req
-            .get("connection_id")
-            .or_else(|| req.get("connectionId"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let connection_id = req.str_non_empty(&["connection_id", "connectionId"])
             .map(ToString::to_string)
             .or_else(|| {
-                req.get("model_profile_id")
-                    .and_then(|v| v.as_str())
+                req.str_any(&["model_profile_id"])
                     .and_then(|pid| pid.strip_prefix("conn:"))
                     .and_then(|rest| rest.split(':').next())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
             });
-        let selected_experts = req
-            .get("selected_experts")
-            .or_else(|| req.get("selectedExperts"))
-            .and_then(|v| v.as_array())
+        let selected_experts = req.arr_any(&["selected_experts", "selectedExperts"])
             .cloned()
             .unwrap_or_default();
-        let expert_mentions = req
-            .get("expert_mentions")
-            .or_else(|| req.get("expertMentions"))
-            .and_then(|v| v.as_array())
+        let expert_mentions = req.arr_any(&["expert_mentions", "expertMentions"])
             .cloned()
             .unwrap_or_default();
-        let context_components = req
-            .get("context_components")
-            .or_else(|| req.get("contextComponents"))
-            .and_then(|v| v.as_array())
+        let context_components = req.arr_any(&["context_components", "contextComponents"])
             .cloned()
             .unwrap_or_default();
-        let attachments = req
-            .get("attachments")
-            .and_then(|v| v.as_array())
+        let attachments = req.arr_any(&["attachments"])
             .cloned()
             .unwrap_or_default();
         let mc = req
@@ -480,28 +367,18 @@ pub(super) fn handle_run_subcommand(
             .or_else(|| req.get("modelCapabilities"));
         let image_input = mc
             .and_then(|c| {
-                c.get("vision_input")
-                    .or_else(|| c.get("image_input"))
-                    .or_else(|| c.get("imageInput"))
-                    .and_then(|v| v.as_bool())
+                c.bool_any(&["vision_input", "image_input", "imageInput"])
             })
-            .or_else(|| req.get("vision_input").and_then(|v| v.as_bool()));
-        let reasoning_supported = mc.and_then(|c| c.get("reasoning").and_then(|v| v.as_bool()));
+            .or_else(|| req.bool_any(&["vision_input"]));
+        let reasoning_supported = mc.and_then(|c| c.bool_any(&["reasoning"]));
         let tool_calls_supported = mc.and_then(|c| {
-            c.get("native_tool_calls")
-                .or_else(|| c.get("tool_calls"))
-                .or_else(|| c.get("toolCalls"))
-                .and_then(|v| v.as_bool())
+            c.bool_any(&["native_tool_calls", "tool_calls", "toolCalls"])
         });
         let sampling_parameters = mc.and_then(|c| {
-            c.get("sampling_parameters")
-                .or_else(|| c.get("samplingParameters"))
-                .and_then(|v| v.as_bool())
+            c.bool_any(&["sampling_parameters", "samplingParameters"])
         });
         let stream_reasoning = mc.and_then(|c| {
-            c.get("stream_reasoning")
-                .or_else(|| c.get("streamReasoning"))
-                .and_then(|v| v.as_bool())
+            c.bool_any(&["stream_reasoning", "streamReasoning"])
         });
         let overrides = HostRunOverrides {
             session_id,
@@ -621,22 +498,14 @@ pub(super) fn execute_agent_turn(
         if let Ok(conns) = store.list_module_records::<Value>("model_connection") {
             let ep_norm = route.endpoint.trim_end_matches('/');
             'conn_scan: for c in &conns {
-                let c_ep = c
-                    .get("base_url")
-                    .or_else(|| c.get("endpoint"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let c_ep = c.str_or(&["base_url", "endpoint"], "")
                     .trim_end_matches('/');
                 if !ep_norm.is_empty() && c_ep != ep_norm {
                     continue;
                 }
                 if let Some(models) = c.pointer("/catalog/models").and_then(|v| v.as_array()) {
                     for m in models {
-                        let mid = m
-                            .get("model_id")
-                            .or_else(|| m.get("id"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let mid = m.str_or(&["model_id", "id"], "");
                         if mid == route.model {
                             let explicit_img = overrides.as_ref().and_then(|o| o.image_input);
                             if explicit_img.is_none() {
@@ -645,7 +514,7 @@ pub(super) fn execute_agent_turn(
                                     .or_else(|| m.pointer("/execution_capabilities/image_input"))
                                     .and_then(|v| v.as_bool())
                                     .unwrap_or(false)
-                                    || m.get("modalities").and_then(|v| v.as_array()).is_some_and(
+                                    || m.arr_any(&["modalities"]).is_some_and(
                                         |arr| arr.iter().any(|x| x.as_str() == Some("image")),
                                     );
                                 if cat_img {
@@ -780,11 +649,9 @@ pub(super) fn execute_agent_turn(
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
     if overrides.as_ref().is_some_and(|ov| {
         ov.context_components.iter().any(|c| {
-            c.get("kind")
-                .and_then(|v| v.as_str())
+            c.str_any(&["kind"])
                 .is_some_and(|k| k.eq_ignore_ascii_case("plan_mode"))
-                || c.get("id")
-                    .and_then(|v| v.as_str())
+                || c.str_any(&["id"])
                     .is_some_and(|id| id.contains("plan-mode") || id.contains("plan_mode"))
         })
     }) {
@@ -969,21 +836,10 @@ pub(super) fn execute_agent_turn(
                 let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
-                let msg_type = msg
-                    .get("type")
-                    .or_else(|| msg.get("kind"))
-                    .or_else(|| msg.get("operation"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let msg_type = msg.str_or(&["type", "kind", "operation"], "")
                     .trim()
                     .to_ascii_lowercase();
-                let req_id = msg
-                    .get("request_id")
-                    .or_else(|| msg.get("requestId"))
-                    .or_else(|| msg.get("id"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                let req_id = msg.str_non_empty(&["request_id", "requestId", "id"])
                     .map(ToString::to_string);
                 match msg_type.as_str() {
                     "permission_response"
@@ -1434,9 +1290,7 @@ pub(super) fn execute_agent_turn(
         }).map_err(|e| e.to_string())?;
         let core_session_id = match store.get_kv(&exact_key).ok().flatten() {
             Some(mut inv) => {
-                let csid = inv
-                    .get("core_session_id")
-                    .and_then(|v| v.as_str())
+                let csid = inv.str_any(&["core_session_id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| conv_id.clone());
@@ -1658,7 +1512,7 @@ pub(super) fn execute_agent_turn(
                     if let Some(entry) = recorded_tools
                         .iter_mut()
                         .rev()
-                        .find(|t| t.get("call_id").and_then(|v| v.as_str()) == Some(call_id.as_str()))
+                        .find(|t| t.str_any(&["call_id"]) == Some(call_id.as_str()))
                     {
                         tool_args = entry.get("arguments").cloned().unwrap_or_else(|| json!({}));
                         entry["is_error"] = json!(is_error);
@@ -2089,8 +1943,7 @@ pub(super) fn append_expert_and_host_context_blocks(
         .unwrap_or_default()
         .into_iter()
         .filter(|v| {
-            v.get("availability")
-                .and_then(|a| a.as_str())
+            v.str_any(&["availability"])
                 .is_none_or(|a| !a.eq_ignore_ascii_case("disabled"))
         })
         .collect();
@@ -2098,15 +1951,10 @@ pub(super) fn append_expert_and_host_context_blocks(
     if !raw_experts.is_empty() {
         let mut lines = vec!["Saved Nola experts:".to_string()];
         for rec in raw_experts.iter().take(32) {
-            let name = rec.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let role = rec
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("specialist");
-            let desc = rec
-                .get("description")
-                .and_then(|v| v.as_str())
+            let name = rec.str_or(&["name"], "");
+            let id = rec.str_or(&["id"], "");
+            let role = rec.str_or(&["role"], "specialist");
+            let desc = rec.str_any(&["description"])
                 .map(str::trim)
                 .unwrap_or("");
             if !name.is_empty() {
@@ -2127,41 +1975,21 @@ pub(super) fn append_expert_and_host_context_blocks(
         let mut target_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(ov) = overrides {
             for sel in &ov.selected_experts {
-                if let Some(id) = sel
-                    .get("agent_id")
-                    .or_else(|| sel.get("agentId"))
-                    .or_else(|| sel.get("id"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if let Some(id) = sel.str_non_empty(&["agent_id", "agentId", "id"])
                 {
                     target_ids.insert(id.to_string());
                 }
-                if let Some(n) = sel
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if let Some(n) = sel.str_non_empty(&["name"])
                 {
                     target_names.insert(n.to_lowercase());
                 }
             }
             for m in &ov.expert_mentions {
-                if let Some(id) = m
-                    .get("agent_id")
-                    .or_else(|| m.get("agentId"))
-                    .or_else(|| m.get("id"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if let Some(id) = m.str_non_empty(&["agent_id", "agentId", "id"])
                 {
                     target_ids.insert(id.to_string());
                 }
-                if let Some(n) = m
-                    .get("name")
-                    .or_else(|| m.get("display_name"))
-                    .or_else(|| m.get("label"))
-                    .and_then(|v| v.as_str())
+                if let Some(n) = m.str_any(&["name", "display_name", "label"])
                     .map(|s| s.trim().trim_start_matches('@'))
                     .filter(|s| !s.is_empty())
                 {
@@ -2179,8 +2007,8 @@ pub(super) fn append_expert_and_host_context_blocks(
         let matched: Vec<&Value> = raw_experts
             .iter()
             .filter(|rec| {
-                let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let name = rec.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let id = rec.str_or(&["id"], "");
+                let name = rec.str_or(&["name"], "");
                 (!id.is_empty() && target_ids.contains(id))
                     || (!name.is_empty() && target_names.contains(&name.to_lowercase()))
             })
@@ -2191,20 +2019,13 @@ pub(super) fn append_expert_and_host_context_blocks(
                 "The user addressed the following saved experts. Use their supplied persona instructions. If specialized work needs delegation and delegate_expert is available, you may call it:".to_string(),
             ];
             for rec in matched {
-                let name = rec.get("name").and_then(|v| v.as_str()).unwrap_or("Expert");
-                let id = rec.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let role = rec
-                    .get("role")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("specialist");
-                let desc = rec
-                    .get("description")
-                    .and_then(|v| v.as_str())
+                let name = rec.str_or(&["name"], "Expert");
+                let id = rec.str_or(&["id"], "");
+                let role = rec.str_or(&["role"], "specialist");
+                let desc = rec.str_any(&["description"])
                     .map(str::trim)
                     .unwrap_or("");
-                let sys = rec
-                    .get("system_prompt")
-                    .and_then(|v| v.as_str())
+                let sys = rec.str_any(&["system_prompt"])
                     .map(str::trim)
                     .unwrap_or("");
                 let mut entry = format!("### Expert: {name} (id={id}, role={role})");
@@ -2230,11 +2051,8 @@ pub(super) fn append_expert_and_host_context_blocks(
     if !ov.context_components.is_empty() {
         let mut ctx_parts: Vec<String> = Vec::new();
         for comp in &ov.context_components {
-            let kind = comp
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("context");
-            let id = comp.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = comp.str_or(&["kind"], "context");
+            let id = comp.str_or(&["id"], "");
             // Device-scoped samples require the owning device's OS authority.
             // The desktop Host can only resolve its registered source catalog.
             if comp.get("context_system_source").is_some() || kind == "main_expert_selection"
@@ -2289,12 +2107,9 @@ pub(super) fn format_turn_prompt_with_attachments(
     }
     let mut lines = Vec::new();
     for att in &ov.attachments {
-        let name = att.get("name").and_then(|v| v.as_str()).unwrap_or("file");
-        let path = att.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        let mime = att
-            .get("mime_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("application/octet-stream");
+        let name = att.str_or(&["name"], "file");
+        let path = att.str_or(&["path"], "");
+        let mime = att.str_or(&["mime_type"], "application/octet-stream");
         if !path.is_empty() {
             lines.push(format!("- {name} ({mime}): {path}"));
         }

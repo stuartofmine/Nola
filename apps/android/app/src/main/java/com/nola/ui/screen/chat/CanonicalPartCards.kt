@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import com.nola.core.NolaJson
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -69,7 +70,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -187,7 +187,7 @@ internal fun CanonicalActivityCards(
     }
 }
 
-private val prettyToolJson = Json { prettyPrint = true }
+private val prettyToolJson = NolaJson.Pretty
 
 internal fun formatToolJsonPayload(element: JsonElement): String = when (element) {
     is JsonNull -> ""

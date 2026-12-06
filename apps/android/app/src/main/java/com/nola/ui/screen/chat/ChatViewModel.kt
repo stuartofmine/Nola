@@ -6858,22 +6858,6 @@ class ChatViewModel @Inject constructor(
         return _uiState.compareAndSet(current, current.dismissingDisplayedError(expected))
     }
 
-    private fun markHostPermissionResumeUnavailable() {
-        _uiState.update {
-            it.copy(
-                processingState = ProcessingState.Error,
-                currentResponse = "",
-                activeResponseId = null,
-                activeResponseStartedAt = null,
-                thinking = "",
-                thinkingFinished = true,
-                permissionRequest = null,
-                pendingPermissionRequests = emptyList(),
-                error = context.getString(R.string.chat_agent_permission_resume_failed)
-            )
-        }
-    }
-
     private fun markConversationUnavailable() {
         _uiState.update {
             it.copy(
@@ -7491,13 +7475,6 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private fun finalizeResponseAnyway() {
-        _uiState.update { it.copy(
-            processingState = ProcessingState.Idle,
-            currentResponse = (it.currentResponse + "...").trim()
-        )}
-    }
-
     private suspend fun checkAutoCompact(convId: String, mode: String = "normal") {
         val conv = conversationRepo.getConversation(convId) ?: return
         val messages = conversationRepo.getActiveMessages(convId)
@@ -7592,28 +7569,6 @@ class ChatViewModel @Inject constructor(
             resultEgressAuthorized = state.agentMode,
             permissionMode = state.permissionMode,
         )
-
-    private suspend fun prepareWebResumeInput(
-        conv: Conversation,
-        messages: List<ConversationMessage>,
-        route: AndroidContextRoute,
-    ): ModelInput {
-        val state = _uiState.value
-        val tools = webAgentProvider.contextToolSchemas(
-            conv.id,
-            state.hybridDeviceToolsEnabled,
-            state.hybridDeviceCapabilities,
-            state.permissionMode,
-        )
-        return prepareFinalContext(
-            conv = conv,
-            messages = messages,
-            currentUserText = messages.lastOrNull { it.role == ChatRole.user }?.text.orEmpty(),
-            route = route,
-            tools = tools,
-            mode = "context_limit_recovery",
-        ).modelInput
-    }
 
     private suspend fun loadLastConversation() {
         if (composerDrafts.shouldRestorePending()) return

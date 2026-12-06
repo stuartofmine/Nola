@@ -21,13 +21,13 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use nola_store::Store;
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, sha256_hex, CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec,
-    ToolTier,
+    new_id, now_ms, sha256_hex, CapabilityDomain, ToolExecutionResult, ToolSpec, ToolTier,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::tool_helpers::{deferred_spec, err_tool, ok_json, tool_spec, Args};
 use crate::ModulesSuite;
 
 pub const KIND_UI_SURFACE: &str = "ui_surface";
@@ -47,37 +47,17 @@ const INTERNAL_CHECKS_PROP: &str = "__a2ui_checks";
 const INTERNAL_ACTION_EVENT_PROP: &str = "__a2ui_action_event";
 
 const SUPPORTED_COMPONENTS: &[&str] = &[
-    "Text",
-    "Row",
-    "Column",
-    "List",
-    "Card",
-    "Tabs",
-    "Modal",
-    "Divider",
-    "Button",
-    "TextField",
-    "CheckBox",
-    "ChoicePicker",
-    "Slider",
-    "DateTimeInput",
-    "Icon",
+    "Text", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider",
+    "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput", "Icon",
 ];
 
 pub const SUPPORTED_PURE_FUNCTIONS: &[&str] = &[
-    "required",
-    "regex",
-    "length",
-    "numeric",
-    "email",
-    "and",
-    "or",
-    "not",
-    "formatString",
-    "formatNumber",
-    "formatCurrency",
-    "formatDate",
-    "pluralize",
+    "required", "regex", "length", "numeric", "email", "and", "or", "not",
+    "formatString", "formatNumber", "formatCurrency", "formatDate", "pluralize",
+];
+
+const A2UI_ENVELOPE_OPS: [&str; 4] = [
+    "createSurface", "updateComponents", "updateDataModel", "deleteSurface",
 ];
 
 pub fn catalog_digest() -> String {
@@ -277,45 +257,22 @@ pub fn surface_storage_key(conversation_id: &str, surface_id: &str) -> String {
 /// Extract the target `surface_id` from `render_ui_surface` or `delete_ui_surface` tool arguments
 /// (supports direct `surface_id`, single v0.9.1 envelopes, and `messages` arrays).
 pub fn extract_surface_id_from_args(args: &Value) -> Option<String> {
-    if let Some(sid) = args
-        .get("surface_id")
-        .or_else(|| args.get("surfaceId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(sid) = Args(args).str_any_trimmed(&["surface_id", "surfaceId"]) {
         return Some(sid.to_string());
     }
     let from_envelope = |obj: &Value| -> Option<String> {
-        for key in [
-            "createSurface",
-            "updateComponents",
-            "updateDataModel",
-            "deleteSurface",
-        ] {
-            if let Some(sid) = obj
-                .get(key)
-                .and_then(|inner| inner.get("surfaceId").or_else(|| inner.get("surface_id")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(sid.to_string());
-            }
-        }
-        None
+        A2UI_ENVELOPE_OPS.iter().find_map(|key| {
+            obj.get(*key)
+                .and_then(|inner| Args(inner).str_any_trimmed(&["surfaceId", "surface_id"]))
+                .map(str::to_string)
+        })
     };
-    if let Some(sid) = from_envelope(args) {
-        return Some(sid);
-    }
-    if let Some(msgs) = args.get("messages").and_then(Value::as_array) {
-        for msg in msgs {
-            if let Some(sid) = from_envelope(msg) {
-                return Some(sid);
-            }
-        }
-    }
-    None
+    from_envelope(args).or_else(|| {
+        args.get("messages")
+            .and_then(Value::as_array)?
+            .iter()
+            .find_map(from_envelope)
+    })
 }
 
 fn absolute_pointer(scope: &str, path: &str) -> String {
@@ -613,6 +570,30 @@ fn format_number_with_grouping(num: f64, decimals: Option<usize>, grouping: bool
     }
 }
 
+fn is_value_present(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Bool(b) => *b,
+        _ => true,
+    }
+}
+
+fn req_finite_f64(value: &Value, fn_name: &str) -> Result<f64, String> {
+    let num = value
+        .as_f64()
+        .ok_or_else(|| format!("{fn_name}() requires numeric 'value'"))?;
+    if !num.is_finite() {
+        return Err(format!("{fn_name}() requires finite 'value'"));
+    }
+    Ok(num)
+}
+
+fn map_str<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| map.get(*k).and_then(Value::as_str))
+}
+
 fn evaluate_pure_function(
     name: &str,
     args: &Map<String, Value>,
@@ -621,20 +602,9 @@ fn evaluate_pure_function(
 ) -> Result<Value, String> {
     let value = args.get("value").unwrap_or(&Value::Null);
     match name {
-        "required" => {
-            let ok = match value {
-                Value::Null => false,
-                Value::String(s) => !s.trim().is_empty(),
-                Value::Array(a) => !a.is_empty(),
-                Value::Bool(b) => *b,
-                _ => true,
-            };
-            Ok(Value::Bool(ok))
-        }
+        "required" => Ok(Value::Bool(is_value_present(value))),
         "regex" => {
-            let pattern = args
-                .get("pattern")
-                .and_then(Value::as_str)
+            let pattern = map_str(args, &["pattern"])
                 .ok_or_else(|| "regex() requires string 'pattern'".to_string())?;
             let re = bounded_regex(pattern)?;
             Ok(Value::Bool(value.as_str().is_some_and(|s| re.is_match(s))))
@@ -645,14 +615,8 @@ fn evaluate_pure_function(
                 Value::Array(a) => a.len() as u64,
                 _ => return Ok(Value::Bool(false)),
             };
-            let min_ok = args
-                .get("min")
-                .and_then(Value::as_u64)
-                .is_none_or(|min| len >= min);
-            let max_ok = args
-                .get("max")
-                .and_then(Value::as_u64)
-                .is_none_or(|max| len <= max);
+            let min_ok = args.get("min").and_then(Value::as_u64).is_none_or(|m| len >= m);
+            let max_ok = args.get("max").and_then(Value::as_u64).is_none_or(|m| len <= m);
             Ok(Value::Bool(min_ok && max_ok))
         }
         "numeric" => {
@@ -664,76 +628,55 @@ fn evaluate_pure_function(
             let Some(n) = num.filter(|v| v.is_finite()) else {
                 return Ok(Value::Bool(false));
             };
-            let min_ok = args
-                .get("min")
-                .and_then(Value::as_f64)
-                .is_none_or(|min| n >= min);
-            let max_ok = args
-                .get("max")
-                .and_then(Value::as_f64)
-                .is_none_or(|max| n <= max);
+            let min_ok = args.get("min").and_then(Value::as_f64).is_none_or(|m| n >= m);
+            let max_ok = args.get("max").and_then(Value::as_f64).is_none_or(|m| n <= m);
             Ok(Value::Bool(min_ok && max_ok))
         }
-        "email" => Ok(Value::Bool(
-            value.as_str().is_some_and(is_valid_email),
-        )),
+        "email" => Ok(Value::Bool(value.as_str().is_some_and(is_valid_email))),
         "and" | "or" => {
             let vals = args
                 .get("values")
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("{name}() requires boolean array 'values'"))?;
-            let mut bools = Vec::with_capacity(vals.len());
-            for item in vals {
-                bools.push(
+            let bools: Vec<bool> = vals
+                .iter()
+                .map(|item| {
                     item.as_bool()
-                        .ok_or_else(|| format!("{name}() requires boolean elements in 'values'"))?,
-                );
-            }
-            let res = if name == "and" {
+                        .ok_or_else(|| format!("{name}() requires boolean elements in 'values'"))
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(Value::Bool(if name == "and" {
                 bools.into_iter().all(|b| b)
             } else {
                 bools.into_iter().any(|b| b)
-            };
-            Ok(Value::Bool(res))
+            }))
         }
-        "not" => {
-            let b = value
+        "not" => Ok(Value::Bool(
+            !value
                 .as_bool()
-                .ok_or_else(|| "not() requires boolean 'value'".to_string())?;
-            Ok(Value::Bool(!b))
-        }
+                .ok_or_else(|| "not() requires boolean 'value'".to_string())?,
+        )),
         "formatString" => {
-            let template = args
-                .get("template")
-                .or_else(|| args.get("value"))
-                .or_else(|| args.get("format"))
-                .and_then(Value::as_str)
+            let template = map_str(args, &["template", "value", "format"])
                 .ok_or_else(|| "formatString() requires string 'template' or 'value'".to_string())?;
-            let mut out = template.to_string();
-
-            // Replace `${path}` expressions from data_model (A2UI v0.9.1 string interpolation)
             let interp_re = bounded_regex(r"\$\{([^}]+)\}")?;
-            let mut replaced = String::with_capacity(out.len());
+            let mut out = String::with_capacity(template.len());
             let mut last_end = 0;
-            for caps in interp_re.captures_iter(&out) {
+            for caps in interp_re.captures_iter(template) {
                 let m = caps.get(0).unwrap();
-                replaced.push_str(&out[last_end..m.start()]);
+                out.push_str(&template[last_end..m.start()]);
                 let expr = caps[1].trim();
                 let replacement = if let Some(arg_val) = args.get(expr) {
                     value_to_display_string(arg_val)
                 } else {
-                    let abs = absolute_pointer(scope, expr);
-                    json_pointer_get(data, &abs)
+                    json_pointer_get(data, &absolute_pointer(scope, expr))
                         .map(value_to_display_string)
                         .unwrap_or_default()
                 };
-                replaced.push_str(&replacement);
+                out.push_str(&replacement);
                 last_end = m.end();
             }
-            replaced.push_str(&out[last_end..]);
-            out = replaced;
-
-            // Replace `{key}` from args.params / args.values / top-level args
+            out.push_str(&template[last_end..]);
             if let Some(params) = args.get("params").and_then(Value::as_object) {
                 for (k, v) in params {
                     out = out.replace(&format!("{{{k}}}"), &value_to_display_string(v));
@@ -752,45 +695,22 @@ fn evaluate_pure_function(
             Ok(Value::String(out))
         }
         "formatNumber" => {
-            let num = value
-                .as_f64()
-                .ok_or_else(|| "formatNumber() requires numeric 'value'".to_string())?;
-            if !num.is_finite() {
-                return Err("formatNumber() requires finite 'value'".into());
-            }
-            let decimals = args
-                .get("decimals")
-                .or_else(|| args.get("maximumFractionDigits"))
-                .and_then(Value::as_u64)
+            let num = req_finite_f64(value, "formatNumber")?;
+            let decimals = ["decimals", "maximumFractionDigits"]
+                .iter()
+                .find_map(|k| args.get(*k).and_then(Value::as_u64))
                 .map(|d| d as usize);
-            let grouping = args
-                .get("grouping")
-                .or_else(|| args.get("useGrouping"))
-                .and_then(Value::as_bool)
+            let grouping = ["grouping", "useGrouping"]
+                .iter()
+                .find_map(|k| args.get(*k).and_then(Value::as_bool))
                 .unwrap_or(true);
-            Ok(Value::String(format_number_with_grouping(
-                num, decimals, grouping,
-            )))
+            Ok(Value::String(format_number_with_grouping(num, decimals, grouping)))
         }
         "formatCurrency" => {
-            let num = value
-                .as_f64()
-                .ok_or_else(|| "formatCurrency() requires numeric 'value'".to_string())?;
-            if !num.is_finite() {
-                return Err("formatCurrency() requires finite 'value'".into());
-            }
-            let code = args
-                .get("currency")
-                .and_then(Value::as_str)
-                .unwrap_or("USD")
-                .trim()
-                .to_ascii_uppercase();
-            let default_decimals = if code == "JPY" || code == "KRW" { 0 } else { 2 };
-            let decimals = args
-                .get("decimals")
-                .and_then(Value::as_u64)
-                .map(|d| d as usize)
-                .unwrap_or(default_decimals);
+            let num = req_finite_f64(value, "formatCurrency")?;
+            let code = map_str(args, &["currency"]).unwrap_or("USD").trim().to_ascii_uppercase();
+            let default_decimals = if matches!(code.as_str(), "JPY" | "KRW") { 0 } else { 2 };
+            let decimals = args.get("decimals").and_then(Value::as_u64).map_or(default_decimals, |d| d as usize);
             let symbol = match code.as_str() {
                 "USD" => "$",
                 "EUR" => "€",
@@ -800,11 +720,7 @@ fn evaluate_pure_function(
             };
             let abs_formatted = format_number_with_grouping(num.abs(), Some(decimals), true);
             let sign = if num < 0.0 { "-" } else { "" };
-            let sep = if symbol.len() > 1 && symbol.is_ascii() {
-                " "
-            } else {
-                ""
-            };
+            let sep = if symbol.len() > 1 && symbol.is_ascii() { " " } else { "" };
             Ok(Value::String(format!("{sign}{symbol}{sep}{abs_formatted}")))
         }
         "formatDate" => {
@@ -813,37 +729,26 @@ fn evaluate_pure_function(
                     let trimmed = s.trim();
                     if let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) {
                         parsed.with_timezone(&Utc)
-                    } else if let Ok(ndt) =
-                        NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S")
-                    {
+                    } else if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
                         ndt.and_utc()
                     } else if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-                        nd.and_hms_opt(0, 0, 0)
-                            .ok_or_else(|| "invalid date".to_string())?
-                            .and_utc()
+                        nd.and_hms_opt(0, 0, 0).ok_or_else(|| "invalid date".to_string())?.and_utc()
                     } else {
                         return Err(format!("formatDate() cannot parse '{trimmed}'"));
                     }
                 }
                 Value::Number(n) => {
-                    let raw = n
-                        .as_i64()
-                        .ok_or_else(|| "formatDate() requires integer timestamp".to_string())?;
-                    if raw.abs() > 10_000_000_000 {
+                    let raw = n.as_i64().ok_or_else(|| "formatDate() requires integer timestamp".to_string())?;
+                    let parsed = if raw.abs() > 10_000_000_000 {
                         DateTime::<Utc>::from_timestamp_millis(raw)
-                            .ok_or_else(|| "formatDate() timestamp out of range".to_string())?
                     } else {
                         DateTime::<Utc>::from_timestamp(raw, 0)
-                            .ok_or_else(|| "formatDate() timestamp out of range".to_string())?
-                    }
+                    };
+                    parsed.ok_or_else(|| "formatDate() timestamp out of range".to_string())?
                 }
                 _ => return Err("formatDate() requires ISO date string or unix timestamp".into()),
             };
-            let fmt = args
-                .get("format")
-                .and_then(Value::as_str)
-                .unwrap_or("medium");
-            let formatted = match fmt {
+            let formatted = match map_str(args, &["format"]).unwrap_or("medium") {
                 "iso" => dt.to_rfc3339(),
                 "short" => dt.format("%Y-%m-%d").to_string(),
                 "medium" => dt.format("%b %d, %Y").to_string(),
@@ -853,36 +758,21 @@ fn evaluate_pure_function(
             Ok(Value::String(formatted))
         }
         "pluralize" => {
-            let count = args
-                .get("count")
-                .or_else(|| args.get("value"))
-                .and_then(Value::as_f64)
+            let count = ["count", "value"]
+                .iter()
+                .find_map(|k| args.get(*k).and_then(Value::as_f64))
                 .ok_or_else(|| "pluralize() requires numeric 'count' or 'value'".to_string())?;
-            let one = args
-                .get("one")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "pluralize() requires string 'one'".to_string())?;
-            let other = args
-                .get("other")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "pluralize() requires string 'other'".to_string())?;
+            let one = map_str(args, &["one"]).ok_or_else(|| "pluralize() requires string 'one'".to_string())?;
+            let other = map_str(args, &["other"]).ok_or_else(|| "pluralize() requires string 'other'".to_string())?;
             let chosen = if count == 0.0 {
-                args.get("zero").and_then(Value::as_str).unwrap_or(other)
+                map_str(args, &["zero"]).unwrap_or(other)
             } else if (count - 1.0).abs() < f64::EPSILON {
                 one
             } else {
                 other
             };
-            let count_str = if count.fract() == 0.0 {
-                format!("{}", count as i64)
-            } else {
-                count.to_string()
-            };
-            Ok(Value::String(
-                chosen
-                    .replace("{count}", &count_str)
-                    .replace('#', &count_str),
-            ))
+            let count_str = if count.fract() == 0.0 { format!("{}", count as i64) } else { count.to_string() };
+            Ok(Value::String(chosen.replace("{count}", &count_str).replace('#', &count_str)))
         }
         _ => Err(format!("unsupported pure function '{name}'")),
     }
@@ -972,23 +862,18 @@ fn project_single_node(
                 projected.props.insert("options".into(), Value::Array(opts));
             } else {
                 for item in arr {
-                    if let Ok(rule) = serde_json::from_value::<CheckRule>(item.clone()) {
-                        let cond_val = evaluator.resolve(&rule.condition, scope)?;
-                        if cond_val.as_bool() != Some(true) {
+                    let rule = serde_json::from_value::<CheckRule>(item.clone()).ok().or_else(|| {
+                        let obj = item.as_object()?;
+                        let condition = obj.get("condition")?.clone();
+                        let message = map_str(obj, &["message"])
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Invalid value")
+                            .to_string();
+                        Some(CheckRule { condition, message })
+                    });
+                    if let Some(rule) = rule {
+                        if evaluator.resolve(&rule.condition, scope)?.as_bool() != Some(true) {
                             errors.push(rule.message);
-                        }
-                    } else if let Some(obj) = item.as_object() {
-                        if let Some(cond) = obj.get("condition") {
-                            let msg = obj
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or("Invalid value")
-                                .to_string();
-                            let cond_val = evaluator.resolve(cond, scope)?;
-                            if cond_val.as_bool() != Some(true) {
-                                errors.push(msg);
-                            }
                         }
                     }
                 }
@@ -1032,17 +917,8 @@ fn validate_node(node: &UiNodeSnapshot) -> Result<Vec<String>, String> {
         .and_then(|v| v.as_str())
         .unwrap_or(&node.component_id);
 
-    if required {
-        let empty = match val {
-            None | Some(Value::Null) => true,
-            Some(Value::String(s)) => s.trim().is_empty(),
-            Some(Value::Array(a)) => a.is_empty(),
-            Some(Value::Bool(b)) => !*b,
-            _ => false,
-        };
-        if empty {
-            errors.push(format!("{label} is required"));
-        }
+    if required && !val.is_some_and(is_value_present) {
+        errors.push(format!("{label} is required"));
     }
 
     if let Some(Value::String(s)) = val {
@@ -1145,10 +1021,7 @@ fn validate_component_graph(nodes: &BTreeMap<String, UiNodeSnapshot>) -> Result<
 }
 
 fn is_editable_component_node(node: &UiNodeSnapshot) -> bool {
-    matches!(
-        node.component.as_str(),
-        "TextField" | "DateTimeInput" | "CheckBox" | "Slider" | "ChoicePicker"
-    ) && node.bindings.contains_key("value")
+    is_value_input_component(&node.component) && node.bindings.contains_key("value")
 }
 
 fn has_editable_descendant(
@@ -1228,8 +1101,6 @@ pub fn project_surface_nodes(
         return Ok((root_id.map(ToString::to_string), out));
     }
 
-    let mut out_nodes: BTreeMap<String, UiNodeSnapshot> = BTreeMap::new();
-    let mut protected_identity_paths: BTreeSet<String> = BTreeSet::new();
     let mut template_only_ids: BTreeSet<String> = BTreeSet::new();
     for node in base_nodes.values() {
         if let Some(tpl_id) = node
@@ -1270,183 +1141,144 @@ pub fn project_surface_nodes(
     }
     template_subtree_ids.retain(|id| !outside_referenced_ids.contains(id));
 
-    #[allow(clippy::too_many_arguments)]
-    fn expand_node(
-        comp_id: &str,
-        scope: &str,
-        instance_key: &str,
-        depth: usize,
-        base_nodes: &BTreeMap<String, UiNodeSnapshot>,
-        data_model: &Value,
-        budget: &Rc<Cell<usize>>,
+    struct SurfaceExpander<'a> {
+        base_nodes: &'a BTreeMap<String, UiNodeSnapshot>,
+        data_model: &'a Value,
+        budget: &'a Rc<Cell<usize>>,
         read_only: bool,
-        out_nodes: &mut BTreeMap<String, UiNodeSnapshot>,
-        protected_identity_paths: &mut BTreeSet<String>,
-    ) -> Result<String, String> {
-        if depth > MAX_COMPONENT_DEPTH {
-            return Err(format!(
-                "component graph exceeds maximum depth of {MAX_COMPONENT_DEPTH}"
-            ));
-        }
-        let inst_id = template_instance_id(comp_id, instance_key);
-        if out_nodes.contains_key(&inst_id) {
-            return Ok(inst_id);
-        }
-        if out_nodes.len() >= MAX_NODES_PER_SURFACE {
-            return Err(format!(
-                "UI surface exceeds max {MAX_NODES_PER_SURFACE} expanded nodes"
-            ));
-        }
-        let base = base_nodes
-            .get(comp_id)
-            .ok_or_else(|| format!("referenced component '{comp_id}' not found"))?;
-        let mut projected = project_single_node(base, data_model, scope, budget, read_only)?;
-        projected.instance_id = inst_id.clone();
-        // Rewrite action instance_ids to match expanded instance_id
-        for action_ref in projected.actions.values_mut() {
-            action_ref.instance_id = inst_id.clone();
-        }
-
-        // Expand static slots
-        let raw_slots = base.slots.clone();
-        projected.slots.clear();
-        for (slot_name, child_ids) in raw_slots {
-            let mut expanded_children = Vec::with_capacity(child_ids.len());
-            for child_id in child_ids {
-                if base_nodes.contains_key(&child_id) {
-                    let expanded_id = expand_node(
-                        &child_id,
-                        scope,
-                        instance_key,
-                        depth + 1,
-                        base_nodes,
-                        data_model,
-                        budget,
-                        read_only,
-                        out_nodes,
-                        protected_identity_paths,
-                    )?;
-                    expanded_children.push(expanded_id);
-                } else {
-                    expanded_children.push(child_id);
-                }
-            }
-            projected.slots.insert(slot_name, expanded_children);
-        }
-
-        // Expand dynamic List template if present
-        if let Some(tpl) = base.props.get(INTERNAL_TEMPLATE_PROP) {
-            let tpl_comp_id = tpl
-                .get("componentId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "List template missing 'componentId'".to_string())?;
-            let raw_list_path = tpl
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "List template missing 'path'".to_string())?;
-            let abs_list_path = absolute_pointer(scope, raw_list_path);
-            let collection = json_pointer_get(data_model, &abs_list_path)
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new()));
-            let items = collection.as_array().ok_or_else(|| {
-                format!("List template path '{abs_list_path}' does not resolve to an array")
-            })?;
-            if items.len() > MAX_NODES_PER_SURFACE {
-                return Err(format!(
-                    "List at '{abs_list_path}' exceeds max {MAX_NODES_PER_SURFACE} items"
-                ));
-            }
-            let editable = !read_only
-                && has_editable_descendant(tpl_comp_id, base_nodes, &mut BTreeSet::new())?;
-            let mut seen_ids = BTreeSet::new();
-            let mut expanded_children = Vec::with_capacity(items.len());
-
-            for (idx, item) in items.iter().enumerate() {
-                let valid_id = item.get("id").filter(|id| {
-                    id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.is_number()
-                });
-                if editable {
-                    let Some(id_val) = valid_id else {
-                        return Err(format!(
-                            "InvalidListIdentity: editable list '{abs_list_path}' item[{idx}] must have a non-empty string or numeric 'id'"
-                        ));
-                    };
-                    let key_encoded = serde_json::to_string(id_val).unwrap_or_default();
-                    if !seen_ids.insert(key_encoded) {
-                        return Err(format!(
-                            "InvalidListIdentity: editable list '{abs_list_path}' has duplicate item id {id_val}"
-                        ));
-                    }
-                    protected_identity_paths
-                        .insert(absolute_pointer(&abs_list_path, &format!("{idx}/id")));
-                }
-                let item_key = stable_item_key(item, idx);
-                let nested_key = if instance_key.is_empty() {
-                    item_key
-                } else {
-                    format!("{instance_key}_{item_key}")
-                };
-                let item_scope = absolute_pointer(&abs_list_path, &idx.to_string());
-                let child_inst = expand_node(
-                    tpl_comp_id,
-                    &item_scope,
-                    &nested_key,
-                    depth + 1,
-                    base_nodes,
-                    data_model,
-                    budget,
-                    read_only,
-                    out_nodes,
-                    protected_identity_paths,
-                )?;
-                expanded_children.push(child_inst);
-            }
-            projected.slots.insert("children".into(), expanded_children);
-        }
-
-        out_nodes.insert(inst_id.clone(), projected);
-        Ok(inst_id)
+        out_nodes: BTreeMap<String, UiNodeSnapshot>,
+        protected_identity_paths: BTreeSet<String>,
     }
 
-    let expanded_root = if let Some(root) = root_id {
-        Some(expand_node(
-            root,
-            "",
-            "",
-            0,
-            base_nodes,
-            data_model,
-            &budget,
-            read_only,
-            &mut out_nodes,
-            &mut protected_identity_paths,
-        )?)
-    } else {
-        None
+    impl<'a> SurfaceExpander<'a> {
+        fn expand(
+            &mut self,
+            comp_id: &str,
+            scope: &str,
+            instance_key: &str,
+            depth: usize,
+        ) -> Result<String, String> {
+            if depth > MAX_COMPONENT_DEPTH {
+                return Err(format!("component graph exceeds maximum depth of {MAX_COMPONENT_DEPTH}"));
+            }
+            let inst_id = template_instance_id(comp_id, instance_key);
+            if self.out_nodes.contains_key(&inst_id) {
+                return Ok(inst_id);
+            }
+            if self.out_nodes.len() >= MAX_NODES_PER_SURFACE {
+                return Err(format!("UI surface exceeds max {MAX_NODES_PER_SURFACE} expanded nodes"));
+            }
+            let base = self
+                .base_nodes
+                .get(comp_id)
+                .ok_or_else(|| format!("referenced component '{comp_id}' not found"))?;
+            let mut projected =
+                project_single_node(base, self.data_model, scope, self.budget, self.read_only)?;
+            projected.instance_id = inst_id.clone();
+            for action_ref in projected.actions.values_mut() {
+                action_ref.instance_id = inst_id.clone();
+            }
+
+            projected.slots.clear();
+            for (slot_name, child_ids) in &base.slots {
+                let mut expanded_children = Vec::with_capacity(child_ids.len());
+                for child_id in child_ids {
+                    if self.base_nodes.contains_key(child_id) {
+                        expanded_children.push(self.expand(child_id, scope, instance_key, depth + 1)?);
+                    } else {
+                        expanded_children.push(child_id.clone());
+                    }
+                }
+                projected.slots.insert(slot_name.clone(), expanded_children);
+            }
+
+            if let Some(tpl) = base.props.get(INTERNAL_TEMPLATE_PROP) {
+                let tpl_comp_id = tpl
+                    .get("componentId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "List template missing 'componentId'".to_string())?;
+                let raw_list_path = tpl
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "List template missing 'path'".to_string())?;
+                let abs_list_path = absolute_pointer(scope, raw_list_path);
+                let collection = json_pointer_get(self.data_model, &abs_list_path)
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(Vec::new()));
+                let items = collection.as_array().ok_or_else(|| {
+                    format!("List template path '{abs_list_path}' does not resolve to an array")
+                })?;
+                if items.len() > MAX_NODES_PER_SURFACE {
+                    return Err(format!(
+                        "List at '{abs_list_path}' exceeds max {MAX_NODES_PER_SURFACE} items"
+                    ));
+                }
+                let editable = !self.read_only
+                    && has_editable_descendant(tpl_comp_id, self.base_nodes, &mut BTreeSet::new())?;
+                let mut seen_ids = BTreeSet::new();
+                let mut expanded_children = Vec::with_capacity(items.len());
+
+                for (idx, item) in items.iter().enumerate() {
+                    let valid_id = item.get("id").filter(|id| {
+                        id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.is_number()
+                    });
+                    if editable {
+                        let Some(id_val) = valid_id else {
+                            return Err(format!(
+                                "InvalidListIdentity: editable list '{abs_list_path}' item[{idx}] must have a non-empty string or numeric 'id'"
+                            ));
+                        };
+                        let key_encoded = serde_json::to_string(id_val).unwrap_or_default();
+                        if !seen_ids.insert(key_encoded) {
+                            return Err(format!(
+                                "InvalidListIdentity: editable list '{abs_list_path}' has duplicate item id {id_val}"
+                            ));
+                        }
+                        self.protected_identity_paths
+                            .insert(absolute_pointer(&abs_list_path, &format!("{idx}/id")));
+                    }
+                    let item_key = stable_item_key(item, idx);
+                    let nested_key = if instance_key.is_empty() {
+                        item_key
+                    } else {
+                        format!("{instance_key}_{item_key}")
+                    };
+                    let item_scope = absolute_pointer(&abs_list_path, &idx.to_string());
+                    expanded_children.push(self.expand(tpl_comp_id, &item_scope, &nested_key, depth + 1)?);
+                }
+                projected.slots.insert("children".into(), expanded_children);
+            }
+
+            self.out_nodes.insert(inst_id.clone(), projected);
+            Ok(inst_id)
+        }
+    }
+
+    let mut expander = SurfaceExpander {
+        base_nodes,
+        data_model,
+        budget: &budget,
+        read_only,
+        out_nodes: BTreeMap::new(),
+        protected_identity_paths: BTreeSet::new(),
     };
+
+    let expanded_root = root_id
+        .map(|root| expander.expand(root, "", "", 0))
+        .transpose()?;
 
     // Also include any non-template top-level nodes not already expanded (preserves disconnected static nodes)
     for id in base_nodes.keys() {
-        if !out_nodes.contains_key(id) && !template_subtree_ids.contains(id) {
-            expand_node(
-                id,
-                "",
-                "",
-                0,
-                base_nodes,
-                data_model,
-                &budget,
-                read_only,
-                &mut out_nodes,
-                &mut protected_identity_paths,
-            )?;
+        if !expander.out_nodes.contains_key(id) && !template_subtree_ids.contains(id) {
+            expander.expand(id, "", "", 0)?;
         }
     }
 
     // Enforce ImmutableListIdentity across all projected bindings
-    for node in out_nodes.values() {
+    for node in expander.out_nodes.values() {
         for binding_path in node.bindings.values() {
-            if protected_identity_paths
+            if expander
+                .protected_identity_paths
                 .iter()
                 .any(|id_path| overlapping_paths(binding_path, id_path))
             {
@@ -1458,7 +1290,7 @@ pub fn project_surface_nodes(
         }
     }
 
-    Ok((expanded_root, out_nodes))
+    Ok((expanded_root, expander.out_nodes))
 }
 
 fn apply_edits_to_model(
@@ -1467,40 +1299,23 @@ fn apply_edits_to_model(
     edits: &[UiEdit],
 ) -> Result<(), String> {
     for edit in edits {
-        match edit {
-            UiEdit::Set {
-                instance_id,
-                binding,
-                value,
-            } => {
-                let node = nodes
-                    .get(instance_id)
-                    .ok_or_else(|| format!("unknown UI node '{instance_id}'"))?;
-                if node.props.get("disabled") == Some(&Value::Bool(true)) {
-                    return Err(format!("UI node '{instance_id}' is disabled"));
-                }
-                let pointer = node
-                    .bindings
-                    .get(binding)
-                    .ok_or_else(|| format!("node '{instance_id}' has no binding '{binding}'"))?;
-                json_pointer_set(data_model, pointer, value.clone());
-            }
-            UiEdit::Delete {
-                instance_id,
-                binding,
-            } => {
-                let node = nodes
-                    .get(instance_id)
-                    .ok_or_else(|| format!("unknown UI node '{instance_id}'"))?;
-                if node.props.get("disabled") == Some(&Value::Bool(true)) {
-                    return Err(format!("UI node '{instance_id}' is disabled"));
-                }
-                let pointer = node
-                    .bindings
-                    .get(binding)
-                    .ok_or_else(|| format!("node '{instance_id}' has no binding '{binding}'"))?;
-                json_pointer_delete(data_model, pointer);
-            }
+        let (instance_id, binding, value) = match edit {
+            UiEdit::Set { instance_id, binding, value } => (instance_id, binding, Some(value)),
+            UiEdit::Delete { instance_id, binding } => (instance_id, binding, None),
+        };
+        let node = nodes
+            .get(instance_id)
+            .ok_or_else(|| format!("unknown UI node '{instance_id}'"))?;
+        if node.props.get("disabled") == Some(&Value::Bool(true)) {
+            return Err(format!("UI node '{instance_id}' is disabled"));
+        }
+        let pointer = node
+            .bindings
+            .get(binding)
+            .ok_or_else(|| format!("node '{instance_id}' has no binding '{binding}'"))?;
+        match value {
+            Some(v) => json_pointer_set(data_model, pointer, v.clone()),
+            None => json_pointer_delete(data_model, pointer),
         }
     }
     Ok(())
@@ -1582,20 +1397,14 @@ fn is_value_input_component(component: &str) -> bool {
 }
 
 fn normalize_a2ui_message_envelope(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
-    const OPS: [&str; 4] = [
-        "createSurface",
-        "updateComponents",
-        "updateDataModel",
-        "deleteSurface",
-    ];
-    if OPS.iter().any(|op| obj.get(*op).and_then(Value::as_object).is_some()) {
+    if A2UI_ENVELOPE_OPS
+        .iter()
+        .any(|op| obj.get(*op).and_then(Value::as_object).is_some())
+    {
         return None;
     }
-    let op = obj
-        .get("type")
-        .or_else(|| obj.get("op"))
-        .and_then(Value::as_str)?;
-    if !OPS.contains(&op) {
+    let op = map_str(obj, &["type", "op"])?;
+    if !A2UI_ENVELOPE_OPS.contains(&op) {
         return None;
     }
     let mut inner = obj.clone();
@@ -1606,19 +1415,36 @@ fn normalize_a2ui_message_envelope(obj: &Map<String, Value>) -> Option<Map<Strin
     Some(wrapped)
 }
 
+fn take_prop(obj: &Map<String, Value>, props: &mut Map<String, Value>, key: &str) -> Option<Value> {
+    obj.get(key).cloned().or_else(|| props.remove(key))
+}
+
+fn strip_value_input_actions(
+    component: &str,
+    actions: &mut BTreeMap<String, UiActionRef>,
+    props: &mut Map<String, Value>,
+) {
+    if is_value_input_component(component) {
+        actions.clear();
+        props.remove("trigger");
+        props.remove(INTERNAL_ACTION_EVENT_PROP);
+    }
+}
+
+const KNOWN_COMPONENT_PROPS: &[&str] = &[
+    "text", "label", "placeholder", "variant", "value", "options", "required",
+    "minLength", "maxLength", "min", "max", "step", "steps", "axis",
+    "displayStyle", "filterable", "name", "ariaLabel", "weight", "disabled",
+    "tab_titles", "enableDate", "enableTime", "direction", "justify", "align",
+    "validationRegexp",
+];
+
 fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNodeSnapshot, String> {
-    let id = obj
-        .get("instance_id")
-        .or_else(|| obj.get("id"))
-        .and_then(|v| v.as_str())
+    let id = map_str(obj, &["instance_id", "id"])
         .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
+        .map(str::to_string)
         .unwrap_or_else(|| format!("node_{idx}"));
-    let raw_component = obj
-        .get("component")
-        .or_else(|| obj.get("type"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("Text");
+    let raw_component = map_str(obj, &["component", "type"]).unwrap_or("Text");
     let component = normalize_component_name(raw_component);
     if !SUPPORTED_COMPONENTS.contains(&component.as_str()) {
         return Err(format!(
@@ -1628,41 +1454,13 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     }
     let mut props = obj
         .get("props")
-        .and_then(|v| v.as_object())
+        .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for key in [
-        "text",
-        "label",
-        "placeholder",
-        "variant",
-        "value",
-        "options",
-        "required",
-        "minLength",
-        "maxLength",
-        "min",
-        "max",
-        "step",
-        "steps",
-        "axis",
-        "displayStyle",
-        "filterable",
-        "name",
-        "ariaLabel",
-        "weight",
-        "disabled",
-        "tab_titles",
-        "enableDate",
-        "enableTime",
-        "direction",
-        "justify",
-        "align",
-        "validationRegexp",
-    ] {
-        if !props.contains_key(key) {
-            if let Some(val) = obj.get(key) {
-                props.insert(key.into(), val.clone());
+    for key in KNOWN_COMPONENT_PROPS {
+        if !props.contains_key(*key) {
+            if let Some(val) = obj.get(*key) {
+                props.insert((*key).into(), val.clone());
             }
         }
     }
@@ -1673,11 +1471,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         }
     }
     if component == "Slider" && !props.contains_key("steps") {
-        if let Some(step) = props
-            .get("step")
-            .or_else(|| obj.get("step"))
-            .and_then(Value::as_f64)
-        {
+        if let Some(step) = props.get("step").or_else(|| obj.get("step")).and_then(Value::as_f64) {
             let min = props.get("min").and_then(Value::as_f64).unwrap_or(0.0);
             let max = props.get("max").and_then(Value::as_f64).unwrap_or(100.0);
             if step.is_finite() && min.is_finite() && max.is_finite() && step > 0.0 && max > min {
@@ -1691,25 +1485,14 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             let normalized_opts: Vec<Value> = raw_opts
                 .into_iter()
                 .filter_map(|item| match item {
-                    Value::String(s) if !s.trim().is_empty() => {
-                        Some(json!({ "label": s, "value": s }))
-                    }
+                    Value::String(s) if !s.trim().is_empty() => Some(json!({ "label": s, "value": s })),
                     Value::Number(n) => {
                         let s = n.to_string();
                         Some(json!({ "label": s, "value": s }))
                     }
                     Value::Object(mut o) => {
-                        let label = o
-                            .get("label")
-                            .or_else(|| o.get("title"))
-                            .or_else(|| o.get("text"))
-                            .or_else(|| o.get("value"))
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-                        let value = o
-                            .get("value")
-                            .cloned()
-                            .or_else(|| label.as_ref().map(|l| Value::String(l.clone())));
+                        let label = map_str(&o, &["label", "title", "text", "value"]).map(str::to_string);
+                        let value = o.get("value").cloned().or_else(|| label.as_ref().map(|l| Value::String(l.clone())));
                         match (label, value) {
                             (Some(l), Some(v)) => {
                                 o.insert("label".into(), Value::String(l));
@@ -1735,7 +1518,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     }
 
     let mut slots = BTreeMap::new();
-    if let Some(raw_slots) = obj.get("slots").and_then(|v| v.as_object()) {
+    if let Some(raw_slots) = obj.get("slots").and_then(Value::as_object) {
         for (slot_name, ids_val) in raw_slots {
             let ids = extract_slot_ids(ids_val);
             if !ids.is_empty() || ids_val.is_array() {
@@ -1743,46 +1526,28 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
-    let child_val = obj.get("child").cloned().or_else(|| props.remove("child"));
-    if let Some(child_id) = child_val.as_ref().and_then(|v| v.as_str()) {
-        slots
-            .entry("child".into())
-            .or_insert_with(|| vec![child_id.to_string()]);
+    if let Some(child_id) = take_prop(obj, &mut props, "child").as_ref().and_then(Value::as_str) {
+        slots.entry("child".into()).or_insert_with(|| vec![child_id.to_string()]);
     }
     if component == "Modal" {
-        let trig_val = obj
-            .get("trigger")
-            .cloned()
-            .or_else(|| props.remove("trigger"));
-        if let Some(ref trig) = trig_val {
-            let ids = extract_slot_ids(trig);
-            if !ids.is_empty() {
-                slots.entry("trigger".into()).or_insert(ids);
-            }
-        }
-        let cont_val = obj
-            .get("content")
-            .cloned()
-            .or_else(|| props.remove("content"));
-        if let Some(ref cont) = cont_val {
-            let ids = extract_slot_ids(cont);
-            if !ids.is_empty() {
-                slots.entry("content".into()).or_insert(ids);
+        for slot_key in ["trigger", "content"] {
+            if let Some(val) = take_prop(obj, &mut props, slot_key) {
+                let ids = extract_slot_ids(&val);
+                if !ids.is_empty() {
+                    slots.entry(slot_key.into()).or_insert(ids);
+                }
             }
         }
     }
     if component == "Tabs" {
-        let tabs_val = obj.get("tabs").cloned().or_else(|| props.remove("tabs"));
-        if let Some(tabs) = tabs_val.as_ref().and_then(Value::as_array) {
+        if let Some(tabs) = take_prop(obj, &mut props, "tabs").as_ref().and_then(Value::as_array) {
             let mut titles = Vec::with_capacity(tabs.len());
             for (tab_idx, tab) in tabs.iter().enumerate() {
                 if let Some(title) = tab.get("title") {
                     titles.push(title.clone());
                 }
                 if let Some(child_id) = tab.get("child").and_then(Value::as_str) {
-                    slots
-                        .entry(format!("tab:{tab_idx}"))
-                        .or_insert_with(|| vec![child_id.to_string()]);
+                    slots.entry(format!("tab:{tab_idx}")).or_insert_with(|| vec![child_id.to_string()]);
                 }
             }
             if !titles.is_empty() && !props.contains_key("tab_titles") {
@@ -1790,11 +1555,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             }
         }
     }
-    let children_val = obj
-        .get("children")
-        .cloned()
-        .or_else(|| props.remove("children"));
-    if let Some(ref children_val) = children_val {
+    if let Some(ref children_val) = take_prop(obj, &mut props, "children") {
         if let Some(children) = children_val.as_array() {
             if component == "Tabs" {
                 for (tab_idx, child_val) in children.iter().enumerate() {
@@ -1805,10 +1566,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
                 }
             }
             slots.entry("children".into()).or_insert_with(|| {
-                children
-                    .iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .collect()
+                children.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
             });
         } else if let Some(tpl_obj) = children_val.as_object() {
             if tpl_obj.get("componentId").and_then(Value::as_str).is_some()
@@ -1824,65 +1582,47 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     }
 
     let mut bindings = BTreeMap::new();
-    if let Some(raw_bindings) = obj.get("bindings").and_then(|v| v.as_object()) {
+    if let Some(raw_bindings) = obj.get("bindings").and_then(Value::as_object) {
         for (b_name, ptr) in raw_bindings {
             if let Some(s) = ptr.as_str() {
                 bindings.insert(b_name.clone(), s.to_string());
             }
         }
     }
-    let bind_val = obj.get("bind").cloned().or_else(|| props.remove("bind"));
-    if let Some(bind_path) = bind_val.as_ref().and_then(|v| v.as_str()) {
-        bindings
-            .entry("value".into())
-            .or_insert_with(|| bind_path.to_string());
+    if let Some(bind_path) = take_prop(obj, &mut props, "bind").as_ref().and_then(Value::as_str) {
+        bindings.entry("value".into()).or_insert_with(|| bind_path.to_string());
     }
     // Support v0.9.1 `value: {"path": "/..."}` two-way binding declaration
-    if let Some(val_obj) = props.get("value").and_then(Value::as_object) {
-        if val_obj.len() == 1 {
-            if let Some(path) = val_obj.get("path").and_then(Value::as_str) {
-                bindings
-                    .entry("value".into())
-                    .or_insert_with(|| path.to_string());
-            }
-        }
+    if let Some(path) = props
+        .get("value")
+        .and_then(Value::as_object)
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.get("path").and_then(Value::as_str))
+    {
+        bindings.entry("value".into()).or_insert_with(|| path.to_string());
     }
 
     let mut actions = BTreeMap::new();
-    if let Some(raw_actions) = obj.get("actions").and_then(|v| v.as_object()) {
+    if let Some(raw_actions) = obj.get("actions").and_then(Value::as_object) {
         for (a_name, a_val) in raw_actions {
             if let Ok(a_ref) = serde_json::from_value::<UiActionRef>(a_val.clone()) {
                 actions.insert(a_name.clone(), a_ref);
             } else if let Some(action_id) = a_val.as_str() {
                 actions.insert(
                     a_name.clone(),
-                    UiActionRef {
-                        instance_id: id.clone(),
-                        action_id: action_id.to_string(),
-                    },
+                    UiActionRef { instance_id: id.clone(), action_id: action_id.to_string() },
                 );
             }
         }
     }
-    let action_id_val = obj
-        .get("action_id")
-        .cloned()
-        .or_else(|| props.remove("action_id"));
-    let action_val = obj
-        .get("action")
-        .cloned()
-        .or_else(|| props.remove("action"));
-    if let Some(action_id) = action_id_val
-        .as_ref()
-        .or(action_val.as_ref())
-        .and_then(|v| v.as_str())
-    {
+    let action_id_val = take_prop(obj, &mut props, "action_id");
+    let action_val = take_prop(obj, &mut props, "action");
+    if let Some(action_id) = action_id_val.as_ref().or(action_val.as_ref()).and_then(Value::as_str) {
         actions.entry("action".into()).or_insert(UiActionRef {
             instance_id: id.clone(),
             action_id: action_id.to_string(),
         });
     } else if let Some(action_obj) = action_val.as_ref().and_then(Value::as_object) {
-        // v0.9.1 `action: {"event": {"name": "...", "context": {...}}}`
         let action_name = action_obj
             .get("event")
             .and_then(|e| e.get("name"))
@@ -1894,32 +1634,14 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         });
         props.insert(INTERNAL_ACTION_EVENT_PROP.into(), Value::Object(action_obj.clone()));
     }
-    // Forgive Button nodes where the model omitted `action` / `action_id`:
-    // synthesize a default action using the button's own id so the control is clickable.
     if component == "Button" && actions.is_empty() {
-        actions.insert(
-            "action".into(),
-            UiActionRef {
-                instance_id: id.clone(),
-                action_id: id.clone(),
-            },
-        );
+        actions.insert("action".into(), UiActionRef { instance_id: id.clone(), action_id: id.clone() });
     }
-    // Value-input controls edit the data_model via two-way bindings and must never
-    // carry submit-turn actions or Modal `trigger` props that fire bogus form turns.
-    if is_value_input_component(&component) {
-        actions.clear();
-        props.remove("trigger");
-        props.remove(INTERNAL_ACTION_EVENT_PROP);
-    }
+    strip_value_input_actions(&component, &mut actions, &mut props);
 
     Ok(UiNodeSnapshot {
         instance_id: id.clone(),
-        component_id: obj
-            .get("component_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&id)
-            .to_string(),
+        component_id: map_str(obj, &["component_id"]).unwrap_or(&id).to_string(),
         component,
         props,
         slots,
@@ -1970,11 +1692,7 @@ pub fn build_nodes_from_spec(
             if node.instance_id.is_empty() {
                 node.instance_id = id.clone();
             }
-            if is_value_input_component(&node.component) {
-                node.actions.clear();
-                node.props.remove("trigger");
-                node.props.remove(INTERNAL_ACTION_EVENT_PROP);
-            }
+            strip_value_input_actions(&node.component, &mut node.actions, &mut node.props);
             if first_id.is_none() {
                 first_id = Some(node.instance_id.clone());
             }
@@ -2038,13 +1756,10 @@ fn auto_bind_unbound_input_nodes(
         .unwrap_or_default();
 
     for node in raw_nodes.values_mut() {
-        if !matches!(
-            node.component.as_str(),
-            "TextField" | "Slider" | "ChoicePicker" | "CheckBox" | "DateTimeInput"
-        ) {
-            continue;
-        }
-        if node.bindings.contains_key("value") || template_children.contains(&node.component_id) {
+        if !is_value_input_component(&node.component)
+            || node.bindings.contains_key("value")
+            || template_children.contains(&node.component_id)
+        {
             continue;
         }
         let cid = node.component_id.as_str();
@@ -2130,6 +1845,74 @@ fn auto_bind_unbound_input_nodes(
             }
         }
     }
+}
+
+impl StoredUiSurface {
+    fn source_nodes(&self) -> &BTreeMap<String, UiNodeSnapshot> {
+        if self.base_nodes.is_empty() {
+            &self.current.nodes
+        } else {
+            &self.base_nodes
+        }
+    }
+
+    fn source_root(&self) -> Option<&str> {
+        self.base_root_id
+            .as_deref()
+            .or(self.current.root_instance_id.as_deref())
+    }
+
+    fn record_revision(&mut self, rev: u64, snap: &UiSnapshot) {
+        self.revisions.insert(rev, to_read_only_snapshot(snap));
+        trim_revisions(&mut self.revisions);
+        self.live_revisions.insert(rev, snap.clone());
+        trim_revisions(&mut self.live_revisions);
+    }
+}
+
+fn load_active_surface(
+    store: &Store,
+    identity: &UiSurfaceIdentity,
+    expected_rev: u64,
+    deleted_err: &str,
+    check_owner: bool,
+) -> Result<(String, StoredUiSurface), String> {
+    let key = surface_storage_key(&identity.owner.conversation_id, &identity.surface_id);
+    let stored = store
+        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "UI surface not found".to_string())?;
+    if check_owner && stored.current.identity.owner != identity.owner {
+        return Err("UI surface owner mismatch".into());
+    }
+    if stored.current.phase == "deleted" {
+        return Err(deleted_err.into());
+    }
+    if stored.current.identity.generation != identity.generation {
+        return Err(format!(
+            "generation conflict: expected {}, actual {}",
+            identity.generation, stored.current.identity.generation
+        ));
+    }
+    if stored.current.revision != expected_rev {
+        return Err(format!(
+            "revision conflict: expected {}, actual {}",
+            expected_rev, stored.current.revision
+        ));
+    }
+    Ok((key, stored))
+}
+
+fn push_revision(
+    revisions: &mut BTreeMap<u64, UiSnapshot>,
+    live_revisions: &mut BTreeMap<u64, UiSnapshot>,
+    revision: u64,
+    snapshot: &UiSnapshot,
+) {
+    revisions.insert(revision, to_read_only_snapshot(snapshot));
+    trim_revisions(revisions);
+    live_revisions.insert(revision, snapshot.clone());
+    trim_revisions(live_revisions);
 }
 
 /// Upsert a surface in SQLite and return the projected `UiSnapshot`.
@@ -2257,10 +2040,7 @@ pub fn upsert_ui_surface_with_options(
         ));
     }
 
-    revisions.insert(revision, to_read_only_snapshot(&snapshot));
-    trim_revisions(&mut revisions);
-    live_revisions.insert(revision, snapshot.clone());
-    trim_revisions(&mut live_revisions);
+    push_revision(&mut revisions, &mut live_revisions, revision, &snapshot);
 
     let stored = StoredUiSurface {
         storage_key: key.clone(),
@@ -2313,17 +2093,52 @@ pub fn apply_a2ui_messages(
         Ok(())
     };
 
+    let resolve_sid = |map: &Map<String, Value>, active: &mut Option<String>, op: &str| -> Result<String, String> {
+        let sid = map_str(map, &["surfaceId", "surface_id"])
+            .map(str::to_string)
+            .or_else(|| active.clone())
+            .ok_or_else(|| format!("{op} missing 'surfaceId'"))?;
+        check_surface_id(active, &sid)?;
+        Ok(sid)
+    };
+
     for msg in messages {
         let Some(raw_obj) = msg.as_object() else {
             return Err("each A2UI message must be a JSON object".into());
         };
         let normalized_obj = normalize_a2ui_message_envelope(raw_obj);
         let obj = normalized_obj.as_ref().unwrap_or(raw_obj);
+        let load_existing_if_needed = |sid: &str,
+                                       loaded: &mut bool,
+                                       base_nodes: &mut BTreeMap<String, UiNodeSnapshot>,
+                                       root_id: &mut Option<String>,
+                                       data_model: &mut Value,
+                                       send_data_model: &mut bool,
+                                       summary: &mut String|
+         -> Result<(), String> {
+            if *loaded {
+                return Ok(());
+            }
+            let key = surface_storage_key(&owner.conversation_id, sid);
+            if let Some(prev) = store
+                .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
+                .map_err(|e| e.to_string())?
+            {
+                *base_nodes = if prev.base_nodes.is_empty() {
+                    prev.current.nodes
+                } else {
+                    prev.base_nodes
+                };
+                *root_id = prev.base_root_id.or(prev.current.root_instance_id);
+                *data_model = prev.data_model;
+                *send_data_model = prev.send_data_model;
+                *summary = prev.current.summary;
+            }
+            *loaded = true;
+            Ok(())
+        };
         if let Some(create) = obj.get("createSurface").and_then(Value::as_object) {
-            let sid = create
-                .get("surfaceId")
-                .or_else(|| create.get("surface_id"))
-                .and_then(Value::as_str)
+            let sid = map_str(create, &["surfaceId", "surface_id"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| "createSurface missing non-empty 'surfaceId'".to_string())?;
             check_surface_id(&mut active_surface_id, sid)?;
@@ -2332,7 +2147,7 @@ pub fn apply_a2ui_messages(
                 .or_else(|| create.get("send_data_model"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if let Some(s) = create.get("summary").and_then(Value::as_str) {
+            if let Some(s) = map_str(create, &["summary"]) {
                 summary = s.to_string();
             }
             base_nodes.clear();
@@ -2341,75 +2156,37 @@ pub fn apply_a2ui_messages(
             deleted = false;
             loaded_existing = true;
         } else if let Some(update) = obj.get("updateComponents").and_then(Value::as_object) {
-            let sid = update
-                .get("surfaceId")
-                .or_else(|| update.get("surface_id"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| active_surface_id.clone())
-                .ok_or_else(|| "updateComponents missing 'surfaceId'".to_string())?;
-            check_surface_id(&mut active_surface_id, &sid)?;
-            if !loaded_existing {
-                let key = surface_storage_key(&owner.conversation_id, &sid);
-                if let Some(prev) = store
-                    .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-                    .map_err(|e| e.to_string())?
-                {
-                    base_nodes = if prev.base_nodes.is_empty() {
-                        prev.current.nodes
-                    } else {
-                        prev.base_nodes
-                    };
-                    root_id = prev.base_root_id.or(prev.current.root_instance_id);
-                    data_model = prev.data_model;
-                    send_data_model = prev.send_data_model;
-                    summary = prev.current.summary;
-                }
-                loaded_existing = true;
-            }
-            let explicit_root_in_update = update
-                .get("root_instance_id")
-                .or_else(|| update.get("root_id"))
-                .or_else(|| update.get("root"))
-                .and_then(Value::as_str)
-                .is_some();
+            let sid = resolve_sid(update, &mut active_surface_id, "updateComponents")?;
+            load_existing_if_needed(
+                &sid,
+                &mut loaded_existing,
+                &mut base_nodes,
+                &mut root_id,
+                &mut data_model,
+                &mut send_data_model,
+                &mut summary,
+            )?;
+            let explicit_root_in_update =
+                map_str(update, &["root_instance_id", "root_id", "root"]).is_some();
             let (parsed_root, parsed_nodes) = build_nodes_from_spec(&Value::Object(update.clone()))?;
             let has_root_in_update = parsed_nodes.contains_key("root");
-            for (k, v) in parsed_nodes {
-                base_nodes.insert(k, v);
-            }
+            base_nodes.extend(parsed_nodes);
             if explicit_root_in_update || has_root_in_update || root_id.is_none() {
                 root_id = parsed_root.or(root_id);
             }
             validate_component_graph(&base_nodes)?;
         } else if let Some(dm) = obj.get("updateDataModel").and_then(Value::as_object) {
-            let sid = dm
-                .get("surfaceId")
-                .or_else(|| dm.get("surface_id"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| active_surface_id.clone())
-                .ok_or_else(|| "updateDataModel missing 'surfaceId'".to_string())?;
-            check_surface_id(&mut active_surface_id, &sid)?;
-            if !loaded_existing {
-                let key = surface_storage_key(&owner.conversation_id, &sid);
-                if let Some(prev) = store
-                    .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-                    .map_err(|e| e.to_string())?
-                {
-                    base_nodes = if prev.base_nodes.is_empty() {
-                        prev.current.nodes
-                    } else {
-                        prev.base_nodes
-                    };
-                    root_id = prev.base_root_id.or(prev.current.root_instance_id);
-                    data_model = prev.data_model;
-                    send_data_model = prev.send_data_model;
-                    summary = prev.current.summary;
-                }
-                loaded_existing = true;
-            }
-            let path = dm.get("path").and_then(Value::as_str).unwrap_or("/");
+            let sid = resolve_sid(dm, &mut active_surface_id, "updateDataModel")?;
+            load_existing_if_needed(
+                &sid,
+                &mut loaded_existing,
+                &mut base_nodes,
+                &mut root_id,
+                &mut data_model,
+                &mut send_data_model,
+                &mut summary,
+            )?;
+            let path = map_str(dm, &["path"]).unwrap_or("/");
             if let Some(val) = dm.get("value") {
                 json_pointer_set(&mut data_model, path, val.clone());
             } else if let Some(val) = dm
@@ -2432,14 +2209,7 @@ pub fn apply_a2ui_messages(
                 json_pointer_delete(&mut data_model, path);
             }
         } else if let Some(del) = obj.get("deleteSurface").and_then(Value::as_object) {
-            let sid = del
-                .get("surfaceId")
-                .or_else(|| del.get("surface_id"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| active_surface_id.clone())
-                .ok_or_else(|| "deleteSurface missing 'surfaceId'".to_string())?;
-            check_surface_id(&mut active_surface_id, &sid)?;
+            let _ = resolve_sid(del, &mut active_surface_id, "deleteSurface")?;
             deleted = true;
         } else {
             return Err(
@@ -2604,42 +2374,21 @@ pub fn preview_ui_surface(
     store: &Store,
     input: &UiDraftPreviewInput,
 ) -> Result<UiDraftPreview, String> {
-    let key = surface_storage_key(
-        &input.identity.owner.conversation_id,
-        &input.identity.surface_id,
-    );
-    let stored = store
-        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "UI surface not found".to_string())?;
-    if stored.current.phase == "deleted" {
-        return Err("cannot preview a deleted UI surface".into());
-    }
-    if stored.current.identity.generation != input.identity.generation {
-        return Err(format!(
-            "generation conflict: expected {}, actual {}",
-            input.identity.generation, stored.current.identity.generation
-        ));
-    }
-    if stored.current.revision != input.expected_surface_revision {
-        return Err(format!(
-            "revision conflict: expected {}, actual {}",
-            input.expected_surface_revision, stored.current.revision
-        ));
-    }
+    let (_key, stored) = load_active_surface(
+        store,
+        &input.identity,
+        input.expected_surface_revision,
+        "cannot preview a deleted UI surface",
+        false,
+    )?;
     let mut draft_model = stored.data_model.clone();
     apply_edits_to_model(&stored.current.nodes, &mut draft_model, &input.edits)?;
-    let source_nodes = if stored.base_nodes.is_empty() {
-        &stored.current.nodes
-    } else {
-        &stored.base_nodes
-    };
-    let source_root = stored
-        .base_root_id
-        .as_deref()
-        .or(stored.current.root_instance_id.as_deref());
-    let (projected_root, projected_nodes) =
-        project_surface_nodes(source_root, source_nodes, &draft_model, false)?;
+    let (projected_root, projected_nodes) = project_surface_nodes(
+        stored.source_root(),
+        stored.source_nodes(),
+        &draft_model,
+        false,
+    )?;
     let mut snapshot = stored.current.clone();
     snapshot.root_instance_id = projected_root;
     snapshot.nodes = projected_nodes;
@@ -2674,49 +2423,25 @@ pub fn commit_ui_submission(
         ));
     }
 
-    let key = surface_storage_key(
-        &interaction.identity.owner.conversation_id,
-        &interaction.identity.surface_id,
-    );
-    let mut stored = store
-        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "UI surface not found".to_string())?;
-    if stored.current.identity.owner != interaction.identity.owner {
-        return Err("UI surface owner mismatch".into());
-    }
-    if stored.current.phase == "deleted" {
-        return Err("cannot interact with a deleted UI surface".into());
-    }
-    if stored.current.identity.generation != interaction.identity.generation {
-        return Err(format!(
-            "generation conflict: expected {}, actual {}",
-            interaction.identity.generation, stored.current.identity.generation
-        ));
-    }
-    if stored.current.revision != interaction.expected_surface_revision {
-        return Err(format!(
-            "revision conflict: expected {}, actual {}",
-            interaction.expected_surface_revision, stored.current.revision
-        ));
-    }
+    let (key, mut stored) = load_active_surface(
+        store,
+        &interaction.identity,
+        interaction.expected_surface_revision,
+        "cannot interact with a deleted UI surface",
+        true,
+    )?;
     let mut next_model = stored.data_model.clone();
     apply_edits_to_model(&stored.current.nodes, &mut next_model, &interaction.edits)?;
     if stored.send_data_model && !next_model.is_object() {
         return Err("sendDataModel requires data_model to remain a JSON object".into());
     }
 
-    let source_nodes = if stored.base_nodes.is_empty() {
-        stored.current.nodes.clone()
-    } else {
-        stored.base_nodes.clone()
-    };
-    let source_root = stored
-        .base_root_id
-        .as_deref()
-        .or(stored.current.root_instance_id.as_deref());
-    let (projected_root, projected_nodes) =
-        project_surface_nodes(source_root, &source_nodes, &next_model, false)?;
+    let (projected_root, projected_nodes) = project_surface_nodes(
+        stored.source_root(),
+        stored.source_nodes(),
+        &next_model,
+        false,
+    )?;
 
     let all_errors: Vec<String> = projected_nodes
         .values()
@@ -2754,14 +2479,8 @@ pub fn commit_ui_submission(
     stored.current.root_instance_id = projected_root;
     stored.current.nodes = projected_nodes;
     stored.data_model = next_model.clone();
-    stored
-        .revisions
-        .insert(next_rev, to_read_only_snapshot(&stored.current));
-    trim_revisions(&mut stored.revisions);
-    stored
-        .live_revisions
-        .insert(next_rev, stored.current.clone());
-    trim_revisions(&mut stored.live_revisions);
+    let snap_for_rev = stored.current.clone();
+    stored.record_revision(next_rev, &snap_for_rev);
     stored.updated_at_ms = now_ms();
     let a2ui_client_data_model = if stored.send_data_model && action_id.is_some() {
         Some(json!({
@@ -2866,14 +2585,8 @@ pub fn delete_ui_surface(
     stored.current.nodes.clear();
     stored.base_nodes.clear();
     stored.base_root_id = None;
-    stored
-        .revisions
-        .insert(stored.current.revision, stored.current.clone());
-    trim_revisions(&mut stored.revisions);
-    stored
-        .live_revisions
-        .insert(stored.current.revision, stored.current.clone());
-    trim_revisions(&mut stored.live_revisions);
+    let del_snap = stored.current.clone();
+    stored.record_revision(del_snap.revision, &del_snap);
     stored.updated_at_ms = now_ms();
     store
         .put_module_record(KIND_UI_SURFACE, &key, &stored)
@@ -2950,60 +2663,59 @@ fn effective_conversation_id(bound_id: &str, ctx_session_id: &str) -> String {
 
 impl ToolHandler for RenderUiSurfaceTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "render_ui_surface".into(),
-                description: "Render or update a native interactive A2UI card directly inside the chat (auto-allowed, instant inline UI). Proactively prefer this over plain-text questionnaires or static lists whenever the user benefits from interactive controls: multi-field forms, trip/schedule/budget planners, preference/parameter selectors (ChoicePicker, Slider, CheckBox, DateTimeInput, TextField), tabbed comparisons (Tabs), interactive checklists, quizzes, or decision/action cards (Card + Button). Use `request_user_input` only for a single blocking mid-task question. Let the card present its fields and defaults once. After a form action, fulfil the selected action using the submitted values; leave empty dates unspecified. Example: {\"sendDataModel\":true,\"surface_id\":\"trip_prefs\",\"summary\":\"Trip Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"title\",\"dest\",\"days\",\"style\",\"go\"]},{\"id\":\"title\",\"component\":\"Text\",\"variant\":\"h3\",\"text\":\"Plan your trip\"},{\"id\":\"dest\",\"component\":\"TextField\",\"label\":\"Destination\",\"bind\":\"/destination\"},{\"id\":\"days\",\"component\":\"Slider\",\"label\":\"Days\",\"min\":1,\"max\":14,\"step\":1,\"bind\":\"/days\"},{\"id\":\"style\",\"component\":\"ChoicePicker\",\"label\":\"Pace\",\"options\":[\"Relaxed\",\"Balanced\",\"Packed\"],\"bind\":\"/pace\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"plan_trip\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Generate Plan\"}],\"data_model\":{\"destination\":\"\",\"days\":5,\"pace\":\"Balanced\"}}.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "surface_id": { "type": "string", "description": "Stable identifier for this UI surface (e.g. 'trip_prefs')" },
-                        "summary": { "type": "string", "description": "Short human-readable title/summary of the surface" },
-                        "root_id": { "type": "string", "description": "ID of the root component (typically a Card or Column)" },
-                        "sendDataModel": { "type": "boolean", "description": "Include authoritative a2uiClientDataModel in committed action payloads" },
-                        "components": {
-                            "type": "array",
-                            "description": "Flat list of A2UI Basic Catalog components (Card, Column, Row, Text, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Tabs, Modal, List, Divider, Icon)",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "id": { "type": "string" },
-                                    "component": { "type": "string" },
-                                    "props": { "type": "object" },
-                                    "children": {},
-                                    "child": { "type": "string" },
-                                    "bind": { "type": "string" },
-                                    "checks": { "type": "array", "description": "Optional validation rules [{condition, message}] (NOT checkbox options; use 'options' on ChoicePicker)" },
-                                    "action_id": { "type": "string" },
-                                    "text": { "type": "string" },
-                                    "label": { "type": "string" },
-                                    "variant": { "type": "string", "description": "ChoicePicker defaults to single selection. Use multipleSelection for multi-select preferences." },
-                                    "placeholder": { "type": "string" },
-                                    "options": { "type": "array" },
-                                    "min": { "type": "number" },
-                                    "max": { "type": "number" },
-                                    "step": { "type": "number" },
-                                    "tabs": { "type": "array" },
-                                    "trigger": { "type": "string" },
-                                    "content": { "type": "string" },
-                                    "disabled": { "type": "boolean" }
-                                },
-                                "required": ["id", "component"],
-                                "additionalProperties": true
-                            }
-                        },
-                        "data_model": { "type": "object", "description": "Initial JSON data model for two-way component bindings" },
-                        "messages": { "type": "array", "description": "Each envelope is keyed by its operation: e.g. {\"updateDataModel\":{\"surfaceId\":\"trip_prefs\",\"path\":\"/days\",\"value\":5}}. Other keys: createSurface, updateComponents, deleteSurface. To answer a submitted form, use the supplied values directly; updates modify the card." }
-                    }
-                }),
-            },
-            tier: ToolTier::Core,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        tool_spec(
+            "render_ui_surface",
+            "Render or update a native interactive A2UI card directly inside the chat (auto-allowed, instant inline UI). Proactively prefer this over plain-text questionnaires or static lists whenever the user benefits from interactive controls: multi-field forms, trip/schedule/budget planners, preference/parameter selectors (ChoicePicker, Slider, CheckBox, DateTimeInput, TextField), tabbed comparisons (Tabs), interactive checklists, quizzes, or decision/action cards (Card + Button). Use `request_user_input` only for a single blocking mid-task question. Let the card present its fields and defaults once. After a form action, fulfil the selected action using the submitted values; leave empty dates unspecified. Example: {\"sendDataModel\":true,\"surface_id\":\"trip_prefs\",\"summary\":\"Trip Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"title\",\"dest\",\"days\",\"style\",\"go\"]},{\"id\":\"title\",\"component\":\"Text\",\"variant\":\"h3\",\"text\":\"Plan your trip\"},{\"id\":\"dest\",\"component\":\"TextField\",\"label\":\"Destination\",\"bind\":\"/destination\"},{\"id\":\"days\",\"component\":\"Slider\",\"label\":\"Days\",\"min\":1,\"max\":14,\"step\":1,\"bind\":\"/days\"},{\"id\":\"style\",\"component\":\"ChoicePicker\",\"label\":\"Pace\",\"options\":[\"Relaxed\",\"Balanced\",\"Packed\"],\"bind\":\"/pace\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"plan_trip\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Generate Plan\"}],\"data_model\":{\"destination\":\"\",\"days\":5,\"pace\":\"Balanced\"}}.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "surface_id": { "type": "string", "description": "Stable identifier for this UI surface (e.g. 'trip_prefs')" },
+                    "summary": { "type": "string", "description": "Short human-readable title/summary of the surface" },
+                    "root_id": { "type": "string", "description": "ID of the root component (typically a Card or Column)" },
+                    "sendDataModel": { "type": "boolean", "description": "Include authoritative a2uiClientDataModel in committed action payloads" },
+                    "components": {
+                        "type": "array",
+                        "description": "Flat list of A2UI Basic Catalog components (Card, Column, Row, Text, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Tabs, Modal, List, Divider, Icon)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "component": { "type": "string" },
+                                "props": { "type": "object" },
+                                "children": {},
+                                "child": { "type": "string" },
+                                "bind": { "type": "string" },
+                                "checks": { "type": "array", "description": "Optional validation rules [{condition, message}] (NOT checkbox options; use 'options' on ChoicePicker)" },
+                                "action_id": { "type": "string" },
+                                "text": { "type": "string" },
+                                "label": { "type": "string" },
+                                "variant": { "type": "string", "description": "ChoicePicker defaults to single selection. Use multipleSelection for multi-select preferences." },
+                                "placeholder": { "type": "string" },
+                                "options": { "type": "array" },
+                                "min": { "type": "number" },
+                                "max": { "type": "number" },
+                                "step": { "type": "number" },
+                                "tabs": { "type": "array" },
+                                "trigger": { "type": "string" },
+                                "content": { "type": "string" },
+                                "disabled": { "type": "boolean" }
+                            },
+                            "required": ["id", "component"],
+                            "additionalProperties": true
+                        }
+                    },
+                    "data_model": { "type": "object", "description": "Initial JSON data model for two-way component bindings" },
+                    "messages": { "type": "array", "description": "Each envelope is keyed by its operation: e.g. {\"updateDataModel\":{\"surfaceId\":\"trip_prefs\",\"path\":\"/days\",\"value\":5}}. Other keys: createSurface, updateComponents, deleteSurface. To answer a submitted form, use the supplied values directly; updates modify the card." }
+                }
+            }),
+            ToolTier::Core,
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        let a = Args(&args);
         let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
         let mut owner = UiSurfaceOwner {
             authority_id: self.authority_id.clone(),
@@ -3011,91 +2723,39 @@ impl ToolHandler for RenderUiSurfaceTool {
             participant_id: "assistant".into(),
             context_id: "conversation".into(),
             originating_run_id: self.originating_run_id.clone().unwrap_or_else(new_id),
-            message_id: self
-                .message_id
-                .clone()
-                .unwrap_or_else(|| format!("ui-{}", now_ms())),
-            part_id: format!(
-                "part-{}",
-                args.get("surface_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("surface")
-            ),
+            message_id: self.message_id.clone().unwrap_or_else(|| format!("ui-{}", now_ms())),
+            part_id: format!("part-{}", a.str_or("surface_id", "surface")),
         };
 
-        // Support v0.9.1 message envelope list or single envelope directly
+        let apply_envelope = |msgs: &[Value], verb: &str, del_msg: &str| -> ToolExecutionResult {
+            match apply_a2ui_messages(&self.suite.store, owner.clone(), msgs) {
+                Ok(Some(snapshot)) => ok_json(
+                    json!({"ui_surface": snapshot, "surface_id": snapshot.identity.surface_id, "revision": snapshot.revision}),
+                    format!("Applied {verb} to '{}' (rev {}, {} nodes)", snapshot.identity.surface_id, snapshot.revision, snapshot.nodes.len()),
+                ),
+                Ok(None) => ok_json(json!({"deleted": true}), del_msg),
+                Err(e) => err_tool("ui_surface_error", e),
+            }
+        };
+
         if let Some(msgs) = args.get("messages").and_then(Value::as_array) {
-            return match apply_a2ui_messages(&self.suite.store, owner, msgs) {
-                Ok(Some(snapshot)) => ToolExecutionResult::ok_structured(
-                    json!({
-                        "ui_surface": snapshot,
-                        "surface_id": snapshot.identity.surface_id,
-                        "revision": snapshot.revision
-                    }),
-                    format!(
-                        "Applied A2UI messages to '{}' (rev {}, {} nodes)",
-                        snapshot.identity.surface_id,
-                        snapshot.revision,
-                        snapshot.nodes.len()
-                    ),
-                ),
-                Ok(None) => ToolExecutionResult::ok_structured(
-                    json!({"deleted": true}),
-                    "Deleted A2UI surface via message envelope",
-                ),
-                Err(e) => ToolExecutionResult::err_structured("ui_surface_error", e, None),
-            };
+            return apply_envelope(msgs, "A2UI messages", "Deleted A2UI surface via message envelope");
         }
-        if args.get("createSurface").is_some()
-            || args.get("updateComponents").is_some()
-            || args.get("updateDataModel").is_some()
-            || args.get("deleteSurface").is_some()
-        {
-            return match apply_a2ui_messages(&self.suite.store, owner, &[args]) {
-                Ok(Some(snapshot)) => ToolExecutionResult::ok_structured(
-                    json!({
-                        "ui_surface": snapshot,
-                        "surface_id": snapshot.identity.surface_id,
-                        "revision": snapshot.revision
-                    }),
-                    format!(
-                        "Applied A2UI envelope to '{}' (rev {}, {} nodes)",
-                        snapshot.identity.surface_id,
-                        snapshot.revision,
-                        snapshot.nodes.len()
-                    ),
-                ),
-                Ok(None) => ToolExecutionResult::ok_structured(
-                    json!({"deleted": true}),
-                    "Deleted A2UI surface via envelope",
-                ),
-                Err(e) => ToolExecutionResult::err_structured("ui_surface_error", e, None),
-            };
+        if A2UI_ENVELOPE_OPS.iter().any(|op| args.get(*op).is_some()) {
+            return apply_envelope(&[args], "A2UI envelope", "Deleted A2UI surface via envelope");
         }
 
-        let surface_id = args
-            .get("surface_id")
-            .or_else(|| args.get("surfaceId"))
-            .or_else(|| args.get("id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
+        let surface_id = a
+            .str_any_trimmed(&["surface_id", "surfaceId", "id"])
+            .map(str::to_string)
             .unwrap_or_else(|| format!("surface-{}", &new_id()[..8]));
         owner.part_id = format!("part-{surface_id}");
-        let summary = args
-            .get("summary")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Interactive UI Surface");
+        let summary = a.str_or("summary", "Interactive UI Surface");
         let data_model = args.get("data_model").cloned().unwrap_or_else(|| json!({}));
-        let send_data_model = args
-            .get("sendDataModel")
-            .or_else(|| args.get("send_data_model"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let send_data_model = a.bool_any(&["sendDataModel", "send_data_model"], false);
         let (root_id, nodes) = match build_nodes_from_spec(&args) {
             Ok(pair) => pair,
-            Err(e) => return ToolExecutionResult::err_structured("invalid_ui_spec", e, None),
+            Err(e) => return err_tool("invalid_ui_spec", e),
         };
         match upsert_ui_surface_with_options(
             &self.suite.store,
@@ -3107,20 +2767,11 @@ impl ToolHandler for RenderUiSurfaceTool {
             data_model,
             send_data_model,
         ) {
-            Ok(snapshot) => ToolExecutionResult::ok_structured(
-                json!({
-                    "ui_surface": snapshot,
-                    "surface_id": surface_id,
-                    "revision": snapshot.revision
-                }),
-                format!(
-                    "Rendered A2UI surface '{}' (rev {}, {} nodes)",
-                    surface_id,
-                    snapshot.revision,
-                    snapshot.nodes.len()
-                ),
+            Ok(snapshot) => ok_json(
+                json!({"ui_surface": snapshot, "surface_id": surface_id, "revision": snapshot.revision}),
+                format!("Rendered A2UI surface '{}' (rev {}, {} nodes)", surface_id, snapshot.revision, snapshot.nodes.len()),
             ),
-            Err(e) => ToolExecutionResult::err_structured("ui_surface_error", e, None),
+            Err(e) => err_tool("ui_surface_error", e),
         }
     }
 }
@@ -3132,44 +2783,35 @@ pub struct DeleteUiSurfaceTool {
 
 impl ToolHandler for DeleteUiSurfaceTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "delete_ui_surface".into(),
-                description: "Remove an existing interactive A2UI surface from the conversation."
-                    .into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "surface_id": { "type": "string" }
-                    },
-                    "required": ["surface_id"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "delete_ui_surface",
+            "Remove an existing interactive A2UI surface from the conversation.",
+            json!({
+                "type": "object",
+                "properties": { "surface_id": { "type": "string" } },
+                "required": ["surface_id"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(surface_id) = args.get("surface_id").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured(
-                "missing_param",
-                "missing 'surface_id'",
-                None,
-            );
+        let surface_id = match Args(&args).req_str("surface_id") {
+            Ok(id) => id,
+            Err(e) => return e,
         };
         let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
         match delete_ui_surface(&self.suite.store, &conversation_id, surface_id) {
-            Ok(Some(snapshot)) => ToolExecutionResult::ok_structured(
+            Ok(Some(snapshot)) => ok_json(
                 json!({"ui_surface": snapshot, "surface_id": surface_id, "deleted": true}),
                 format!("Deleted A2UI surface '{surface_id}'"),
             ),
-            Ok(None) => ToolExecutionResult::ok_structured(
+            Ok(None) => ok_json(
                 json!({"deleted": false, "surface_id": surface_id}),
                 format!("UI surface '{surface_id}' did not exist"),
             ),
-            Err(e) => ToolExecutionResult::err_structured("ui_surface_error", e, None),
+            Err(e) => err_tool("ui_surface_error", e),
         }
     }
 }
@@ -3190,15 +2832,62 @@ mod tests {
         }
     }
 
-    #[test]
-    fn render_ui_surface_tool_is_core_tier_and_resolves_session_id_and_aliases() {
+    fn test_suite() -> (Store, Arc<ModulesSuite>, ToolRegistry, ToolContext) {
         let store = Store::open_in_memory().unwrap();
         let suite = Arc::new(ModulesSuite::new(
             store.clone(),
             std::path::PathBuf::from("."),
             None,
         ));
-        let mut reg = ToolRegistry::with_builtin_tools();
+        (store, suite, ToolRegistry::with_builtin_tools(), ToolContext::new("."))
+    }
+
+    fn set_edit(instance_id: &str, value: Value) -> UiEdit {
+        UiEdit::Set {
+            instance_id: instance_id.into(),
+            binding: "value".into(),
+            value,
+        }
+    }
+
+    fn preview_req(
+        identity: &UiSurfaceIdentity,
+        expected_surface_revision: u64,
+        edits: Vec<UiEdit>,
+        draft_generation: u64,
+    ) -> UiDraftPreviewInput {
+        UiDraftPreviewInput {
+            identity: identity.clone(),
+            expected_surface_revision,
+            edits,
+            draft_generation,
+        }
+    }
+
+    fn interact_req(
+        identity: &UiSurfaceIdentity,
+        expected_surface_revision: u64,
+        edits: Vec<UiEdit>,
+        action: Option<(&str, &str)>,
+    ) -> UiInteraction {
+        UiInteraction {
+            identity: identity.clone(),
+            expected_surface_revision,
+            edits,
+            action: action.map(|(instance_id, action_id)| UiActionRef {
+                instance_id: instance_id.into(),
+                action_id: action_id.into(),
+            }),
+        }
+    }
+
+    fn call_fn(eval: &mut PureEvaluator<'_>, name: &str, args: Value) -> Value {
+        eval.resolve(&json!({"call": name, "args": args}), "").unwrap()
+    }
+
+    #[test]
+    fn render_ui_surface_tool_is_core_tier_and_resolves_session_id_and_aliases() {
+        let (store, suite, mut reg, mut ctx) = test_suite();
         register_tools(&suite, &mut reg);
 
         let tool = reg.get("render_ui_surface").unwrap();
@@ -3206,7 +2895,6 @@ mod tests {
 
         // When registered via `register_tools` (conversation_id = "default"),
         // execution MUST route the surface to `ctx.session_id` and normalize common component aliases.
-        let mut ctx = ToolContext::new(".");
         ctx.session_id = "conv-live-42".into();
         let res = reg.execute(
             "render_ui_surface",
@@ -3256,15 +2944,8 @@ mod tests {
 
     #[test]
     fn a2ui_surface_lifecycle_preview_validation_interaction_and_history() {
-        let store = Store::open_in_memory().unwrap();
-        let suite = Arc::new(ModulesSuite::new(
-            store.clone(),
-            std::path::PathBuf::from("."),
-            None,
-        ));
-        let mut reg = ToolRegistry::with_builtin_tools();
+        let (store, suite, mut reg, ctx) = test_suite();
         register_scoped_tools(&suite, &mut reg, "host-1", "conv-1");
-        let ctx = ToolContext::new(".");
 
         let res = reg.execute(
             "render_ui_surface",
@@ -3284,11 +2965,7 @@ mod tests {
                 "data_model": { "env": "" }
             }),
         );
-        assert!(
-            !res.is_error,
-            "render_ui_surface failed: {}",
-            res.payload.to_model_value()
-        );
+        assert!(!res.is_error, "render_ui_surface failed: {}", res.payload.to_model_value());
         let snap: UiSnapshot =
             serde_json::from_value(res.payload.to_model_value()["ui_surface"].clone()).unwrap();
         assert_eq!(snap.revision, 1);
@@ -3297,59 +2974,27 @@ mod tests {
 
         let bad_preview = preview_ui_surface(
             &store,
-            &UiDraftPreviewInput {
-                identity: snap.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![UiEdit::Set {
-                    instance_id: "env_input".into(),
-                    binding: "value".into(),
-                    value: json!("ab"),
-                }],
-                draft_generation: 2,
-            },
+            &preview_req(&snap.identity, 1, vec![set_edit("env_input", json!("ab"))], 2),
         )
         .unwrap();
-        assert!(!bad_preview.snapshot.nodes["env_input"]
-            .validation_errors
-            .is_empty());
+        assert!(!bad_preview.snapshot.nodes["env_input"].validation_errors.is_empty());
 
         let ok_preview = preview_ui_surface(
             &store,
-            &UiDraftPreviewInput {
-                identity: snap.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![UiEdit::Set {
-                    instance_id: "env_input".into(),
-                    binding: "value".into(),
-                    value: json!("production"),
-                }],
-                draft_generation: 3,
-            },
+            &preview_req(&snap.identity, 1, vec![set_edit("env_input", json!("production"))], 3),
         )
         .unwrap();
-        assert!(ok_preview.snapshot.nodes["env_input"]
-            .validation_errors
-            .is_empty());
-        assert_eq!(
-            ok_preview.snapshot.nodes["env_input"].props["value"],
-            json!("production")
-        );
+        assert!(ok_preview.snapshot.nodes["env_input"].validation_errors.is_empty());
+        assert_eq!(ok_preview.snapshot.nodes["env_input"].props["value"], json!("production"));
 
         let committed = commit_ui_interaction(
             &store,
-            &UiInteraction {
-                identity: snap.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![UiEdit::Set {
-                    instance_id: "env_input".into(),
-                    binding: "value".into(),
-                    value: json!("production"),
-                }],
-                action: Some(UiActionRef {
-                    instance_id: "submit_btn".into(),
-                    action_id: "confirm_deploy".into(),
-                }),
-            },
+            &interact_req(
+                &snap.identity,
+                1,
+                vec![set_edit("env_input", json!("production"))],
+                Some(("submit_btn", "confirm_deploy")),
+            ),
         )
         .unwrap();
         assert_eq!(committed.snapshot.revision, 2);
@@ -3358,22 +3003,14 @@ mod tests {
 
         let hist = read_ui_surface_revision(
             &store,
-            &UiSurfaceRevisionRef {
-                identity: snap.identity.clone(),
-                revision: 1,
-            },
+            &UiSurfaceRevisionRef { identity: snap.identity.clone(), revision: 1 },
         )
         .unwrap()
         .unwrap();
         assert_eq!(hist.phase, "read_only");
-        assert!(hist
-            .nodes
-            .values()
-            .all(|n| n.actions.is_empty() && n.bindings.is_empty()));
+        assert!(hist.nodes.values().all(|n| n.actions.is_empty() && n.bindings.is_empty()));
 
-        let deleted = delete_ui_surface(&store, "conv-1", "deploy_form")
-            .unwrap()
-            .unwrap();
+        let deleted = delete_ui_surface(&store, "conv-1", "deploy_form").unwrap().unwrap();
         assert_eq!(deleted.phase, "deleted");
     }
 
@@ -3389,82 +3026,32 @@ mod tests {
         });
         let mut eval = PureEvaluator::new(&data);
 
+        assert_eq!(call_fn(&mut eval, "email", json!({"value": {"path": "/email"}})), json!(true));
+        assert_eq!(call_fn(&mut eval, "email", json!({"value": {"path": "/bad_email"}})), json!(false));
         assert_eq!(
-            eval.resolve(
-                &json!({"call": "email", "args": {"value": {"path": "/email"}}}),
-                ""
-            )
-            .unwrap(),
-            json!(true)
-        );
-        assert_eq!(
-            eval.resolve(
-                &json!({"call": "email", "args": {"value": {"path": "/bad_email"}}}),
-                ""
-            )
-            .unwrap(),
-            json!(false)
-        );
-        assert_eq!(
-            eval.resolve(
-                &json!({"call": "and", "args": {"values": [
+            call_fn(
+                &mut eval,
+                "and",
+                json!({"values": [
                     {"call": "required", "args": {"value": {"path": "/name"}}},
                     {"call": "length", "args": {"value": {"path": "/name"}, "min": 2, "max": 10}},
                     {"call": "regex", "args": {"value": {"path": "/name"}, "pattern": "^N[a-z]+$"}},
                     {"call": "numeric", "args": {"value": {"path": "/price"}, "min": 100, "max": 2000}},
                     {"call": "not", "args": {"value": false}}
-                ]}}),
-                ""
-            )
-            .unwrap(),
+                ]})
+            ),
             json!(true)
         );
+        assert_eq!(call_fn(&mut eval, "or", json!({"values": [false, true]})), json!(true));
         assert_eq!(
-            eval.resolve(
-                &json!({"call": "or", "args": {"values": [false, true]}}),
-                ""
-            )
-            .unwrap(),
-            json!(true)
-        );
-        assert_eq!(
-            eval.resolve(
-                &json!({"call": "formatString", "args": {"template": "Hello ${/name}, total {count}", "count": {"path": "/count"}}}),
-                ""
-            )
-            .unwrap(),
+            call_fn(&mut eval, "formatString", json!({"template": "Hello ${/name}, total {count}", "count": {"path": "/count"}})),
             json!("Hello Nola, total 3")
         );
+        assert_eq!(call_fn(&mut eval, "formatNumber", json!({"value": {"path": "/price"}, "decimals": 2})), json!("1,234.50"));
+        assert_eq!(call_fn(&mut eval, "formatCurrency", json!({"value": {"path": "/price"}, "currency": "USD"})), json!("$1,234.50"));
+        assert_eq!(call_fn(&mut eval, "formatDate", json!({"value": {"path": "/date"}, "format": "short"})), json!("2026-11-25"));
         assert_eq!(
-            eval.resolve(
-                &json!({"call": "formatNumber", "args": {"value": {"path": "/price"}, "decimals": 2}}),
-                ""
-            )
-            .unwrap(),
-            json!("1,234.50")
-        );
-        assert_eq!(
-            eval.resolve(
-                &json!({"call": "formatCurrency", "args": {"value": {"path": "/price"}, "currency": "USD"}}),
-                ""
-            )
-            .unwrap(),
-            json!("$1,234.50")
-        );
-        assert_eq!(
-            eval.resolve(
-                &json!({"call": "formatDate", "args": {"value": {"path": "/date"}, "format": "short"}}),
-                ""
-            )
-            .unwrap(),
-            json!("2026-11-25")
-        );
-        assert_eq!(
-            eval.resolve(
-                &json!({"call": "pluralize", "args": {"count": {"path": "/count"}, "one": "{count} item", "other": "{count} items"}}),
-                ""
-            )
-            .unwrap(),
+            call_fn(&mut eval, "pluralize", json!({"count": {"path": "/count"}, "one": "{count} item", "other": "{count} items"})),
             json!("3 items")
         );
 
@@ -3681,19 +3268,12 @@ mod tests {
         // 2. Commit edit + action -> includes authoritative a2uiClientDataModel
         let committed = commit_ui_interaction(
             &store,
-            &UiInteraction {
-                identity: snap1.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![UiEdit::Set {
-                    instance_id: "input_0".into(),
-                    binding: "value".into(),
-                    value: json!("Updated Title"),
-                }],
-                action: Some(UiActionRef {
-                    instance_id: "btn_submit".into(),
-                    action_id: "save_form".into(),
-                }),
-            },
+            &interact_req(
+                &snap1.identity,
+                1,
+                vec![set_edit("input_0", json!("Updated Title"))],
+                Some(("btn_submit", "save_form")),
+            ),
         )
         .unwrap();
         assert_eq!(committed.snapshot.revision, 2);
@@ -3753,33 +3333,17 @@ mod tests {
 
         let disabled_err = commit_ui_interaction(
             &store,
-            &UiInteraction {
-                identity: s1.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![UiEdit::Set {
-                    instance_id: "locked".into(),
-                    binding: "value".into(),
-                    value: json!("hacked"),
-                }],
-                action: None,
-            },
+            &interact_req(&s1.identity, 1, vec![set_edit("locked", json!("hacked"))], None),
         )
         .unwrap_err();
         assert!(disabled_err.contains("disabled"));
 
-        let del = delete_ui_surface(&store, "conv-g", "panel")
-            .unwrap()
-            .unwrap();
+        let del = delete_ui_surface(&store, "conv-g", "panel").unwrap().unwrap();
         assert_eq!(del.phase, "deleted");
 
         let s2 = upsert_ui_surface(
-            &store,
-            test_owner("conv-g"),
-            "panel",
-            "Second generation",
-            Some("locked".into()),
-            nodes.clone(),
-            json!({"val": "fresh"}),
+            &store, test_owner("conv-g"), "panel", "Second generation",
+            Some("locked".into()), nodes.clone(), json!({"val": "fresh"}),
         )
         .unwrap();
         assert_eq!(s2.identity.generation, 2);
@@ -3788,53 +3352,34 @@ mod tests {
 
         let huge_summary = "x".repeat(MAX_SUMMARY_BYTES + 1);
         let summary_err = upsert_ui_surface(
-            &store,
-            test_owner("conv-g"),
-            "panel",
-            &huge_summary,
-            Some("locked".into()),
-            nodes.clone(),
-            json!({}),
+            &store, test_owner("conv-g"), "panel", &huge_summary,
+            Some("locked".into()), nodes.clone(), json!({}),
         )
         .unwrap_err();
         assert!(summary_err.contains("summary"));
 
         for i in 0..MAX_ACTIVE_SURFACES_PER_CONVERSATION {
             upsert_ui_surface(
-                &store,
-                test_owner("conv-limit"),
-                &format!("surf-{i}"),
-                "ok",
-                Some("locked".into()),
-                nodes.clone(),
-                json!({}),
+                &store, test_owner("conv-limit"), &format!("surf-{i}"), "ok",
+                Some("locked".into()), nodes.clone(), json!({}),
             )
             .unwrap();
         }
         let limit_err = upsert_ui_surface(
-            &store,
-            test_owner("conv-limit"),
-            "surf-overflow",
-            "ok",
-            Some("locked".into()),
-            nodes.clone(),
-            json!({}),
+            &store, test_owner("conv-limit"), "surf-overflow", "ok",
+            Some("locked".into()), nodes.clone(), json!({}),
         )
         .unwrap_err();
         assert!(limit_err.contains("maximum 8"));
 
         let huge_interaction_err = commit_ui_interaction(
             &store,
-            &UiInteraction {
-                identity: s2.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![UiEdit::Set {
-                    instance_id: "locked".into(),
-                    binding: "value".into(),
-                    value: json!("a".repeat(MAX_INTERACTION_PAYLOAD_BYTES + 100)),
-                }],
-                action: None,
-            },
+            &interact_req(
+                &s2.identity,
+                1,
+                vec![set_edit("locked", json!("a".repeat(MAX_INTERACTION_PAYLOAD_BYTES + 100)))],
+                None,
+            ),
         )
         .unwrap_err();
         assert!(huge_interaction_err.contains("budget"));
@@ -4029,68 +3574,32 @@ mod tests {
         // Disabled button action must be rejected
         let disabled_act_err = commit_ui_interaction(
             &store,
-            &UiInteraction {
-                identity: s1.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![],
-                action: Some(UiActionRef {
-                    instance_id: "btn".into(),
-                    action_id: "go".into(),
-                }),
-            },
+            &interact_req(&s1.identity, 1, vec![], Some(("btn", "go"))),
         )
         .unwrap_err();
         assert!(disabled_act_err.contains("disabled"), "got: {disabled_act_err}");
 
         // Delete surface -> preview must reject deleted surface
         let _ = delete_ui_surface(&store, "conv-guards", "g_surf").unwrap();
-        let del_preview_err = preview_ui_surface(
-            &store,
-            &UiDraftPreviewInput {
-                identity: s1.identity.clone(),
-                expected_surface_revision: 2,
-                edits: vec![],
-                draft_generation: 1,
-            },
-        )
-        .unwrap_err();
+        let del_preview_err =
+            preview_ui_surface(&store, &preview_req(&s1.identity, 2, vec![], 1)).unwrap_err();
         assert!(del_preview_err.contains("deleted"), "got: {del_preview_err}");
 
         // Recreate surface -> generation bumps to 2
         let s2 = upsert_ui_surface(
-            &store,
-            test_owner("conv-guards"),
-            "g_surf",
-            "Guards Gen 2",
-            root,
-            nodes,
-            json!({}),
+            &store, test_owner("conv-guards"), "g_surf", "Guards Gen 2", root, nodes, json!({}),
         )
         .unwrap();
         assert_eq!(s2.identity.generation, 2);
 
         // Stale gen 1 identity rejected/missing across preview, revision, and changes
-        let gen_preview_err = preview_ui_surface(
-            &store,
-            &UiDraftPreviewInput {
-                identity: s1.identity.clone(),
-                expected_surface_revision: 1,
-                edits: vec![],
-                draft_generation: 2,
-            },
-        )
-        .unwrap_err();
-        assert!(
-            gen_preview_err.contains("generation conflict"),
-            "got: {gen_preview_err}"
-        );
+        let gen_preview_err =
+            preview_ui_surface(&store, &preview_req(&s1.identity, 1, vec![], 2)).unwrap_err();
+        assert!(gen_preview_err.contains("generation conflict"), "got: {gen_preview_err}");
 
         let rev_stale = read_ui_surface_revision(
             &store,
-            &UiSurfaceRevisionRef {
-                identity: s1.identity.clone(),
-                revision: 1,
-            },
+            &UiSurfaceRevisionRef { identity: s1.identity.clone(), revision: 1 },
         )
         .unwrap();
         assert!(rev_stale.is_none());
@@ -4130,13 +3639,7 @@ mod tests {
         .is_err());
 
         // Turn-scoped registration stamps originating_run_id, message_id, and part_id
-        let store = Store::open_in_memory().unwrap();
-        let suite = Arc::new(ModulesSuite::new(
-            store.clone(),
-            std::path::PathBuf::from("."),
-            None,
-        ));
-        let mut reg = ToolRegistry::with_builtin_tools();
+        let (store, suite, mut reg, ctx) = test_suite();
         register_scoped_tools_with_turn(
             &suite,
             &mut reg,
@@ -4145,7 +3648,6 @@ mod tests {
             Some("run-abc"),
             Some("msg-xyz"),
         );
-        let ctx = ToolContext::new(".");
         let res = reg.execute(
             "render_ui_surface",
             &ctx,
@@ -4167,15 +3669,8 @@ mod tests {
 
     #[test]
     fn real_llm_omitted_bindings_string_options_and_button_action_auto_repair() {
-        let store = Store::open_in_memory().unwrap();
-        let suite = Arc::new(ModulesSuite::new(
-            store.clone(),
-            std::path::PathBuf::from("."),
-            None,
-        ));
-        let mut reg = ToolRegistry::with_builtin_tools();
+        let (store, suite, mut reg, ctx) = test_suite();
         register_scoped_tools(&suite, &mut reg, "epoch-1", "conv-paris");
-        let ctx = ToolContext::new(".");
 
         // Exact payload emitted by openrouter/free on macOS:
         // omitted bindings on TextField/Slider/ChoicePicker, string-array options,
@@ -4237,15 +3732,9 @@ mod tests {
     #[test]
     fn flat_a2ui_envelope_and_input_trigger_stripping() {
         let store = Store::open_in_memory().unwrap();
-        let owner = UiSurfaceOwner {
-            authority_id: "local".into(),
-            conversation_id: "conv-flat".into(),
-            participant_id: "assistant".into(),
-            context_id: "conversation".into(),
-            originating_run_id: "run-1".into(),
-            message_id: "msg-1".into(),
-            part_id: "part-trip".into(),
-        };
+        let mut owner = test_owner("conv-flat");
+        owner.authority_id = "local".into();
+        owner.part_id = "part-trip".into();
 
         // 1. Flat discriminated envelopes using `type` and `op`, including `updateDataModel` with `data`
         let messages = vec![

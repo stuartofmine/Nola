@@ -1,8 +1,8 @@
 package com.nola.data.remote.mobile_crypto
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -36,10 +36,7 @@ object MobileCrypto {
     private const val ALG = "AES-256-GCM"
     private const val VERSION = 1
     private const val GCM_TAG_LENGTH = 128
-    private val json = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = false
-    }
+    private val json = NolaJson.Default
 
     fun encryptJson(payload: Map<String, Any?>, token: String): EncryptedEnvelope {
         return encryptJsonObject(payload.toJsonObject(), token)

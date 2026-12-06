@@ -39,6 +39,14 @@ export function workspaceUnloadScope(): (event: Event) => boolean {
         return requested === undefined || requested === owner;
     };
 }
+export function workspaceBeforeUnload(shouldBlock: () => boolean): (event: BeforeUnloadEvent) => void {
+    const accepts = workspaceUnloadScope();
+    return event => {
+        if (!accepts(event) || !shouldBlock()) return;
+        event.preventDefault();
+        event.returnValue = '';
+    };
+}
 export function workspaceTabCloseEvent(key: string): Event {
     const event: ScopedUnloadEvent = new Event('beforeunload', {cancelable: true});
     event[tabCloseOwner] = key;

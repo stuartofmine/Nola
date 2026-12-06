@@ -18,7 +18,17 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::db::ensure_parent_dir;
 use crate::StoreError;
+
+fn parse_master_key(bytes: &[u8]) -> Result<[u8; 32], StoreError> {
+    if bytes.len() != 32 {
+        return Err(StoreError::Crypto("invalid master key length".into()));
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(bytes);
+    Ok(key)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct VaultFile {
@@ -93,24 +103,13 @@ impl Drop for Vault {
 impl Vault {
     /// Open or initialize a vault at `vault_path` (key stored in `<vault_path>.key` with mode 0600).
     pub fn open(vault_path: PathBuf) -> Result<Self, StoreError> {
-        if let Some(parent) = vault_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
+        ensure_parent_dir(&vault_path)?;
         let lock_path = PathBuf::from(format!("{}.lock", vault_path.display()));
         let _flock = acquire_blocking_flock(&lock_path)?;
 
         let key_path = PathBuf::from(format!("{}.key", vault_path.display()));
         let master_key = match fs::read(&key_path) {
-            Ok(bytes) => {
-                if bytes.len() != 32 {
-                    return Err(StoreError::Crypto("invalid master key length".into()));
-                }
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&bytes);
-                key
-            }
+            Ok(bytes) => parse_master_key(&bytes)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mut key = [0u8; 32];
                 getrandom::getrandom(&mut key)
@@ -131,13 +130,7 @@ impl Vault {
                         key
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let bytes = fs::read(&key_path)?;
-                        if bytes.len() != 32 {
-                            return Err(StoreError::Crypto("invalid master key length".into()));
-                        }
-                        let mut existing = [0u8; 32];
-                        existing.copy_from_slice(&bytes);
-                        existing
+                        parse_master_key(&fs::read(&key_path)?)?
                     }
                     Err(err) => return Err(StoreError::Io(err)),
                 }
@@ -155,11 +148,31 @@ impl Vault {
         })
     }
 
-    pub fn set_secret(&self, name: &str, plaintext: &str) -> Result<(), StoreError> {
-        let mut cache = self
-            .mu
+    fn lock_cache(&self) -> Result<std::sync::MutexGuard<'_, Option<CachedVaultFile>>, StoreError> {
+        self.mu
             .lock()
-            .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
+            .map_err(|_| StoreError::Other("vault mutex poisoned".into()))
+    }
+
+    fn persist_and_cache(
+        &self,
+        cache: &mut Option<CachedVaultFile>,
+        file: VaultFile,
+    ) -> Result<(), StoreError> {
+        let serialized = serde_json::to_vec_pretty(&file)?;
+        *cache = None;
+        atomic_write_restricted(&self.vault_path, &serialized)?;
+        if let Ok(meta) = fs::metadata(&self.vault_path) {
+            *cache = Some(CachedVaultFile {
+                stamp: FileStamp::from_metadata(&meta),
+                file,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn set_secret(&self, name: &str, plaintext: &str) -> Result<(), StoreError> {
+        let mut cache = self.lock_cache()?;
         let _flock = acquire_blocking_flock(&self.lock_path)?;
 
         let mut file = self
@@ -191,23 +204,11 @@ impl Vault {
                 ciphertext_b64: B64.encode(ct),
             },
         );
-        let serialized = serde_json::to_vec_pretty(&file)?;
-        *cache = None;
-        atomic_write_restricted(&self.vault_path, &serialized)?;
-        if let Ok(meta) = fs::metadata(&self.vault_path) {
-            *cache = Some(CachedVaultFile {
-                stamp: FileStamp::from_metadata(&meta),
-                file,
-            });
-        }
-        Ok(())
+        self.persist_and_cache(&mut cache, file)
     }
 
     pub fn get_secret(&self, name: &str) -> Result<Option<String>, StoreError> {
-        let mut cache = self
-            .mu
-            .lock()
-            .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
+        let mut cache = self.lock_cache()?;
         let Some(file) = self.load_file_cached(&mut cache)? else {
             return Ok(None);
         };
@@ -239,10 +240,7 @@ impl Vault {
     }
 
     pub fn delete_secret(&self, name: &str) -> Result<bool, StoreError> {
-        let mut cache = self
-            .mu
-            .lock()
-            .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
+        let mut cache = self.lock_cache()?;
         let _flock = acquire_blocking_flock(&self.lock_path)?;
 
         let mut file = match self.load_file_cached(&mut cache)? {
@@ -251,24 +249,13 @@ impl Vault {
         };
         let removed = file.entries.remove(name).is_some();
         if removed {
-            let serialized = serde_json::to_vec_pretty(&file)?;
-            *cache = None;
-            atomic_write_restricted(&self.vault_path, &serialized)?;
-            if let Ok(meta) = fs::metadata(&self.vault_path) {
-                *cache = Some(CachedVaultFile {
-                    stamp: FileStamp::from_metadata(&meta),
-                    file,
-                });
-            }
+            self.persist_and_cache(&mut cache, file)?;
         }
         Ok(removed)
     }
 
     pub fn list_keys(&self) -> Result<Vec<String>, StoreError> {
-        let mut cache = self
-            .mu
-            .lock()
-            .map_err(|_| StoreError::Other("vault mutex poisoned".into()))?;
+        let mut cache = self.lock_cache()?;
         let Some(file) = self.load_file_cached(&mut cache)? else {
             return Ok(Vec::new());
         };
@@ -535,17 +522,15 @@ pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> Result<(), StoreErr
     let mut f = opts.open(&tmp_path)?;
     let write_res = f.write_all(bytes).and_then(|_| f.sync_all());
     drop(f);
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(StoreError::Io(e));
-    }
-    if let Err(e) = protect_private_path(&tmp_path) {
+    let res: Result<(), StoreError> = (|| {
+        write_res?;
+        protect_private_path(&tmp_path)?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if let Err(e) = res {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
-    }
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(StoreError::Io(e));
     }
     #[cfg(windows)]
     {

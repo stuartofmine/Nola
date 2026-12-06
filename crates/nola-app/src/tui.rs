@@ -3709,7 +3709,7 @@ impl TuiApp {
                 self.should_exit = true;
             }
             "/help" => {
-                self.push_system(format_tui_help(self.locale));
+                self.push_system(self.locale.format_tui_help());
             }
             "/clear" => {
                 self.clear_transcript();
@@ -10221,20 +10221,12 @@ fn format_permission_summary(tool_name: &str, target_key: &str, args: &Value) ->
     PrivacyRedactor::redact_text(&raw)
 }
 
-fn format_context_usage_line(
-    route: &ModelRouteConfig,
-    latest_usage: &TokenUsage,
-    locale: TuiLocale,
-) -> String {
-    locale.format_context_usage_line(route, latest_usage)
-}
-
 fn print_context_usage_footer(
     route: &ModelRouteConfig,
     latest_usage: &TokenUsage,
     locale: TuiLocale,
 ) {
-    let line = format_context_usage_line(route, latest_usage, locale);
+    let line = locale.format_context_usage_line(route, latest_usage);
     let mut out = io::stdout().lock();
     let _ = out.queue(SetAttribute(Attribute::Dim));
     let _ = write!(out, "{line}");
@@ -10354,10 +10346,6 @@ pub(crate) fn memory_not_found(id: &str, lang: Option<&str>) -> String {
         "Souvenir introuvable", "Запись памяти не найдена",
     ]);
     format!("{message}: {id}")
-}
-
-fn format_tui_help(locale: TuiLocale) -> String {
-    locale.format_tui_help()
 }
 
 // ============================================================================

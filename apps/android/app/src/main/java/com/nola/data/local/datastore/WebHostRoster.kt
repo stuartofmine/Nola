@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.data.local.datastore
 
+import com.nola.core.NolaJson
 import com.nola.data.remote.api.isLocalOrPrivateWebHost
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
 import com.nola.data.remote.dto.VerifiedHostTransport
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.net.URI
 
 @Serializable
@@ -41,10 +41,7 @@ data class WebHostRosterState(
         get() = activeHostId?.let { id -> hosts.firstOrNull { it.id == id } }
 }
 
-private val rosterJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-}
+private val rosterJson = NolaJson.Wire
 
 internal fun defaultWebHostDisplayName(address: String): String {
     val parsed = runCatching { URI(address) }.getOrNull()

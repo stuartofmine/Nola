@@ -11,7 +11,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 @Serializable
 enum class AgentCoreMemoryScope {
@@ -155,11 +154,7 @@ data class AgentCoreMemorySelectionPlan(
 )
 
 object AgentCoreMemorySelection {
-    private val json = Json {
-        ignoreUnknownKeys = false
-        explicitNulls = false
-        encodeDefaults = true
-    }
+    private val json = NolaJson.StrictNoNulls
 
     val isAvailable: Boolean
         get() = AgentCoreNative.isMemorySelectionAvailable

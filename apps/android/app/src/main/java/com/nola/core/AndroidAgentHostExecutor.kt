@@ -414,39 +414,6 @@ class AndroidAgentHostExecutor(
             )
         }
 
-    private suspend fun fetchNetworkResource(request: AndroidAgentHostCallRequest): AndroidAgentHostCallResult =
-        withContext(Dispatchers.IO) {
-            val raw = request.arguments.text("url") ?: error("A network host call requires url")
-            val url = URL(raw)
-            require(url.protocol == "http" || url.protocol == "https") {
-                "Only HTTP(S) URLs are allowed"
-            }
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                instanceFollowRedirects = false
-                setRequestProperty("Accept", "application/json, text/plain, text/html;q=0.8, */*;q=0.1")
-            }
-            try {
-                val status = connection.responseCode
-                val source = if (status in 200..299) connection.inputStream else connection.errorStream
-                val bytes = source?.use { readLimited(it, MAX_NETWORK_BYTES) } ?: ByteArray(0)
-                AndroidAgentHostCallResult(
-                    callId = request.callId,
-                    output = buildJsonObject {
-                        put("url", url.toString())
-                        put("status", status)
-                        put("content_type", connection.contentType.orEmpty())
-                        put("body", bytes.decodeToString())
-                    },
-                    isError = status !in 200..299
-                )
-            } finally {
-                connection.disconnect()
-            }
-        }
-
     private suspend fun accessClipboard(request: AndroidAgentHostCallRequest): AndroidAgentHostCallResult =
         withContext(Dispatchers.Main.immediate) {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

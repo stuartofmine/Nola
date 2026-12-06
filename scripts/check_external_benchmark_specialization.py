@@ -30,18 +30,21 @@ def benchmark_literals() -> set[str]:
     literals = {"evals/benchmarks"}
     literals.update(str(case["id"]) for case in longmem["cases"] + terminal["cases"])
     for entry in longmem["cases"]:
-        case = json.loads(
-            (BENCHMARK_ROOT / "longmemeval" / entry["source_path"]).read_text(
-                encoding="utf-8"
-            )
-        )
+        case_path = BENCHMARK_ROOT / "longmemeval" / entry["source_path"]
+        if not case_path.is_file():
+            continue
+        case = json.loads(case_path.read_text(encoding="utf-8"))
         for key in ("question", "answer"):
             value = str(case.get(key) or "").strip()
             if len(value) >= 32:
                 literals.add(value)
     for entry in terminal["cases"]:
-        task = BENCHMARK_ROOT / "terminal-bench" / entry["source_path"]
-        instruction = (task / "instruction.md").read_text(encoding="utf-8").strip()
+        instruction_path = (
+            BENCHMARK_ROOT / "terminal-bench" / entry["source_path"] / "instruction.md"
+        )
+        if not instruction_path.is_file():
+            continue
+        instruction = instruction_path.read_text(encoding="utf-8").strip()
         if len(instruction) >= 32:
             literals.add(instruction)
         for line in instruction.splitlines():

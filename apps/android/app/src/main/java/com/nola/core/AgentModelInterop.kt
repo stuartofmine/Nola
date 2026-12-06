@@ -2,7 +2,6 @@
 
 package com.nola.core
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -22,7 +21,7 @@ data class AgentParsedModelOutput(
 )
 
 object AgentModelInterop {
-    private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val json = NolaJson.Lenient
 
     fun stitchContinuation(accumulated: String, continuation: String): String? {
         val input = buildJsonObject {

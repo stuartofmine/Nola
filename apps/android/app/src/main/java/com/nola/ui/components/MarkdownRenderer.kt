@@ -915,32 +915,6 @@ private class MeasuredMarkdownTextView(
     }
 }
 
-@Composable
-private fun PlainMarkdownRenderer(
-    text: String,
-    modifier: Modifier = Modifier
-) {
-    val blocks = remember(text) { parseMarkdownBlocks(text) }
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        blocks.forEachIndexed { index, block ->
-            when (block) {
-                is MarkdownBlock.Heading -> MarkdownHeading(block)
-                is MarkdownBlock.Paragraph -> MarkdownParagraph(block)
-                is MarkdownBlock.CodeBlock -> MarkdownCodeBlock(block)
-                is MarkdownBlock.UnorderedList -> MarkdownList(block)
-                is MarkdownBlock.OrderedList -> MarkdownOrderedList(block)
-                is MarkdownBlock.Blockquote -> MarkdownBlockquote(block)
-                is MarkdownBlock.HorizontalRule -> MarkdownHR()
-                is MarkdownBlock.Table -> MarkdownTable(block)
-            }
-            if (index < blocks.size - 1) {
-                Spacer(Modifier.height(4.dp))
-            }
-        }
-    }
-}
-
 internal fun containsCjkInLatex(latex: String): Boolean =
     latex.any { ch ->
         val code = ch.code
@@ -1535,14 +1509,6 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     }
 
     return blocks
-}
-
-private fun takeCodePointSlice(source: String, startIndex: Int, maxCodePoints: Int): String {
-    if (startIndex >= source.length || maxCodePoints <= 0) return ""
-    val available = source.codePointCount(startIndex, source.length)
-    val codePoints = min(maxCodePoints, available)
-    val endIndex = source.offsetByCodePoints(startIndex, codePoints)
-    return source.substring(startIndex, endIndex)
 }
 
 fun parseInline(text: String): List<MarkdownInline> {

@@ -19,11 +19,15 @@ use nola_tools::{SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, AutomationRecord, CapabilityDomain, FrozenSystemBlock, HostCapabilities,
     MessagingChannel, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse,
-    StructuredModelRequest, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier,
+    StructuredModelRequest, ToolExecutionResult, ToolSpec,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::tool_helpers::{
+    deferred_spec, delete_record_res, err_tool, list_records_res, ok_json, unsupported_action,
+    upsert_record_res, Args,
+};
 use crate::ModulesSuite;
 
 pub const KIND_AUTOMATION: &str = "automation";
@@ -168,195 +172,59 @@ pub fn build_outbound_webhook_payload(kind: &str, text: &str, chat_id: Option<&s
     }
 }
 
+fn first_ptr<'a>(payload: &'a Value, ptrs: &[&str]) -> Option<&'a Value> {
+    ptrs.iter().find_map(|p| payload.pointer(p))
+}
+
+fn first_ptr_str(payload: &Value, ptrs: &[&str]) -> Option<String> {
+    first_ptr(payload, ptrs)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// Parse an inbound webhook payload from Slack, Discord, Telegram, WeCom/WeChat,
 /// Feishu/Lark, DingTalk, WhatsApp Cloud API, Email relay, or generic JSON webhook.
 pub fn parse_inbound_webhook_payload(kind: &str, payload: &Value) -> Result<Value, String> {
     let norm_kind = kind.trim().to_ascii_lowercase();
-    let (text, chat_id, sender) = match norm_kind.as_str() {
-        "slack" => {
-            let txt = payload
-                .get("text")
-                .or_else(|| payload.pointer("/event/text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("channel")
-                .or_else(|| payload.pointer("/event/channel"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .get("user_name")
-                .or_else(|| payload.get("user"))
-                .or_else(|| payload.pointer("/event/user"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        "discord" => {
-            let txt = payload
-                .get("content")
-                .or_else(|| payload.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("channel_id")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .pointer("/author/username")
-                .or_else(|| payload.get("username"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        "telegram" => {
-            let txt = payload
-                .get("text")
-                .or_else(|| payload.pointer("/message/text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("chat_id")
-                .or_else(|| payload.pointer("/message/chat/id"))
-                .map(|v| match v {
-                    Value::String(s) => s.clone(),
-                    Value::Number(n) => n.to_string(),
-                    _ => String::new(),
-                })
-                .filter(|s| !s.is_empty());
-            let user = payload
-                .pointer("/message/from/username")
-                .or_else(|| payload.get("from"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        "wechat" | "wecom" => {
-            let txt = payload
-                .pointer("/text/content")
-                .or_else(|| payload.get("Content"))
-                .or_else(|| payload.get("content"))
-                .or_else(|| payload.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("ChatId")
-                .or_else(|| payload.get("chat_id"))
-                .or_else(|| payload.get("FromUserName"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .get("FromUserName")
-                .or_else(|| payload.get("sender"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        "feishu" | "lark" => {
-            let raw_content = payload
-                .pointer("/event/message/content")
-                .or_else(|| payload.pointer("/content/text"))
-                .or_else(|| payload.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let txt = serde_json::from_str::<Value>(raw_content)
-                .ok()
-                .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(ToString::to_string))
-                .unwrap_or_else(|| raw_content.to_string());
-            let ch = payload
-                .pointer("/event/message/chat_id")
-                .or_else(|| payload.get("chat_id"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .pointer("/event/sender/sender_id/open_id")
-                .or_else(|| payload.get("sender"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt, ch, user)
-        }
-        "dingtalk" => {
-            let txt = payload
-                .pointer("/text/content")
-                .or_else(|| payload.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("conversationId")
-                .or_else(|| payload.get("chat_id"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .get("senderNick")
-                .or_else(|| payload.get("senderId"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        "whatsapp" => {
-            let txt = payload
-                .pointer("/entry/0/changes/0/value/messages/0/text/body")
-                .or_else(|| payload.pointer("/text/body"))
-                .or_else(|| payload.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .pointer("/entry/0/changes/0/value/messages/0/from")
-                .or_else(|| payload.get("from"))
-                .or_else(|| payload.get("chat_id"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .pointer("/entry/0/changes/0/value/contacts/0/profile/name")
-                .or_else(|| payload.get("from"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        "email" => {
-            let txt = payload
-                .get("text")
-                .or_else(|| payload.get("body"))
-                .or_else(|| payload.get("subject"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("from")
-                .or_else(|| payload.get("reply_to"))
-                .or_else(|| payload.get("chat_id"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .get("from")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
-        _ => {
-            let txt = payload
-                .get("text")
-                .or_else(|| payload.get("content"))
-                .or_else(|| payload.get("message"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ch = payload
-                .get("chat_id")
-                .or_else(|| payload.get("channel"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let user = payload
-                .get("sender")
-                .or_else(|| payload.get("user"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            (txt.to_string(), ch, user)
-        }
+    let (txt_ptrs, ch_ptrs, user_ptrs): (&[&str], &[&str], &[&str]) = match norm_kind.as_str() {
+        "slack" => (&["/text", "/event/text"], &["/channel", "/event/channel"], &["/user_name", "/user", "/event/user"]),
+        "discord" => (&["/content", "/text"], &["/channel_id"], &["/author/username", "/username"]),
+        "telegram" => (&["/text", "/message/text"], &["/chat_id", "/message/chat/id"], &["/message/from/username", "/from"]),
+        "wechat" | "wecom" => (&["/text/content", "/Content", "/content", "/text"], &["/ChatId", "/chat_id", "/FromUserName"], &["/FromUserName", "/sender"]),
+        "feishu" | "lark" => (&["/event/message/content", "/content/text", "/text"], &["/event/message/chat_id", "/chat_id"], &["/event/sender/sender_id/open_id", "/sender"]),
+        "dingtalk" => (&["/text/content", "/text"], &["/conversationId", "/chat_id"], &["/senderNick", "/senderId"]),
+        "whatsapp" => (
+            &["/entry/0/changes/0/value/messages/0/text/body", "/text/body", "/text"],
+            &["/entry/0/changes/0/value/messages/0/from", "/from", "/chat_id"],
+            &["/entry/0/changes/0/value/contacts/0/profile/name", "/from"],
+        ),
+        "email" => (&["/text", "/body", "/subject"], &["/from", "/reply_to", "/chat_id"], &["/from"]),
+        _ => (&["/text", "/content", "/message"], &["/chat_id", "/channel"], &["/sender", "/user"]),
     };
+    let raw_text = first_ptr_str(payload, txt_ptrs).unwrap_or_default();
+    let text = if matches!(norm_kind.as_str(), "feishu" | "lark") {
+        serde_json::from_str::<Value>(&raw_text)
+            .ok()
+            .and_then(|v| v["text"].as_str().map(str::to_string))
+            .unwrap_or(raw_text)
+    } else {
+        raw_text
+    };
+    let chat_id = if norm_kind == "telegram" {
+        first_ptr(payload, ch_ptrs)
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .filter(|s| !s.is_empty())
+    } else {
+        first_ptr_str(payload, ch_ptrs)
+    };
+    let sender = first_ptr_str(payload, user_ptrs);
 
     if text.trim().is_empty() {
-        return Err(format!(
-            "inbound '{norm_kind}' webhook payload missing text/content"
-        ));
+        return Err(format!("inbound '{norm_kind}' webhook payload missing text/content"));
     }
 
     Ok(json!({
@@ -914,160 +782,103 @@ struct AutomationManageTool {
 
 impl ToolHandler for AutomationManageTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "automation_manage".into(),
-                description: "Create, list, enable/disable, or delete scheduled Automations.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["create", "list", "enable", "disable", "delete"] },
-                        "id": { "type": "string" },
-                        "name": { "type": "string" },
-                        "schedule": { "type": "string", "description": "Five-field UTC cron expression: minute hour day-of-month month weekday. For 09:30 UTC daily use 30 9 * * *. Convert the requested time to UTC." },
-                        "prompt": { "type": "string", "description": "Instructions for one execution when the schedule fires. Include the work, destination and success condition. Omit instructions about creating, enabling, deferring or scheduling this automation." },
-                        "enabled": { "type": "boolean" }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "automation_manage",
+            "Create, list, enable/disable, or delete scheduled Automations.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "enable", "disable", "delete"] },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "schedule": { "type": "string", "description": "Five-field UTC cron expression: minute hour day-of-month month weekday. For 09:30 UTC daily use 30 9 * * *. Convert the requested time to UTC." },
+                    "prompt": { "type": "string", "description": "Instructions for one execution when the schedule fires. Include the work, destination and success condition. Omit instructions about creating, enabling, deferring or scheduling this automation." },
+                    "enabled": { "type": "boolean" }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action_norm = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let a = Args(&args);
+        let action_norm = a.action_lower();
         let action = match action_norm.as_str() {
             "create" | "add" | "new" => "create",
             "list" | "ls" | "get" => "list",
             "enable" | "resume" => "enable",
             "disable" | "pause" => "disable",
             "delete" | "remove" => "delete",
-            other => {
-                return ToolExecutionResult::err_structured(
-                    "invalid_action",
-                    format!("unsupported automation action '{other}'"),
-                    None,
-                );
-            }
+            other => return unsupported_action("automation", other),
         };
-        let id_arg = args
-            .get("id")
-            .or_else(|| args.get("automation_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let id_arg = a.str_any_trimmed(&["id", "automation_id"]);
 
         match action {
             "create" => {
                 let rec = AutomationRecord {
-                    id: id_arg.map(ToString::to_string).unwrap_or_else(new_id),
-                    name: args
-                        .get("name")
-                        .or_else(|| args.get("title"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Automation")
-                        .to_string(),
-                    schedule: args
-                        .get("schedule")
-                        .or_else(|| args.get("cron"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("0 * * * *")
-                        .to_string(),
-                    prompt: args
-                        .get("prompt")
-                        .or_else(|| args.get("task"))
-                        .or_else(|| args.get("message"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
+                    id: id_arg.map(str::to_string).unwrap_or_else(new_id),
+                    name: a.str_any_trimmed(&["name", "title"]).unwrap_or("Automation").to_string(),
+                    schedule: a.str_any_trimmed(&["schedule", "cron"]).unwrap_or("0 * * * *").to_string(),
+                    prompt: a.str_any(&["prompt", "task", "message"]).unwrap_or("").to_string(),
                     workspace_root: self.suite.workspace_root.display().to_string(),
-                    enabled: args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                    enabled: a.bool("enabled", true),
                     last_run_ms: None,
                     updated_at_ms: now_ms(),
                 };
                 if !crate::scheduler::valid_cron_expression(&rec.schedule) {
-                    return ToolExecutionResult::err_structured("invalid_schedule",
+                    return ToolExecutionResult::err_structured(
+                        "invalid_schedule",
                         "Provide a five-field UTC cron expression (minute hour day-of-month month weekday).",
-                        Some(json!({"schedule": rec.schedule})));
+                        Some(json!({"schedule": rec.schedule})),
+                    );
                 }
-                match self.suite.upsert_record(KIND_AUTOMATION, &rec.id, &rec) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!("Saved automation '{}'", rec.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
-                }
+                upsert_record_res(&self.suite, KIND_AUTOMATION, &rec.id, &rec, format!("Saved automation '{}'", rec.name), "automation_error")
             }
             "list" => match self.suite.list_records::<Value>(KIND_AUTOMATION) {
                 Ok(raw_items) => {
                     let items: Vec<AutomationRecord> = raw_items
                         .iter()
-                        .filter_map(|raw| {
-                            crate::scheduler::parse_automation_value(
-                                raw,
-                                &self.suite.workspace_root,
-                            )
-                        })
+                        .filter_map(|raw| crate::scheduler::parse_automation_value(raw, &self.suite.workspace_root))
                         .collect();
                     let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "automations": items}),
-                        format!("Listed {count} automation(s)"),
-                    )
+                    ok_json(json!({"count": count, "automations": items}), format!("Listed {count} automation(s)"))
                 }
-                Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
+                Err(e) => err_tool("automation_error", e.to_string()),
             },
             "enable" | "disable" => {
                 let Some(id) = id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return err_tool("missing_param", "missing 'id'");
                 };
-                self.suite.store.with_write_tx(|tx| {
-                    let Some(mut raw) = tx.get_module_record::<Value>(KIND_AUTOMATION, id)? else {
-                        return Ok(ToolExecutionResult::err_structured("not_found",
-                            format!("automation '{id}' not found"), None));
-                    };
-                    let Some(mut rec) = crate::scheduler::parse_automation_value(&raw, &self.suite.workspace_root) else {
-                        return Ok(ToolExecutionResult::err_structured("automation_error",
-                            format!("automation '{id}' record is malformed"), None));
-                    };
-                    rec.enabled = action == "enable";
-                    rec.updated_at_ms = now_ms();
-                    raw["enabled"] = json!(rec.enabled);
-                    raw["updated_at_ms"] = json!(rec.updated_at_ms);
-                    tx.put_module_record(KIND_AUTOMATION, id, &raw)?;
-                    Ok(ToolExecutionResult::ok_structured(json!(rec),
-                        format!("{} automation '{}'", if rec.enabled { "Enabled" } else { "Disabled" }, rec.name)))
-                }).unwrap_or_else(|e| ToolExecutionResult::err_structured("automation_error", e.to_string(), None))
+                self.suite
+                    .store
+                    .with_write_tx(|tx| {
+                        let Some(mut raw) = tx.get_module_record::<Value>(KIND_AUTOMATION, id)? else {
+                            return Ok(err_tool("not_found", format!("automation '{id}' not found")));
+                        };
+                        let Some(mut rec) = crate::scheduler::parse_automation_value(&raw, &self.suite.workspace_root) else {
+                            return Ok(err_tool("automation_error", format!("automation '{id}' record is malformed")));
+                        };
+                        rec.enabled = action == "enable";
+                        rec.updated_at_ms = now_ms();
+                        raw["enabled"] = json!(rec.enabled);
+                        raw["updated_at_ms"] = json!(rec.updated_at_ms);
+                        tx.put_module_record(KIND_AUTOMATION, id, &raw)?;
+                        Ok(ok_json(
+                            json!(rec),
+                            format!("{} automation '{}'", if rec.enabled { "Enabled" } else { "Disabled" }, rec.name),
+                        ))
+                    })
+                    .unwrap_or_else(|e| err_tool("automation_error", e.to_string()))
             }
             "delete" => {
                 let Some(id) = id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return err_tool("missing_param", "missing 'id'");
                 };
-                match self.suite.delete_record(KIND_AUTOMATION, id) {
-                    Ok(deleted) => ToolExecutionResult::ok_structured(
-                        json!({"id": id, "deleted": deleted}),
-                        format!("Deleted automation '{id}'"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("automation_error", e.to_string(), None),
-                }
+                delete_record_res(&self.suite, KIND_AUTOMATION, id, "automation", "automation_error")
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported automation action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("automation", other),
         }
     }
 }
@@ -1078,98 +889,56 @@ struct MessagingManageTool {
 
 impl ToolHandler for MessagingManageTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "messaging_manage".into(),
-                description: "Configure, list, or send notifications through Messaging Channels (webhook/Slack/Discord/Telegram/WeCom/Feishu/DingTalk/WhatsApp/Email).".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["create", "list", "send", "delete"] },
-                        "id": { "type": "string" },
-                        "name": { "type": "string" },
-                        "kind": { "type": "string" },
-                        "endpoint": { "type": "string" },
-                        "chat_id": { "type": "string" },
-                        "secret": { "type": "string", "description": "Optional DingTalk HMAC secret or WhatsApp/Email Bearer token" },
-                        "text": { "type": "string" }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Network,
-            read_only: false,
-        }
+        deferred_spec(
+            "messaging_manage",
+            "Configure, list, or send notifications through Messaging Channels (webhook/Slack/Discord/Telegram/WeCom/Feishu/DingTalk/WhatsApp/Email).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "send", "delete"] },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "endpoint": { "type": "string" },
+                    "chat_id": { "type": "string" },
+                    "secret": { "type": "string", "description": "Optional DingTalk HMAC secret or WhatsApp/Email Bearer token" },
+                    "text": { "type": "string" }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::Network,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+        let a = Args(&args);
+        match a.action() {
             "create" => {
                 let ch = MessagingChannel {
-                    id: args
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id),
-                    kind: args
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("webhook")
-                        .to_string(),
-                    name: args
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Channel")
-                        .to_string(),
-                    endpoint: args
-                        .get("endpoint")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
+                    id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
+                    kind: a.str_or("kind", "webhook").to_string(),
+                    name: a.str_or("name", "Channel").to_string(),
+                    endpoint: a.str_or("endpoint", "").to_string(),
                     enabled: true,
                     updated_at_ms: now_ms(),
                 };
-                match self.suite.upsert_record(KIND_MESSAGING, &ch.id, &ch) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&ch).unwrap_or(json!({})),
-                        format!("Saved messaging channel '{}'", ch.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("messaging_error", e.to_string(), None),
-                }
+                upsert_record_res(&self.suite, KIND_MESSAGING, &ch.id, &ch, format!("Saved messaging channel '{}'", ch.name), "messaging_error")
             }
-            "list" => match self.suite.list_records::<MessagingChannel>(KIND_MESSAGING) {
-                Ok(items) => {
-                    let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "channels": items}),
-                        format!("Listed {count} messaging channel(s)"),
-                    )
-                }
-                Err(e) => ToolExecutionResult::err_structured("messaging_error", e.to_string(), None),
-            },
+            "list" => list_records_res::<MessagingChannel>(&self.suite, KIND_MESSAGING, "channels", "messaging channel", "messaging_error"),
             "send" => {
                 if !ctx.network_allowed {
-                    return ToolExecutionResult::err_structured(
-                        "network_denied",
-                        "outbound messaging blocked by network policy",
-                        None,
-                    );
+                    return err_tool("network_denied", "outbound messaging blocked by network policy");
                 }
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                let chat_id = args.get("chat_id").and_then(|v| v.as_str());
-                let secret = args.get("secret").and_then(|v| v.as_str());
                 let Ok(Some(ch)) = self.suite.get_record::<MessagingChannel>(KIND_MESSAGING, id) else {
-                    return ToolExecutionResult::err_structured("not_found", format!("channel '{id}' not found"), None);
+                    return err_tool("not_found", format!("channel '{id}' not found"));
                 };
-                match send_channel_message(&ch, text, chat_id, secret) {
-                    Ok(res) => ToolExecutionResult::ok_structured(
-                        res,
-                        format!("Delivered message to '{}'", ch.name),
-                    ),
+                match send_channel_message(&ch, a.str_or("text", ""), a.str("chat_id"), a.str("secret")) {
+                    Ok(res) => ok_json(res, format!("Delivered message to '{}'", ch.name)),
                     Err(e) => {
                         let code = if e.contains("disabled") {
                             "channel_disabled"
@@ -1178,27 +947,18 @@ impl ToolHandler for MessagingManageTool {
                         } else {
                             "delivery_failed"
                         };
-                        ToolExecutionResult::err_structured(code, e, None)
+                        err_tool(code, e)
                     }
                 }
             }
             "delete" => {
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                match self.suite.delete_record(KIND_MESSAGING, id) {
-                    Ok(deleted) => ToolExecutionResult::ok_structured(
-                        json!({"id": id, "deleted": deleted}),
-                        format!("Deleted channel '{id}'"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("messaging_error", e.to_string(), None),
-                }
+                delete_record_res(&self.suite, KIND_MESSAGING, id, "channel", "messaging_error")
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported messaging action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("messaging", other),
         }
     }
 }

@@ -83,7 +83,7 @@ Apple test runners use isolated Test outputs. macOS Debug builds must retain the
 
 ## Design and validation
 
-[Interactive prototype](docs/design/prototype/README.md) · [68 business scenarios and 220 design states](docs/design/prototype/docs/BUSINESS-SCENARIOS.md) · [Remote Host and prototype validation](docs/quality/VALIDATION_SCOPE.md)
+[Shared UI & interaction design](docs/design/README.md) · [Remote Host and client validation](docs/quality/VALIDATION_SCOPE.md)
 
 Prototype replays, native UI checks, and real-model execution have separate scopes. A platform shown in the prototype does not assert that every native workflow has been implemented or tested.
 

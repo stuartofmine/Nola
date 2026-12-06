@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conversation context, permission state, projection building, and remote model profile resolution.
 
+use crate::json_args::{JsonValueExt, StorageErrExt, pick_i64, pick_str, pick_u64};
 use nola_engine::load_session_usage;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -78,20 +79,13 @@ pub(super) fn dispatch_context_command(
                 .get("input")
                 .cloned()
                 .unwrap_or_else(|| input.clone());
-            let mut in_msgs = prep_in
-                .get("messages")
-                .and_then(|v| v.as_array())
+            let mut in_msgs = prep_in.arr_any(&["messages"])
                 .cloned()
                 .unwrap_or_else(|| crate::web_api::reconstruct_v2_messages(store, conv_id).0);
-            let tools = prep_in
-                .get("tools")
-                .and_then(|v| v.as_array())
+            let tools = prep_in.arr_any(&["tools"])
                 .cloned()
                 .unwrap_or_default();
-            let mode = prep_in
-                .get("mode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("budget");
+            let mode = prep_in.str_or(&["mode"], "budget");
             let keep_recent = prep_in
                 .pointer("/budget/keep_recent_messages")
                 .and_then(|v| v.as_u64())
@@ -120,12 +114,10 @@ pub(super) fn dispatch_context_command(
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or_else(|| json!({}));
             let mut already_archived: HashSet<String> = HashSet::new();
-            if let Some(entries) = existing_settings
-                .get("compactedMemoryEntries")
-                .and_then(|v| v.as_array())
+            if let Some(entries) = existing_settings.arr_any(&["compactedMemoryEntries"])
             {
                 for e in entries {
-                    if let Some(ids) = e.get("archivedMessageIDs").and_then(|v| v.as_array()) {
+                    if let Some(ids) = e.arr_any(&["archivedMessageIDs"]) {
                         for mid in ids {
                             if let Some(s) = mid.as_str() {
                                 already_archived.insert(s.to_string());
@@ -138,8 +130,7 @@ pub(super) fn dispatch_context_command(
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| {
-                    m.get("id")
-                        .and_then(|v| v.as_str())
+                    m.str_any(&["id"])
                         .is_none_or(|mid| !already_archived.contains(mid))
                 })
                 .map(|(i, m)| (i, m.clone()))
@@ -175,8 +166,7 @@ pub(super) fn dispatch_context_command(
                     .iter()
                     .enumerate()
                     .map(|(k, (_, m))| {
-                        m.get("id")
-                            .and_then(|v| v.as_str())
+                        m.str_any(&["id"])
                             .map(ToString::to_string)
                             .unwrap_or_else(|| format!("msg-{k}"))
                     })
@@ -221,9 +211,7 @@ pub(super) fn dispatch_context_command(
                     .to_string()
                     .as_bytes(),
             );
-            let archive_msg_count = archive_request
-                .get("message_ids")
-                .and_then(|v| v.as_array())
+            let archive_msg_count = archive_request.arr_any(&["message_ids"])
                 .map(|a| a.len() as u64)
                 .unwrap_or(0);
             let output = json!({
@@ -262,15 +250,9 @@ pub(super) fn dispatch_context_command(
             }))
         }
         "commit_maintenance" => {
-            let ts = input
-                .get("committed_at_ms")
-                .or_else(|| payload.get("committed_at_ms"))
-                .and_then(|v| v.as_i64())
+            let ts = pick_i64(&[input, payload], &["committed_at_ms"])
                 .unwrap_or_else(now_ms);
-            let summary = input
-                .get("summary")
-                .or_else(|| payload.get("summary"))
-                .and_then(|v| v.as_str())
+            let summary = pick_str(&[input, payload], &["summary"])
                 .unwrap_or("");
             let arc_req = input
                 .get("archive_request")
@@ -290,7 +272,7 @@ pub(super) fn dispatch_context_command(
                     .get("original_input")
                     .or_else(|| payload.get("original_input"))
                 {
-                    let orig_msgs = orig.get("messages").and_then(|v| v.as_array());
+                    let orig_msgs = orig.arr_any(&["messages"]);
                     let keep_recent = orig
                         .pointer("/budget/keep_recent_messages")
                         .and_then(|v| v.as_u64())
@@ -301,8 +283,7 @@ pub(super) fn dispatch_context_command(
                             archived_ids = msgs[..count]
                                 .iter()
                                 .filter_map(|m| {
-                                    m.get("id")
-                                        .and_then(|v| v.as_str())
+                                    m.str_any(&["id"])
                                         .map(ToString::to_string)
                                 })
                                 .collect();
@@ -320,7 +301,7 @@ pub(super) fn dispatch_context_command(
                     .and_then(|v| v.as_array())
                 {
                     for m in msgs {
-                        if let Some(mid) = m.get("id").and_then(|v| v.as_str()) {
+                        if let Some(mid) = m.str_any(&["id"]) {
                             lineage_ids.push(mid.to_string());
                         }
                     }
@@ -331,8 +312,7 @@ pub(super) fn dispatch_context_command(
                 let actual_ids: HashSet<String> = actual_msgs
                     .iter()
                     .filter_map(|m| {
-                        m.get("id")
-                            .and_then(|v| v.as_str())
+                        m.str_any(&["id"])
                             .map(|s| s.to_ascii_lowercase())
                     })
                     .collect();
@@ -357,9 +337,7 @@ pub(super) fn dispatch_context_command(
                 settings_map.insert("sessionMemory".into(), json!(summary));
             }
             settings_map.insert("lastCompactedAt".into(), json!(now_iso));
-            let mut entries = settings_map
-                .get("compactedMemoryEntries")
-                .and_then(|v| v.as_array())
+            let mut entries = settings_map.arr_any(&["compactedMemoryEntries"])
                 .cloned()
                 .unwrap_or_default();
             if !archived_ids.is_empty() || !summary.trim().is_empty() {
@@ -369,7 +347,7 @@ pub(super) fn dispatch_context_command(
                     .and_then(|v| v.as_array())
                     .map(|arr| {
                         arr.iter()
-                            .filter_map(|m| m.get("content").and_then(|v| v.as_str()))
+                            .filter_map(|m| m.str_any(&["content"]))
                             .collect::<Vec<_>>()
                             .join("\n")
                     })
@@ -412,7 +390,7 @@ pub(super) fn dispatch_context_command(
             });
             store
                 .set_kv(&format!("ctx_maintenance:{conv_id}"), &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
 
             let (mut msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
             let current = input
@@ -468,27 +446,20 @@ pub(super) fn dispatch_context_command(
             }))
         }
         "replace_summary" => {
-            let summary = input
-                .get("summary")
-                .or_else(|| input.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let summary = input.str_or(&["summary", "text"], "");
             let ts = now_ms();
             store
                 .set_kv(
                     &format!("ctx_summary:{conv_id}"),
                     &json!({"summary": summary, "updated_at_ms": ts}),
                 )
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(
                 json!({"ok": true, "conversation_id": conv_id, "summary": summary, "updated_at_ms": ts}),
             )
         }
         "commit_checkpoint" => {
-            let cp_id = input
-                .get("checkpoint_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str())
+            let cp_id = input.str_any(&["checkpoint_id", "id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
@@ -508,7 +479,7 @@ pub(super) fn dispatch_context_command(
             list.push(cp.clone());
             store
                 .set_kv(&key, &Value::Array(list.clone()))
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(json!({
                 "ok": true,
                 "conversation_id": conv_id,
@@ -527,10 +498,7 @@ pub(super) fn dispatch_context_command(
             Ok(json!(count))
         }
         "load_checkpoint" => {
-            let cp_id = input
-                .get("checkpoint_id")
-                .or_else(|| input.get("id"))
-                .and_then(|v| v.as_str());
+            let cp_id = input.str_any(&["checkpoint_id", "id"]);
             let list = store
                 .get_kv(&format!("ctx_checkpoints:{conv_id}"))
                 .ok()
@@ -539,7 +507,7 @@ pub(super) fn dispatch_context_command(
                 .unwrap_or_default();
             let found = if let Some(cid) = cp_id {
                 list.into_iter()
-                    .find(|c| c.get("checkpoint_id").and_then(|v| v.as_str()) == Some(cid))
+                    .find(|c| c.str_any(&["checkpoint_id"]) == Some(cid))
             } else {
                 list.into_iter().last()
             };
@@ -571,7 +539,7 @@ pub(super) fn read_permission_state(store: &Store, conv_id: Option<&str>) -> (St
         .get_kv(&crate::web_api::session_meta_key(id))
         .ok()
         .flatten()
-        .and_then(|v| v.get("configurationRevision").and_then(|r| r.as_i64()))
+        .and_then(|v| v.i64_any(&["configurationRevision"]))
         .unwrap_or(1)
         .max(1);
     (perm, rev)
@@ -613,14 +581,12 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         .ok()
         .flatten()
         .and_then(|state| {
-            let saved_win = state
-                .get("effective_context_window")
-                .and_then(|v| v.as_u64())
+            let saved_win = state.u64_any(&["effective_context_window"])
                 .map(|v| v as usize)?;
             if saved_win < nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS || saved_win >= configured_window {
                 return None;
             }
-            let saved_model = state.get("effective_context_model").and_then(|v| v.as_str());
+            let saved_model = state.str_any(&["effective_context_model"]);
             let matches_model = match (saved_model, route.as_ref()) {
                 (Some(sm), Some(r)) => sm == r.model,
                 _ => true,
@@ -669,14 +635,10 @@ pub(super) fn build_conversation_projection_response(
     strict_projection_v1: bool,
 ) -> Value {
     let conv = crate::web_api::session_to_conversation_json(store, sess);
-    let revision = conv
-        .get("revision")
-        .and_then(|v| v.as_i64())
+    let revision = conv.i64_any(&["revision"])
         .unwrap_or(1)
         .max(1);
-    let configuration_revision = conv
-        .get("configurationRevision")
-        .and_then(|v| v.as_i64())
+    let configuration_revision = conv.i64_any(&["configurationRevision"])
         .unwrap_or(1)
         .max(1);
     let settings_json = load_conversation_settings_str(store, &sess.id);
@@ -687,21 +649,19 @@ pub(super) fn build_conversation_projection_response(
     let mut placeholder = None;
     let active_run_val = super::foreground_run(store, &sess.id).ok().flatten()
         .map(|mut ar| {
-            let rid = ar.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+            let rid = ar.str_or(&["run_id"], "");
             let committed_run = if !rid.is_empty() {
                 store.get_kv(&format!("committed_run:{rid}")).ok().flatten()
             } else {
                 None
             };
             let turn_st = committed_run.as_ref().and_then(|r| {
-                r.get("turn_status")
-                    .or_else(|| r.get("status"))
-                    .and_then(|v| v.as_str())
+                r.str_any(&["turn_status", "status"])
                     .map(ToString::to_string)
             });
             let state = match turn_st
                 .as_deref()
-                .or_else(|| ar.get("status").and_then(|v| v.as_str()))
+                .or_else(|| ar.str_any(&["status"]))
             {
                 Some("awaiting_permission" | "waiting_for_permission") => "waiting_for_permission",
                 Some("awaiting_input" | "waiting_for_input") => "waiting_for_input",
@@ -715,19 +675,17 @@ pub(super) fn build_conversation_projection_response(
             if let Some(obj) = ar.as_object_mut() {
                 obj.insert("state".into(), json!(state));
             }
-            if let Some(amid) = ar
-                .get("assistant_message_id")
-                .and_then(|v| v.as_str())
+            if let Some(amid) = ar.str_any(&["assistant_message_id"])
                 .filter(|s| !s.is_empty())
             {
                 let already_present = raw_messages.iter().any(|m| {
-                    m.get("message_id").or_else(|| m.get("id")).and_then(Value::as_str) == Some(amid)
+                    m.str_any(&["message_id", "id"]) == Some(amid)
                 });
                 if !already_present {
                     let ord = raw_messages.len() + 1;
                     let created = committed_run
                         .as_ref()
-                        .and_then(|r| r.get("created_at_ms").and_then(|v| v.as_i64()))
+                        .and_then(|r| r.i64_any(&["created_at_ms"]))
                         .unwrap_or(sess.updated_at_ms);
                     placeholder = Some(json!({
                         "id": amid,
@@ -749,7 +707,7 @@ pub(super) fn build_conversation_projection_response(
     let total_message_count = message_count as i64;
     let raw_event_sequence = events
         .last()
-        .and_then(|e| e.get("seq").and_then(|v| v.as_i64()))
+        .and_then(|e| e.i64_any(&["seq"]))
         .unwrap_or(0);
     let proj_sequence = latest_projection_sequence(
         store,
@@ -775,36 +733,19 @@ pub(super) fn build_conversation_projection_response(
         .take(end - start)
         .enumerate()
         .map(|(idx, mut m)| {
-            let msg_id = m
-                .get("id")
-                .and_then(|v| v.as_str())
+            let msg_id = m.str_any(&["id"])
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("msg-{}", start + idx + 1));
-            let role = m
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("assistant")
+            let role = m.str_or(&["role"], "assistant")
                 .to_string();
-            let content = m
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let content = m.str_or(&["content"], "")
                 .to_string();
-            let created_at_ms = m
-                .get("createdAtMs")
-                .or_else(|| m.get("created_at_ms"))
-                .and_then(|v| v.as_i64())
+            let created_at_ms = m.i64_any(&["createdAtMs", "created_at_ms"])
                 .unwrap_or(sess.created_at_ms);
-            let reasoning = m
-                .get("reasoning")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let reasoning = m.str_or(&["reasoning"], "")
                 .to_string();
-            let tool_calls = m
-                .get("toolCalls")
-                .or_else(|| m.get("tool_calls"))
-                .and_then(|v| v.as_array())
+            let tool_calls = m.arr_any(&["toolCalls", "tool_calls"])
                 .cloned()
                 .unwrap_or_default();
             let part_id = format!("{msg_id}:text");
@@ -839,27 +780,16 @@ pub(super) fn build_conversation_projection_response(
                             }));
                         }
                         for (tidx, tc) in tool_calls.iter().enumerate() {
-                            let call_id = tc
-                                .get("call_id")
-                                .or_else(|| tc.get("id"))
-                                .and_then(|v| v.as_str())
+                            let call_id = tc.str_any(&["call_id", "id"])
                                 .filter(|s| !s.trim().is_empty())
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| format!("{msg_id}:call:{}", tidx + 1));
-                            let name = tc
-                                .get("name")
-                                .or_else(|| tc.get("tool"))
-                                .and_then(|v| v.as_str())
+                            let name = tc.str_any(&["name", "tool"])
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or("tool");
-                            let is_error = tc
-                                .get("is_error")
-                                .or_else(|| tc.get("isError"))
-                                .and_then(|v| v.as_bool())
+                            let is_error = tc.bool_any(&["is_error", "isError"])
                                 .unwrap_or(false);
-                            let summary = tc
-                                .get("summary")
-                                .and_then(|v| v.as_str())
+                            let summary = tc.str_any(&["summary"])
                                 .filter(|s| !s.is_empty());
                             let arguments = tc
                                 .get("arguments")
@@ -883,8 +813,8 @@ pub(super) fn build_conversation_projection_response(
                                 "output_preview": summary,
                                 "full_output": Value::Null,
                                 "artifacts": [],
-                                "started_at_ms": tc.get("started_at_ms").and_then(|v| v.as_u64()),
-                                "finished_at_ms": tc.get("finished_at_ms").and_then(|v| v.as_u64()),
+                                "started_at_ms": tc.u64_any(&["started_at_ms"]),
+                                "finished_at_ms": tc.u64_any(&["finished_at_ms"]),
                                 "affected_resources": []
                             }));
                         }
@@ -931,8 +861,7 @@ pub(super) fn build_conversation_projection_response(
     let committed_message_ids: Vec<String> = canonical_messages
         .iter()
         .filter_map(|m| {
-            m.get("message_id")
-                .and_then(|v| v.as_str())
+            m.str_any(&["message_id"])
                 .map(ToString::to_string)
         })
         .collect();
@@ -1014,42 +943,24 @@ pub(super) fn resolve_remote_model_profile(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let input = args.get("input").unwrap_or(args);
-    let profile_id = input
-        .get("profile_id")
-        .or_else(|| input.get("id"))
-        .or_else(|| args.get("profile_id"))
-        .or_else(|| args.get("id"))
-        .and_then(|v| v.as_str())
+    let profile_id = pick_str(&[input, args], &["profile_id", "id"])
         .filter(|s| !s.trim().is_empty())
         .ok_or(("invalid_argument", "missing 'profile_id'".into()))?;
 
     if let Ok(Some(rec)) = suite.get_record::<Value>("model", profile_id) {
-        let source_val: Value = rec
-            .get("source_json")
-            .and_then(|v| v.as_str())
+        let source_val: Value = rec.str_any(&["source_json"])
             .and_then(|s| serde_json::from_str(s).ok())
             .or_else(|| rec.get("source").cloned())
             .unwrap_or_else(|| json!({}));
-        let params_val: Value = rec
-            .get("parameters_json")
-            .and_then(|v| v.as_str())
+        let params_val: Value = rec.str_any(&["parameters_json"])
             .and_then(|s| serde_json::from_str(s).ok())
             .or_else(|| rec.get("parameters").cloned())
             .unwrap_or_else(|| json!({}));
-        let credential_ref = source_val
-            .get("credentialRef")
-            .or_else(|| source_val.get("credential_ref"))
-            .and_then(|v| v.as_str())
+        let credential_ref = source_val.str_any(&["credentialRef", "credential_ref"])
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
-        let provider = rec
-            .get("provider")
-            .and_then(|v| v.as_str())
-            .unwrap_or("openai");
-        let model_name = rec
-            .get("model_name")
-            .or_else(|| rec.get("model"))
-            .and_then(|v| v.as_str())
+        let provider = rec.str_or(&["provider"], "openai");
+        let model_name = rec.str_any(&["model_name", "model"])
             .unwrap_or(profile_id);
         let endpoint = source_val
             .get("endpoint")
@@ -1063,11 +974,8 @@ pub(super) fn resolve_remote_model_profile(
             .or_else(|| rec.get("protocol"))
             .and_then(|v| v.as_str())
             .unwrap_or("chat_completions");
-        let revision = rec.get("revision").and_then(|v| v.as_u64()).unwrap_or(1);
-        if let Some(exp) = input
-            .get("expected_revision")
-            .or_else(|| args.get("expected_revision"))
-            .and_then(|v| v.as_u64())
+        let revision = rec.u64_any(&["revision"]).unwrap_or(1);
+        if let Some(exp) = pick_u64(&[input, args], &["expected_revision"])
         {
             if exp != revision {
                 return Err((
@@ -1094,7 +1002,7 @@ pub(super) fn resolve_remote_model_profile(
             .and_then(|r| r.get("control"))
             .and_then(|v| v.as_str());
         let efforts: Vec<String> = src_reasoning
-            .and_then(|r| r.get("efforts").or_else(|| r.get("effort_levels")))
+            .and_then(|r| r.val_any(&["efforts", "effort_levels"]))
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
@@ -1107,12 +1015,7 @@ pub(super) fn resolve_remote_model_profile(
             .and_then(|r| r.get("reasoning_tier"))
             .and_then(|v| v.as_str())
             .or_else(|| {
-                params_val
-                    .get("reasoningTier")
-                    .or_else(|| params_val.get("reasoning_tier"))
-                    .or_else(|| params_val.get("reasoningPreference"))
-                    .or_else(|| params_val.get("reasoning_preference"))
-                    .and_then(|v| v.as_str())
+                params_val.str_any(&["reasoningTier", "reasoning_tier", "reasoningPreference", "reasoning_preference"])
             });
         let reasoning_selection = if let Some(sel) = explicit_selection {
             sel.clone()

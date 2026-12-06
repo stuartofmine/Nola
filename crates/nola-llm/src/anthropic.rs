@@ -18,16 +18,19 @@ use std::sync::Arc;
 use nola_types::{
     GenerationParams, HistoryMessage, MediaAttachment, ModelProtocol, ModelRouteConfig,
     ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse,
-    ProviderContinuation, StructuredModelRequest, TokenUsage,
+    StructuredModelRequest, TokenUsage,
 };
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    collect_request_media, finalize_response, format_tail_reminders,
-    normalized_wire_reasoning_effort, parse_tool_arguments, BuiltHttpRequest, LlmError,
-    ProtocolMediaLimits, ProviderWireAdapter,
+    finalize_response, format_tail_reminders, normalized_wire_reasoning_effort,
+    parse_tool_arguments, BuiltHttpRequest, LlmError, ProtocolMediaLimits, ProviderWireAdapter,
 };
-use crate::sse::{ReasoningProgressGuard, SseReader};
+use crate::streaming::{
+    allows_tool_calls, build_continuation, for_each_sse_frame, json_headers, non_empty_string,
+    normalized_media_mime, owned_str, resolve_v1_endpoint, str_field, u64_field,
+    validate_request_media, SseFrame, SseResponseAccumulator,
+};
 
 pub struct AnthropicMessagesAdapter;
 
@@ -39,22 +42,17 @@ fn anthropic_cache_control(ttl_1h: bool) -> Value {
     }
 }
 
-fn anthropic_endpoint(base: &str) -> String {
-    let trimmed = base.trim_end_matches('/');
-    if trimmed.ends_with("/v1/messages") || trimmed.ends_with("/messages") {
-        trimmed.to_string()
-    } else if trimmed.ends_with("/v1") {
-        format!("{trimmed}/messages")
-    } else {
-        format!("{trimmed}/v1/messages")
+fn map_anthropic_stop_reason(raw: &str) -> ModelStopReason {
+    match raw {
+        "max_tokens" => ModelStopReason::OutputLimit,
+        "tool_use" => ModelStopReason::ToolCalls,
+        "refusal" => ModelStopReason::ContentFilter,
+        _ => ModelStopReason::Stop,
     }
 }
 
 fn is_anthropic_thinking_block(block: &Value) -> bool {
-    matches!(
-        block.get("type").and_then(|v| v.as_str()),
-        Some("thinking" | "redacted_thinking")
-    )
+    matches!(str_field(block, "type"), Some("thinking" | "redacted_thinking"))
 }
 
 fn order_assistant_blocks(blocks: Vec<Value>) -> Vec<Value> {
@@ -96,17 +94,8 @@ fn media_blocks(media: &[MediaAttachment]) -> Vec<Value> {
     media
         .iter()
         .map(|att| {
-            let raw_mime = att.mime_type.trim().to_ascii_lowercase();
-            let mime = if raw_mime == "image/jpg" {
-                "image/jpeg"
-            } else {
-                raw_mime.as_str()
-            };
-            let block_type = if mime == "application/pdf" {
-                "document"
-            } else {
-                "image"
-            };
+            let mime = normalized_media_mime(&att.mime_type);
+            let block_type = if mime == "application/pdf" { "document" } else { "image" };
             json!({
                 "type": block_type,
                 "source": {
@@ -128,15 +117,6 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         ProtocolMediaLimits::ANTHROPIC
     }
 
-    fn build_request(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-    ) -> Result<BuiltHttpRequest, LlmError> {
-        self.build_request_with_params(route, req, &GenerationParams::default(), stream)
-    }
-
     fn build_request_with_params(
         &self,
         route: &ModelRouteConfig,
@@ -144,9 +124,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         params: &GenerationParams,
         stream: bool,
     ) -> Result<BuiltHttpRequest, LlmError> {
-        let all_media = collect_request_media(req);
-        self.media_limits()
-            .validate_all(&all_media, &route.capabilities)?;
+        validate_request_media(self.media_limits(), req, &route.capabilities)?;
 
         let cache_ctrl = anthropic_cache_control(params.anthropic_cache_ttl_1h);
 
@@ -368,15 +346,14 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
             body.insert("tools".into(), Value::Array(tools));
         }
 
-        let mut headers = BTreeMap::new();
-        headers.insert("content-type".into(), "application/json".into());
-        headers.insert("anthropic-version".into(), "2023-06-01".into());
-        if !route.api_key.trim().is_empty() {
-            headers.insert("x-api-key".into(), route.api_key.trim().to_string());
-        }
+        let key = route.api_key.trim();
+        let headers = json_headers(
+            &[("anthropic-version", "2023-06-01")],
+            (!key.is_empty()).then(|| ("x-api-key", key.to_string())),
+        );
 
         Ok(BuiltHttpRequest {
-            url: anthropic_endpoint(&route.endpoint),
+            url: resolve_v1_endpoint(&route.endpoint, "/messages"),
             headers,
             body: Value::Object(body),
         })
@@ -387,22 +364,12 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         route: &ModelRouteConfig,
         body: &Value,
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let response_id = body.get("id").and_then(|v| v.as_str()).map(ToString::to_string);
-        let response_model = body
-            .get("model")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-
-        let stop_reason = match body.get("stop_reason").and_then(|v| v.as_str()).unwrap_or("") {
-            "max_tokens" => ModelStopReason::OutputLimit,
-            "tool_use" => ModelStopReason::ToolCalls,
-            "refusal" => ModelStopReason::ContentFilter,
-            _ => ModelStopReason::Stop,
-        };
-
+        let response_id = owned_str(body, "id");
+        let response_model = owned_str(body, "model");
+        let stop_reason = map_anthropic_stop_reason(str_field(body, "stop_reason").unwrap_or(""));
         let blocks = body
             .get("content")
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
 
@@ -410,97 +377,55 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         let mut reasoning = String::new();
         let mut tool_calls = Vec::new();
         let mut cont_blocks = Vec::new();
+        let allow_tools = allows_tool_calls(stop_reason);
 
-        let allow_tool_calls = !matches!(
-            stop_reason,
-            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-        );
         for block in &blocks {
-            let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            let keep_in_cont = if btype == "thinking" {
-                block
-                    .get("signature")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
-            } else {
-                true
-            };
+            let btype = str_field(block, "type").unwrap_or("");
+            let keep_in_cont = btype != "thinking"
+                || str_field(block, "signature").is_some_and(|s| !s.trim().is_empty());
             if keep_in_cont {
                 cont_blocks.push(block.clone());
             }
             match btype {
                 "text" => {
-                    if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                    if let Some(t) = str_field(block, "text") {
                         content.push_str(t);
                     }
                 }
                 "thinking" => {
-                    if let Some(t) = block.get("thinking").and_then(|v| v.as_str()) {
+                    if let Some(t) = str_field(block, "thinking") {
                         reasoning.push_str(t);
                     }
                 }
-                "tool_use" if allow_tool_calls => {
-                    let call_id = block
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("toolu_0")
-                        .to_string();
-                    let name = block
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let input = block
-                        .get("input")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
+                "tool_use" if allow_tools => {
+                    let call_id = str_field(block, "id").unwrap_or("toolu_0").to_string();
+                    let name = str_field(block, "name").unwrap_or("").to_string();
+                    let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
                     if !name.is_empty() {
-                        tool_calls.push(ModelToolCall {
-                            call_id,
-                            name,
-                            arguments: input,
-                        });
+                        tool_calls.push(ModelToolCall { call_id, name, arguments: input });
                     }
                 }
                 _ => {}
             }
         }
 
-        let continuation = if cont_blocks.is_empty() || !allow_tool_calls {
-            None
-        } else {
-            Some(ProviderContinuation {
-                protocol: ModelProtocol::AnthropicMessages,
-                model: route.model.clone(),
-                response_id: response_id.clone(),
-                items: cont_blocks,
-            })
-        };
-
-        let usage = parse_anthropic_usage(body.get("usage"));
+        let continuation = build_continuation(
+            ModelProtocol::AnthropicMessages,
+            &route.model,
+            response_id.as_deref(),
+            cont_blocks,
+            stop_reason,
+        );
         Ok(finalize_response(
             response_id,
             response_model,
             content,
-            if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning)
-            },
+            non_empty_string(reasoning),
             tool_calls,
             stop_reason,
-            usage,
+            parse_anthropic_usage(body.get("usage")),
             continuation,
         ))
-    }
-
-    fn parse_sse_stream(
-        &self,
-        route: &ModelRouteConfig,
-        reader: &mut dyn BufRead,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        self.parse_sse_stream_cancellable(route, reader, None, on_delta)
     }
 
     fn parse_sse_stream_cancellable(
@@ -510,35 +435,22 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         cancel: Option<Arc<AtomicBool>>,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let mut sse = SseReader::new(reader).with_cancel(cancel);
-        let mut reasoning_guard = ReasoningProgressGuard::new();
-        let mut response_id: Option<String> = None;
-        let mut response_model: Option<String> = None;
-        let mut content = String::new();
-        let mut reasoning = String::new();
-        let mut stop_reason = ModelStopReason::Stop;
-        let mut usage = TokenUsage::default();
+        let mut acc = SseResponseAccumulator::new();
         // index -> (kind, id_or_sig, name, buffer)
         let mut blocks: BTreeMap<usize, (String, String, String, String)> = BTreeMap::new();
-        let mut saw_terminal = false;
 
-        while let Some(ev) = sse.next_event()? {
-            let trimmed = ev.data.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let payload: Value = serde_json::from_str(trimmed)?;
-            let kind = payload
-                .get("type")
-                .and_then(|v| v.as_str())
-                .or(ev.event.as_deref())
+        for_each_sse_frame(reader, cancel, |frame| {
+            let SseFrame::Json { event, payload } = frame else {
+                return Ok(());
+            };
+            let kind = str_field(&payload, "type")
+                .or(event.as_deref())
                 .unwrap_or("");
             match kind {
                 "error" => {
                     let err_type = payload
                         .get("error")
-                        .and_then(|e| e.get("type"))
-                        .and_then(|v| v.as_str())
+                        .and_then(|e| str_field(e, "type"))
                         .unwrap_or("");
                     let body = format!("anthropic SSE error: {payload}");
                     return match err_type {
@@ -548,63 +460,41 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                         _ => Err(LlmError::Wire(body)),
                     };
                 }
-                "message_stop" => {
-                    saw_terminal = true;
-                }
+                "message_stop" => acc.saw_terminal = true,
                 "message_start" => {
                     if let Some(m) = payload.get("message") {
-                        response_id = m.get("id").and_then(|v| v.as_str()).map(ToString::to_string);
-                        response_model = m
-                            .get("model")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string);
+                        acc.response_id = owned_str(m, "id");
+                        acc.response_model = owned_str(m, "model");
                         let u = parse_anthropic_usage(m.get("usage"));
-                        usage.input_tokens = u.input_tokens;
-                        usage.cache_read_tokens = u.cache_read_tokens;
-                        usage.cache_write_tokens = u.cache_write_tokens;
+                        acc.usage.input_tokens = u.input_tokens;
+                        acc.usage.cache_read_tokens = u.cache_read_tokens;
+                        acc.usage.cache_write_tokens = u.cache_write_tokens;
                         if u.usage_reported {
-                            usage.usage_reported = true;
+                            acc.usage.usage_reported = true;
                         }
                     }
                 }
                 "content_block_start" => {
-                    let idx = payload.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let idx = u64_field(&payload, "index") as usize;
                     if let Some(cb) = payload.get("content_block") {
-                        let btype = cb.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let mut id_or_sig = cb
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let name = cb.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let mut init_buf = cb
-                            .get("data")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
+                        let btype = str_field(cb, "type").unwrap_or("").to_string();
+                        let mut id_or_sig = str_field(cb, "id").unwrap_or("").to_string();
+                        let name = str_field(cb, "name").unwrap_or("").to_string();
+                        let mut init_buf = str_field(cb, "data").unwrap_or("").to_string();
                         match btype.as_str() {
                             "text" => {
-                                if let Some(t) = cb.get("text").and_then(|v| v.as_str()) {
-                                    if !t.is_empty() {
-                                        init_buf.push_str(t);
-                                        content.push_str(t);
-                                        on_delta(ModelStreamDelta::Text(t.to_string()));
-                                    }
+                                if let Some(t) = str_field(cb, "text").filter(|t| !t.is_empty()) {
+                                    init_buf.push_str(t);
+                                    acc.push_text(t, on_delta);
                                 }
                             }
                             "thinking" => {
-                                if let Some(s) = cb.get("signature").and_then(|v| v.as_str()) {
-                                    if !s.is_empty() {
-                                        id_or_sig.push_str(s);
-                                    }
+                                if let Some(s) = str_field(cb, "signature").filter(|s| !s.is_empty()) {
+                                    id_or_sig.push_str(s);
                                 }
-                                if let Some(t) = cb.get("thinking").and_then(|v| v.as_str()) {
-                                    if !t.is_empty() {
-                                        reasoning_guard.observe_reasoning(t)?;
-                                        init_buf.push_str(t);
-                                        reasoning.push_str(t);
-                                        on_delta(ModelStreamDelta::Reasoning(t.to_string()));
-                                    }
+                                if let Some(t) = str_field(cb, "thinking").filter(|t| !t.is_empty()) {
+                                    acc.push_reasoning(t, on_delta)?;
+                                    init_buf.push_str(t);
                                 }
                             }
                             "tool_use" if !name.is_empty() => {
@@ -619,40 +509,34 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     }
                 }
                 "content_block_delta" => {
-                    let idx = payload.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let idx = u64_field(&payload, "index") as usize;
                     if let Some(delta) = payload.get("delta") {
-                        let dtype = delta.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                        match dtype {
+                        match str_field(delta, "type").unwrap_or("") {
                             "text_delta" => {
-                                if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
-                                    content.push_str(t);
+                                if let Some(t) = str_field(delta, "text") {
                                     if let Some(b) = blocks.get_mut(&idx) {
                                         b.3.push_str(t);
                                     }
-                                    on_delta(ModelStreamDelta::Text(t.to_string()));
+                                    acc.push_text(t, on_delta);
                                 }
                             }
                             "thinking_delta" => {
-                                if let Some(t) = delta.get("thinking").and_then(|v| v.as_str()) {
-                                    if !t.is_empty() {
-                                        reasoning_guard.observe_reasoning(t)?;
-                                    }
-                                    reasoning.push_str(t);
+                                if let Some(t) = str_field(delta, "thinking") {
+                                    acc.push_reasoning(t, on_delta)?;
                                     if let Some(b) = blocks.get_mut(&idx) {
                                         b.3.push_str(t);
                                     }
-                                    on_delta(ModelStreamDelta::Reasoning(t.to_string()));
                                 }
                             }
                             "signature_delta" => {
-                                if let Some(s) = delta.get("signature").and_then(|v| v.as_str()) {
+                                if let Some(s) = str_field(delta, "signature") {
                                     if let Some(b) = blocks.get_mut(&idx) {
                                         b.1.push_str(s);
                                     }
                                 }
                             }
                             "input_json_delta" => {
-                                if let Some(j) = delta.get("partial_json").and_then(|v| v.as_str()) {
+                                if let Some(j) = str_field(delta, "partial_json") {
                                     if let Some(b) = blocks.get_mut(&idx) {
                                         b.3.push_str(j);
                                         on_delta(ModelStreamDelta::ToolCallArgsDelta {
@@ -667,70 +551,51 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     }
                 }
                 "message_delta" => {
-                    if let Some(sr) = payload
-                        .get("delta")
-                        .and_then(|d| d.get("stop_reason"))
-                        .and_then(|v| v.as_str())
-                    {
-                        stop_reason = match sr {
-                            "max_tokens" => ModelStopReason::OutputLimit,
-                            "tool_use" => ModelStopReason::ToolCalls,
-                            "refusal" => ModelStopReason::ContentFilter,
-                            _ => ModelStopReason::Stop,
-                        };
+                    if let Some(sr) = payload.get("delta").and_then(|d| str_field(d, "stop_reason")) {
+                        acc.stop_reason = map_anthropic_stop_reason(sr);
                     }
                     if let Some(u) = payload.get("usage") {
                         let parsed = parse_anthropic_usage(Some(u));
                         if parsed.input_tokens > 0 {
-                            usage.input_tokens = parsed.input_tokens;
+                            acc.usage.input_tokens = parsed.input_tokens;
                         }
                         if parsed.cache_read_tokens > 0 {
-                            usage.cache_read_tokens = parsed.cache_read_tokens;
+                            acc.usage.cache_read_tokens = parsed.cache_read_tokens;
                         }
                         if parsed.cache_write_tokens > 0 {
-                            usage.cache_write_tokens = parsed.cache_write_tokens;
+                            acc.usage.cache_write_tokens = parsed.cache_write_tokens;
                         }
                         if parsed.output_tokens > 0 {
-                            usage.output_tokens = parsed.output_tokens;
+                            acc.usage.output_tokens = parsed.output_tokens;
                         }
                         if parsed.usage_reported {
-                            usage.usage_reported = true;
+                            acc.usage.usage_reported = true;
                         }
                     }
                 }
                 _ => {}
             }
-        }
+            Ok(())
+        })?;
 
-        if !saw_terminal {
-            return Err(LlmError::Wire(
-                "anthropic SSE stream ended prematurely without message_stop".into(),
-            ));
-        }
+        acc.require_terminal("anthropic SSE stream ended prematurely without message_stop")?;
 
         let mut tool_calls = Vec::new();
         let mut cont_blocks = Vec::new();
-        let allow_tool_calls = !matches!(
-            stop_reason,
-            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-        );
+        let allow_tools = allows_tool_calls(acc.stop_reason);
         for (_, (btype, id_or_sig, name, buf)) in blocks {
             match btype.as_str() {
                 "text" if !buf.is_empty() => cont_blocks.push(json!({"type": "text", "text": buf})),
-                "thinking" => {
-                    if !id_or_sig.trim().is_empty() {
-                        cont_blocks.push(json!({
-                            "type": "thinking",
-                            "thinking": buf,
-                            "signature": id_or_sig
-                        }));
-                    }
-                }
+                "thinking" if !id_or_sig.trim().is_empty() => cont_blocks.push(json!({
+                    "type": "thinking",
+                    "thinking": buf,
+                    "signature": id_or_sig
+                })),
                 "redacted_thinking" => cont_blocks.push(json!({
                     "type": "redacted_thinking",
                     "data": buf
                 })),
-                "tool_use" if allow_tool_calls => {
+                "tool_use" if allow_tools => {
                     let parsed = parse_tool_arguments(&buf)?;
                     cont_blocks.push(json!({
                         "type": "tool_use",
@@ -738,41 +603,20 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                         "name": name,
                         "input": parsed
                     }));
-                    tool_calls.push(ModelToolCall {
-                        call_id: id_or_sig,
-                        name,
-                        arguments: parsed,
-                    });
+                    tool_calls.push(ModelToolCall { call_id: id_or_sig, name, arguments: parsed });
                 }
                 _ => {}
             }
         }
 
-        let continuation = if cont_blocks.is_empty() || !allow_tool_calls {
-            None
-        } else {
-            Some(ProviderContinuation {
-                protocol: ModelProtocol::AnthropicMessages,
-                model: route.model.clone(),
-                response_id: response_id.clone(),
-                items: cont_blocks,
-            })
-        };
-
-        Ok(finalize_response(
-            response_id,
-            response_model,
-            content,
-            if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning)
-            },
-            tool_calls,
-            stop_reason,
-            usage,
-            continuation,
-        ))
+        let continuation = build_continuation(
+            ModelProtocol::AnthropicMessages,
+            &route.model,
+            acc.response_id.as_deref(),
+            cont_blocks,
+            acc.stop_reason,
+        );
+        Ok(acc.finalize(tool_calls, continuation))
     }
 }
 
@@ -781,16 +625,10 @@ fn parse_anthropic_usage(v: Option<&Value>) -> TokenUsage {
         return TokenUsage::default();
     };
     TokenUsage {
-        input_tokens: u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
-        output_tokens: u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
-        cache_read_tokens: u
-            .get("cache_read_input_tokens")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0),
-        cache_write_tokens: u
-            .get("cache_creation_input_tokens")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0),
+        input_tokens: u64_field(u, "input_tokens"),
+        output_tokens: u64_field(u, "output_tokens"),
+        cache_read_tokens: u64_field(u, "cache_read_input_tokens"),
+        cache_write_tokens: u64_field(u, "cache_creation_input_tokens"),
         reasoning_tokens: 0,
         usage_reported: true,
     }

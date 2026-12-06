@@ -938,26 +938,6 @@ public final class URLFetcherService: ObservableObject {
         return committed
     }
 
-    /// Compatibility entry point. New UI callers await removeSourceConfirmed
-    /// so rejected deletes can be presented without hiding the source.
-    @MainActor
-    public func removeSource(id: UUID) {
-        do {
-            try enqueueSourceDeletion(id: id, expectedRevision: nil) { [weak self] result in
-                Task { @MainActor in
-                    guard let self else { return }
-                    switch result {
-                    case .success: self.publishSourceDeletion(id: id)
-                    case .failure(let error):
-                        self.logger.log(.error, "URLFetcher", "Data source deletion failed", metadata: ["id": id.uuidString, "error": error.localizedDescription])
-                    }
-                }
-            }
-        } catch {
-            logger.log(.error, "URLFetcher", "Data source deletion denied", metadata: ["id": id.uuidString, "error": error.localizedDescription])
-        }
-    }
-
     /// Persistence and revision checks complete before the local projection changes.
     @MainActor
     public func removeSourceConfirmed(id: UUID, expectedRevision: Int64? = nil) async throws {
@@ -1454,22 +1434,6 @@ public final class URLFetcherService: ObservableObject {
         }
         return fileURL.lastPathComponent
     }
-
-    /// Fetch events and preprocess them through Core.
-    public func fetchAndProcessEvents(from source: URLDataSource) async throws -> [ProcessedEvent] {
-        let events = try await fetchEvents(from: source)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(events)
-        guard let processed = RustInterop.processRawEvents(data) else {
-            throw NSError(
-                domain: "URLFetcherService",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Core event processing is unavailable."]
-            )
-        }
-        return processed
-    }
     
     /// Check if a source should be fetched now based on its schedule
     public func shouldFetchNow(_ source: URLDataSource) -> Bool {
@@ -1574,21 +1538,6 @@ public final class URLFetcherService: ObservableObject {
         }
         
         return allEvents
-    }
-
-    /// Fetch and process all enabled sources using Rust processing (if enabled)
-    public func fetchAllProcessedEvents() async throws -> [ProcessedEvent] {
-        var processedAll: [ProcessedEvent] = []
-        let snapshot = await MainActor.run { sources }
-        for source in snapshot where source.enabled {
-            do {
-                let processed = try await fetchAndProcessEvents(from: source)
-                processedAll.append(contentsOf: processed)
-            } catch {
-                logger.log(.error, "URLFetcher", "fetch and process failed for source", metadata: ["name": source.name, "error": error.localizedDescription])
-            }
-        }
-        return processedAll
     }
     
     /// Validate a URL source by attempting to fetch and parse
@@ -2062,10 +2011,6 @@ public final class URLFetcherService: ObservableObject {
         return saved
     }
     
-    internal func waitForPersistence() {
-        persistenceQueue.sync { }
-    }
-
     private func loadSources() {
         let records = (try? applicationRuntime?.listDataSources()) ?? []
         sourceRevisions = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.revision) })

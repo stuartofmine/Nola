@@ -8,7 +8,7 @@
 - [会话交互](../../design/shared/CONVERSATION_UI_DESIGN.md)、[检查器](../../design/shared/CONVERSATION_INSPECTOR.md)。
 - `npm --prefix apps/web/frontend ci`，然后运行 `run check`、`test`、`run build`。启动方式见[仓库 README](../../../README.md)。
 
-公开/本地连接使用各自认证与 CSRF/信封边界，连接成功不授予工具操作。真实浏览器 → Host 200 步、压缩、取消及冷启动追问与[原型回放](../../design/prototype/docs/VALIDATION.md)分开记账，详见[实际范围](../../quality/VALIDATION_SCOPE.md)。
+公开/本地连接使用各自认证与 CSRF/信封边界，连接成功不授予工具操作。真实浏览器 → Host 200 步、压缩、取消及冷启动追问验收记录详见[实际范围](../../quality/VALIDATION_SCOPE.md)。
 
 如果旧版会话的手动压缩一直待完成，可在对话底部选择「刷新」查看最新状态，或选择「复制整段会话」并确认。左侧会话的「⋯」菜单也提供复制入口。新会话包含已完成的消息，可以继续提问。原会话保留原有记录和压缩任务。如果旧版创建的副本已继续对话，但模型读不到复制过来的历史，请在升级后打开这个副本，再复制一次，即可将可见的原始消息和后续消息一起带入新会话。
 

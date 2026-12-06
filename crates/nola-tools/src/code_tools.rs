@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use ignore::WalkBuilder;
 use nola_types::{
@@ -21,11 +21,36 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::file_pipeline::{
-    byte_offset_to_line, canonicalize_nearest_ancestor, clip_read_line, ensure_regular_file,
-    find_unique_edit_span, looks_binary, path_within_workspace, resolve_path, FileCoverageError,
-    FileMutationPipeline,
+    byte_offset_to_line, canonicalize_nearest_ancestor, check_workspace_boundary, clip_read_line,
+    coverage_err_to_result, ensure_regular_file, err_res, find_unique_edit_span,
+    lock_paths_sorted, looks_binary, path_within_workspace, req_str, resolve_path,
+    FileCoverageError, FileMutationPipeline, ToolResult,
 };
 use crate::{ToolContext, ToolHandler};
+
+fn workspace_walker(root: &Path) -> ignore::Walk {
+    WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !matches!(
+                    e.file_name().to_string_lossy().as_ref(),
+                    ".git" | ".nola" | "target" | "node_modules" | "__pycache__" | ".venv"
+                )
+        })
+        .build()
+}
+
+fn read_regular_capped(path: &Path, max_bytes: u64, limit_label: &str) -> ToolResult<Vec<u8>> {
+    let meta = ensure_regular_file(path).map_err(|e| err_res("not_regular_file", e))?;
+    if meta.len() > max_bytes {
+        return Err(err_res(
+            "file_too_large",
+            format!("file '{}' ({} bytes) exceeds {} byte {limit_label} limit", path.display(), meta.len(), max_bytes),
+        ));
+    }
+    fs::read(path).map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))
+}
 
 // --- Persistent Disk-Backed Workspace Checkpoint Manager ---
 
@@ -202,24 +227,12 @@ impl CheckpointManager {
             }
             return files;
         }
-        let walker = WalkBuilder::new(root)
-            .hidden(false)
-            .filter_entry(|e| {
-                e.depth() == 0
-                    || !matches!(
-                        e.file_name().to_string_lossy().as_ref(),
-                        ".git" | ".nola" | "target" | "node_modules" | "__pycache__" | ".venv"
-                    )
-            })
-            .build();
-        for dent in walker.flatten() {
+        for dent in workspace_walker(root).flatten() {
             if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }
-            if let Ok(meta) = dent.metadata() {
-                if meta.len() > MAX_CHECKPOINT_FILE_BYTES {
-                    continue;
-                }
+            if dent.metadata().is_ok_and(|m| m.len() > MAX_CHECKPOINT_FILE_BYTES) {
+                continue;
             }
             if let Ok(bytes) = fs::read(dent.path()) {
                 let rel = dent
@@ -517,24 +530,21 @@ impl CheckpointManager {
         }))
     }
 
+    fn manifest_scope(manifest: &CheckpointManifest) -> BTreeSet<String> {
+        let mut scope: BTreeSet<String> = manifest.files.keys().cloned().collect();
+        scope.extend(manifest.absent_files.iter().cloned());
+        scope
+    }
+
     pub fn restore(&self, ctx: &ToolContext, id: &str) -> Result<Vec<ResourceEffect>, String> {
         let _guard = self.op_lock.lock().unwrap();
         *self.last_root.lock().unwrap() = Some(ctx.workspace_root.clone());
 
         let target_manifest = Self::load_manifest(&ctx.workspace_root, id)?;
         let mut index = Self::load_index(&ctx.workspace_root);
-
-        let mut scope: BTreeSet<String> = target_manifest.files.keys().cloned().collect();
-        scope.extend(target_manifest.absent_files.iter().cloned());
-
-        // Push current state of affected files onto undo_stack before mutating so restore is undoable!
+        let scope = Self::manifest_scope(&target_manifest);
         let pre_id = Self::capture_scoped_snapshot(
-            &ctx.workspace_root,
-            &mut index,
-            "auto_undo",
-            &format!("before restore {id}"),
-            true,
-            &scope,
+            &ctx.workspace_root, &mut index, "auto_undo", &format!("before restore {id}"), true, &scope,
         )?;
         let effects = Self::apply_manifest(ctx, &target_manifest)?;
         index.undo_stack.push(pre_id);
@@ -543,56 +553,40 @@ impl CheckpointManager {
         Ok(effects)
     }
 
-    pub fn undo(&self, ctx: &ToolContext) -> Result<(String, Vec<ResourceEffect>), String> {
+    fn apply_stack_transition(&self, ctx: &ToolContext, is_undo: bool) -> Result<(String, Vec<ResourceEffect>), String> {
         let _guard = self.op_lock.lock().unwrap();
         *self.last_root.lock().unwrap() = Some(ctx.workspace_root.clone());
 
         let mut index = Self::load_index(&ctx.workspace_root);
-        let Some(target_id) = index.undo_stack.pop() else {
-            return Err("nothing to undo (undo stack is empty)".into());
+        let target_id = if is_undo {
+            index.undo_stack.pop().ok_or_else(|| "nothing to undo (undo stack is empty)".to_string())?
+        } else {
+            index.redo_stack.pop().ok_or_else(|| "nothing to redo (redo stack is empty)".to_string())?
         };
         let target_manifest = Self::load_manifest(&ctx.workspace_root, &target_id)?;
-        let mut scope: BTreeSet<String> = target_manifest.files.keys().cloned().collect();
-        scope.extend(target_manifest.absent_files.iter().cloned());
-
-        let redo_id = Self::capture_scoped_snapshot(
-            &ctx.workspace_root,
-            &mut index,
-            "auto_redo",
-            &format!("redo after undo {target_id}"),
-            true,
-            &scope,
-        )?;
+        let scope = Self::manifest_scope(&target_manifest);
+        let (prefix, label) = if is_undo {
+            ("auto_redo", format!("redo after undo {target_id}"))
+        } else {
+            ("auto_undo", format!("undo after redo {target_id}"))
+        };
+        let inverse_id = Self::capture_scoped_snapshot(&ctx.workspace_root, &mut index, prefix, &label, true, &scope)?;
         let effects = Self::apply_manifest(ctx, &target_manifest)?;
-        index.redo_stack.push(redo_id);
+        if is_undo {
+            index.redo_stack.push(inverse_id);
+        } else {
+            index.undo_stack.push(inverse_id);
+        }
         Self::save_index(&ctx.workspace_root, &index)?;
         Ok((target_id, effects))
     }
 
+    pub fn undo(&self, ctx: &ToolContext) -> Result<(String, Vec<ResourceEffect>), String> {
+        self.apply_stack_transition(ctx, true)
+    }
+
     pub fn redo(&self, ctx: &ToolContext) -> Result<(String, Vec<ResourceEffect>), String> {
-        let _guard = self.op_lock.lock().unwrap();
-        *self.last_root.lock().unwrap() = Some(ctx.workspace_root.clone());
-
-        let mut index = Self::load_index(&ctx.workspace_root);
-        let Some(target_id) = index.redo_stack.pop() else {
-            return Err("nothing to redo (redo stack is empty)".into());
-        };
-        let target_manifest = Self::load_manifest(&ctx.workspace_root, &target_id)?;
-        let mut scope: BTreeSet<String> = target_manifest.files.keys().cloned().collect();
-        scope.extend(target_manifest.absent_files.iter().cloned());
-
-        let undo_id = Self::capture_scoped_snapshot(
-            &ctx.workspace_root,
-            &mut index,
-            "auto_undo",
-            &format!("undo after redo {target_id}"),
-            true,
-            &scope,
-        )?;
-        let effects = Self::apply_manifest(ctx, &target_manifest)?;
-        index.undo_stack.push(undo_id);
-        Self::save_index(&ctx.workspace_root, &index)?;
-        Ok((target_id, effects))
+        self.apply_stack_transition(ctx, false)
     }
 
     pub fn stack_depths(&self, root: &Path) -> (usize, usize) {
@@ -637,67 +631,35 @@ impl ToolHandler for MultiEditFileTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(raw_path) = args.get("path").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'path'", None);
-        };
-        let Some(edits) = args.get("edits").and_then(|v| v.as_array()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'edits' array", None);
-        };
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
+        }
+    }
+}
+
+impl MultiEditFileTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let raw_path = req_str(&args, "path", "missing 'path'")?;
+        let edits = args
+            .get("edits")
+            .and_then(Value::as_array)
+            .ok_or_else(|| err_res("missing_param", "missing 'edits' array"))?;
         if edits.is_empty() {
-            return ToolExecutionResult::err_structured("invalid_param", "'edits' array must be non-empty", None);
+            return Err(err_res("invalid_param", "'edits' array must be non-empty"));
         }
         let path = resolve_path(&ctx.workspace_root, raw_path);
-        if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-            && !path_within_workspace(&ctx.workspace_root, &path)
-        {
-            return ToolExecutionResult::err_structured(
-                "write_error",
-                format!("multi_edit_file target '{}' escapes workspace boundary", path.display()),
-                None,
-            );
-        }
+        check_workspace_boundary(ctx, &path, "write_error", "multi_edit_file target")?;
 
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
-        if let Err(e) = crate::file_pipeline::ensure_regular_file(&path) {
-            return ToolExecutionResult::err_structured("not_regular_file", e, None);
-        }
-        let original = match fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
-        };
+        ensure_regular_file(&path).map_err(|e| err_res("not_regular_file", e))?;
+        let original = fs::read_to_string(&path).map_err(|e| err_res("read_error", e.to_string()))?;
         let current_sha = sha256_hex(original.as_bytes());
-        match ctx.file_state.verify_observed(&path, &current_sha) {
-            Ok(()) => {}
-            Err(FileCoverageError::Unread) => {
-                return ToolExecutionResult::err_structured(
-                    "read_required",
-                    format!(
-                        "read_file required before multi_edit_file on {} (current sha256: {current_sha})",
-                        path.display()
-                    ),
-                    Some(json!({"path": path.display().to_string(), "actual_sha256": current_sha})),
-                );
+        if let Err(err) = ctx.file_state.verify_observed(&path, &current_sha) {
+            if !matches!(err, FileCoverageError::RangeNotRead { .. }) {
+                return Err(coverage_err_to_result(&path, err, &current_sha, "multi_edit_file"));
             }
-            Err(FileCoverageError::ModifiedExternally {
-                last_seen_sha256,
-                current_sha256,
-            }) => {
-                return ToolExecutionResult::err_structured(
-                    "file_modified_externally",
-                    format!(
-                        "file {} was modified externally since last read (current sha256: {current_sha256}); re-read before multi_edit_file",
-                        path.display()
-                    ),
-                    Some(json!({
-                        "path": path.display().to_string(),
-                        "last_seen_sha256": last_seen_sha256,
-                        "actual_sha256": current_sha256
-                    })),
-                );
-            }
-            Err(FileCoverageError::RangeNotRead { .. }) => {}
         }
 
         // Phase 1: Resolve EVERY edit span against the ORIGINAL snapshot before mutating anything!
@@ -709,41 +671,25 @@ impl ToolHandler for MultiEditFileTool {
         }
         let mut spans: Vec<PlannedSpan> = Vec::with_capacity(edits.len());
         for (idx, edit) in edits.iter().enumerate() {
-            let Some(old_text) = edit.get("old_text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                return ToolExecutionResult::err_structured(
-                    "missing_param",
-                    format!("edit[{idx}] missing non-empty 'old_text'"),
-                    None,
-                );
-            };
-            let Some(new_text) = edit.get("new_text").and_then(|v| v.as_str()) else {
-                return ToolExecutionResult::err_structured(
-                    "missing_param",
-                    format!("edit[{idx}] missing 'new_text'"),
-                    None,
-                );
-            };
+            let old_text = edit
+                .get("old_text")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| err_res("missing_param", format!("edit[{idx}] missing non-empty 'old_text'")))?;
+            let new_text = req_str(edit, "new_text", format!("edit[{idx}] missing 'new_text'"))?;
             match find_unique_edit_span(&original, old_text, new_text) {
-                Ok((start, end, replacement)) => spans.push(PlannedSpan {
-                    edit_index: idx,
-                    start,
-                    end,
-                    replacement,
-                }),
+                Ok((start, end, replacement)) => spans.push(PlannedSpan { edit_index: idx, start, end, replacement }),
                 Err(mut err_res) => {
                     let mut val = err_res.payload.to_model_value();
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("failed_edit_index".into(), json!(idx));
-                        obj.insert(
-                            "rollback".into(),
-                            Value::String("all edits rolled back atomically".into()),
-                        );
+                        obj.insert("rollback".into(), Value::String("all edits rolled back atomically".into()));
                     }
                     err_res.payload = nola_types::ToolModelPayload::structured(
                         val,
                         format!("edit[{idx}] failed; rolled back atomically"),
                     );
-                    return err_res;
+                    return Err(err_res);
                 }
             }
         }
@@ -751,24 +697,18 @@ impl ToolHandler for MultiEditFileTool {
         // Phase 2: Sort by byte start and reject any overlapping spans!
         spans.sort_by_key(|s| (s.start, s.end));
         for pair in spans.windows(2) {
-            let prev = &pair[0];
-            let next = &pair[1];
+            let (prev, next) = (&pair[0], &pair[1]);
             if prev.end > next.start {
                 let prev_line = byte_offset_to_line(&original, prev.start);
                 let next_line = byte_offset_to_line(&original, next.start);
-                return ToolExecutionResult::err_structured(
+                return Err(ToolExecutionResult::err_structured(
                     "overlapping_edits",
                     format!(
                         "edit[{}] (line {prev_line}) overlaps with edit[{}] (line {next_line}); all edits rejected atomically",
                         prev.edit_index, next.edit_index
                     ),
-                    Some(json!({
-                        "edit_a": prev.edit_index,
-                        "edit_b": next.edit_index,
-                        "line_a": prev_line,
-                        "line_b": next_line
-                    })),
-                );
+                    Some(json!({"edit_a": prev.edit_index, "edit_b": next.edit_index, "line_a": prev_line, "line_b": next_line})),
+                ));
             }
         }
 
@@ -782,19 +722,18 @@ impl ToolHandler for MultiEditFileTool {
         }
         updated.push_str(&original[cursor..]);
 
-        match FileMutationPipeline::write_bytes(ctx, &path, updated.as_bytes(), ResourceOperation::Edit) {
-            Ok(eff) => ToolExecutionResult::ok_structured(
-                json!({
-                    "path": path.display().to_string(),
-                    "applied_edits": edits.len(),
-                    "sha256": sha256_hex(updated.as_bytes()),
-                    "transition": eff.transition
-                }),
-                format!("Applied {} atomic edits to {}", edits.len(), path.display()),
-            )
-            .with_effects(vec![eff]),
-            Err(e) => ToolExecutionResult::err_structured("write_error", e, None),
-        }
+        let eff = FileMutationPipeline::write_bytes(ctx, &path, updated.as_bytes(), ResourceOperation::Edit)
+            .map_err(|e| err_res("write_error", e))?;
+        Ok(ToolExecutionResult::ok_structured(
+            json!({
+                "path": path.display().to_string(),
+                "applied_edits": edits.len(),
+                "sha256": sha256_hex(updated.as_bytes()),
+                "transition": eff.transition
+            }),
+            format!("Applied {} atomic edits to {}", edits.len(), path.display()),
+        )
+        .with_effects(vec![eff]))
     }
 }
 
@@ -825,146 +764,77 @@ impl ToolHandler for MoveFileTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(src_raw) = args.get("source").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'source'", None);
-        };
-        let Some(dst_raw) = args.get("destination").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'destination'", None);
-        };
-        let overwrite = args
-            .get("overwrite")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let src = resolve_path(&ctx.workspace_root, src_raw);
-        let dst = resolve_path(&ctx.workspace_root, dst_raw);
-        if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-            && (!path_within_workspace(&ctx.workspace_root, &src)
-                || !path_within_workspace(&ctx.workspace_root, &dst))
-        {
-            return ToolExecutionResult::err_structured(
-                "workspace_escape",
-                "move_file source or destination escapes workspace boundary",
-                None,
-            );
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
         }
+    }
+}
+
+impl MoveFileTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let src = resolve_path(&ctx.workspace_root, req_str(&args, "source", "missing 'source'")?);
+        let dst = resolve_path(&ctx.workspace_root, req_str(&args, "destination", "missing 'destination'")?);
+        let overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+        check_workspace_boundary(ctx, &src, "workspace_escape", "move_file source")?;
+        check_workspace_boundary(ctx, &dst, "workspace_escape", "move_file destination")?;
         let src_canon = canonicalize_nearest_ancestor(&src);
         let dst_canon = canonicalize_nearest_ancestor(&dst);
-        let mut lock_paths: BTreeSet<PathBuf> = BTreeSet::new();
-        lock_paths.insert(src_canon.clone());
-        lock_paths.insert(dst_canon.clone());
-        let lock_arcs: Vec<Arc<Mutex<()>>> = lock_paths
-            .iter()
-            .map(|p| ctx.file_locks.lock_for(p))
-            .collect();
-        let mut _guards = Vec::with_capacity(lock_arcs.len());
-        for arc in &lock_arcs {
-            _guards.push(arc.lock().unwrap());
-        }
+        let lock_arcs = lock_paths_sorted(ctx, BTreeSet::from([src_canon.clone(), dst_canon.clone()]));
+        let _guards: Vec<_> = lock_arcs.iter().map(|a| a.lock().unwrap()).collect();
 
-        match fs::symlink_metadata(&src) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return ToolExecutionResult::err_structured(
-                    "symlink_not_supported",
-                    format!("move_file refuses to move symlink '{}'", src.display()),
-                    None,
-                );
-            }
-            Ok(_) => {}
-            Err(e) => {
-                return ToolExecutionResult::err_structured("not_found", e.to_string(), None);
-            }
+        let src_meta = fs::symlink_metadata(&src).map_err(|e| err_res("not_found", e.to_string()))?;
+        if src_meta.file_type().is_symlink() {
+            return Err(err_res("symlink_not_supported", format!("move_file refuses to move symlink '{}'", src.display())));
         }
-        if let Ok(meta) = fs::symlink_metadata(&dst) {
-            if meta.file_type().is_symlink() {
-                return ToolExecutionResult::err_structured(
-                    "symlink_not_supported",
-                    format!("move_file refuses to overwrite symlink '{}'", dst.display()),
-                    None,
-                );
-            }
+        if fs::symlink_metadata(&dst).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(err_res("symlink_not_supported", format!("move_file refuses to overwrite symlink '{}'", dst.display())));
         }
         if src == dst || src_canon == dst_canon {
-            return ToolExecutionResult::ok_structured(
+            return Ok(ToolExecutionResult::ok_structured(
                 json!({"source": src.display().to_string(), "destination": dst.display().to_string(), "unchanged": true}),
                 "Source and destination are identical",
-            );
+            ));
         }
         if !overwrite && dst.symlink_metadata().is_ok() {
-            return ToolExecutionResult::err_structured(
+            return Err(ToolExecutionResult::err_structured(
                 "destination_exists",
-                format!(
-                    "destination '{}' already exists; set overwrite=true to replace it",
-                    dst.display()
-                ),
-                Some(json!({
-                    "source": src.display().to_string(),
-                    "destination": dst.display().to_string()
-                })),
-            );
+                format!("destination '{}' already exists; set overwrite=true to replace it", dst.display()),
+                Some(json!({"source": src.display().to_string(), "destination": dst.display().to_string()})),
+            ));
         }
-        if let Err(e) = ensure_regular_file(&src) {
-            return ToolExecutionResult::err_structured("not_regular_file", e, None);
-        }
-        let bytes = match fs::read(&src) {
-            Ok(b) => b,
-            Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
-        };
+        ensure_regular_file(&src).map_err(|e| err_res("not_regular_file", e))?;
+        let bytes = fs::read(&src).map_err(|e| err_res("read_error", e.to_string()))?;
         let dst_before = if dst.symlink_metadata().is_ok() {
-            if let Err(e) = ensure_regular_file(&dst) {
-                return ToolExecutionResult::err_structured("not_regular_file", e, None);
-            }
-            fs::read(&dst)
-                .ok()
-                .map(|b| ContentVersion::Sha256(sha256_hex(&b)))
+            ensure_regular_file(&dst).map_err(|e| err_res("not_regular_file", e))?;
+            fs::read(&dst).ok().map(|b| ContentVersion::Sha256(sha256_hex(&b)))
         } else {
             None
         };
         let sha_hex = sha256_hex(&bytes);
         let sha = ContentVersion::Sha256(sha_hex.clone());
         if let Some(parent) = dst.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                return ToolExecutionResult::err_structured("mkdir_error", e.to_string(), None);
-            }
+            fs::create_dir_all(parent).map_err(|e| err_res("mkdir_error", e.to_string()))?;
         }
-        // Support cross-device moves (EXDEV) cleanly via atomic write + delete fallback!
         if let Err(rename_err) = fs::rename(&src, &dst) {
-            if let Err(e) = FileMutationPipeline::write_bytes(ctx, &dst, &bytes, ResourceOperation::Move) {
-                return ToolExecutionResult::err_structured(
-                    "move_error",
-                    format!("rename failed ({rename_err}) and copy fallback failed: {e}"),
-                    None,
-                );
-            }
-            if let Err(e) = fs::remove_file(&src) {
-                return ToolExecutionResult::err_structured("move_cleanup_error", e.to_string(), None);
-            }
+            FileMutationPipeline::write_bytes(ctx, &dst, &bytes, ResourceOperation::Move)
+                .map_err(|e| err_res("move_error", format!("rename failed ({rename_err}) and copy fallback failed: {e}")))?;
+            fs::remove_file(&src).map_err(|e| err_res("move_cleanup_error", e.to_string()))?;
         }
         ctx.file_state.record(&src, String::new());
         ctx.file_state.record_full_access(&dst, sha_hex);
         let dst_transition = match dst_before {
-            Some(before) => VersionTransition::Modified {
-                before,
-                after: sha.clone(),
-            },
+            Some(before) => VersionTransition::Modified { before, after: sha.clone() },
             None => VersionTransition::Created { after: sha.clone() },
         };
         let effects = vec![
-            ResourceEffect {
-                uri: src.display().to_string(),
-                operation: ResourceOperation::Delete,
-                transition: VersionTransition::Deleted { before: sha },
-            },
-            ResourceEffect {
-                uri: dst.display().to_string(),
-                operation: ResourceOperation::Move,
-                transition: dst_transition,
-            },
+            ResourceEffect { uri: src.display().to_string(), operation: ResourceOperation::Delete, transition: VersionTransition::Deleted { before: sha } },
+            ResourceEffect { uri: dst.display().to_string(), operation: ResourceOperation::Move, transition: dst_transition },
         ];
-        ToolExecutionResult::ok_structured(
+        Ok(ToolExecutionResult::ok_structured(
             json!({"source": src.display().to_string(), "destination": dst.display().to_string()}),
             format!("Moved {} -> {}", src.display(), dst.display()),
         )
-        .with_effects(effects)
+        .with_effects(effects))
     }
 }
 
@@ -996,70 +866,29 @@ impl ToolHandler for AppendFileTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(raw_path) = args.get("path").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'path'", None);
-        };
-        let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'content'", None);
-        };
-        let ensure_newline = args
-            .get("ensure_newline")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let create_if_missing = args
-            .get("create_if_missing")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-
-        let path = resolve_path(&ctx.workspace_root, raw_path);
-        if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-            && !path_within_workspace(&ctx.workspace_root, &path)
-        {
-            return ToolExecutionResult::err_structured(
-                "workspace_escape",
-                format!("append target '{}' escapes workspace boundary", path.display()),
-                None,
-            );
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
         }
+    }
+}
+
+impl AppendFileTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let path = resolve_path(&ctx.workspace_root, req_str(&args, "path", "missing required 'path'")?);
+        let content = req_str(&args, "content", "missing required 'content'")?;
+        let ensure_newline = args.get("ensure_newline").and_then(Value::as_bool).unwrap_or(false);
+        let create_if_missing = args.get("create_if_missing").and_then(Value::as_bool).unwrap_or(true);
+        check_workspace_boundary(ctx, &path, "workspace_escape", "append target")?;
 
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
         let mut combined = if path.exists() {
-            let meta = match ensure_regular_file(&path) {
-                Ok(m) => m,
-                Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
-            };
-            if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
-                return ToolExecutionResult::err_structured(
-                    "file_too_large",
-                    format!(
-                        "file '{}' ({} bytes) exceeds {} byte append_file limit",
-                        path.display(),
-                        meta.len(),
-                        MAX_CODE_TOOL_FILE_BYTES
-                    ),
-                    None,
-                );
-            }
-            match fs::read(&path) {
-                Ok(b) => b,
-                Err(e) => {
-                    return ToolExecutionResult::err_structured(
-                        "read_error",
-                        format!("cannot read {}: {e}", path.display()),
-                        None,
-                    )
-                }
-            }
+            read_regular_capped(&path, MAX_CODE_TOOL_FILE_BYTES, "append_file")?
         } else if create_if_missing {
             Vec::new()
         } else {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("file does not exist and create_if_missing=false: {}", path.display()),
-                None,
-            );
+            return Err(err_res("not_found", format!("file does not exist and create_if_missing=false: {}", path.display())));
         };
 
         if ensure_newline && !combined.is_empty() && !combined.ends_with(b"\n") {
@@ -1069,24 +898,19 @@ impl ToolHandler for AppendFileTool {
         let new_sha = sha256_hex(&combined);
         let total_bytes = combined.len();
 
-        match FileMutationPipeline::write_bytes(ctx, &path, &combined, ResourceOperation::Edit) {
-            Ok(effect) => ToolExecutionResult::ok_structured(
-                json!({
-                    "path": path.display().to_string(),
-                    "appended_bytes": content.len(),
-                    "total_bytes": total_bytes,
-                    "sha256": new_sha,
-                    "transition": effect.transition
-                }),
-                format!(
-                    "Appended {} bytes to {} (total {total_bytes} bytes, sha256: {new_sha})",
-                    content.len(),
-                    path.display()
-                ),
-            )
-            .with_effects(vec![effect]),
-            Err(e) => ToolExecutionResult::err_structured("write_error", e, None),
-        }
+        let effect = FileMutationPipeline::write_bytes(ctx, &path, &combined, ResourceOperation::Edit)
+            .map_err(|e| err_res("write_error", e))?;
+        Ok(ToolExecutionResult::ok_structured(
+            json!({
+                "path": path.display().to_string(),
+                "appended_bytes": content.len(),
+                "total_bytes": total_bytes,
+                "sha256": new_sha,
+                "transition": effect.transition
+            }),
+            format!("Appended {} bytes to {} (total {total_bytes} bytes, sha256: {new_sha})", content.len(), path.display()),
+        )
+        .with_effects(vec![effect]))
     }
 }
 
@@ -1126,31 +950,11 @@ impl ToolHandler for FileOutlineTool {
             .clamp(1, 1_000) as usize;
         let path = resolve_path(&ctx.workspace_root, raw_path);
         if !path.exists() {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("file does not exist: {}", path.display()),
-                None,
-            );
+            return err_res("not_found", format!("file does not exist: {}", path.display()));
         }
-        let meta = match ensure_regular_file(&path) {
-            Ok(m) => m,
-            Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
-        };
-        if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
-            return ToolExecutionResult::err_structured(
-                "file_too_large",
-                format!(
-                    "file '{}' ({} bytes) exceeds {} byte file_outline limit",
-                    path.display(),
-                    meta.len(),
-                    MAX_CODE_TOOL_FILE_BYTES
-                ),
-                None,
-            );
-        }
-        let bytes = match fs::read(&path) {
+        let bytes = match read_regular_capped(&path, MAX_CODE_TOOL_FILE_BYTES, "file_outline") {
             Ok(b) => b,
-            Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
+            Err(e) => return e,
         };
         if looks_binary(&bytes) {
             return ToolExecutionResult::err_structured(
@@ -1397,31 +1201,15 @@ impl ToolHandler for NotebookTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
         if !path.exists() {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("notebook does not exist: {}", path.display()),
-                None,
-            );
+            return err_res("not_found", format!("notebook does not exist: {}", path.display()));
         }
-        let meta = match ensure_regular_file(&path) {
-            Ok(m) => m,
-            Err(e) => return ToolExecutionResult::err_structured("not_regular_file", e, None),
+        let raw_bytes = match read_regular_capped(&path, MAX_CODE_TOOL_FILE_BYTES, "notebook") {
+            Ok(b) => b,
+            Err(e) => return e,
         };
-        if meta.len() > MAX_CODE_TOOL_FILE_BYTES {
-            return ToolExecutionResult::err_structured(
-                "file_too_large",
-                format!(
-                    "notebook '{}' ({} bytes) exceeds {} byte limit",
-                    path.display(),
-                    meta.len(),
-                    MAX_CODE_TOOL_FILE_BYTES
-                ),
-                None,
-            );
-        }
-        let raw = match fs::read_to_string(&path) {
+        let raw = match String::from_utf8(raw_bytes) {
             Ok(s) => s,
-            Err(e) => return ToolExecutionResult::err_structured("read_error", e.to_string(), None),
+            Err(e) => return err_res("read_error", e.to_string()),
         };
         let mut nb: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
@@ -1591,17 +1379,7 @@ impl ToolHandler for RepoMapTool {
         let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut total_count = 0usize;
         let mut truncated = false;
-        let walker = WalkBuilder::new(&base)
-            .hidden(false)
-            .filter_entry(|e| {
-                e.depth() == 0
-                    || !matches!(
-                        e.file_name().to_string_lossy().as_ref(),
-                        ".git" | ".nola" | "target" | "node_modules" | "__pycache__" | ".venv"
-                    )
-            })
-            .build();
-        'outer: for dent in walker.flatten() {
+        'outer: for dent in workspace_walker(&base).flatten() {
             if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
             }
@@ -1747,28 +1525,22 @@ impl ToolHandler for WorkspaceCheckpointTool {
                     Err(e) => ToolExecutionResult::err_structured("checkpoint_error", e, None),
                 }
             }
-            "undo" => match ctx.checkpoints.undo(ctx) {
-                Ok((id, effects)) => {
-                    let count = effects.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"restored_checkpoint_id": id, "restored_files": count}),
-                        format!("Undid workspace changes using {id} ({count} changed file(s))"),
-                    )
-                    .with_effects(effects)
+            "undo" | "redo" => {
+                let is_undo = args.get("action").and_then(Value::as_str) == Some("undo");
+                let res = if is_undo { ctx.checkpoints.undo(ctx) } else { ctx.checkpoints.redo(ctx) };
+                match res {
+                    Ok((id, effects)) => {
+                        let count = effects.len();
+                        let verb = if is_undo { "Undid" } else { "Redid" };
+                        ToolExecutionResult::ok_structured(
+                            json!({"restored_checkpoint_id": id, "restored_files": count}),
+                            format!("{verb} workspace changes using {id} ({count} changed file(s))"),
+                        )
+                        .with_effects(effects)
+                    }
+                    Err(e) => err_res("checkpoint_error", e),
                 }
-                Err(e) => ToolExecutionResult::err_structured("checkpoint_error", e, None),
-            },
-            "redo" => match ctx.checkpoints.redo(ctx) {
-                Ok((id, effects)) => {
-                    let count = effects.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"restored_checkpoint_id": id, "restored_files": count}),
-                        format!("Redid workspace changes using {id} ({count} changed file(s))"),
-                    )
-                    .with_effects(effects)
-                }
-                Err(e) => ToolExecutionResult::err_structured("checkpoint_error", e, None),
-            },
+            }
             other => ToolExecutionResult::err_structured(
                 "invalid_action",
                 format!("unsupported checkpoint action '{other}'"),

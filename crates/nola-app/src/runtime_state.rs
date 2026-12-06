@@ -5,6 +5,7 @@
 //! All platforms (Web, macOS, iOS, Android, CLI/TUI) read and patch conversation control state
 //! through this module so no client needs to maintain divergent local draft/mode state machines.
 
+use crate::json_args::JsonValueExt;
 use nola_engine::{
     is_plan_mode, BackgroundTaskSummary, ConversationControlState,
     ConversationRuntime, ConversationSnapshot,
@@ -116,28 +117,14 @@ pub fn load_conversation_control_state(
         .flatten()
         .unwrap_or(Value::Null);
 
-    let draft_text = draft_kv
-        .get("draft_text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let draft_text = draft_kv.str_or(&["draft_text"], "")
         .to_string();
-    let draft_attachments = draft_kv
-        .get("draft_attachments")
-        .and_then(|v| v.as_array())
+    let draft_attachments = draft_kv.arr_any(&["draft_attachments"])
         .cloned()
         .unwrap_or_default();
-    let model_override = draft_kv
-        .get("model_override")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let model_override = draft_kv.str_non_empty(&["model_override"])
         .or_else(|| {
-            meta_kv
-                .get("selectedModelId")
-                .or_else(|| meta_kv.get("selected_model_id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            meta_kv.str_non_empty(&["selectedModelId", "selected_model_id"])
         })
         .map(ToString::to_string)
         .or_else(|| {
@@ -150,28 +137,15 @@ pub fn load_conversation_control_state(
                 .filter(|s| !s.is_empty())
         });
     let reasoning_effort = normalize_reasoning_effort(
-        draft_kv
-            .get("reasoning_effort")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        draft_kv.str_non_empty(&["reasoning_effort"])
             .or_else(|| {
-                meta_kv
-                    .get("reasoningEffort")
-                    .or_else(|| meta_kv.get("reasoning_effort"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                meta_kv.str_non_empty(&["reasoningEffort", "reasoning_effort"])
             }),
     );
-    let persisted_cursor = draft_kv
-        .get("projection_cursor")
-        .and_then(|v| v.as_u64())
+    let persisted_cursor = draft_kv.u64_any(&["projection_cursor"])
         .unwrap_or(0);
     let live_seq = conversation_projection_sequence(store, conversation_id);
-    let updated_at_ms = draft_kv
-        .get("updated_at_ms")
-        .and_then(|v| v.as_i64())
+    let updated_at_ms = draft_kv.i64_any(&["updated_at_ms"])
         .unwrap_or(0);
 
     let explicit_perm = meta_kv
@@ -214,92 +188,38 @@ pub fn load_conversation_background_tasks(
     };
     let mut tasks = Vec::new();
     for rec in records {
-        let parent = rec
-            .get("parent_session_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let parent = rec.str_or(&["parent_session_id"], "");
         if parent != conversation_id {
             continue;
         }
-        let Some(id) = rec
-            .get("task_id")
-            .or_else(|| rec.get("id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let Some(id) = rec.str_non_empty(&["task_id", "id"])
             .map(ToString::to_string)
         else {
             continue;
         };
-        let role = rec
-            .get("role")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let role = rec.str_non_empty(&["role"])
             .unwrap_or("subagent")
             .to_string();
-        let title = rec
-            .get("role")
-            .or_else(|| rec.get("title"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let title = rec.str_non_empty(&["role", "title"])
             .map(ToString::to_string)
             .unwrap_or_else(|| id.clone());
-        let status = rec
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("running")
+        let status = rec.str_or(&["status"], "running")
             .trim()
             .to_ascii_lowercase();
-        let summary = rec
-            .get("last_event_summary")
-            .or_else(|| rec.get("output_summary"))
-            .or_else(|| rec.get("error"))
-            .or_else(|| rec.get("output"))
-            .or_else(|| rec.get("prompt_summary"))
-            .or_else(|| rec.get("prompt"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let summary = rec.str_non_empty(&["last_event_summary", "output_summary", "error", "output", "prompt_summary", "prompt"])
             .map(|s| s.chars().take(240).collect::<String>());
-        let active_tool = rec
-            .get("active_tool")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let active_tool = rec.str_non_empty(&["active_tool"])
             .map(ToString::to_string);
-        let steps = rec.get("steps").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let parent_task_id = rec
-            .get("parent_task_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let steps = rec.u64_any(&["steps"]).unwrap_or(0) as u32;
+        let parent_task_id = rec.str_non_empty(&["parent_task_id"])
             .map(ToString::to_string);
-        let child_session_id = rec
-            .get("session_id")
-            .or_else(|| rec.get("child_session_id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let child_session_id = rec.str_non_empty(&["session_id", "child_session_id"])
             .map(ToString::to_string);
-        let worktree_path = rec
-            .get("worktree_path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let worktree_path = rec.str_non_empty(&["worktree_path"])
             .map(ToString::to_string);
-        let branch = rec
-            .get("branch")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let branch = rec.str_non_empty(&["branch"])
             .map(ToString::to_string);
-        let updated_at_ms = rec
-            .get("updated_at_ms")
-            .or_else(|| rec.get("ended_at_ms"))
-            .or_else(|| rec.get("started_at_ms"))
-            .and_then(Value::as_i64)
+        let updated_at_ms = rec.i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
             .unwrap_or(0);
         tasks.push(BackgroundTaskSummary {
             id,

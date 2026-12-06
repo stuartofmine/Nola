@@ -17,10 +17,14 @@ use nola_tools::web::resolve_and_validate_public_url;
 use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     new_id, now_ms, AgentRoom, CapabilityDomain, ExpertPeer, FrozenSystemBlock, HostCapabilities,
-    ModelRouteConfig, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier,
+    ModelRouteConfig, ToolExecutionResult, ToolSpec,
 };
 use serde_json::{json, Value};
 
+use crate::tool_helpers::{
+    deferred_spec, delete_record_res, err_tool, list_records_res, ok_json, ok_val,
+    unsupported_action, upsert_record_res, Args,
+};
 use crate::ModulesSuite;
 
 pub const KIND_EXPERT: &str = "expert_peer";
@@ -265,69 +269,13 @@ fn save_participant_states(
         .map_err(|e| e.to_string())
 }
 
-/// Join an expert participant into an `AgentRoom` and mark them active.
-pub fn join_room(store: &Store, room_id: &str, expert_id: &str) -> Result<AgentRoom, String> {
-    let eid = expert_id.trim();
-    if eid.is_empty() {
-        return Err("expert_id must not be empty".into());
-    }
-    let mut room = store
-        .get_module_record::<AgentRoom>(KIND_ROOM, room_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("room '{room_id}' not found"))?;
-    if !room.participant_expert_ids.iter().any(|x| x == eid) {
-        room.participant_expert_ids.push(eid.to_string());
-    }
-    room.updated_at_ms = now_ms();
-    store
-        .put_module_record(KIND_ROOM, &room.id, &room)
-        .map_err(|e| e.to_string())?;
-    let mut states = load_participant_states(store, room_id);
-    states.insert(eid.to_string(), "active".to_string());
-    save_participant_states(store, room_id, &states)?;
-    let _ = store.append_event(
-        &room.session_id,
-        "room_participant_joined",
-        json!({ "room_id": room.id, "expert_id": eid }),
-        DEFAULT_MAX_EVENTS_PER_SCOPE,
-    );
-    Ok(room)
-}
-
-/// Rejoin a previously deactivated expert participant back into active participation.
-pub fn rejoin_room(store: &Store, room_id: &str, expert_id: &str) -> Result<AgentRoom, String> {
-    let eid = expert_id.trim();
-    if eid.is_empty() {
-        return Err("expert_id must not be empty".into());
-    }
-    let mut room = store
-        .get_module_record::<AgentRoom>(KIND_ROOM, room_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("room '{room_id}' not found"))?;
-    if !room.participant_expert_ids.iter().any(|x| x == eid) {
-        room.participant_expert_ids.push(eid.to_string());
-    }
-    room.updated_at_ms = now_ms();
-    store
-        .put_module_record(KIND_ROOM, &room.id, &room)
-        .map_err(|e| e.to_string())?;
-    let mut states = load_participant_states(store, room_id);
-    states.insert(eid.to_string(), "active".to_string());
-    save_participant_states(store, room_id, &states)?;
-    let _ = store.append_event(
-        &room.session_id,
-        "room_participant_rejoined",
-        json!({ "room_id": room.id, "expert_id": eid }),
-        DEFAULT_MAX_EVENTS_PER_SCOPE,
-    );
-    Ok(room)
-}
-
-/// Deactivate an expert participant so they remain in room history without receiving new turns.
-pub fn deactivate_participant(
+fn update_room_participant(
     store: &Store,
     room_id: &str,
     expert_id: &str,
+    add_if_missing: bool,
+    state: &str,
+    event_name: &str,
 ) -> Result<AgentRoom, String> {
     let eid = expert_id.trim();
     if eid.is_empty() {
@@ -337,20 +285,49 @@ pub fn deactivate_participant(
         .get_module_record::<AgentRoom>(KIND_ROOM, room_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("room '{room_id}' not found"))?;
+    if add_if_missing && !room.participant_expert_ids.iter().any(|x| x == eid) {
+        room.participant_expert_ids.push(eid.to_string());
+    }
     room.updated_at_ms = now_ms();
     store
         .put_module_record(KIND_ROOM, &room.id, &room)
         .map_err(|e| e.to_string())?;
     let mut states = load_participant_states(store, room_id);
-    states.insert(eid.to_string(), "deactivated".to_string());
+    states.insert(eid.to_string(), state.to_string());
     save_participant_states(store, room_id, &states)?;
     let _ = store.append_event(
         &room.session_id,
-        "room_participant_deactivated",
+        event_name,
         json!({ "room_id": room.id, "expert_id": eid }),
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
     Ok(room)
+}
+
+/// Join an expert participant into an `AgentRoom` and mark them active.
+pub fn join_room(store: &Store, room_id: &str, expert_id: &str) -> Result<AgentRoom, String> {
+    update_room_participant(store, room_id, expert_id, true, "active", "room_participant_joined")
+}
+
+/// Rejoin a previously deactivated expert participant back into active participation.
+pub fn rejoin_room(store: &Store, room_id: &str, expert_id: &str) -> Result<AgentRoom, String> {
+    update_room_participant(store, room_id, expert_id, true, "active", "room_participant_rejoined")
+}
+
+/// Deactivate an expert participant so they remain in room history without receiving new turns.
+pub fn deactivate_participant(
+    store: &Store,
+    room_id: &str,
+    expert_id: &str,
+) -> Result<AgentRoom, String> {
+    update_room_participant(
+        store,
+        room_id,
+        expert_id,
+        false,
+        "deactivated",
+        "room_participant_deactivated",
+    )
 }
 
 /// Return active experts participating in `room` (excluding any deactivated participants).
@@ -788,63 +765,53 @@ struct RoomManageTool {
 
 impl ToolHandler for RoomManageTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "room_manage".into(),
-                description: "Create, list, attach conversations, manage participant lifecycle (join/rejoin/deactivate), and inspect Expert Peers and Collaboration Rooms. Its list_experts action lists stored management records. For delegation, the standalone list_experts tool lists callable experts and their tool suites.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": [
-                                "create_expert",
-                                "list_experts",
-                                "list_templates",
-                                "create_room",
-                                "list_rooms",
-                                "attach_conversation",
-                                "join",
-                                "rejoin",
-                                "deactivate",
-                                "delete_room"
-                            ]
-                        },
-                        "id": { "type": "string" },
-                        "room_id": { "type": "string" },
-                        "expert_id": { "type": "string" },
-                        "conversation_id": { "type": "string" },
-                        "name": { "type": "string" },
-                        "role": { "type": "string" },
-                        "system_prompt": { "type": "string" },
-                        "model_override": { "type": "string" },
-                        "participant_expert_ids": { "type": "array", "items": { "type": "string" } }
+        deferred_spec(
+            "room_manage",
+            "Create, list, attach conversations, manage participant lifecycle (join/rejoin/deactivate), and inspect Expert Peers and Collaboration Rooms. Its list_experts action lists stored management records. For delegation, the standalone list_experts tool lists callable experts and their tool suites.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "create_expert", "list_experts", "list_templates",
+                            "create_room", "list_rooms", "attach_conversation",
+                            "join", "rejoin", "deactivate", "delete_room"
+                        ]
                     },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+                    "id": { "type": "string" },
+                    "room_id": { "type": "string" },
+                    "expert_id": { "type": "string" },
+                    "conversation_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "role": { "type": "string" },
+                    "system_prompt": { "type": "string" },
+                    "model_override": { "type": "string" },
+                    "participant_expert_ids": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        match args.get("action").and_then(|v| v.as_str()).unwrap_or("") {
+        let a = Args(&args);
+        match a.action() {
             "list_templates" => {
                 let templates = built_in_role_templates();
                 let count = templates.len();
-                ToolExecutionResult::ok_structured(
+                ok_json(
                     json!({"count": count, "templates": templates}),
                     format!("Listed {count} built-in expert role template(s)"),
                 )
             }
             "create_expert" => {
-                let id = args["id"].as_str().map(str::to_owned).unwrap_or_else(new_id);
-                // This tool edits only the fields advertised in its schema.
+                let id = a.str("id").map(str::to_owned).unwrap_or_else(new_id);
                 let mut edit = json!({});
                 for key in ["name", "role", "system_prompt", "model_override"] {
-                    if let Some(value) = args.get(key).filter(|value| value.is_string()) {
+                    if let Some(value) = args.get(key).filter(|v| v.is_string()) {
                         edit[key] = value.clone();
                     }
                 }
@@ -855,167 +822,74 @@ impl ToolHandler for RoomManageTool {
                             fields.retain(|key, _| matches!(key.as_str(),
                                 "id" | "name" | "role" | "system_prompt" | "model_override" | "allowed_tools" | "updated_at_ms"));
                         }
-                        ToolExecutionResult::ok_structured(peer, summary)
+                        ok_json(peer, summary)
                     }
-                    Err((code, message)) => ToolExecutionResult::err_structured(code, message, None),
+                    Err((code, message)) => err_tool(code, message),
                 }
             }
-            "list_experts" => match self.suite.list_records::<ExpertPeer>(KIND_EXPERT) {
-                Ok(items) => {
-                    let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "experts": items}),
-                        format!("Listed {count} expert peer(s)"),
-                    )
-                }
-                Err(e) => ToolExecutionResult::err_structured("room_error", e.to_string(), None),
-            },
+            "list_experts" => list_records_res::<ExpertPeer>(&self.suite, KIND_EXPERT, "experts", "expert peer", "room_error"),
             "create_room" => {
                 let ts = now_ms();
                 let room = AgentRoom {
-                    id: args
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id),
-                    name: args
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Agent Room")
-                        .to_string(),
+                    id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
+                    name: a.str_or("name", "Agent Room").to_string(),
                     workspace_root: self.suite.workspace_root.display().to_string(),
-                    participant_expert_ids: args
-                        .get("participant_expert_ids")
-                        .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|x| x.as_str().map(ToString::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    participant_expert_ids: a.str_list("participant_expert_ids"),
                     session_id: new_id(),
                     created_at_ms: ts,
                     updated_at_ms: ts,
                 };
-                match self.suite.upsert_record(KIND_ROOM, &room.id, &room) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&room).unwrap_or(json!({})),
-                        format!("Created agent room '{}'", room.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e.to_string(), None),
-                }
+                upsert_record_res(&self.suite, KIND_ROOM, &room.id, &room, format!("Created agent room '{}'", room.name), "room_error")
             }
-            "list_rooms" => match self.suite.list_records::<AgentRoom>(KIND_ROOM) {
-                Ok(items) => {
-                    let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "rooms": items}),
-                        format!("Listed {count} agent room(s)"),
-                    )
-                }
-                Err(e) => ToolExecutionResult::err_structured("room_error", e.to_string(), None),
-            },
+            "list_rooms" => list_records_res::<AgentRoom>(&self.suite, KIND_ROOM, "rooms", "agent room", "room_error"),
             "attach_conversation" => {
-                let Some(room_id) = args
-                    .get("room_id")
-                    .or_else(|| args.get("id"))
-                    .and_then(|v| v.as_str())
-                else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'room_id'",
-                        None,
-                    );
+                let room_id = match a.req_str_any(&["room_id", "id"], "room_id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                let Some(conv_id) = args.get("conversation_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'conversation_id'",
-                        None,
-                    );
+                let conv_id = match a.req_str("conversation_id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
                 match attach_conversation(&self.suite.store, room_id, conv_id) {
-                    Ok(room) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&room).unwrap_or(json!({})),
-                        format!("Attached conversation '{conv_id}' to room '{}'", room.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e, None),
+                    Ok(room) => ok_val(&room, format!("Attached conversation '{conv_id}' to room '{}'", room.name)),
+                    Err(e) => err_tool("room_error", e),
                 }
             }
-            "join" => {
-                let Some(room_id) = args
-                    .get("room_id")
-                    .or_else(|| args.get("id"))
-                    .and_then(|v| v.as_str())
-                else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'room_id'", None);
+            act @ ("join" | "rejoin" | "deactivate") => {
+                let room_id = match a.req_str_any(&["room_id", "id"], "room_id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                let Some(expert_id) = args.get("expert_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'expert_id'", None);
+                let expert_id = match a.req_str("expert_id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                match join_room(&self.suite.store, room_id, expert_id) {
-                    Ok(room) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&room).unwrap_or(json!({})),
-                        format!("Expert '{expert_id}' joined room '{}'", room.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e, None),
-                }
-            }
-            "rejoin" => {
-                let Some(room_id) = args
-                    .get("room_id")
-                    .or_else(|| args.get("id"))
-                    .and_then(|v| v.as_str())
-                else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'room_id'", None);
+                let res = match act {
+                    "join" => join_room(&self.suite.store, room_id, expert_id),
+                    "rejoin" => rejoin_room(&self.suite.store, room_id, expert_id),
+                    _ => deactivate_participant(&self.suite.store, room_id, expert_id),
                 };
-                let Some(expert_id) = args.get("expert_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'expert_id'", None);
-                };
-                match rejoin_room(&self.suite.store, room_id, expert_id) {
-                    Ok(room) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&room).unwrap_or(json!({})),
-                        format!("Expert '{expert_id}' rejoined room '{}'", room.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e, None),
-                }
-            }
-            "deactivate" => {
-                let Some(room_id) = args
-                    .get("room_id")
-                    .or_else(|| args.get("id"))
-                    .and_then(|v| v.as_str())
-                else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'room_id'", None);
-                };
-                let Some(expert_id) = args.get("expert_id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'expert_id'", None);
-                };
-                match deactivate_participant(&self.suite.store, room_id, expert_id) {
-                    Ok(room) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&room).unwrap_or(json!({})),
-                        format!("Deactivated expert '{expert_id}' in room '{}'", room.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e, None),
+                match res {
+                    Ok(room) => {
+                        let msg = match act {
+                            "join" => format!("Expert '{expert_id}' joined room '{}'", room.name),
+                            "rejoin" => format!("Expert '{expert_id}' rejoined room '{}'", room.name),
+                            _ => format!("Deactivated expert '{expert_id}' in room '{}'", room.name),
+                        };
+                        ok_val(&room, msg)
+                    }
+                    Err(e) => err_tool("room_error", e),
                 }
             }
             "delete_room" => {
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                match self.suite.delete_record(KIND_ROOM, id) {
-                    Ok(deleted) => ToolExecutionResult::ok_structured(
-                        json!({"id": id, "deleted": deleted}),
-                        format!("Deleted room '{id}'"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("room_error", e.to_string(), None),
-                }
+                delete_record_res(&self.suite, KIND_ROOM, id, "room", "room_error")
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported room action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("room", other),
         }
     }
 }

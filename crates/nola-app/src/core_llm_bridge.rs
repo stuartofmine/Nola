@@ -6,6 +6,7 @@
 //! privacy redaction, retry backoff, cancellation, and reactive image-unsupported
 //! HTTP 400 fallback into a single Rust Core implementation shared by all platforms.
 
+use crate::json_args::JsonValueExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -137,30 +138,20 @@ fn parse_continuation_value(
         }
     }
     let obj = raw.as_object()?;
-    let ns = obj
-        .get("provider_namespace")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let ns = obj.str_or(&["provider_namespace"], "");
     let protocol = match ns {
         "openai.responses" => ModelProtocol::OpenAiResponses,
         "anthropic.messages" => ModelProtocol::AnthropicMessages,
         "google.gemini" => ModelProtocol::Gemini,
-        _ => obj
-            .get("protocol")
-            .and_then(|v| v.as_str())
+        _ => obj.str_any(&["protocol"])
             .and_then(ModelProtocol::parse)
             .unwrap_or(default_protocol),
     };
-    let model = obj
-        .get("model_id")
-        .or_else(|| obj.get("model"))
-        .and_then(|v| v.as_str())
+    let model = obj.str_any(&["model_id", "model"])
         .filter(|s| !s.is_empty())
         .unwrap_or(default_model)
         .to_string();
-    let response_id = obj
-        .get("response_id")
-        .and_then(|v| v.as_str())
+    let response_id = obj.str_any(&["response_id"])
         .map(ToString::to_string);
     let items = raw
         .pointer("/state/response_items")
@@ -207,16 +198,9 @@ pub(crate) fn parse_tool_schema(raw: &Value) -> Option<ToolSchema> {
         .get("function")
         .and_then(|v| v.as_object())
         .unwrap_or(obj);
-    let name = func
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
+    let name = func.str_non_empty(&["name"])?
         .to_string();
-    let description = func
-        .get("description")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let description = func.str_or(&["description"], "")
         .to_string();
     let parameters = func
         .get("parameters")
@@ -233,31 +217,15 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
     let obj = req
         .as_object()
         .ok_or_else(|| "Core LLM stream request must be a JSON object".to_string())?;
-    let endpoint = obj
-        .get("endpoint")
-        .or_else(|| obj.get("base_url"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let endpoint = obj.str_non_empty(&["endpoint", "base_url"])
         .ok_or_else(|| "missing non-empty 'endpoint'".to_string())?
         .to_string();
-    let model = obj
-        .get("model")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let model = obj.str_non_empty(&["model"])
         .ok_or_else(|| "missing non-empty 'model'".to_string())?
         .to_string();
-    let api_key = obj
-        .get("api_key")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let api_key = obj.str_or(&["api_key"], "")
         .to_string();
-    let protocol_str = obj
-        .get("protocol")
-        .or_else(|| obj.get("wire_protocol"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("openai_chat");
+    let protocol_str = obj.str_or(&["protocol", "wire_protocol"], "openai_chat");
     let protocol = ModelProtocol::parse(protocol_str)
         .ok_or_else(|| format!("unsupported wire protocol '{protocol_str}'"))?;
 
@@ -268,24 +236,16 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
     let mut capabilities = explicit_caps.clone().unwrap_or_default();
 
     let context_window = crate::model_catalog::resolve_model_context_window(
-        obj.get("context_window")
-            .and_then(|v| v.as_u64())
+        obj.u64_any(&["context_window"])
             .map(|n| n as usize),
         &endpoint,
         &model,
         true,
     );
-    let compact_threshold_tokens = obj
-        .get("compact_threshold_tokens")
-        .or_else(|| obj.get("compactThresholdTokens"))
-        .or_else(|| obj.get("auto_compact_threshold_tokens"))
-        .and_then(|v| v.as_u64())
+    let compact_threshold_tokens = obj.u64_any(&["compact_threshold_tokens", "compactThresholdTokens", "auto_compact_threshold_tokens"])
         .map(|n| n as usize)
         .filter(|&n| n >= 1_024);
-    let max_output_tokens = obj
-        .get("max_output_tokens")
-        .or_else(|| obj.get("max_completion_tokens"))
-        .and_then(|v| v.as_u64())
+    let max_output_tokens = obj.u64_any(&["max_output_tokens", "max_completion_tokens"])
         .map(|n| n as usize)
         .filter(|&n| n > 0);
     let temperature = obj.get("temperature").and_then(|v| v.as_f64());
@@ -293,10 +253,7 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         .get("top_p")
         .or_else(|| obj.get("topP"))
         .and_then(|v| v.as_f64());
-    let top_k = obj
-        .get("top_k")
-        .or_else(|| obj.get("topK"))
-        .and_then(|v| v.as_u64())
+    let top_k = obj.u64_any(&["top_k", "topK"])
         .filter(|&n| n >= 1)
         .and_then(|n| u32::try_from(n).ok());
     capabilities.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
@@ -306,24 +263,13 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         temperature.is_some() || top_p.is_some() || top_k.is_some(),
         true,
     );
-    let reasoning_effort = obj
-        .get("reasoning_effort")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let reasoning_effort = obj.str_non_empty(&["reasoning_effort"])
         .map(ToString::to_string);
-    let prompt_cache_key = obj
-        .get("prompt_cache_key")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let prompt_cache_key = obj.str_non_empty(&["prompt_cache_key"])
         .map(ToString::to_string);
 
     let route = ModelRouteConfig {
-        connection_id: obj
-            .get("connection_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("core_ffi")
+        connection_id: obj.str_or(&["connection_id"], "core_ffi")
             .to_string(),
         protocol,
         endpoint,
@@ -341,9 +287,7 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
     };
 
     let mut frozen_system_prefix: Vec<FrozenSystemBlock> = Vec::new();
-    if let Some(sys) = obj
-        .get("system_prompt")
-        .and_then(|v| v.as_str())
+    if let Some(sys) = obj.str_any(&["system_prompt"])
         .filter(|s| !s.trim().is_empty())
     {
         frozen_system_prefix.push(FrozenSystemBlock {
@@ -358,12 +302,9 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
 
     let mut history: Vec<HistoryMessage> = Vec::new();
     let mut call_name_by_id: HashMap<String, String> = HashMap::new();
-    if let Some(msgs) = obj.get("messages").and_then(|v| v.as_array()) {
+    if let Some(msgs) = obj.arr_any(&["messages"]) {
         for (msg_idx, m) in msgs.iter().enumerate() {
-            let role = m
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("user")
+            let role = m.str_or(&["role"], "user")
                 .trim()
                 .to_ascii_lowercase();
             match role.as_str() {
@@ -385,19 +326,13 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
                 }
                 "assistant" => {
                     let content = extract_text_content(m.get("content"));
-                    let reasoning = m
-                        .get("reasoning")
-                        .or_else(|| m.get("reasoning_content"))
-                        .and_then(|v| v.as_str())
+                    let reasoning = m.str_any(&["reasoning", "reasoning_content"])
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string);
                     let mut tool_calls = Vec::new();
-                    if let Some(tcs) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                    if let Some(tcs) = m.arr_any(&["tool_calls"]) {
                         for (tc_idx, tc) in tcs.iter().enumerate() {
-                            let call_id = tc
-                                .get("id")
-                                .or_else(|| tc.get("call_id"))
-                                .and_then(|v| v.as_str())
+                            let call_id = tc.str_any(&["id", "call_id"])
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| format!("call_{msg_idx}_{tc_idx}"));
                             let func = tc.get("function").and_then(|v| v.as_object());
@@ -439,15 +374,9 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
                     });
                 }
                 "tool" => {
-                    let call_id = m
-                        .get("tool_call_id")
-                        .or_else(|| m.get("call_id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let call_id = m.str_or(&["tool_call_id", "call_id"], "")
                         .to_string();
-                    let tool_name = m
-                        .get("name")
-                        .and_then(|v| v.as_str())
+                    let tool_name = m.str_any(&["name"])
                         .map(ToString::to_string)
                         .or_else(|| call_name_by_id.get(&call_id).cloned())
                         .unwrap_or_else(|| "tool".to_string());
@@ -458,9 +387,7 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
                         }
                         _ => ToolModelPayload::text(text),
                     };
-                    let is_error = m
-                        .get("is_error")
-                        .and_then(|v| v.as_bool())
+                    let is_error = m.bool_any(&["is_error"])
                         .unwrap_or(false);
                     history.push(HistoryMessage::Tool {
                         call_id,
@@ -489,28 +416,15 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
     }
 
     // Attach top-level attachments onto the trailing User message (creating one if needed).
-    if let Some(atts) = obj.get("attachments").and_then(|v| v.as_array()) {
+    if let Some(atts) = obj.arr_any(&["attachments"]) {
         let mut parsed_atts = Vec::new();
         for att in atts {
             let Some(aobj) = att.as_object() else { continue };
-            let name = aobj
-                .get("name")
-                .or_else(|| aobj.get("filename"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("attachment")
+            let name = aobj.str_or(&["name", "filename"], "attachment")
                 .to_string();
-            let mime = aobj
-                .get("mime_type")
-                .or_else(|| aobj.get("mimeType"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("application/octet-stream")
+            let mime = aobj.str_or(&["mime_type", "mimeType"], "application/octet-stream")
                 .to_string();
-            let b64 = aobj
-                .get("base64_data")
-                .or_else(|| aobj.get("base64Data"))
-                .or_else(|| aobj.get("bytes_base64"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let b64 = aobj.str_or(&["base64_data", "base64Data", "bytes_base64"], "")
                 .to_string();
             if !b64.is_empty() {
                 parsed_atts.push(make_attachment(name, mime, b64));
@@ -532,26 +446,22 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         }
     }
 
-    let prefix_stable_tools: Vec<ToolSchema> = obj
-        .get("tools")
-        .and_then(|v| v.as_array())
+    let prefix_stable_tools: Vec<ToolSchema> = obj.arr_any(&["tools"])
         .map(|arr| arr.iter().filter_map(parse_tool_schema).collect())
         .unwrap_or_default();
 
     let mut generation = GenerationParams::default();
     if let Some(gen_obj) = obj.get("generation").and_then(|v| v.as_object()) {
-        if let Some(seed) = gen_obj.get("seed").and_then(|v| v.as_i64()) {
+        if let Some(seed) = gen_obj.i64_any(&["seed"]) {
             generation.seed = Some(seed);
         }
-        if let Some(stops) = gen_obj.get("stop").and_then(|v| v.as_array()) {
+        if let Some(stops) = gen_obj.arr_any(&["stop"]) {
             generation.stop = stops
                 .iter()
                 .filter_map(|v| v.as_str().map(ToString::to_string))
                 .collect();
         }
-        generation.top_k = gen_obj
-            .get("top_k")
-            .and_then(|v| v.as_u64())
+        generation.top_k = gen_obj.u64_any(&["top_k"])
             .map(|v| v as u32);
         generation.repetition_penalty = gen_obj
             .get("repetition_penalty")
@@ -568,10 +478,8 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         json_schema: obj.get("json_schema").cloned().filter(|v| !v.is_null()),
     };
 
-    let stream = obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
-    let timeout_secs = obj
-        .get("timeout_secs")
-        .and_then(|v| v.as_u64())
+    let stream = obj.bool_any(&["stream"]).unwrap_or(true);
+    let timeout_secs = obj.u64_any(&["timeout_secs"])
         .unwrap_or(180)
         .clamp(10, 900);
 
@@ -590,7 +498,7 @@ fn extract_text_content(val: Option<&Value>) -> String {
         Some(Value::Array(parts)) => {
             let mut out = String::new();
             for p in parts {
-                if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                if let Some(t) = p.str_any(&["text"]) {
                     if !out.is_empty() {
                         out.push('\n');
                     }
@@ -610,7 +518,7 @@ fn extract_text_and_media(val: Option<&Value>) -> (String, Vec<MediaAttachment>)
             let mut text = String::new();
             let mut media = Vec::new();
             for (idx, p) in parts.iter().enumerate() {
-                if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                if let Some(t) = p.str_any(&["text"]) {
                     if !text.is_empty() {
                         text.push('\n');
                     }

@@ -4,7 +4,7 @@
 
 ## 按平台核对界面
 
-[macOS 原生窗口](prototype/macos.html) · [iOS 同屏对照](prototype/mobile.html?platform=ios&theme=dark&compare=1) · [Android 同屏对照](prototype/mobile.html?platform=android&theme=dark&compare=1) · [Web 与 Windows](prototype/web-windows.html) · [CLI 终端](prototype/terminal.html)。当前实现、设计预览与设备验证范围见[对照记录](prototype/docs/IMPLEMENTATION-COMPARISON.md)。
+静态 HTML 原型已归档退役；当前各端界面与交互契约见[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)及[平台目录](../platforms/README.md)。
 
 
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
@@ -14,7 +14,7 @@
 
 ## 按用途与平台阅读
 
-[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)、[宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md)只维护一份。平台专项进入[平台目录](../platforms/README.md)；可操作设计进入[原型目录](prototype/README.md)；验收边界进入[质量目录](../quality/README.md)。本地任务/历史不随仓库分发。
+[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)、[宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md)只维护一份。平台专项进入[平台目录](../platforms/README.md)；验收边界进入[质量目录](../quality/README.md)。本地任务/历史不随仓库分发。
 
 ## 当前阅读顺序
 
@@ -28,11 +28,11 @@
 
 手机当前以会话列表进入聊天，主导航为对话、活动、资料、设置；Today 不再是现行默认入口。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
 
-[原型目录](prototype/README.md)、[演示交互](prototype/docs/UI-INTERACTION.md)、[视觉参数](prototype/docs/DESIGN-SPEC.md)与[能力矩阵](prototype/FEATURE-COVERAGE.csv)保留各自同步日期。未同步的脚本和历史截图应明确标为演示/待核对，不再称为生产交互的唯一基线。
+历史静态原型（目录、演示交互、视觉参数与能力矩阵）已退役；当前以共享设计文档和生产源码为准。
 
-## 全业务原型（2026-11-10）
+## 历史全业务原型说明（已退役）
 
-新增[场景入口](prototype/scenarios.html)与[全业务清单](prototype/docs/BUSINESS-SCENARIOS.md)：68 个业务场景、220 个状态，按 macOS、iOS/iPadOS、Android、Web、Windows 和 CLI 视角审阅。当前 Web 14 路由全部映射，异常、拒绝、保存未确认、长任务恢复与未知格式不再只靠说明文字带过。原有完整交互原型保留，设置的原型预览提供入口。
+历史 68 业务场景、220 状态静态原型已随仓库清理退役；当前各端实现与验证范围见[质量目录](../quality/VALIDATION_SCOPE.md)。
 
 这是浏览器中的设计状态演示，适用平台不表示实现或验收完成；原型不执行模型、Host、OAuth、系统授权或数据操作。逐状态回放与原生、真实模型验收分开记录。
 

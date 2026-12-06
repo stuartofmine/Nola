@@ -3,6 +3,7 @@
 //! default execution capability policy shared across CLI, Web, Windows, macOS,
 //! iOS, and Android.
 
+use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
@@ -85,40 +86,26 @@ pub fn parse_provider_models_catalog(
 ) -> Result<Vec<Value>, String> {
     let root: Value = serde_json::from_slice(raw_json)
         .map_err(|e| format!("invalid model catalog JSON: {e}"))?;
-    let models = root
-        .get("data")
-        .and_then(|v| v.as_array())
+    let models = root.arr_any(&["data"])
         .ok_or_else(|| {
             "endpoint did not return a valid OpenAI/Anthropic model list (expected JSON with 'data' array)".to_string()
         })?;
     let mut out = Vec::with_capacity(models.len());
     for entry in models {
-        let Some(id) = entry
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let Some(id) = entry.str_non_empty(&["id"])
         else {
             continue;
         };
-        let display_name = entry
-            .get("display_name")
-            .or_else(|| entry.get("name"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let display_name = entry.str_non_empty(&["display_name", "name"])
             .unwrap_or(id);
 
         let mut reasoning_levels: Vec<String> = Vec::new();
-        if let Some(arr) = entry
-            .get("supported_reasoning_levels")
-            .or_else(|| entry.get("reasoning_levels"))
-            .and_then(|v| v.as_array())
+        if let Some(arr) = entry.arr_any(&["supported_reasoning_levels", "reasoning_levels"])
         {
             for item in arr {
                 let eff = item
                     .as_str()
-                    .or_else(|| item.get("effort").and_then(|v| v.as_str()))
+                    .or_else(|| item.str_any(&["effort"]))
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 if let Some(e) = eff {
@@ -160,9 +147,7 @@ pub fn parse_provider_models_catalog(
             })
             .unwrap_or_default();
 
-        let supported_params: Vec<&str> = entry
-            .get("supported_parameters")
-            .and_then(|v| v.as_array())
+        let supported_params: Vec<&str> = entry.arr_any(&["supported_parameters"])
             .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
 
@@ -238,15 +223,8 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
     let gen_params = gen_settings
         .and_then(|g| g.get("params"))
         .and_then(|v| v.as_object());
-    let chat_template = obj
-        .get("chat_template")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let model_alias = obj
-        .get("model_alias")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let chat_template = obj.str_or(&["chat_template"], "");
+    let model_alias = obj.str_non_empty(&["model_alias"]);
 
     let supports_reasoning =
         parse_bool(template_caps.and_then(|c| c.get("supports_preserve_reasoning"))).or_else(
@@ -270,10 +248,7 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
         let Some(m) = entry.as_object_mut() else {
             continue;
         };
-        let mid = m
-            .get("model_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let mid = m.str_or(&["model_id"], "");
         let matches_target = model_count == 1
             || model_alias.is_some_and(|alias| mid.eq_ignore_ascii_case(alias));
         if !matches_target {
@@ -289,9 +264,7 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
                 m.insert("output_limit".into(), json!(out_lim));
             }
         }
-        let mut modalities: Vec<String> = m
-            .get("modalities")
-            .and_then(|v| v.as_array())
+        let mut modalities: Vec<String> = m.arr_any(&["modalities"])
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(ToString::to_string))
@@ -316,9 +289,7 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
         }
         m.insert("modalities".into(), json!(modalities));
 
-        let mut levels: Vec<String> = m
-            .get("reasoning_levels")
-            .and_then(|v| v.as_array())
+        let mut levels: Vec<String> = m.arr_any(&["reasoning_levels"])
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(ToString::to_string))
@@ -562,9 +533,7 @@ pub fn parse_models_dev_registry(
         let prov_lower = provider_key.trim().to_ascii_lowercase();
         let rank = provider_priority_rank(&prov_lower);
         for (model_key, entry) in models_obj {
-            let model_id = entry
-                .get("id")
-                .and_then(|v| v.as_str())
+            let model_id = entry.str_any(&["id"])
                 .unwrap_or(model_key.as_str())
                 .trim();
             if model_id.is_empty() {
@@ -625,16 +594,12 @@ pub fn parse_codex_models_cache(
 ) -> Result<BTreeMap<String, KnownModelMetadata>, String> {
     let root: Value = serde_json::from_slice(raw_json)
         .map_err(|e| format!("invalid codex models_cache JSON: {e}"))?;
-    let Some(models) = root.get("models").and_then(|v| v.as_array()) else {
+    let Some(models) = root.arr_any(&["models"]) else {
         return Ok(BTreeMap::new());
     };
     let mut out = BTreeMap::new();
     for entry in models {
-        let Some(slug) = entry
-            .get("slug")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let Some(slug) = entry.str_non_empty(&["slug"])
         else {
             continue;
         };
@@ -645,14 +610,12 @@ pub fn parse_codex_models_cache(
         let output_limit = parse_u64(entry.get("max_output_tokens"))
             .map(|v| v as usize)
             .filter(|&v| v > 0);
-        let reasoning_levels: Vec<String> = entry
-            .get("supported_reasoning_levels")
-            .and_then(|v| v.as_array())
+        let reasoning_levels: Vec<String> = entry.arr_any(&["supported_reasoning_levels"])
             .map(|arr| {
                 arr.iter()
                     .filter_map(|item| {
                         item.as_str()
-                            .or_else(|| item.get("effort").and_then(|v| v.as_str()))
+                            .or_else(|| item.str_any(&["effort"]))
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string)
@@ -660,9 +623,7 @@ pub fn parse_codex_models_cache(
                     .collect()
             })
             .unwrap_or_default();
-        let modalities: Vec<String> = entry
-            .get("input_modalities")
-            .and_then(|v| v.as_array())
+        let modalities: Vec<String> = entry.arr_any(&["input_modalities"])
             .map(|arr| {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
@@ -936,10 +897,7 @@ pub fn enrich_catalog_entries_from_map(
         let Some(obj) = entry.as_object_mut() else {
             continue;
         };
-        let Some(model_id) = obj
-            .get("model_id")
-            .or_else(|| obj.get("id"))
-            .and_then(|v| v.as_str())
+        let Some(model_id) = obj.str_any(&["model_id", "id"])
             .map(ToString::to_string)
         else {
             continue;
@@ -957,16 +915,12 @@ pub fn enrich_catalog_entries_from_map(
                 obj.insert("output_limit".into(), json!(ol));
             }
         }
-        let modalities_empty = obj
-            .get("modalities")
-            .and_then(|v| v.as_array())
+        let modalities_empty = obj.arr_any(&["modalities"])
             .is_none_or(|a| a.is_empty());
         if modalities_empty && !meta.modalities.is_empty() {
             obj.insert("modalities".into(), json!(meta.modalities));
         }
-        let levels_empty = obj
-            .get("reasoning_levels")
-            .and_then(|v| v.as_array())
+        let levels_empty = obj.arr_any(&["reasoning_levels"])
             .is_none_or(|a| a.is_empty());
         if levels_empty && !meta.reasoning_levels.is_empty() {
             obj.insert("reasoning_levels".into(), json!(meta.reasoning_levels));

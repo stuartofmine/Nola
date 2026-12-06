@@ -23,6 +23,7 @@ use nola_types::{now_ms, CapabilityDomain, ToolExecutionResult, ToolSchema, Tool
 use serde_json::{json, Value};
 
 use crate::file_pipeline::{path_within_workspace, resolve_path};
+use crate::process_util::configure_process_group;
 use crate::{ToolContext, ToolHandler};
 
 const LSP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,57 +56,25 @@ struct LspServerSpec {
 }
 
 fn builtin_lsp_servers() -> Vec<LspServerSpec> {
-    vec![
-        LspServerSpec {
-            language_id: "rust".into(),
-            bin: "rust-analyzer".into(),
-            args: vec![],
-            extensions: vec!["rs".into()],
+    const BUILTINS: &[(&str, &str, &[&str], &[&str])] = &[
+        ("rust", "rust-analyzer", &[], &["rs"]),
+        ("python", "pyright-langserver", &["--stdio"], &["py"]),
+        ("typescript", "typescript-language-server", &["--stdio"], &["ts", "tsx", "js", "jsx"]),
+        ("go", "gopls", &[], &["go"]),
+        ("cpp", "clangd", &[], &["c", "cc", "cpp", "h", "hpp"]),
+        ("swift", "sourcekit-lsp", &[], &["swift"]),
+        ("kotlin", "kotlin-language-server", &[], &["kt", "kts"]),
+    ];
+    BUILTINS
+        .iter()
+        .map(|&(lang, bin, args, exts)| LspServerSpec {
+            language_id: lang.into(),
+            bin: bin.into(),
+            args: args.iter().map(|s| (*s).into()).collect(),
+            extensions: exts.iter().map(|s| (*s).into()).collect(),
             source: "builtin",
-        },
-        LspServerSpec {
-            language_id: "python".into(),
-            bin: "pyright-langserver".into(),
-            args: vec!["--stdio".into()],
-            extensions: vec!["py".into()],
-            source: "builtin",
-        },
-        LspServerSpec {
-            language_id: "typescript".into(),
-            bin: "typescript-language-server".into(),
-            args: vec!["--stdio".into()],
-            extensions: vec!["ts".into(), "tsx".into(), "js".into(), "jsx".into()],
-            source: "builtin",
-        },
-        LspServerSpec {
-            language_id: "go".into(),
-            bin: "gopls".into(),
-            args: vec![],
-            extensions: vec!["go".into()],
-            source: "builtin",
-        },
-        LspServerSpec {
-            language_id: "cpp".into(),
-            bin: "clangd".into(),
-            args: vec![],
-            extensions: vec!["c".into(), "cc".into(), "cpp".into(), "h".into(), "hpp".into()],
-            source: "builtin",
-        },
-        LspServerSpec {
-            language_id: "swift".into(),
-            bin: "sourcekit-lsp".into(),
-            args: vec![],
-            extensions: vec!["swift".into()],
-            source: "builtin",
-        },
-        LspServerSpec {
-            language_id: "kotlin".into(),
-            bin: "kotlin-language-server".into(),
-            args: vec![],
-            extensions: vec!["kt".into(), "kts".into()],
-            source: "builtin",
-        },
-    ]
+        })
+        .collect()
 }
 
 fn parse_env_lsp_overrides(raw: &str) -> Vec<LspServerSpec> {
@@ -347,11 +316,7 @@ impl LspSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        configure_process_group(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("{} unavailable: {e}", spec.bin))?;
@@ -785,16 +750,8 @@ impl LspPool {
             }
             let uri = session.sync_document(path, &spec.language_id)?;
             match action {
-                "hover" => session.request(
-                    "textDocument/hover",
-                    json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
-                ),
-                "definition" => session.request(
-                    "textDocument/definition",
-                    json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
-                ),
-                "implementation" => session.request(
-                    "textDocument/implementation",
+                "hover" | "definition" | "implementation" => session.request(
+                    &format!("textDocument/{action}"),
                     json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}),
                 ),
                 "references" => session.request(

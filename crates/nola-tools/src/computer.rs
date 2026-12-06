@@ -24,6 +24,7 @@ use nola_types::{
 };
 use serde_json::{json, Map, Value};
 
+use crate::process_util::configure_process_group;
 use crate::{ToolContext, ToolHandler};
 
 const COMPUTER_HELPER_PY: &str = include_str!("computer_helper.py");
@@ -42,73 +43,38 @@ pub(crate) struct LogicalScreenRect {
     pub origin_y: f64,
 }
 
+fn rect_from_fields(obj: &Value, w_keys: &[&str], h_keys: &[&str], x_keys: &[&str], y_keys: &[&str]) -> Option<LogicalScreenRect> {
+    let pick = |keys: &[&str]| keys.iter().find_map(|k| obj.get(*k).and_then(Value::as_f64));
+    let (width, height) = (pick(w_keys)?, pick(h_keys)?);
+    (width > 0.0 && height > 0.0).then(|| LogicalScreenRect {
+        width,
+        height,
+        origin_x: pick(x_keys).unwrap_or(0.0),
+        origin_y: pick(y_keys).unwrap_or(0.0),
+    })
+}
+
 /// Extract logical screen dimensions from helper JSON output (direct fields or `Screen details:` line).
 pub(crate) fn extract_logical_screen_rect(parsed: &Value) -> Option<LogicalScreenRect> {
-    if let (Some(w), Some(h)) = (
-        parsed.get("logical_width").and_then(|v| v.as_f64()),
-        parsed.get("logical_height").and_then(|v| v.as_f64()),
-    ) {
-        if w > 0.0 && h > 0.0 {
-            return Some(LogicalScreenRect {
-                width: w,
-                height: h,
-                origin_x: parsed.get("origin_x").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                origin_y: parsed.get("origin_y").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            });
+    if let Some(r) = rect_from_fields(parsed, &["logical_width"], &["logical_height"], &["origin_x"], &["origin_y"]) {
+        return Some(r);
+    }
+    if let Some(region) = parsed.get("region") {
+        if let Some(r) = rect_from_fields(region, &["width"], &["height"], &["x"], &["y"]) {
+            return Some(r);
         }
     }
-    if let Some(region) = parsed.get("region").and_then(|v| v.as_object()) {
-        if let (Some(w), Some(h)) = (
-            region.get("width").and_then(|v| v.as_f64()),
-            region.get("height").and_then(|v| v.as_f64()),
-        ) {
-            if w > 0.0 && h > 0.0 {
-                return Some(LogicalScreenRect {
-                    width: w,
-                    height: h,
-                    origin_x: region.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    origin_y: region.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                });
-            }
-        }
-    }
-    if let Some(text) = parsed.get("text").and_then(|v| v.as_str()) {
-        for line in text.lines() {
-            if let Some(rest) = line.trim().strip_prefix("Screen details:") {
-                if let Ok(details) = serde_json::from_str::<Value>(rest.trim()) {
-                    let w = details
-                        .get("width")
-                        .or_else(|| details.get("coordinate_width"))
-                        .and_then(|v| v.as_f64());
-                    let h = details
-                        .get("height")
-                        .or_else(|| details.get("coordinate_height"))
-                        .and_then(|v| v.as_f64());
-                    if let (Some(w), Some(h)) = (w, h) {
-                        if w > 0.0 && h > 0.0 {
-                            let ox = details
-                                .get("origin_x")
-                                .or_else(|| details.get("coordinate_x"))
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
-                            let oy = details
-                                .get("origin_y")
-                                .or_else(|| details.get("coordinate_y"))
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(0.0);
-                            return Some(LogicalScreenRect {
-                                width: w,
-                                height: h,
-                                origin_x: ox,
-                                origin_y: oy,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
+    parsed.get("text").and_then(Value::as_str)?.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Screen details:")?;
+        let details: Value = serde_json::from_str(rest.trim()).ok()?;
+        rect_from_fields(
+            &details,
+            &["width", "coordinate_width"],
+            &["height", "coordinate_height"],
+            &["origin_x", "coordinate_x"],
+            &["origin_y", "coordinate_y"],
+        )
+    })
 }
 
 /// Compute `coordinate_space` metadata mapping image pixels to logical screen points.
@@ -330,11 +296,7 @@ impl ComputerWorker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        configure_process_group(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("python3 computer worker failed to start: {e}"))?;

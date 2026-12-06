@@ -45,6 +45,71 @@ pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8192).any(|&b| b == 0)
 }
 
+pub(crate) type ToolResult<T> = Result<T, ToolExecutionResult>;
+
+pub(crate) fn err_res(code: &str, msg: impl Into<String>) -> ToolExecutionResult {
+    ToolExecutionResult::err_structured(code, msg, None)
+}
+
+pub(crate) fn req_str<'a>(args: &'a Value, key: &str, msg: impl Into<String>) -> ToolResult<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| err_res("missing_param", msg))
+}
+
+pub(crate) fn check_workspace_boundary(
+    ctx: &ToolContext,
+    path: &Path,
+    code: &str,
+    label: &str,
+) -> ToolResult<()> {
+    if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+        && !path_within_workspace(&ctx.workspace_root, path)
+    {
+        return Err(err_res(
+            code,
+            format!("{label} '{}' escapes workspace boundary", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn bounded_read_to_result(
+    path: &Path,
+    io_code: &str,
+) -> ToolResult<(fs::Metadata, Vec<u8>)> {
+    read_regular_file_bounded(path, MAX_READ_TEXT_BYTES).map_err(|err| match err {
+        BoundedReadError::NotRegularFile(m) => err_res("not_regular_file", m),
+        BoundedReadError::TooLarge(m) => err_res("file_too_large", m),
+        BoundedReadError::Io(m) => err_res(io_code, m),
+    })
+}
+
+fn check_observed_regular_file(ctx: &ToolContext, path: &Path) -> ToolResult<()> {
+    ensure_regular_file(path).map_err(|e| err_res("not_regular_file", e))?;
+    let bytes = fs::read(path)
+        .map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))?;
+    let sha = sha256_hex(&bytes);
+    ctx.file_state
+        .verify_observed(path, &sha)
+        .map_err(|err| coverage_err_to_result(path, err, &sha, "patching"))
+}
+
+fn read_observed_regular_string(ctx: &ToolContext, path: &Path) -> ToolResult<(String, String)> {
+    ensure_regular_file(path).map_err(|e| err_res("not_regular_file", e))?;
+    let text = fs::read_to_string(path)
+        .map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))?;
+    let sha = sha256_hex(text.as_bytes());
+    ctx.file_state
+        .verify_observed(path, &sha)
+        .map_err(|err| coverage_err_to_result(path, err, &sha, "patching"))?;
+    Ok((text, sha))
+}
+
+pub(crate) fn lock_paths_sorted(ctx: &ToolContext, targets: BTreeSet<PathBuf>) -> Vec<Arc<Mutex<()>>> {
+    targets.iter().map(|p| ctx.file_locks.lock_for(p)).collect()
+}
+
 /// Per-path mutex registry preventing parallel tool calls from racing on the same file.
 #[derive(Default)]
 pub struct FileLockRegistry {
@@ -102,25 +167,15 @@ impl FileAccessState {
     pub fn record_full_access(&self, path: &Path, sha256: String) {
         let key = Self::key(path);
         if let Ok(mut g) = self.records.lock() {
-            if sha256.is_empty() {
-                g.insert(
-                    key,
-                    FileAccessRecord {
-                        sha256: String::new(),
-                        full_coverage: false,
-                        line_ranges: Vec::new(),
-                    },
-                );
-            } else {
-                g.insert(
-                    key,
-                    FileAccessRecord {
-                        sha256,
-                        full_coverage: true,
-                        line_ranges: Vec::new(),
-                    },
-                );
-            }
+            let full_coverage = !sha256.is_empty();
+            g.insert(
+                key,
+                FileAccessRecord {
+                    sha256,
+                    full_coverage,
+                    line_ranges: Vec::new(),
+                },
+            );
         }
     }
 
@@ -166,11 +221,13 @@ impl FileAccessState {
             .and_then(|g| g.get(&key).map(|r| r.sha256.clone()))
     }
 
-    /// Verify that `path` was previously observed/authored and has not drifted externally on disk.
-    pub fn verify_observed(&self, path: &Path, current_sha: &str) -> Result<(), FileCoverageError> {
+    fn verify_record<'a>(
+        records: &'a BTreeMap<PathBuf, FileAccessRecord>,
+        path: &Path,
+        current_sha: &str,
+    ) -> Result<&'a FileAccessRecord, FileCoverageError> {
         let key = Self::key(path);
-        let guard = self.records.lock().unwrap();
-        let Some(rec) = guard.get(&key).filter(|r| !r.sha256.is_empty()) else {
+        let Some(rec) = records.get(&key).filter(|r| !r.sha256.is_empty()) else {
             return Err(FileCoverageError::Unread);
         };
         if rec.sha256 != current_sha {
@@ -179,7 +236,13 @@ impl FileAccessState {
                 current_sha256: current_sha.to_string(),
             });
         }
-        Ok(())
+        Ok(rec)
+    }
+
+    /// Verify that `path` was previously observed/authored and has not drifted externally on disk.
+    pub fn verify_observed(&self, path: &Path, current_sha: &str) -> Result<(), FileCoverageError> {
+        let guard = self.records.lock().unwrap();
+        Self::verify_record(&guard, path, current_sha).map(|_| ())
     }
 
     /// Verify that `path` was observed at `current_sha` AND either has `Full` coverage or its
@@ -191,31 +254,16 @@ impl FileAccessState {
         start_line: usize,
         end_line: usize,
     ) -> Result<(), FileCoverageError> {
-        let key = Self::key(path);
         let guard = self.records.lock().unwrap();
-        let Some(rec) = guard.get(&key).filter(|r| !r.sha256.is_empty()) else {
-            return Err(FileCoverageError::Unread);
-        };
-        if rec.sha256 != current_sha {
-            return Err(FileCoverageError::ModifiedExternally {
-                last_seen_sha256: rec.sha256.clone(),
-                current_sha256: current_sha.to_string(),
-            });
-        }
-        if rec.full_coverage || start_line == 0 || end_line < start_line {
-            return Ok(());
-        }
-        if rec
-            .line_ranges
-            .iter()
-            .any(|&(s, e)| s <= start_line && e >= end_line)
+        let rec = Self::verify_record(&guard, path, current_sha)?;
+        if rec.full_coverage
+            || start_line == 0
+            || end_line < start_line
+            || rec.line_ranges.iter().any(|&(s, e)| s <= start_line && e >= end_line)
         {
             return Ok(());
         }
-        Err(FileCoverageError::RangeNotRead {
-            start_line,
-            end_line,
-        })
+        Err(FileCoverageError::RangeNotRead { start_line, end_line })
     }
 }
 
@@ -567,50 +615,34 @@ impl ToolHandler for ReadFileTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(raw_path) = args.get("path").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'path'", None);
-        };
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
+        }
+    }
+}
+
+impl ReadFileTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let raw_path = req_str(&args, "path", "missing required 'path'")?;
         let path = resolve_path(&ctx.workspace_root, raw_path);
         if !path.exists() {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("file does not exist: {}", path.display()),
-                None,
-            );
+            return Err(err_res("not_found", format!("file does not exist: {}", path.display())));
         }
         if path.is_dir() {
-            return ToolExecutionResult::err_structured(
+            return Err(err_res(
                 "is_directory",
                 format!("path is a directory, use list_dir instead: {}", path.display()),
-                None,
-            );
+            ));
         }
-        if let Err(e) = ensure_regular_file(&path) {
-            return ToolExecutionResult::err_structured("not_regular_file", e, None);
-        }
-        let page = args
-            .get("page")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .map(|n| n as usize);
+        ensure_regular_file(&path).map_err(|e| err_res("not_regular_file", e))?;
+        let page = args.get("page").and_then(Value::as_u64).filter(|&n| n > 0).map(|n| n as usize);
         if let Some(binary_res) = try_read_binary_document(&path, page, 200) {
-            return binary_res;
+            return Ok(binary_res);
         }
-        let (_, bytes) = match read_regular_file_bounded(&path, MAX_READ_TEXT_BYTES) {
-            Ok(v) => v,
-            Err(BoundedReadError::NotRegularFile(e)) => {
-                return ToolExecutionResult::err_structured("not_regular_file", e, None)
-            }
-            Err(BoundedReadError::TooLarge(e)) => {
-                return ToolExecutionResult::err_structured("file_too_large", e, None)
-            }
-            Err(BoundedReadError::Io(e)) => {
-                return ToolExecutionResult::err_structured("io_error", e, None)
-            }
-        };
+        let (_, bytes) = bounded_read_to_result(&path, "io_error")?;
         let digest = sha256_hex(&bytes);
         if looks_binary(&bytes) {
-            return ToolExecutionResult::err_structured(
+            return Err(ToolExecutionResult::err_structured(
                 "binary_file",
                 format!(
                     "file '{}' appears to be binary ({} bytes, sha256={}); use bash (file/hexdump/strings) to inspect",
@@ -619,7 +651,7 @@ impl ToolHandler for ReadFileTool {
                     &digest[..16]
                 ),
                 Some(json!({"path": path.display().to_string(), "bytes": bytes.len(), "sha256": digest})),
-            );
+            ));
         }
 
         let text = String::from_utf8_lossy(&bytes);
@@ -628,19 +660,11 @@ impl ToolHandler for ReadFileTool {
         // optional integer fields. Treat `start_byte: 0, max_bytes: 0` (and `max_bytes: 0` when
         // `start_byte` is 0/unset) as unset so line-range reading is used instead of clamping
         // `max_bytes` to 1 single byte!
-        let start_byte_opt = args.get("start_byte").and_then(|v| v.as_u64()).map(|n| n as usize);
-        let max_bytes_opt = args
-            .get("max_bytes")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .map(|n| n as usize);
-        let wants_byte_range = max_bytes_opt.is_some()
-            || start_byte_opt.is_some_and(|sb| sb > 0);
-        if wants_byte_range {
+        let start_byte_opt = args.get("start_byte").and_then(Value::as_u64).map(|n| n as usize);
+        let max_bytes_opt = args.get("max_bytes").and_then(Value::as_u64).filter(|&n| n > 0).map(|n| n as usize);
+        if max_bytes_opt.is_some() || start_byte_opt.is_some_and(|sb| sb > 0) {
             let req_start = start_byte_opt.unwrap_or(0);
-            let max_bytes = max_bytes_opt
-                .unwrap_or(MAX_READ_RESPONSE_BYTES)
-                .clamp(1, MAX_READ_RESPONSE_BYTES);
+            let max_bytes = max_bytes_opt.unwrap_or(MAX_READ_RESPONSE_BYTES).clamp(1, MAX_READ_RESPONSE_BYTES);
             let total_bytes = text.len();
             let (slice, actual_start, next_start) =
                 crate::output_store::utf8_byte_slice(&text, req_start, max_bytes);
@@ -649,7 +673,7 @@ impl ToolHandler for ReadFileTool {
             let end_ln = byte_offset_to_line(&text, next_start.saturating_sub(1).max(actual_start));
             ctx.file_state
                 .record_line_range(&path, digest.clone(), start_ln, end_ln, is_full);
-            return ToolExecutionResult::ok_structured(
+            return Ok(ToolExecutionResult::ok_structured(
                 json!({
                     "path": path.display().to_string(),
                     "sha256": digest,
@@ -660,31 +684,17 @@ impl ToolHandler for ReadFileTool {
                     "truncated": next_start < total_bytes,
                     "content": slice
                 }),
-                format!(
-                    "Read {} (bytes {}-{} of {})",
-                    path.display(),
-                    actual_start,
-                    next_start,
-                    total_bytes
-                ),
-            );
+                format!("Read {} (bytes {}-{} of {})", path.display(), actual_start, next_start, total_bytes),
+            ));
         }
 
         let lines: Vec<&str> = text.lines().collect();
         let total_lines = lines.len();
-        let start = args
-            .get("start_line")
-            .and_then(|v| v.as_u64())
-            .map(|n| (n as usize).max(1))
-            .unwrap_or(1);
-        let clamped_start = if total_lines == 0 {
-            1
-        } else {
-            start.min(total_lines)
-        };
+        let start = args.get("start_line").and_then(Value::as_u64).map(|n| (n as usize).max(1)).unwrap_or(1);
+        let clamped_start = if total_lines == 0 { 1 } else { start.min(total_lines) };
         let requested_end = args
             .get("end_line")
-            .and_then(|v| v.as_u64())
+            .and_then(Value::as_u64)
             .filter(|&n| n > 0)
             .map(|n| (n as usize).max(clamped_start))
             .unwrap_or_else(|| clamped_start.saturating_add(399))
@@ -714,7 +724,6 @@ impl ToolHandler for ReadFileTool {
         let numbered = rendered.join("\n");
         let truncated =
             byte_capped || (total_lines > 0 && start <= total_lines && actual_end < total_lines);
-
         let is_full = total_lines == 0 || (!truncated && start <= 1);
         if !(actual_end == 0 && total_lines > 0) {
             ctx.file_state.record_line_range(
@@ -726,7 +735,7 @@ impl ToolHandler for ReadFileTool {
             );
         }
 
-        ToolExecutionResult::ok_structured(
+        Ok(ToolExecutionResult::ok_structured(
             json!({
                 "path": path.display().to_string(),
                 "sha256": digest,
@@ -736,14 +745,8 @@ impl ToolHandler for ReadFileTool {
                 "truncated": truncated,
                 "content": numbered
             }),
-            format!(
-                "Read {} (lines {}-{} of {})",
-                path.display(),
-                start,
-                actual_end,
-                total_lines
-            ),
-        )
+            format!("Read {} (lines {}-{} of {})", path.display(), start, actual_end, total_lines),
+        ))
     }
 }
 
@@ -776,32 +779,25 @@ impl ToolHandler for WriteFileTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(raw_path) = args.get("path").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'path'", None);
-        };
-        let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'content'", None);
-        };
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
+        }
+    }
+}
+
+impl WriteFileTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let raw_path = req_str(&args, "path", "missing required 'path'")?;
+        let content = req_str(&args, "content", "missing required 'content'")?;
         let expected_sha256 = args
             .get("expected_sha256")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let dry_run = args
-            .get("dry_run")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
 
         let path = resolve_path(&ctx.workspace_root, raw_path);
-        if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-            && !path_within_workspace(&ctx.workspace_root, &path)
-        {
-            return ToolExecutionResult::err_structured(
-                "write_error",
-                format!("write target '{}' escapes workspace boundary", path.display()),
-                None,
-            );
-        }
+        check_workspace_boundary(ctx, &path, "write_error", "write target")?;
 
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
@@ -809,21 +805,18 @@ impl ToolHandler for WriteFileTool {
         let create_only = match args.get("create_only") {
             None => false,
             Some(Value::Bool(value)) => *value,
-            Some(_) => return ToolExecutionResult::err_structured("invalid_param", "create_only must be a boolean", None),
+            Some(_) => return Err(err_res("invalid_param", "create_only must be a boolean")),
         };
         if create_only && expected_sha256.is_some() {
-            return ToolExecutionResult::err_structured("invalid_param", "create_only conflicts with expected_sha256", None);
+            return Err(err_res("invalid_param", "create_only conflicts with expected_sha256"));
         }
-        let existing = match write_target(&path, create_only) {
-            Ok(file) => file,
-            Err((code, message)) => return ToolExecutionResult::err_structured(code, message, None),
-        };
+        let existing = write_target(&path, create_only).map_err(|(code, msg)| err_res(code, msg))?;
         let existing_sha = existing.as_ref().map(|file| file.sha256.as_str());
         let new_sha = sha256_hex(content.as_bytes());
 
         if let Some(expected) = expected_sha256 {
             if existing_sha != Some(expected) {
-                return ToolExecutionResult::err_structured(
+                return Err(ToolExecutionResult::err_structured(
                     "existing_file_version_mismatch",
                     format!(
                         "existing file version mismatch for {}: expected sha256 '{}', actual '{}'",
@@ -836,49 +829,29 @@ impl ToolHandler for WriteFileTool {
                         "expected_sha256": expected,
                         "actual_sha256": existing_sha
                     })),
-                );
+                ));
             }
-        } else if let Some(disk_sha) = existing_sha {
-            // Overwriting an existing file with different content requires either prior observation
-            // of this exact disk version in this run OR an explicit matching `expected_sha256`.
-            if disk_sha != new_sha {
-                match ctx.file_state.verify_observed(&path, disk_sha) {
-                    Ok(()) => {}
-                    Err(FileCoverageError::Unread) => {
-                        return ToolExecutionResult::err_structured(
-                            "existing_file_version_required",
-                            format!(
-                                "cannot overwrite unread existing file {} without expected_sha256 (current sha256: {disk_sha}); read the file first or pass expected_sha256",
-                                path.display()
-                            ),
-                            Some(json!({
-                                "path": path.display().to_string(),
-                                "actual_sha256": disk_sha
-                            })),
-                        );
-                    }
-                    Err(FileCoverageError::ModifiedExternally {
-                        last_seen_sha256,
-                        current_sha256,
-                    }) => {
-                        return ToolExecutionResult::err_structured(
-                            "file_modified_externally",
-                            format!(
-                                "file {} was modified externally since last read/write (current sha256: {current_sha256}); re-read or pass matching expected_sha256",
-                                path.display()
-                            ),
-                            Some(json!({
-                                "path": path.display().to_string(),
-                                "last_seen_sha256": last_seen_sha256,
-                                "actual_sha256": current_sha256
-                            })),
-                        );
-                    }
-                    Err(FileCoverageError::RangeNotRead { .. }) => {}
+        } else if let Some(disk_sha) = existing_sha.filter(|&s| s != new_sha) {
+            match ctx.file_state.verify_observed(&path, disk_sha) {
+                Ok(()) | Err(FileCoverageError::RangeNotRead { .. }) => {}
+                Err(FileCoverageError::Unread) => {
+                    return Err(ToolExecutionResult::err_structured(
+                        "existing_file_version_required",
+                        format!(
+                            "cannot overwrite unread existing file {} without expected_sha256 (current sha256: {disk_sha}); read the file first or pass expected_sha256",
+                            path.display()
+                        ),
+                        Some(json!({"path": path.display().to_string(), "actual_sha256": disk_sha})),
+                    ));
+                }
+                Err(err @ FileCoverageError::ModifiedExternally { .. }) => {
+                    return Err(coverage_err_to_result(&path, err, disk_sha, "writing"));
                 }
             }
         }
 
+        let bytes = content.len();
+        let lines = content.lines().count();
         if dry_run {
             let after = ContentVersion::Sha256(new_sha.clone());
             let transition = match existing_sha {
@@ -889,9 +862,7 @@ impl ToolHandler for WriteFileTool {
                     after,
                 },
             };
-            let bytes = content.len();
-            let lines = content.lines().count();
-            return ToolExecutionResult::ok_structured(
+            return Ok(ToolExecutionResult::ok_structured(
                 json!({
                     "path": path.display().to_string(),
                     "dry_run": true,
@@ -901,39 +872,28 @@ impl ToolHandler for WriteFileTool {
                     "sha256": new_sha,
                     "transition": transition
                 }),
-                format!(
-                    "Dry-run write {} ({bytes} bytes, {lines} lines, sha256: {new_sha})",
-                    path.display()
-                ),
-            );
+                format!("Dry-run write {} ({bytes} bytes, {lines} lines, sha256: {new_sha})", path.display()),
+            ));
         }
 
-        match FileMutationPipeline::write_observed(
+        let effect = FileMutationPipeline::write_observed(
             ctx, &path, content.as_bytes(), ResourceOperation::Create, existing, new_sha.clone(),
-        ) {
-            Ok(effect) => {
-                let bytes = content.len();
-                let lines = content.lines().count();
-                ToolExecutionResult::ok_structured(
-                    json!({
-                        "path": path.display().to_string(),
-                        "bytes": bytes,
-                        "lines": lines,
-                        "sha256": new_sha,
-                        "transition": effect.transition
-                    }),
-                    format!(
-                        "Wrote {} ({bytes} bytes, {lines} lines, sha256: {new_sha})",
-                        path.display()
-                    ),
-                )
-                .with_effects(vec![effect])
-            }
-            Err(error) => {
-                let code = if error.kind() == io::ErrorKind::AlreadyExists { "already_exists" } else { "write_error" };
-                ToolExecutionResult::err_structured(code, error.to_string(), None)
-            }
-        }
+        )
+        .map_err(|error| {
+            let code = if error.kind() == io::ErrorKind::AlreadyExists { "already_exists" } else { "write_error" };
+            err_res(code, error.to_string())
+        })?;
+        Ok(ToolExecutionResult::ok_structured(
+            json!({
+                "path": path.display().to_string(),
+                "bytes": bytes,
+                "lines": lines,
+                "sha256": new_sha,
+                "transition": effect.transition
+            }),
+            format!("Wrote {} ({bytes} bytes, {lines} lines, sha256: {new_sha})", path.display()),
+        )
+        .with_effects(vec![effect]))
     }
 }
 
@@ -980,71 +940,48 @@ impl ToolHandler for EditFileTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(raw_path) = args.get("path").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'path'", None);
-        };
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
+        }
+    }
+}
+
+impl EditFileTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let raw_path = req_str(&args, "path", "missing required 'path'")?;
         struct PendingEdit {
             old_text: String,
             new_text: String,
             replace_all: bool,
             expected: Option<usize>,
         }
-        let default_replace_all = args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
-        let default_expected = args
-            .get("expected_replacements")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize);
+        let default_replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+        let default_expected = args.get("expected_replacements").and_then(Value::as_u64).map(|n| n as usize);
 
-        let pending_edits: Vec<PendingEdit> = if let Some(arr) = args.get("edits").and_then(|v| v.as_array()) {
+        let pending_edits: Vec<PendingEdit> = if let Some(arr) = args.get("edits").and_then(Value::as_array) {
             if arr.is_empty() {
-                return ToolExecutionResult::err_structured("invalid_param", "'edits' array must be non-empty", None);
+                return Err(err_res("invalid_param", "'edits' array must be non-empty"));
             }
             let mut list = Vec::with_capacity(arr.len());
             for (idx, item) in arr.iter().enumerate() {
-                let Some(old_t) = item.get("old_text").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        format!("edits[{idx}] missing required 'old_text'"),
-                        None,
-                    );
-                };
-                let Some(new_t) = item.get("new_text").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        format!("edits[{idx}] missing required 'new_text'"),
-                        None,
-                    );
-                };
+                let old_t = req_str(item, "old_text", format!("edits[{idx}] missing required 'old_text'"))?;
+                let new_t = req_str(item, "new_text", format!("edits[{idx}] missing required 'new_text'"))?;
                 if old_t.is_empty() {
-                    return ToolExecutionResult::err_structured(
-                        "invalid_param",
-                        format!("edits[{idx}].old_text must be non-empty"),
-                        None,
-                    );
+                    return Err(err_res("invalid_param", format!("edits[{idx}].old_text must be non-empty")));
                 }
                 list.push(PendingEdit {
                     old_text: old_t.to_string(),
                     new_text: new_t.to_string(),
-                    replace_all: item
-                        .get("replace_all")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(default_replace_all),
-                    expected: item
-                        .get("expected_replacements")
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize),
+                    replace_all: item.get("replace_all").and_then(Value::as_bool).unwrap_or(default_replace_all),
+                    expected: item.get("expected_replacements").and_then(Value::as_u64).map(|n| n as usize),
                 });
             }
             list
         } else {
-            let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
-                return ToolExecutionResult::err_structured("missing_param", "missing required 'old_text' (or 'edits' array)", None);
-            };
-            let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
-                return ToolExecutionResult::err_structured("missing_param", "missing required 'new_text'", None);
-            };
+            let old_text = req_str(&args, "old_text", "missing required 'old_text' (or 'edits' array)")?;
+            let new_text = req_str(&args, "new_text", "missing required 'new_text'")?;
             if old_text.is_empty() {
-                return ToolExecutionResult::err_structured("invalid_param", "old_text must be non-empty", None);
+                return Err(err_res("invalid_param", "old_text must be non-empty"));
             }
             vec![PendingEdit {
                 old_text: old_text.to_string(),
@@ -1055,92 +992,30 @@ impl ToolHandler for EditFileTool {
         };
 
         let path = resolve_path(&ctx.workspace_root, raw_path);
-        if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-            && !path_within_workspace(&ctx.workspace_root, &path)
-        {
-            return ToolExecutionResult::err_structured(
-                "write_error",
-                format!("edit target '{}' escapes workspace boundary", path.display()),
-                None,
-            );
-        }
+        check_workspace_boundary(ctx, &path, "write_error", "edit target")?;
 
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
-        let (metadata, raw_bytes) = match read_regular_file_bounded(&path, MAX_READ_TEXT_BYTES) {
-            Ok(v) => v,
-            Err(BoundedReadError::NotRegularFile(e)) => {
-                return ToolExecutionResult::err_structured("not_regular_file", e, None)
-            }
-            Err(BoundedReadError::TooLarge(e)) => {
-                return ToolExecutionResult::err_structured("file_too_large", e, None)
-            }
-            Err(BoundedReadError::Io(e)) => {
-                return ToolExecutionResult::err_structured("read_error", e, None)
-            }
-        };
-        let original = match String::from_utf8(raw_bytes) {
-            Ok(s) => s,
-            Err(e) => {
-                return ToolExecutionResult::err_structured(
-                    "read_error",
-                    format!("cannot read {}: {e}", path.display()),
-                    None,
-                )
-            }
-        };
+        let (metadata, raw_bytes) = bounded_read_to_result(&path, "read_error")?;
+        let original = String::from_utf8(raw_bytes)
+            .map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))?;
 
         let current_sha = sha256_hex(original.as_bytes());
-        match ctx.file_state.verify_observed(&path, &current_sha) {
-            Ok(()) => {}
-            Err(FileCoverageError::Unread) => {
-                return ToolExecutionResult::err_structured(
-                    "read_required",
-                    format!(
-                        "read_file required before editing {} (current sha256: {current_sha})",
-                        path.display()
-                    ),
-                    Some(json!({
-                        "path": path.display().to_string(),
-                        "actual_sha256": current_sha
-                    })),
-                );
+        if let Err(err) = ctx.file_state.verify_observed(&path, &current_sha) {
+            if !matches!(err, FileCoverageError::RangeNotRead { .. }) {
+                return Err(coverage_err_to_result(&path, err, &current_sha, "editing"));
             }
-            Err(FileCoverageError::ModifiedExternally {
-                last_seen_sha256,
-                current_sha256,
-            }) => {
-                return ToolExecutionResult::err_structured(
-                    "file_modified_externally",
-                    format!(
-                        "file {} was modified externally since last read (current sha256: {current_sha256}); call read_file again before editing",
-                        path.display()
-                    ),
-                    Some(json!({
-                        "path": path.display().to_string(),
-                        "last_seen_sha256": last_seen_sha256,
-                        "actual_sha256": current_sha256
-                    })),
-                );
-            }
-            Err(FileCoverageError::RangeNotRead { .. }) => {}
         }
 
-        let mut updated = original.clone();
+        let mut updated = original;
         let mut total_replaced = 0usize;
         let mut last_match_mode = "exact";
         let mut last_line_hint = json!({});
         let mut edit_ranges = Vec::with_capacity(pending_edits.len());
         let is_batch = pending_edits.len() > 1;
         for (idx, edit) in pending_edits.iter().enumerate() {
-            match apply_text_edit(
-                &updated,
-                &edit.old_text,
-                &edit.new_text,
-                edit.replace_all,
-                edit.expected,
-            ) {
+            match apply_text_edit(&updated, &edit.old_text, &edit.new_text, edit.replace_all, edit.expected) {
                 Ok((next_text, count, mode, hint)) => {
                     updated = next_text;
                     total_replaced += count;
@@ -1150,11 +1025,7 @@ impl ToolHandler for EditFileTool {
                 }
                 Err(mut err_res) => {
                     if is_batch {
-                        if let nola_types::ToolModelPayload::Structured {
-                            ref mut model_data,
-                            ref mut ui_summary,
-                        } = err_res.payload
-                        {
+                        if let nola_types::ToolModelPayload::Structured { ref mut model_data, ref mut ui_summary } = err_res.payload {
                             if let Some(obj) = model_data.as_object_mut() {
                                 obj.insert("failed_edit_index".into(), json!(idx));
                                 obj.insert("edits_applied_before_abort".into(), json!(0));
@@ -1162,53 +1033,81 @@ impl ToolHandler for EditFileTool {
                             *ui_summary = format!("edits[{idx}] failed (atomic abort): {ui_summary}");
                         }
                     }
-                    return err_res;
+                    return Err(err_res);
                 }
             }
         }
-        let replaced_count = total_replaced;
-        let match_mode = last_match_mode;
-        let line_hint = if is_batch {
-            json!(edit_ranges)
-        } else {
-            last_line_hint
-        };
-
-        let existing = ExistingFile {
-            permissions: metadata.permissions(),
-            sha256: current_sha,
-        };
+        let line_hint = if is_batch { json!(edit_ranges) } else { last_line_hint };
+        let existing = ExistingFile { permissions: metadata.permissions(), sha256: current_sha };
         let after_sha = sha256_hex(updated.as_bytes());
-        match FileMutationPipeline::write_observed(
-            ctx,
-            &path,
-            updated.as_bytes(),
-            ResourceOperation::Edit,
-            Some(existing),
-            after_sha.clone(),
-        ) {
-            Ok(effect) => {
-                let payload = json!({
-                    "path": path.display().to_string(),
-                    "replacements": replaced_count,
-                    "match_mode": match_mode,
-                    "changed_lines": line_hint,
-                    "sha256": after_sha,
-                    "transition": effect.transition
-                });
-                ToolExecutionResult::ok_structured(
-                    payload,
-                    format!("Edited {} ({replaced_count} replacement(s), {match_mode})", path.display()),
-                )
-                .with_effects(vec![effect])
-            }
-            Err(e) => ToolExecutionResult::err_structured(
-                "write_error",
-                format!("failed to commit file {}: {e}", path.display()),
-                None,
-            ),
-        }
+        let effect = FileMutationPipeline::write_observed(
+            ctx, &path, updated.as_bytes(), ResourceOperation::Edit, Some(existing), after_sha.clone(),
+        )
+        .map_err(|e| err_res("write_error", format!("failed to commit file {}: {e}", path.display())))?;
+        Ok(ToolExecutionResult::ok_structured(
+            json!({
+                "path": path.display().to_string(),
+                "replacements": total_replaced,
+                "match_mode": last_match_mode,
+                "changed_lines": line_hint,
+                "sha256": after_sha,
+                "transition": effect.transition
+            }),
+            format!("Edited {} ({total_replaced} replacement(s), {last_match_mode})", path.display()),
+        )
+        .with_effects(vec![effect]))
     }
+}
+
+fn match_lines_preview(text: &str, positions: &[usize]) -> Vec<usize> {
+    positions.iter().take(20).map(|&off| byte_offset_to_line(text, off)).collect()
+}
+
+fn try_substring_edit(
+    original: &str,
+    needle: &str,
+    replacement: &str,
+    display_new_lines: usize,
+    replace_all: bool,
+    expected: Option<usize>,
+    mode: &'static str,
+) -> Option<ToolResult<(String, usize, &'static str, Value)>> {
+    let positions: Vec<usize> = original.match_indices(needle).map(|(i, _)| i).collect();
+    let count = positions.len();
+    if count == 0 {
+        return None;
+    }
+    if let Some(exp) = expected {
+        if count != exp {
+            let match_lines = match_lines_preview(original, &positions);
+            return Some(Err(ToolExecutionResult::err_structured(
+                "replacement_count_mismatch",
+                format!("expected {exp} matches but found {count} at line(s) {match_lines:?}"),
+                Some(json!({"found": count, "expected": exp, "match_lines": match_lines})),
+            )));
+        }
+    } else if !replace_all && count > 1 {
+        let match_lines = match_lines_preview(original, &positions);
+        return Some(Err(ToolExecutionResult::err_structured(
+            "ambiguous_match",
+            format!("old_text matched {count} locations at line(s) {match_lines:?}; provide more context or set replace_all=true"),
+            Some(json!({"found": count, "match_lines": match_lines})),
+        )));
+    }
+    let first_line = byte_offset_to_line(original, positions[0]);
+    let do_all = replace_all || expected.is_some_and(|e| e > 1);
+    let out = if do_all {
+        original.replace(needle, replacement)
+    } else {
+        original.replacen(needle, replacement, 1)
+    };
+    let replaced = if do_all { count } else { 1 };
+    Some(Ok((
+        out,
+        replaced,
+        mode,
+        json!({"start_line": first_line, "end_line": first_line + display_new_lines.saturating_sub(1)}),
+    )))
 }
 
 /// Shared 3-tier replacement engine (exact -> CRLF-normalized -> indent-preserving trimmed block)
@@ -1220,124 +1119,53 @@ pub(crate) fn apply_text_edit(
     replace_all: bool,
     expected: Option<usize>,
 ) -> Result<(String, usize, &'static str, Value), ToolExecutionResult> {
-    let exact_positions: Vec<usize> = original.match_indices(old_text).map(|(i, _)| i).collect();
-    let exact_count = exact_positions.len();
-    if exact_count > 0 {
-        if let Some(exp) = expected {
-            if exact_count != exp {
-                let match_lines: Vec<usize> = exact_positions
-                    .iter()
-                    .take(20)
-                    .map(|&off| byte_offset_to_line(original, off))
-                    .collect();
-                return Err(ToolExecutionResult::err_structured(
-                    "replacement_count_mismatch",
-                    format!("expected {exp} matches but found {exact_count} at line(s) {match_lines:?}"),
-                    Some(json!({"found": exact_count, "expected": exp, "match_lines": match_lines})),
-                ));
-            }
-        } else if !replace_all && exact_count > 1 {
-            let match_lines: Vec<usize> = exact_positions
-                .iter()
-                .take(20)
-                .map(|&off| byte_offset_to_line(original, off))
-                .collect();
-            return Err(ToolExecutionResult::err_structured(
-                "ambiguous_match",
-                format!(
-                    "old_text matched {exact_count} locations at line(s) {match_lines:?}; provide more context or set replace_all=true"
-                ),
-                Some(json!({"found": exact_count, "match_lines": match_lines})),
-            ));
-        }
-        let first_line = byte_offset_to_line(original, exact_positions[0]);
-        let new_line_count = new_text.lines().count().max(1);
-        let do_all = replace_all || expected.map(|e| e > 1).unwrap_or(false);
-        let out = if do_all {
-            original.replace(old_text, new_text)
-        } else {
-            original.replacen(old_text, new_text, 1)
-        };
-        let count = if do_all { exact_count } else { 1 };
-        return Ok((
-            out,
-            count,
-            "exact",
-            json!({"start_line": first_line, "end_line": first_line + new_line_count.saturating_sub(1)}),
-        ));
+    let new_line_count = new_text.lines().count().max(1);
+    if let Some(res) = try_substring_edit(original, old_text, new_text, new_line_count, replace_all, expected, "exact") {
+        return res;
     }
 
     // Tier 2: CRLF-normalized exact match (preserves original file's CRLF line endings!)
     if original.contains("\r\n") && !old_text.contains("\r\n") {
         let crlf_old = old_text.replace('\n', "\r\n");
         let crlf_new = new_text.replace("\r\n", "\n").replace('\n', "\r\n");
-        let crlf_positions: Vec<usize> = original.match_indices(&crlf_old).map(|(i, _)| i).collect();
-        let crlf_count = crlf_positions.len();
-        if crlf_count > 0 {
-            if let Some(exp) = expected {
-                if crlf_count != exp {
-                    let match_lines: Vec<usize> = crlf_positions
-                        .iter()
-                        .take(20)
-                        .map(|&off| byte_offset_to_line(original, off))
-                        .collect();
-                    return Err(ToolExecutionResult::err_structured(
-                        "replacement_count_mismatch",
-                        format!("expected {exp} matches but found {crlf_count} at line(s) {match_lines:?}"),
-                        Some(json!({"found": crlf_count, "expected": exp, "match_lines": match_lines})),
-                    ));
-                }
-            } else if !replace_all && crlf_count > 1 {
-                let match_lines: Vec<usize> = crlf_positions
-                    .iter()
-                    .take(20)
-                    .map(|&off| byte_offset_to_line(original, off))
-                    .collect();
-                return Err(ToolExecutionResult::err_structured(
-                    "ambiguous_match",
-                    format!(
-                        "old_text matched {crlf_count} locations at line(s) {match_lines:?}; provide more context or set replace_all=true"
-                    ),
-                    Some(json!({"found": crlf_count, "match_lines": match_lines})),
-                ));
-            }
-            let first_line = byte_offset_to_line(original, crlf_positions[0]);
-            let new_line_count = new_text.lines().count().max(1);
-            let do_all = replace_all || expected.map(|e| e > 1).unwrap_or(false);
-            let out = if do_all {
-                original.replace(&crlf_old, &crlf_new)
-            } else {
-                original.replacen(&crlf_old, &crlf_new, 1)
-            };
-            let count = if do_all { crlf_count } else { 1 };
-            return Ok((
-                out,
-                count,
-                "crlf_normalized",
-                json!({"start_line": first_line, "end_line": first_line + new_line_count.saturating_sub(1)}),
-            ));
+        if let Some(res) = try_substring_edit(original, &crlf_old, &crlf_new, new_line_count, replace_all, expected, "crlf_normalized") {
+            return res;
         }
     }
 
     // Tier 3: Unique whitespace-trimmed block match preserving indentation delta
     if expected.is_none_or(|e| e == 1) {
         if let Some((out, start_line, end_line)) = tolerant_trimmed_replace(original, old_text, new_text) {
-            return Ok((
-                out,
-                1,
-                "trimmed_lines",
-                json!({"start_line": start_line, "end_line": end_line}),
-            ));
+            return Ok((out, 1, "trimmed_lines", json!({"start_line": start_line, "end_line": end_line})));
         }
     }
 
     // Failure: compute closest-matching file window so the model can fix the edit in 1 step!
-    let hint = find_closest_match_snippet(original, old_text);
     Err(ToolExecutionResult::err_structured(
         "not_found",
         "old_text not found in file (checked exact, CRLF, and whitespace-trimmed line match)",
-        hint,
+        find_closest_match_snippet(original, old_text),
     ))
+}
+
+fn try_unique_substring_span(
+    original: &str,
+    needle: &str,
+    replacement: String,
+) -> Option<ToolResult<(usize, usize, String)>> {
+    let hits: Vec<usize> = original.match_indices(needle).map(|(i, _)| i).collect();
+    match hits.len() {
+        0 => None,
+        1 => Some(Ok((hits[0], hits[0] + needle.len(), replacement))),
+        n => {
+            let match_lines = match_lines_preview(original, &hits);
+            Some(Err(ToolExecutionResult::err_structured(
+                "ambiguous_match",
+                format!("old_text matched {n} locations at line(s) {match_lines:?}; provide more context"),
+                Some(json!({"found": n, "match_lines": match_lines})),
+            )))
+        }
+    }
 }
 
 /// Locate a unique byte span `(start_byte, end_byte, replacement_text)` in `original`
@@ -1347,64 +1175,23 @@ pub(crate) fn find_unique_edit_span(
     old_text: &str,
     new_text: &str,
 ) -> Result<(usize, usize, String), ToolExecutionResult> {
-    // Tier 1: Exact match
-    let exact: Vec<usize> = original.match_indices(old_text).map(|(i, _)| i).collect();
-    if exact.len() == 1 {
-        let start = exact[0];
-        return Ok((start, start + old_text.len(), new_text.to_string()));
+    if let Some(res) = try_unique_substring_span(original, old_text, new_text.to_string()) {
+        return res;
     }
-    if exact.len() > 1 {
-        let match_lines: Vec<usize> = exact
-            .iter()
-            .take(20)
-            .map(|&off| byte_offset_to_line(original, off))
-            .collect();
-        return Err(ToolExecutionResult::err_structured(
-            "ambiguous_match",
-            format!(
-                "old_text matched {} locations at line(s) {match_lines:?}; provide more context",
-                exact.len()
-            ),
-            Some(json!({"found": exact.len(), "match_lines": match_lines})),
-        ));
-    }
-
-    // Tier 2: CRLF-normalized exact match
     if original.contains("\r\n") && !old_text.contains("\r\n") {
         let crlf_old = old_text.replace('\n', "\r\n");
         let crlf_new = new_text.replace("\r\n", "\n").replace('\n', "\r\n");
-        let crlf: Vec<usize> = original.match_indices(&crlf_old).map(|(i, _)| i).collect();
-        if crlf.len() == 1 {
-            let start = crlf[0];
-            return Ok((start, start + crlf_old.len(), crlf_new));
-        }
-        if crlf.len() > 1 {
-            let match_lines: Vec<usize> = crlf
-                .iter()
-                .take(20)
-                .map(|&off| byte_offset_to_line(original, off))
-                .collect();
-            return Err(ToolExecutionResult::err_structured(
-                "ambiguous_match",
-                format!(
-                    "old_text matched {} locations at line(s) {match_lines:?}; provide more context",
-                    crlf.len()
-                ),
-                Some(json!({"found": crlf.len(), "match_lines": match_lines})),
-            ));
+        if let Some(res) = try_unique_substring_span(original, &crlf_old, crlf_new) {
+            return res;
         }
     }
-
-    // Tier 3: Unique whitespace-trimmed line block
-    if let Some((start, end, repl)) = tolerant_trimmed_span(original, old_text, new_text) {
-        return Ok((start, end, repl));
+    if let Some(span) = tolerant_trimmed_span(original, old_text, new_text) {
+        return Ok(span);
     }
-
-    let hint = find_closest_match_snippet(original, old_text);
     Err(ToolExecutionResult::err_structured(
         "not_found",
         "old_text not found in file (checked exact, CRLF, and whitespace-trimmed line match)",
-        hint,
+        find_closest_match_snippet(original, old_text),
     ))
 }
 
@@ -1608,105 +1395,90 @@ impl ToolHandler for ApplyPatchTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(patch) = args.get("patch").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'patch'", None);
+        match self.execute_inner(ctx, args) {
+            Ok(res) | Err(res) => res,
+        }
+    }
+}
+
+enum PlannedPatchOp {
+    Write(PathBuf, String, ResourceOperation),
+    Delete(PathBuf),
+}
+
+fn commit_planned_patch(
+    ctx: &ToolContext,
+    planned: Vec<PlannedPatchOp>,
+    dry_run: bool,
+    dry_run_files: Vec<String>,
+) -> ToolExecutionResult {
+    if dry_run {
+        return ToolExecutionResult::ok_structured(
+            json!({"dry_run": true, "files": dry_run_files}),
+            format!("Dry-run validated patch for {} file(s)", dry_run_files.len()),
+        );
+    }
+    let mut effects = Vec::with_capacity(planned.len());
+    for op in planned {
+        let res = match op {
+            PlannedPatchOp::Write(target, content, op_hint) => {
+                FileMutationPipeline::write_bytes(ctx, &target, content.as_bytes(), op_hint)
+            }
+            PlannedPatchOp::Delete(target) => FileMutationPipeline::delete_file(ctx, &target),
         };
-        let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+        match res {
+            Ok(eff) => effects.push(eff),
+            Err(e) => return err_res("patch_write_error", e),
+        }
+    }
+    let count = effects.len();
+    ToolExecutionResult::ok_structured(
+        json!({"dry_run": false, "files_changed": count, "effects": effects}),
+        format!("Applied patch to {count} file(s)"),
+    )
+    .with_effects(effects)
+}
+
+impl ApplyPatchTool {
+    fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
+        let patch = req_str(&args, "patch", "missing required 'patch'")?;
+        let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
         if looks_like_codex_patch(patch) {
             return execute_codex_patch(ctx, patch, dry_run);
         }
         let file_patches = match parse_unified_diff(patch) {
             Ok(p) if !p.is_empty() => p,
-            Ok(_) => {
-                return ToolExecutionResult::err_structured(
-                    "empty_patch",
-                    "no file hunks found in patch",
-                    None,
-                )
-            }
-            Err(e) => return ToolExecutionResult::err_structured("invalid_patch", e, None),
+            Ok(_) => return Err(err_res("empty_patch", "no file hunks found in patch")),
+            Err(e) => return Err(err_res("invalid_patch", e)),
         };
 
-        // Acquire per-path locks in deterministic sorted canonical order to prevent deadlocks
-        // across parallel calls or when a single patch touches both a file and a symlink to it.
-        let mut unique_targets: BTreeSet<PathBuf> = BTreeSet::new();
-        for fp in &file_patches {
-            let is_delete = fp.new_path == "/dev/null";
-            let rel = if is_delete { &fp.old_path } else { &fp.new_path };
-            unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
-                &ctx.workspace_root,
-                rel,
-            )));
-        }
-        let lock_arcs: Vec<Arc<Mutex<()>>> = unique_targets
+        let unique_targets: BTreeSet<PathBuf> = file_patches
             .iter()
-            .map(|p| ctx.file_locks.lock_for(p))
+            .map(|fp| {
+                let rel = if fp.new_path == "/dev/null" { &fp.old_path } else { &fp.new_path };
+                canonicalize_nearest_ancestor(&resolve_path(&ctx.workspace_root, rel))
+            })
             .collect();
-        let mut _guards = Vec::with_capacity(lock_arcs.len());
-        for arc in &lock_arcs {
-            _guards.push(arc.lock().unwrap());
-        }
+        let lock_arcs = lock_paths_sorted(ctx, unique_targets);
+        let _guards: Vec<_> = lock_arcs.iter().map(|a| a.lock().unwrap()).collect();
 
-        let mut planned: Vec<(PathBuf, Option<String>)> = Vec::new();
+        let mut planned = Vec::with_capacity(file_patches.len());
+        let mut dry_run_files = Vec::with_capacity(file_patches.len());
         for fp in &file_patches {
             let is_delete = fp.new_path == "/dev/null";
             let rel = if is_delete { &fp.old_path } else { &fp.new_path };
             let target = resolve_path(&ctx.workspace_root, rel);
-            if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                && !path_within_workspace(&ctx.workspace_root, &target)
-            {
-                return ToolExecutionResult::err_structured(
-                    "workspace_escape",
-                    format!("patch target '{}' escapes workspace boundary", target.display()),
-                    None,
-                );
-            }
+            check_workspace_boundary(ctx, &target, "workspace_escape", "patch target")?;
             if is_delete {
                 if !target.exists() {
-                    return ToolExecutionResult::err_structured(
-                        "patch_target_missing",
-                        format!("cannot delete missing file {}", target.display()),
-                        None,
-                    );
+                    return Err(err_res("patch_target_missing", format!("cannot delete missing file {}", target.display())));
                 }
-                if let Err(e) = ensure_regular_file(&target) {
-                    return ToolExecutionResult::err_structured("not_regular_file", e, None);
-                }
-                let existing_bytes = match fs::read(&target) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        return ToolExecutionResult::err_structured(
-                            "read_error",
-                            format!("cannot read {}: {e}", target.display()),
-                            None,
-                        );
-                    }
-                };
-                let current_sha = sha256_hex(&existing_bytes);
-                if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
-                    return coverage_err_to_result(&target, err, &current_sha);
-                }
-                planned.push((target, None));
+                check_observed_regular_file(ctx, &target)?;
+                dry_run_files.push(target.display().to_string());
+                planned.push(PlannedPatchOp::Delete(target));
             } else {
                 let original = if target.exists() {
-                    if let Err(e) = ensure_regular_file(&target) {
-                        return ToolExecutionResult::err_structured("not_regular_file", e, None);
-                    }
-                    let text = match fs::read_to_string(&target) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            return ToolExecutionResult::err_structured(
-                                "read_error",
-                                format!("cannot read {}: {e}", target.display()),
-                                None,
-                            )
-                        }
-                    };
-                    let current_sha = sha256_hex(text.as_bytes());
-                    if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
-                        return coverage_err_to_result(&target, err, &current_sha);
-                    }
-                    // Verify read coverage of every hunk's old-line range
+                    let (text, current_sha) = read_observed_regular_string(ctx, &target)?;
                     for hunk in &fp.hunks {
                         let (start_line, end_line) = if hunk.old_count > 0 {
                             let s = hunk.old_start.max(1);
@@ -1717,82 +1489,37 @@ impl ToolHandler for ApplyPatchTool {
                             (0, 0)
                         };
                         if start_line > 0 {
-                            if let Err(err) = ctx.file_state.covers_line_range(
-                                &target,
-                                &current_sha,
-                                start_line,
-                                end_line,
-                            ) {
-                                return coverage_err_to_result(&target, err, &current_sha);
-                            }
+                            ctx.file_state
+                                .covers_line_range(&target, &current_sha, start_line, end_line)
+                                .map_err(|err| coverage_err_to_result(&target, err, &current_sha, "patching"))?;
                         }
                     }
                     text
                 } else {
                     String::new()
                 };
-                match apply_hunks(&original, &fp.hunks) {
-                    Ok(updated) => planned.push((target, Some(updated))),
-                    Err(e) => {
-                        return ToolExecutionResult::err_structured(
-                            "hunk_apply_failed",
-                            format!("{}: {e}", target.display()),
-                            None,
-                        )
-                    }
-                }
+                let updated = apply_hunks(&original, &fp.hunks)
+                    .map_err(|e| err_res("hunk_apply_failed", format!("{}: {e}", target.display())))?;
+                dry_run_files.push(target.display().to_string());
+                planned.push(PlannedPatchOp::Write(target, updated, ResourceOperation::Edit));
             }
         }
 
-        if dry_run {
-            let files: Vec<String> = planned.iter().map(|(p, _)| p.display().to_string()).collect();
-            return ToolExecutionResult::ok_structured(
-                json!({"dry_run": true, "files": files}),
-                format!("Dry-run validated patch for {} file(s)", files.len()),
-            );
-        }
-
-        let mut effects = Vec::new();
-        for (target, maybe_content) in planned {
-            let res = match maybe_content {
-                Some(content) => FileMutationPipeline::write_bytes(
-                    ctx,
-                    &target,
-                    content.as_bytes(),
-                    ResourceOperation::Edit,
-                ),
-                None => FileMutationPipeline::delete_file(ctx, &target),
-            };
-            match res {
-                Ok(eff) => effects.push(eff),
-                Err(e) => return ToolExecutionResult::err_structured("patch_write_error", e, None),
-            }
-        }
-        let count = effects.len();
-        ToolExecutionResult::ok_structured(
-            json!({"dry_run": false, "files_changed": count, "effects": effects}),
-            format!("Applied patch to {count} file(s)"),
-        )
-        .with_effects(effects)
+        Ok(commit_planned_patch(ctx, planned, dry_run, dry_run_files))
     }
 }
 
-fn coverage_err_to_result(
+pub(crate) fn coverage_err_to_result(
     path: &Path,
     err: FileCoverageError,
     current_sha: &str,
+    verb: &str,
 ) -> ToolExecutionResult {
     match err {
         FileCoverageError::Unread => ToolExecutionResult::err_structured(
             "read_required",
-            format!(
-                "read_file required before patching {} (current sha256: {current_sha})",
-                path.display()
-            ),
-            Some(json!({
-                "path": path.display().to_string(),
-                "actual_sha256": current_sha
-            })),
+            format!("read_file required before {verb} {} (current sha256: {current_sha})", path.display()),
+            Some(json!({"path": path.display().to_string(), "actual_sha256": current_sha})),
         ),
         FileCoverageError::ModifiedExternally {
             last_seen_sha256,
@@ -1800,7 +1527,7 @@ fn coverage_err_to_result(
         } => ToolExecutionResult::err_structured(
             "file_modified_externally",
             format!(
-                "file {} was modified externally since last read (current sha256: {current_sha256}); re-read with read_file before patching",
+                "file {} was modified externally since last read (current sha256: {current_sha256}); re-read with read_file before {verb}",
                 path.display()
             ),
             Some(json!({
@@ -1809,10 +1536,7 @@ fn coverage_err_to_result(
                 "actual_sha256": current_sha256
             })),
         ),
-        FileCoverageError::RangeNotRead {
-            start_line,
-            end_line,
-        } => ToolExecutionResult::err_structured(
+        FileCoverageError::RangeNotRead { start_line, end_line } => ToolExecutionResult::err_structured(
             "unread_patch_range",
             format!(
                 "patch hunk lines {start_line}-{end_line} in {} were not read via read_file; read that range first",
@@ -1907,17 +1631,19 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
                     let mut old_no_trailing_newline = false;
                     let mut new_no_trailing_newline = false;
                     let mut last_tag = ' ';
+                    let mark_no_nl = |tag: char, old_nl: &mut bool, new_nl: &mut bool| match tag {
+                        '-' => *old_nl = true,
+                        '+' => *new_nl = true,
+                        ' ' => {
+                            *old_nl = true;
+                            *new_nl = true;
+                        }
+                        _ => {}
+                    };
                     while i < lines.len() && (old_rem > 0 || new_rem > 0) {
                         let l = lines[i];
                         if l.starts_with("\\ No newline") {
-                            if last_tag == '-' {
-                                old_no_trailing_newline = true;
-                            } else if last_tag == '+' {
-                                new_no_trailing_newline = true;
-                            } else if last_tag == ' ' {
-                                old_no_trailing_newline = true;
-                                new_no_trailing_newline = true;
-                            }
+                            mark_no_nl(last_tag, &mut old_no_trailing_newline, &mut new_no_trailing_newline);
                             i += 1;
                             continue;
                         }
@@ -1950,14 +1676,7 @@ fn parse_unified_diff(patch: &str) -> Result<Vec<FilePatch>, String> {
                         i += 1;
                     }
                     if i < lines.len() && lines[i].starts_with("\\ No newline") {
-                        if last_tag == '-' {
-                            old_no_trailing_newline = true;
-                        } else if last_tag == '+' {
-                            new_no_trailing_newline = true;
-                        } else if last_tag == ' ' {
-                            old_no_trailing_newline = true;
-                            new_no_trailing_newline = true;
-                        }
+                        mark_no_nl(last_tag, &mut old_no_trailing_newline, &mut new_no_trailing_newline);
                         i += 1;
                     }
                     hunks.push(Hunk {
@@ -2084,59 +1803,40 @@ fn find_hunk_position(lines: &[String], expected: &[&str], hint: usize, min_idx:
     if expected.len() > lines.len() {
         return None;
     }
-    let exact_at = |idx: usize| -> bool {
+    let matches_at = |idx: usize, eq: fn(&str, &str) -> bool| -> bool {
         idx >= min_idx
             && idx + expected.len() <= lines.len()
             && lines[idx..idx + expected.len()]
                 .iter()
                 .zip(expected.iter())
-                .all(|(a, b)| a == b)
+                .all(|(a, b)| eq(a, b))
     };
-    if exact_at(hint) {
-        return Some(hint);
-    }
-    for delta in 1..=100 {
-        if let Some(lo) = hint.checked_sub(delta) {
-            if exact_at(lo) {
+    let search_window = |eq: fn(&str, &str) -> bool| -> Option<usize> {
+        if matches_at(hint, eq) {
+            return Some(hint);
+        }
+        for delta in 1..=100 {
+            if let Some(lo) = hint.checked_sub(delta).filter(|&i| matches_at(i, eq)) {
                 return Some(lo);
             }
+            if matches_at(hint + delta, eq) {
+                return Some(hint + delta);
+            }
         }
-        let hi = hint + delta;
-        if exact_at(hi) {
-            return Some(hi);
-        }
+        None
+    };
+    let exact_eq: fn(&str, &str) -> bool = |a, b| a == b;
+    let trim_eq: fn(&str, &str) -> bool = |a, b| a.trim() == b.trim();
+    if let Some(hit) = search_window(exact_eq) {
+        return Some(hit);
     }
-    // Full-file unique exact match when line numbers drifted > 100 lines
     let exact_hits: Vec<usize> = (min_idx..=lines.len().saturating_sub(expected.len()))
-        .filter(|&i| exact_at(i))
+        .filter(|&i| matches_at(i, exact_eq))
         .collect();
     if exact_hits.len() == 1 {
         return Some(exact_hits[0]);
     }
-    // Whitespace-trimmed fallback within ±100 lines
-    let trimmed_at = |idx: usize| -> bool {
-        idx >= min_idx
-            && idx + expected.len() <= lines.len()
-            && lines[idx..idx + expected.len()]
-                .iter()
-                .zip(expected.iter())
-                .all(|(a, b)| a.trim() == b.trim())
-    };
-    if trimmed_at(hint) {
-        return Some(hint);
-    }
-    for delta in 1..=100 {
-        if let Some(lo) = hint.checked_sub(delta) {
-            if trimmed_at(lo) {
-                return Some(lo);
-            }
-        }
-        let hi = hint + delta;
-        if trimmed_at(hi) {
-            return Some(hi);
-        }
-    }
-    None
+    search_window(trim_eq)
 }
 
 // --- Codex Structured Patch (`*** Begin Patch` ... `*** End Patch`) ---
@@ -2493,44 +2193,23 @@ fn seek_codex_sequence(
         start
     };
     let max_start = lines.len() - pattern.len();
-
-    // 1. Exact match
-    for i in search_start..=max_start {
-        if lines[i..i + pattern.len()] == *pattern {
-            return Some(i);
+    let matchers: [fn(&str, &str) -> bool; 4] = [
+        |a, b| a == b,
+        |a, b| a.trim_end() == b.trim_end(),
+        |a, b| a.trim() == b.trim(),
+        |a, b| normalize_unicode_punctuation(a) == normalize_unicode_punctuation(b),
+    ];
+    for eq in matchers {
+        for i in search_start..=max_start {
+            if lines[i..i + pattern.len()]
+                .iter()
+                .zip(pattern.iter())
+                .all(|(a, b)| eq(a, b))
+            {
+                return Some(i);
+            }
         }
     }
-    // 2. Right-trimmed match
-    for i in search_start..=max_start {
-        if lines[i..i + pattern.len()]
-            .iter()
-            .zip(pattern.iter())
-            .all(|(a, b)| a.trim_end() == b.trim_end())
-        {
-            return Some(i);
-        }
-    }
-    // 3. Fully trimmed match
-    for i in search_start..=max_start {
-        if lines[i..i + pattern.len()]
-            .iter()
-            .zip(pattern.iter())
-            .all(|(a, b)| a.trim() == b.trim())
-        {
-            return Some(i);
-        }
-    }
-    // 4. Unicode punctuation normalized match
-    for i in search_start..=max_start {
-        if lines[i..i + pattern.len()]
-            .iter()
-            .zip(pattern.iter())
-            .all(|(a, b)| normalize_unicode_punctuation(a) == normalize_unicode_punctuation(b))
-        {
-            return Some(i);
-        }
-    }
-    // If EOF-anchored search didn't find it, retry from `start`
     if eof && search_start > start {
         return seek_codex_sequence(lines, pattern, start, false);
     }
@@ -2597,275 +2276,90 @@ fn apply_codex_chunks(
     Ok((out, touched_ranges))
 }
 
-enum PlannedCodexOp {
-    Write(PathBuf, String, ResourceOperation),
-    Delete(PathBuf),
-}
-
-fn execute_codex_patch(ctx: &ToolContext, patch: &str, dry_run: bool) -> ToolExecutionResult {
+fn execute_codex_patch(ctx: &ToolContext, patch: &str, dry_run: bool) -> ToolResult<ToolExecutionResult> {
     let parsed = match parse_codex_patch(patch) {
         Ok(p) if !p.hunks.is_empty() => p,
-        Ok(_) => {
-            return ToolExecutionResult::err_structured(
-                "empty_patch",
-                "no file hunks found in patch",
-                None,
-            );
-        }
-        Err(e) => return ToolExecutionResult::err_structured("invalid_patch", e, None),
+        Ok(_) => return Err(err_res("empty_patch", "no file hunks found in patch")),
+        Err(e) => return Err(err_res("invalid_patch", e)),
     };
 
     let mut unique_targets: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut add_target = |p: &str| {
+        unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(&ctx.workspace_root, p)));
+    };
     for hunk in &parsed.hunks {
         match hunk {
-            CodexHunk::AddFile { path, .. } | CodexHunk::DeleteFile { path } => {
-                unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
-                    &ctx.workspace_root,
-                    path,
-                )));
-            }
-            CodexHunk::UpdateFile {
-                path, move_path, ..
-            } => {
-                unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
-                    &ctx.workspace_root,
-                    path,
-                )));
+            CodexHunk::AddFile { path, .. } | CodexHunk::DeleteFile { path } => add_target(path),
+            CodexHunk::UpdateFile { path, move_path, .. } => {
+                add_target(path);
                 if let Some(mv) = move_path {
-                    unique_targets.insert(canonicalize_nearest_ancestor(&resolve_path(
-                        &ctx.workspace_root,
-                        mv,
-                    )));
+                    add_target(mv);
                 }
             }
         }
     }
-    let lock_arcs: Vec<Arc<Mutex<()>>> = unique_targets
-        .iter()
-        .map(|p| ctx.file_locks.lock_for(p))
-        .collect();
-    let mut _guards = Vec::with_capacity(lock_arcs.len());
-    for arc in &lock_arcs {
-        _guards.push(arc.lock().unwrap());
-    }
+    let lock_arcs = lock_paths_sorted(ctx, unique_targets);
+    let _guards: Vec<_> = lock_arcs.iter().map(|a| a.lock().unwrap()).collect();
 
-    let mut planned: Vec<PlannedCodexOp> = Vec::new();
+    let mut planned: Vec<PlannedPatchOp> = Vec::new();
     let mut dry_run_files: Vec<String> = Vec::new();
 
     for hunk in &parsed.hunks {
         match hunk {
             CodexHunk::AddFile { path, contents } => {
                 let target = resolve_path(&ctx.workspace_root, path);
-                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                    && !path_within_workspace(&ctx.workspace_root, &target)
-                {
-                    return ToolExecutionResult::err_structured(
-                        "workspace_escape",
-                        format!("patch target '{}' escapes workspace boundary", target.display()),
-                        None,
-                    );
-                }
+                check_workspace_boundary(ctx, &target, "workspace_escape", "patch target")?;
                 if target.exists() {
-                    if let Err(e) = ensure_regular_file(&target) {
-                        return ToolExecutionResult::err_structured("not_regular_file", e, None);
-                    }
-                    let existing_bytes = match fs::read(&target) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            return ToolExecutionResult::err_structured(
-                                "read_error",
-                                format!("cannot read {}: {e}", target.display()),
-                                None,
-                            );
-                        }
-                    };
-                    let current_sha = sha256_hex(&existing_bytes);
-                    if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
-                        return coverage_err_to_result(&target, err, &current_sha);
-                    }
+                    check_observed_regular_file(ctx, &target)?;
                 }
                 dry_run_files.push(target.display().to_string());
-                planned.push(PlannedCodexOp::Write(
-                    target,
-                    contents.clone(),
-                    ResourceOperation::Create,
-                ));
+                planned.push(PlannedPatchOp::Write(target, contents.clone(), ResourceOperation::Create));
             }
             CodexHunk::DeleteFile { path } => {
                 let target = resolve_path(&ctx.workspace_root, path);
-                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                    && !path_within_workspace(&ctx.workspace_root, &target)
-                {
-                    return ToolExecutionResult::err_structured(
-                        "workspace_escape",
-                        format!("patch target '{}' escapes workspace boundary", target.display()),
-                        None,
-                    );
-                }
+                check_workspace_boundary(ctx, &target, "workspace_escape", "patch target")?;
                 if !target.exists() {
-                    return ToolExecutionResult::err_structured(
-                        "patch_target_missing",
-                        format!("cannot delete missing file {}", target.display()),
-                        None,
-                    );
+                    return Err(err_res("patch_target_missing", format!("cannot delete missing file {}", target.display())));
                 }
-                if let Err(e) = ensure_regular_file(&target) {
-                    return ToolExecutionResult::err_structured("not_regular_file", e, None);
-                }
-                let existing_bytes = match fs::read(&target) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        return ToolExecutionResult::err_structured(
-                            "read_error",
-                            format!("cannot read {}: {e}", target.display()),
-                            None,
-                        );
-                    }
-                };
-                let current_sha = sha256_hex(&existing_bytes);
-                if let Err(err) = ctx.file_state.verify_observed(&target, &current_sha) {
-                    return coverage_err_to_result(&target, err, &current_sha);
-                }
+                check_observed_regular_file(ctx, &target)?;
                 dry_run_files.push(target.display().to_string());
-                planned.push(PlannedCodexOp::Delete(target));
+                planned.push(PlannedPatchOp::Delete(target));
             }
-            CodexHunk::UpdateFile {
-                path,
-                move_path,
-                chunks,
-            } => {
+            CodexHunk::UpdateFile { path, move_path, chunks } => {
                 let source = resolve_path(&ctx.workspace_root, path);
-                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                    && !path_within_workspace(&ctx.workspace_root, &source)
-                {
-                    return ToolExecutionResult::err_structured(
-                        "workspace_escape",
-                        format!("patch target '{}' escapes workspace boundary", source.display()),
-                        None,
-                    );
-                }
+                check_workspace_boundary(ctx, &source, "workspace_escape", "patch target")?;
                 if !source.exists() {
-                    return ToolExecutionResult::err_structured(
-                        "patch_target_missing",
-                        format!("cannot update missing file {}", source.display()),
-                        None,
-                    );
+                    return Err(err_res("patch_target_missing", format!("cannot update missing file {}", source.display())));
                 }
-                if let Err(e) = ensure_regular_file(&source) {
-                    return ToolExecutionResult::err_structured("not_regular_file", e, None);
-                }
-                let original = match fs::read_to_string(&source) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        return ToolExecutionResult::err_structured(
-                            "read_error",
-                            format!("cannot read {}: {e}", source.display()),
-                            None,
-                        );
-                    }
-                };
-                let current_sha = sha256_hex(original.as_bytes());
-                if let Err(err) = ctx.file_state.verify_observed(&source, &current_sha) {
-                    return coverage_err_to_result(&source, err, &current_sha);
-                }
-                let (updated, touched_ranges) = match apply_codex_chunks(&original, chunks) {
-                    Ok(res) => res,
-                    Err(e) => {
-                        return ToolExecutionResult::err_structured(
-                            "hunk_apply_failed",
-                            format!("{}: {e}", source.display()),
-                            None,
-                        );
-                    }
-                };
+                let (original, current_sha) = read_observed_regular_string(ctx, &source)?;
+                let (updated, touched_ranges) = apply_codex_chunks(&original, chunks)
+                    .map_err(|e| err_res("hunk_apply_failed", format!("{}: {e}", source.display())))?;
                 for (start_line, end_line) in touched_ranges {
-                    if let Err(err) = ctx.file_state.covers_line_range(
-                        &source,
-                        &current_sha,
-                        start_line,
-                        end_line,
-                    ) {
-                        return coverage_err_to_result(&source, err, &current_sha);
-                    }
+                    ctx.file_state
+                        .covers_line_range(&source, &current_sha, start_line, end_line)
+                        .map_err(|err| coverage_err_to_result(&source, err, &current_sha, "patching"))?;
                 }
                 if let Some(mv) = move_path {
                     let dest = resolve_path(&ctx.workspace_root, mv);
-                    if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                        && !path_within_workspace(&ctx.workspace_root, &dest)
-                    {
-                        return ToolExecutionResult::err_structured(
-                            "workspace_escape",
-                            format!(
-                                "patch move target '{}' escapes workspace boundary",
-                                dest.display()
-                            ),
-                            None,
-                        );
-                    }
-                    let same_file = canonicalize_nearest_ancestor(&source)
-                        == canonicalize_nearest_ancestor(&dest);
+                    check_workspace_boundary(ctx, &dest, "workspace_escape", "patch move target")?;
+                    let same_file = canonicalize_nearest_ancestor(&source) == canonicalize_nearest_ancestor(&dest);
                     if !same_file && dest.exists() {
-                        if let Err(e) = ensure_regular_file(&dest) {
-                            return ToolExecutionResult::err_structured("not_regular_file", e, None);
-                        }
-                        let dest_bytes = match fs::read(&dest) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                return ToolExecutionResult::err_structured(
-                                    "read_error",
-                                    format!("cannot read {}: {e}", dest.display()),
-                                    None,
-                                );
-                            }
-                        };
-                        let dest_sha = sha256_hex(&dest_bytes);
-                        if let Err(err) = ctx.file_state.verify_observed(&dest, &dest_sha) {
-                            return coverage_err_to_result(&dest, err, &dest_sha);
-                        }
+                        check_observed_regular_file(ctx, &dest)?;
                     }
                     dry_run_files.push(dest.display().to_string());
-                    planned.push(PlannedCodexOp::Write(dest, updated, ResourceOperation::Edit));
+                    planned.push(PlannedPatchOp::Write(dest, updated, ResourceOperation::Edit));
                     if !same_file {
-                        planned.push(PlannedCodexOp::Delete(source));
+                        planned.push(PlannedPatchOp::Delete(source));
                     }
                 } else {
                     dry_run_files.push(source.display().to_string());
-                    planned.push(PlannedCodexOp::Write(
-                        source,
-                        updated,
-                        ResourceOperation::Edit,
-                    ));
+                    planned.push(PlannedPatchOp::Write(source, updated, ResourceOperation::Edit));
                 }
             }
         }
     }
 
-    if dry_run {
-        return ToolExecutionResult::ok_structured(
-            json!({"dry_run": true, "files": dry_run_files}),
-            format!("Dry-run validated patch for {} file(s)", dry_run_files.len()),
-        );
-    }
-
-    let mut effects = Vec::new();
-    for op in planned {
-        let res = match op {
-            PlannedCodexOp::Write(target, content, op_hint) => {
-                FileMutationPipeline::write_bytes(ctx, &target, content.as_bytes(), op_hint)
-            }
-            PlannedCodexOp::Delete(target) => FileMutationPipeline::delete_file(ctx, &target),
-        };
-        match res {
-            Ok(eff) => effects.push(eff),
-            Err(e) => return ToolExecutionResult::err_structured("patch_write_error", e, None),
-        }
-    }
-    let count = effects.len();
-    ToolExecutionResult::ok_structured(
-        json!({"dry_run": false, "files_changed": count, "effects": effects}),
-        format!("Applied patch to {count} file(s)"),
-    )
-    .with_effects(effects)
+    Ok(commit_planned_patch(ctx, planned, dry_run, dry_run_files))
 }
 
 // --- 5. delete_file ---

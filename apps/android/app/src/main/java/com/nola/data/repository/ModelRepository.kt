@@ -1,5 +1,6 @@
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.CanonicalModelProfile
 import com.nola.data.remote.api.BackendApiService
@@ -115,6 +116,6 @@ internal fun CanonicalModelProfile.toConfiguredModelInfo(): ModelInfo = ModelInf
     executionCapabilities = runCatching {
         val value = Json.parseToJsonElement(sourceJson).jsonObject["executionCapabilities"]
         if (value == null) ModelExecutionCapabilities(toolCalls = true)
-        else Json { ignoreUnknownKeys = true }.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), value)
+        else NolaJson.Default.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), value)
     }.getOrDefault(ModelExecutionCapabilities(toolCalls = false)),
 )

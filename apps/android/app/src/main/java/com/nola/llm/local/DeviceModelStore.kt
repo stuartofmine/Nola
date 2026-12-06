@@ -1,5 +1,6 @@
 package com.nola.llm.local
 
+import com.nola.core.NolaJson
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -24,7 +25,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 @Serializable
 data class DeviceModelRecord(
@@ -59,7 +59,7 @@ class DeviceModelStore @Inject constructor(
 ) {
     private val directory = File(context.filesDir, "models")
     private val manifest = File(directory, "manifest.json")
-    private val json = Json { prettyPrint = true }
+    private val json = NolaJson.Pretty
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _downloadState = MutableStateFlow(DeviceModelDownloadState())
     val downloadState: StateFlow<DeviceModelDownloadState> = _downloadState.asStateFlow()

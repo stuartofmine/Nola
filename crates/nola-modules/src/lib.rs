@@ -24,6 +24,7 @@ pub mod memory;
 pub mod rooms_peers;
 pub mod scheduler;
 pub mod skills;
+pub(crate) mod tool_helpers;
 pub mod updater;
 
 pub use automations_messaging::{

@@ -1,5 +1,6 @@
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -102,7 +103,7 @@ data class UiRemoteInteractionResult(
     val message: String? = null,
 )
 
-private val uiJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = true }
+private val uiJson = NolaJson.WireWithNulls
 
 fun AndroidApplicationRuntime.listUiSurfaces(conversationId: String): List<UiSnapshot> {
     val result = executeQuery(buildJsonObject {

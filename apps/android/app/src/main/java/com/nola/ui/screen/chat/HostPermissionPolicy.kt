@@ -6,11 +6,6 @@ package com.nola.ui.screen.chat
 
 import com.nola.domain.model.HostAgentPermissionRequest
 
-internal fun shouldAbortHostPermissionResume(
-    conversationId: String?,
-    conversationExists: Boolean
-): Boolean = hostPermissionResumeConversationId(conversationId) == null || !conversationExists
-
 internal fun hostPermissionResumeConversationId(conversationId: String?): String? =
     conversationId?.takeIf { it.isNotBlank() }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Activity timeline projection, goal projection, and conversation task SSE streaming.
 
+use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -26,39 +27,24 @@ pub(super) fn build_goal_projection(store: &Store, conv_id: &str, goal: &Value) 
         .filter(|v| v.is_object())
         .unwrap_or_else(|| json!({}));
     if let Some(obj) = goal.as_object() {
-        let id = obj
-            .get("id")
-            .and_then(|v| v.as_str())
+        let id = obj.str_any(&["id"])
             .unwrap_or("")
             .trim()
             .to_string();
         if !id.is_empty() {
-            let objective = obj
-                .get("objective")
-                .or_else(|| obj.get("description"))
-                .or_else(|| obj.get("title"))
-                .and_then(|v| v.as_str())
+            let objective = obj.str_any(&["objective", "description", "title"])
                 .unwrap_or("")
                 .to_string();
-            let status = obj
-                .get("controlState")
-                .or_else(|| obj.get("status"))
-                .and_then(|v| v.as_str())
+            let status = obj.str_any(&["controlState", "status"])
                 .unwrap_or("pending")
                 .to_ascii_lowercase();
-            let control_token = obj
-                .get("control_token")
-                .and_then(|v| v.as_str())
+            let control_token = obj.str_any(&["control_token"])
                 .map(|s| json!(s))
                 .unwrap_or(Value::Null);
-            let constraints = obj
-                .get("constraints")
-                .and_then(|v| v.as_array())
+            let constraints = obj.arr_any(&["constraints"])
                 .cloned()
                 .unwrap_or_default();
-            let next_wake = obj
-                .get("next_wake_at_epoch_ms")
-                .and_then(|v| v.as_i64())
+            let next_wake = obj.i64_any(&["next_wake_at_epoch_ms"])
                 .map(|w| json!(w))
                 .unwrap_or(Value::Null);
             let is_terminal = matches!(status.as_str(), "completed" | "cancelled" | "failed");
@@ -153,24 +139,14 @@ pub(super) fn build_activity_page(
     pending: &Arc<PendingInteractions>,
     body: &Value,
 ) -> Value {
-    let source_filter = body
-        .get("source")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let needs_response_only = body
-        .get("needs_response")
-        .and_then(|v| v.as_bool())
+    let source_filter = body.str_non_empty(&["source"]);
+    let needs_response_only = body.bool_any(&["needs_response"])
         .unwrap_or(false);
-    let query_filter = body
-        .get("query")
-        .and_then(|v| v.as_str())
+    let query_filter = body.str_any(&["query"])
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let limit = body
-        .get("limit")
-        .and_then(|v| v.as_u64())
+    let limit = body.u64_any(&["limit"])
         .unwrap_or(40)
         .clamp(1, 200) as usize;
     let cursor_ts = body
@@ -210,22 +186,22 @@ pub(super) fn build_activity_page(
             let last_assistant = messages
                 .iter()
                 .rev()
-                .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+                .find(|m| m.str_any(&["role"]) == Some("assistant"));
             let last_ev = events.last();
             let last_seq = last_ev
-                .and_then(|e| e.get("seq").and_then(|v| v.as_i64()))
+                .and_then(|e| e.i64_any(&["seq"]))
                 .unwrap_or(0);
             let created_ms = last_ev
-                .and_then(|e| e.get("created_at_ms").and_then(|v| v.as_i64()))
+                .and_then(|e| e.i64_any(&["created_at_ms"]))
                 .unwrap_or(sess.updated_at_ms);
             let run_id = format!("run-{}-{last_seq}", sess.id);
             let persisted = last_assistant.filter(|_| active_text.is_none());
             let assistant_msg_id = persisted
-                .and_then(|m| m.get("id").and_then(|v| v.as_str()))
+                .and_then(|m| m.str_any(&["id"]))
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("msg-{last_seq}"));
             let summary: String = active_text.as_ref().map(|(text, _)| text.as_str())
-                .or_else(|| persisted.and_then(|m| m.get("content").and_then(|v| v.as_str())))
+                .or_else(|| persisted.and_then(|m| m.str_any(&["content"])))
                 .unwrap_or("")
                 .chars()
                 .take(240)
@@ -274,29 +250,19 @@ pub(super) fn build_activity_page(
             if needs_response_only {
                 continue;
             }
-            let rid = rec
-                .get("runId")
-                .or_else(|| rec.get("resultId"))
-                .and_then(|v| v.as_str())
+            let rid = rec.str_any(&["runId", "resultId"])
                 .unwrap_or("")
                 .to_string();
             if rid.is_empty() {
                 continue;
             }
-            let conv_id = rec
-                .get("conversationId")
-                .and_then(|v| v.as_str())
+            let conv_id = rec.str_any(&["conversationId"])
                 .unwrap_or(&rid)
                 .to_string();
-            let title = rec
-                .get("sourceName")
-                .and_then(|v| v.as_str())
+            let title = rec.str_any(&["sourceName"])
                 .unwrap_or("Automation")
                 .to_string();
-            let summary = rec
-                .get("previewText")
-                .or_else(|| rec.get("llmSummaryText"))
-                .and_then(|v| v.as_str())
+            let summary = rec.str_any(&["previewText", "llmSummaryText"])
                 .unwrap_or("")
                 .to_string();
             if !query_filter.is_empty() {
@@ -305,15 +271,11 @@ pub(super) fn build_activity_page(
                     continue;
                 }
             }
-            let created_ms = rec
-                .get("createdAt")
-                .and_then(|v| v.as_str())
+            let created_ms = rec.str_any(&["createdAt"])
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.timestamp_millis())
                 .unwrap_or_else(now_ms);
-            let status = rec
-                .get("status")
-                .and_then(|v| v.as_str())
+            let status = rec.str_any(&["status"])
                 .unwrap_or("answered");
             let entry = json!({
                 "id": rid,
@@ -375,28 +337,19 @@ pub(super) fn build_activity_detail(
     host_id: &str,
     body: &Value,
 ) -> Value {
-    let conv_id = body
-        .get("conversation_id")
-        .or_else(|| body.get("conversationId"))
-        .and_then(|v| v.as_str())
+    let conv_id = body.str_any(&["conversation_id", "conversationId"])
         .unwrap_or("");
-    let run_id = body
-        .get("run_id")
-        .or_else(|| body.get("runId"))
-        .and_then(|v| v.as_str())
+    let run_id = body.str_any(&["run_id", "runId"])
         .unwrap_or("");
-    let assistant_msg_id = body
-        .get("assistant_message_id")
-        .or_else(|| body.get("assistantMessageId"))
-        .and_then(|v| v.as_str())
+    let assistant_msg_id = body.str_any(&["assistant_message_id", "assistantMessageId"])
         .unwrap_or("");
 
     if let Ok(Some(sess)) = store.get_session(conv_id) {
         let (messages, events) = reconstruct_v2_messages(store, conv_id);
         let last_seq = events.last().and_then(|e| e.get("seq")?.as_i64()).unwrap_or(0);
         let named_assistant = messages.iter().rev().find(|m| {
-            m.get("role").and_then(Value::as_str) == Some("assistant")
-                && m.get("id").and_then(Value::as_str) == Some(assistant_msg_id)
+            m.str_any(&["role"]) == Some("assistant")
+                && m.str_any(&["id"]) == Some(assistant_msg_id)
         });
         let historical = named_assistant.is_some() && !run_id.is_empty()
             && run_id != format!("run-{conv_id}-{last_seq}");
@@ -404,12 +357,12 @@ pub(super) fn build_activity_detail(
         let active_text = if historical { None } else { active_activity_text(pending, conv_id, is_running) };
         let needs_resp = active_text.as_ref().is_some_and(|(_, waiting)| *waiting);
         let persisted = named_assistant.or_else(|| {
-            messages.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+            messages.iter().rev().find(|m| m.str_any(&["role"]) == Some("assistant"))
         }).filter(|_| active_text.is_none());
         let result_text = active_text.map(|(text, _)| text)
             .or_else(|| persisted.and_then(|m| m.get("content")?.as_str()).map(str::to_owned));
         let explanation = persisted
-            .and_then(|m| m.get("reasoning").and_then(|v| v.as_str()))
+            .and_then(|m| m.str_any(&["reasoning"]))
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
         let entry = json!({
@@ -441,13 +394,11 @@ pub(super) fn build_activity_detail(
         .unwrap_or_default()
         .into_iter()
         .find(|r| {
-            r.get("runId").and_then(|v| v.as_str()) == Some(run_id)
-                || r.get("conversationId").and_then(|v| v.as_str()) == Some(conv_id)
+            r.str_any(&["runId"]) == Some(run_id)
+                || r.str_any(&["conversationId"]) == Some(conv_id)
         })
     {
-        let created_ms = rec
-            .get("createdAt")
-            .and_then(|v| v.as_str())
+        let created_ms = rec.str_any(&["createdAt"])
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.timestamp_millis())
             .unwrap_or_else(now_ms);
@@ -456,10 +407,10 @@ pub(super) fn build_activity_detail(
             "run_id": run_id,
             "assistant_message_id": assistant_msg_id,
             "source": "automation",
-            "title": rec.get("sourceName").and_then(|v| v.as_str()).unwrap_or("Automation"),
+            "title": rec.str_any(&["sourceName"]).unwrap_or("Automation"),
             "created_at_ms": created_ms,
             "completed_at_ms": created_ms,
-            "status": rec.get("status").and_then(|v| v.as_str()).unwrap_or("answered"),
+            "status": rec.str_any(&["status"]).unwrap_or("answered"),
             "needs_response": false,
             "is_current": false
         });
@@ -507,9 +458,9 @@ pub(crate) fn build_conversation_task_projection_items(store: &Store, conv_id: &
     let todos = load_session_todos(store, conv_id);
     for (idx, t) in todos.as_array().into_iter().flatten().enumerate() {
         tasks.push(json!({
-            "id": t.get("id").and_then(|v| v.as_str()).map(ToString::to_string).unwrap_or_else(|| format!("task-{idx}")),
-            "title": t.get("content").or_else(|| t.get("title")).and_then(|v| v.as_str()).unwrap_or("Task"),
-            "status": t.get("status").and_then(|v| v.as_str()).unwrap_or("pending"),
+            "id": t.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("task-{idx}")),
+            "title": t.str_any(&["content", "title"]).unwrap_or("Task"),
+            "status": t.str_any(&["status"]).unwrap_or("pending"),
             "kind": "todo"
         }));
     }

@@ -225,6 +225,10 @@ impl SubagentManager {
         *self.observer.lock().unwrap() = observer;
     }
 
+    fn notify_completion(&self) {
+        notify_completion_signal(&self.completion_signal);
+    }
+
     fn emit_observer_snapshot(&self, snap: &SubagentTaskSnapshot) {
         if let Some(obs) = self.observer.lock().unwrap().clone() {
             obs(snap.clone());
@@ -795,6 +799,23 @@ impl SubagentManager {
                 let ev_observer = live_observer.clone();
                 let mut last_persisted_at = Instant::now();
                 let mut last_persisted_tool: Option<String> = None;
+                let touch_activity = || {
+                    if let Ok(mut act) = ev_last_activity.lock() {
+                        *act = Instant::now();
+                    }
+                };
+                let mut persist_if_due = |snap: &SubagentTaskSnapshot| {
+                    let tool_changed = snap.active_tool != last_persisted_tool;
+                    if snap.status == TaskStatus::Running
+                        && (tool_changed || last_persisted_at.elapsed() >= Duration::from_millis(500))
+                    {
+                        last_persisted_at = Instant::now();
+                        last_persisted_tool = snap.active_tool.clone();
+                        if !ev_entry.deleted.load(Ordering::SeqCst) {
+                            let _ = ev_store.put_module_record("durable_task", &ev_task_id, snap);
+                        }
+                    }
+                };
                 let run_res = engine.run(&child_ctx, &task_prompt, cfg, |event| {
                     if parent_c.as_ref().is_some_and(|p| p.load(Ordering::Relaxed)) {
                         child_c.store(true, Ordering::SeqCst);
@@ -808,9 +829,7 @@ impl SubagentManager {
                                 json!({"id": format!("{session_id}:assignment"), "content": task_prompt}),
                                 nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
                             );
-                            if let Ok(mut act) = ev_last_activity.lock() {
-                                *act = Instant::now();
-                            }
+                            touch_activity();
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 if !model.is_empty() {
                                     snap.model = Some(model);
@@ -820,39 +839,18 @@ impl SubagentManager {
                             }
                         }
                         AgentEvent::TextDelta { .. } | AgentEvent::ReasoningDelta { .. } => {
-                            if let Ok(mut act) = ev_last_activity.lock() {
-                                *act = Instant::now();
-                            }
+                            touch_activity();
                         }
                         AgentEvent::ToolStarted { name, .. } => {
-                            if let Ok(mut act) = ev_last_activity.lock() {
-                                *act = Instant::now();
-                            }
-                            let mut persist_snap = None;
+                            touch_activity();
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 snap.steps = snap.steps.saturating_add(1);
                                 snap.active_tool = Some(name.clone());
                                 snap.last_event_summary = Some(format!("Running {name}"));
-                                let tool_changed = snap.active_tool != last_persisted_tool;
-                                if snap.status == TaskStatus::Running
-                                    && (tool_changed
-                                        || last_persisted_at.elapsed()
-                                            >= Duration::from_millis(500))
-                                {
-                                    persist_snap = Some(snap.clone());
-                                    last_persisted_at = Instant::now();
-                                    last_persisted_tool = snap.active_tool.clone();
-                                }
                                 updated_snap = Some(snap.clone());
                             }
-                            if let Some(ref snap) = persist_snap {
-                                if !ev_entry.deleted.load(Ordering::SeqCst) {
-                                    let _ = ev_store.put_module_record(
-                                        "durable_task",
-                                        &ev_task_id,
-                                        snap,
-                                    );
-                                }
+                            if let Some(ref snap) = updated_snap {
+                                persist_if_due(snap);
                             }
                         }
                         AgentEvent::ToolFinished {
@@ -861,10 +859,7 @@ impl SubagentManager {
                             summary,
                             ..
                         } => {
-                            if let Ok(mut act) = ev_last_activity.lock() {
-                                *act = Instant::now();
-                            }
-                            let mut persist_snap = None;
+                            touch_activity();
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 snap.active_tool = None;
                                 let brief: String = summary
@@ -880,26 +875,10 @@ impl SubagentManager {
                                 } else {
                                     format!("{mark} {name}: {brief}")
                                 });
-                                let tool_changed = snap.active_tool != last_persisted_tool;
-                                if snap.status == TaskStatus::Running
-                                    && (tool_changed
-                                        || last_persisted_at.elapsed()
-                                            >= Duration::from_millis(500))
-                                {
-                                    persist_snap = Some(snap.clone());
-                                    last_persisted_at = Instant::now();
-                                    last_persisted_tool = snap.active_tool.clone();
-                                }
                                 updated_snap = Some(snap.clone());
                             }
-                            if let Some(ref snap) = persist_snap {
-                                if !ev_entry.deleted.load(Ordering::SeqCst) {
-                                    let _ = ev_store.put_module_record(
-                                        "durable_task",
-                                        &ev_task_id,
-                                        snap,
-                                    );
-                                }
+                            if let Some(ref snap) = updated_snap {
+                                persist_if_due(snap);
                             }
                         }
                         _ => {}
@@ -908,56 +887,36 @@ impl SubagentManager {
                         obs(snap);
                     }
                 });
-                let final_snap = match run_res {
+                let mut snap = child_entry.snapshot.lock().unwrap().clone();
+                snap.active_tool = None;
+                snap.cancelling = false;
+                let (res_cancelled, res_err) = match run_res {
                     Ok(res) => {
-                        let mut snap = child_entry.snapshot.lock().unwrap().clone();
                         snap.output = res.final_text;
                         snap.steps = res.steps.max(snap.steps);
-                        snap.active_tool = None;
-                        snap.cancelling = false;
-                        if timed_out.load(Ordering::SeqCst) {
-                            snap.status = TaskStatus::Failed;
-                            snap.error = Some(format!(
-                                "subagent exceeded stall watchdog timeout ({timeout_secs}s)"
-                            ));
-                            snap.last_event_summary = Some("Timed out".into());
-                        } else if res.cancelled || cancel.load(Ordering::SeqCst) {
-                            snap.status = TaskStatus::Stopped;
-                            snap.last_event_summary = Some("Stopped".into());
-                        } else if let Some(reason) = res.stop_reason {
-                            snap.status = TaskStatus::Failed;
-                            snap.error = Some(reason);
-                            snap.last_event_summary = Some("Failed".into());
-                        } else {
-                            snap.status = TaskStatus::Completed;
-                            snap.last_event_summary = Some("Completed".into());
-                        }
-                        snap.ended_at_ms.get_or_insert_with(now_ms);
-                        snap
+                        (res.cancelled, res.stop_reason)
                     }
-                    Err(e) => {
-                        let mut snap = child_entry.snapshot.lock().unwrap().clone();
-                        snap.active_tool = None;
-                        snap.cancelling = false;
-                        if timed_out.load(Ordering::SeqCst) {
-                            snap.status = TaskStatus::Failed;
-                            snap.error = Some(format!(
-                                "subagent exceeded stall watchdog timeout ({timeout_secs}s)"
-                            ));
-                            snap.last_event_summary = Some("Timed out".into());
-                        } else if cancel.load(Ordering::SeqCst) {
-                            snap.status = TaskStatus::Stopped;
-                            snap.last_event_summary = Some("Stopped".into());
-                        } else {
-                            snap.error = Some(e.to_string());
-                            snap.status = TaskStatus::Failed;
-                            snap.last_event_summary = Some("Failed".into());
-                        }
-                        snap.ended_at_ms.get_or_insert_with(now_ms);
-                        snap
-                    }
+                    Err(e) => (false, Some(e.to_string())),
                 };
-                final_snap
+                if timed_out.load(Ordering::SeqCst) {
+                    snap.status = TaskStatus::Failed;
+                    snap.error = Some(format!(
+                        "subagent exceeded stall watchdog timeout ({timeout_secs}s)"
+                    ));
+                    snap.last_event_summary = Some("Timed out".into());
+                } else if res_cancelled || cancel.load(Ordering::SeqCst) {
+                    snap.status = TaskStatus::Stopped;
+                    snap.last_event_summary = Some("Stopped".into());
+                } else if let Some(err) = res_err {
+                    snap.status = TaskStatus::Failed;
+                    snap.error = Some(err);
+                    snap.last_event_summary = Some("Failed".into());
+                } else {
+                    snap.status = TaskStatus::Completed;
+                    snap.last_event_summary = Some("Completed".into());
+                }
+                snap.ended_at_ms.get_or_insert_with(now_ms);
+                snap
             }));
 
             let completed_snap = match unwind_res {
@@ -1025,25 +984,13 @@ impl SubagentManager {
                 }
             }
 
-            if matches!(
-                completed_snap.status,
-                TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed
-            ) {
-                if let (Some(ref wt_path), Some(ref branch)) =
-                    (&panic_entry.worktree_path, &panic_entry.branch)
-                {
-                    cleanup_unmodified_worktree_once(&panic_entry, wt_path, branch);
-                }
-            }
+            cleanup_worktree_if_terminal(&panic_entry, &completed_snap.status);
 
             if let Some(ref obs) = done_observer {
                 obs(completed_snap);
             }
 
-            let (lock, cvar) = &*signal_done;
-            let mut seq = lock.lock().unwrap();
-            *seq = seq.wrapping_add(1);
-            cvar.notify_all();
+            notify_completion_signal(&signal_done);
         };
 
         if background {
@@ -1169,7 +1116,7 @@ impl SubagentManager {
             }
         }
 
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 120_000));
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 300_000));
         let (lock, cvar) = &*self.completion_signal;
 
         loop {
@@ -1256,12 +1203,7 @@ impl SubagentManager {
             }
         };
         // Wake the watchdog (and any waiters) immediately so the watchdog exits on cancel.
-        {
-            let (lock, cvar) = &*self.completion_signal;
-            let mut seq = lock.lock().unwrap();
-            *seq = seq.wrapping_add(1);
-            cvar.notify_all();
-        }
+        self.notify_completion();
         if let Some(ref snap) = cancelling_snap {
             self.emit_observer_snapshot(snap);
         }
@@ -1281,16 +1223,7 @@ impl SubagentManager {
         };
         drop(seq);
 
-        // Only clean up an unmodified worktree if the worker has actually reached a terminal
-        // state; if it is still running after the brief wait, let its own completion path clean up.
-        if matches!(
-            snap.status,
-            TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed
-        ) {
-            if let (Some(ref wt_path), Some(ref branch)) = (&entry.worktree_path, &entry.branch) {
-                cleanup_unmodified_worktree_once(&entry, wt_path, branch);
-            }
-        }
+        cleanup_worktree_if_terminal(&entry, &snap.status);
         let _ = entry.timed_out.load(Ordering::Relaxed);
         Ok(snap)
     }
@@ -1298,8 +1231,7 @@ impl SubagentManager {
     /// Stop an in-memory running subagent task, or if the task is not in memory (e.g., orphaned
     /// across a process restart), mark a persisted `Running` SQLite `durable_task` record as `Stopped`.
     pub fn stop_or_mark_cancelled(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
-        let has_in_memory = self.tasks.lock().unwrap().contains_key(task_id);
-        if has_in_memory {
+        if self.tasks.lock().unwrap().contains_key(task_id) {
             return self.stop(task_id);
         }
         let mut snap = self
@@ -1309,11 +1241,7 @@ impl SubagentManager {
             .flatten()
             .ok_or_else(|| format!("unknown task '{task_id}'"))?;
         if snap.status == TaskStatus::Running {
-            snap.status = TaskStatus::Stopped;
-            snap.cancelling = false;
-            snap.active_tool = None;
-            snap.ended_at_ms.get_or_insert_with(now_ms);
-            snap.last_event_summary = Some("Stopped".into());
+            mark_snapshot_stopped(&mut snap);
             let _ = self.store.put_module_record("durable_task", task_id, &snap);
             self.emit_observer_snapshot(&snap);
         }
@@ -1344,10 +1272,7 @@ impl SubagentManager {
             for (_, entry) in &running_entries {
                 entry.cancel.store(true, Ordering::SeqCst);
             }
-            let (lock, cvar) = &*self.completion_signal;
-            let mut seq = lock.lock().unwrap();
-            *seq = seq.wrapping_add(1);
-            cvar.notify_all();
+            self.notify_completion();
         }
 
         let mut stopped_ids = std::collections::HashSet::new();
@@ -1367,11 +1292,7 @@ impl SubagentManager {
                 && snap.status == TaskStatus::Running
                 && !stopped_ids.contains(&snap.task_id)
             {
-                snap.status = TaskStatus::Stopped;
-                snap.cancelling = false;
-                snap.active_tool = None;
-                snap.ended_at_ms.get_or_insert_with(now_ms);
-                snap.last_event_summary = Some("Stopped".into());
+                mark_snapshot_stopped(&mut snap);
                 if self
                     .store
                     .put_module_record("durable_task", &snap.task_id, &snap)
@@ -1397,10 +1318,7 @@ impl SubagentManager {
             }
             !owned
         });
-        let (lock, wake) = &*self.completion_signal;
-        let mut seq = lock.lock().unwrap();
-        *seq = seq.wrapping_add(1);
-        wake.notify_all();
+        self.notify_completion();
     }
 
     /// Stop all running subagent tasks for `parent_session_id`, remove them from memory,
@@ -1477,13 +1395,49 @@ impl SubagentManager {
     }
 }
 
-fn is_git_repo(workspace_root: &Path) -> bool {
-    Command::new("git")
-        .current_dir(workspace_root)
-        .args(["rev-parse", "--is-inside-work-tree"])
+fn notify_completion_signal(signal: &(Mutex<u64>, Condvar)) {
+    let (lock, cvar) = signal;
+    let mut seq = lock.lock().unwrap();
+    *seq = seq.wrapping_add(1);
+    cvar.notify_all();
+}
+
+fn mark_snapshot_stopped(snap: &mut SubagentTaskSnapshot) {
+    snap.status = TaskStatus::Stopped;
+    snap.cancelling = false;
+    snap.active_tool = None;
+    snap.ended_at_ms.get_or_insert_with(now_ms);
+    snap.last_event_summary = Some("Stopped".into());
+}
+
+fn cleanup_worktree_if_terminal(entry: &SubagentEntry, status: &TaskStatus) {
+    if matches!(status, TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed) {
+        if let (Some(ref wt_path), Some(ref branch)) = (&entry.worktree_path, &entry.branch) {
+            entry.worktree_cleaned.call_once(|| {
+                if wt_path.exists() && is_worktree_unmodified(&entry.repo_root, wt_path, branch) {
+                    let _ = remove_task_worktree(&entry.repo_root, wt_path, branch);
+                }
+            });
+        }
+    }
+}
+
+fn run_git_stdout(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
         .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
-        .unwrap_or(false)
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn is_git_repo(workspace_root: &Path) -> bool {
+    run_git_stdout(workspace_root, &["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|s| s.trim() == "true")
 }
 
 fn create_task_worktree(workspace_root: &Path, task_id: &str) -> Result<(PathBuf, String), String> {
@@ -1493,72 +1447,59 @@ fn create_task_worktree(workspace_root: &Path, task_id: &str) -> Result<(PathBuf
     let wt_path = wt_parent.join(task_id);
     let branch = format!("nola-task-{task_id}");
     let wt_str = wt_path.to_string_lossy().into_owned();
-    let out = Command::new("git")
-        .current_dir(workspace_root)
-        .args(["worktree", "add", "-b", &branch, "--", &wt_str])
-        .output()
-        .map_err(|e| format!("failed to spawn git worktree add: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(format!("git worktree add failed: {stderr}"));
-    }
-    let canonical = std::fs::canonicalize(&wt_path).unwrap_or(wt_path);
-    Ok((canonical, branch))
+    run_git_stdout(workspace_root, &["worktree", "add", "-b", &branch, "--", &wt_str])
+        .map_err(|e| format!("git worktree add failed: {e}"))?;
+    Ok((std::fs::canonicalize(&wt_path).unwrap_or(wt_path), branch))
 }
 
 fn is_worktree_unmodified(repo_root: &Path, wt_path: &Path, branch: &str) -> bool {
-    let clean_status = Command::new("git")
-        .current_dir(wt_path)
-        .args(["status", "--porcelain"])
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().is_empty())
-        .unwrap_or(false);
-    if !clean_status {
-        return false;
-    }
-    let no_new_commits = Command::new("git")
-        .current_dir(repo_root)
-        .args(["rev-list", "--count", &format!("HEAD..{branch}")])
-        .output()
-        .map(|o| {
-            o.status.success()
-                && String::from_utf8_lossy(&o.stdout)
-                    .trim()
-                    .parse::<u64>()
-                    .unwrap_or(1)
-                    == 0
-        })
-        .unwrap_or(false);
-    no_new_commits
-}
-
-fn cleanup_unmodified_worktree_once(entry: &SubagentEntry, wt_path: &Path, branch: &str) {
-    entry.worktree_cleaned.call_once(|| {
-        if wt_path.exists() && is_worktree_unmodified(&entry.repo_root, wt_path, branch) {
-            let _ = remove_task_worktree(&entry.repo_root, wt_path, branch);
-        }
-    });
+    run_git_stdout(wt_path, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty())
+        && run_git_stdout(repo_root, &["rev-list", "--count", &format!("HEAD..{branch}")])
+            .is_ok_and(|s| s.trim().parse::<u64>().unwrap_or(1) == 0)
 }
 
 fn remove_task_worktree(repo_root: &Path, wt_path: &Path, branch: &str) -> Result<(), String> {
     let wt_str = wt_path.to_string_lossy().into_owned();
-    let removed = Command::new("git")
-        .current_dir(repo_root)
-        .args(["worktree", "remove", "--", &wt_str])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !removed.status.success() {
-        return Err(String::from_utf8_lossy(&removed.stderr).into_owned());
-    }
-    let deleted = Command::new("git")
-        .current_dir(repo_root)
-        .args(["branch", "-d", branch])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !deleted.status.success() {
-        return Err(String::from_utf8_lossy(&deleted.stderr).into_owned());
-    }
+    run_git_stdout(repo_root, &["worktree", "remove", "--", &wt_str])?;
+    run_git_stdout(repo_root, &["branch", "-d", branch])?;
     Ok(())
+}
+
+fn first_str_arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+}
+
+fn format_spawn_outcome(
+    snap: &SubagentTaskSnapshot,
+    err_code: &str,
+    subject: &str,
+    default_fail_detail: &str,
+) -> ToolExecutionResult {
+    let payload = serde_json::to_value(snap).unwrap_or(json!({}));
+    if matches!(snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
+        let detail = snap
+            .error
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_fail_detail);
+        ToolExecutionResult::err_structured(
+            err_code,
+            format!("{subject} -> {:?}: {detail}", snap.status),
+            Some(payload),
+        )
+    } else {
+        let trimmed_out = snap.output.trim();
+        let preview = if trimmed_out.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", trimmed_out.chars().take(240).collect::<String>())
+        };
+        ToolExecutionResult::ok_structured(
+            payload,
+            format!("{subject} -> {:?}{preview}", snap.status),
+        )
+    }
 }
 
 pub fn register_subagent_tools(mgr: &Arc<SubagentManager>, registry: &mut ToolRegistry) {
@@ -1715,40 +1656,15 @@ impl ToolHandler for SpawnAgentTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let explicit_expert = args
-            .get("expert")
-            .or_else(|| args.get("expert_id"))
-            .or_else(|| args.get("expert_name"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let role_arg = args
-            .get("role")
-            .or_else(|| args.get("name"))
-            .or_else(|| args.get("agent"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let Some(prompt) = args
-            .get("prompt")
-            .or_else(|| args.get("task"))
-            .or_else(|| args.get("instructions"))
-            .or_else(|| args.get("message"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let explicit_expert = first_str_arg(&args, &["expert", "expert_id", "expert_name"]);
+        let role_arg = first_str_arg(&args, &["role", "name", "agent"]);
+        let Some(prompt) = first_str_arg(&args, &["prompt", "task", "instructions", "message"]) else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
         };
-        let explicit_sys = args
-            .get("system_prompt")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        let explicit_sys = first_str_arg(&args, &["system_prompt"]).map(ToString::to_string);
         let explicit_tools: Option<Vec<String>> = args
             .get("allowed_tools")
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
                     .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
@@ -1756,7 +1672,6 @@ impl ToolHandler for SpawnAgentTool {
             })
             .filter(|list| !list.is_empty());
 
-        // Resolve a saved Expert either explicitly (`expert=...`) or implicitly when `role` matches a saved callable expert.
         let resolved_expert = if let Some(target) = explicit_expert {
             match find_callable_expert(&self.mgr.store, target) {
                 Ok(Some(pair)) => Some(pair),
@@ -1789,37 +1704,19 @@ impl ToolHandler for SpawnAgentTool {
             let eff_tools = match (configured, explicit_tools) {
                 (Some(saved), Some(requested)) if !saved.iter().any(|name| name == "*") => {
                     Some(saved.into_iter().filter(|name| {
-                        requested.iter().any(|requested_name| requested_name == "*" || requested_name == name)
+                        requested.iter().any(|r| r == "*" || r == name)
                     }).collect())
                 }
                 (saved, requested) => requested.or(saved),
             };
             (expert.name.clone(), eff_sys, expert_model_override(raw).map(str::to_owned), eff_tools)
         } else {
-            (
-                role_arg.unwrap_or("Subagent").to_string(),
-                explicit_sys.unwrap_or_default(),
-                None,
-                explicit_tools,
-            )
+            (role_arg.unwrap_or("Subagent").to_string(), explicit_sys.unwrap_or_default(), None, explicit_tools)
         };
-        let bg = args
-            .get("background")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let max_steps = args
-            .get("max_steps")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .unwrap_or(24) as usize;
-        let worktree = args
-            .get("worktree")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let timeout_secs = args
-            .get("timeout_secs")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0);
+        let bg = args.get("background").and_then(Value::as_bool).unwrap_or(false);
+        let max_steps = args.get("max_steps").and_then(Value::as_u64).filter(|&n| n > 0).unwrap_or(24) as usize;
+        let worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
+        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64).filter(|&n| n > 0);
         match self.mgr.spawn_with_reasoning(
             ctx,
             role,
@@ -1827,41 +1724,16 @@ impl ToolHandler for SpawnAgentTool {
             prompt.to_string(),
             bg,
             max_steps,
-            SubagentSpawnOptions {
-                model_override,
-                allowed_tools,
-                worktree,
-                timeout_secs,
-            },
+            SubagentSpawnOptions { model_override, allowed_tools, worktree, timeout_secs },
             effort,
             resolved_expert.as_ref().map(|(_, raw)| raw),
         ) {
-            Ok(snap) => {
-                let payload = serde_json::to_value(&snap).unwrap_or(json!({}));
-                if matches!(snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
-                    let detail = snap
-                        .error
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("subagent did not complete");
-                    ToolExecutionResult::err_structured(
-                        "subagent_failed",
-                        format!("Subagent {} ({}) -> {:?}: {}", snap.task_id, snap.role, snap.status, detail),
-                        Some(payload),
-                    )
-                } else {
-                    let trimmed_out = snap.output.trim();
-                    let preview = if trimmed_out.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" — {}", trimmed_out.chars().take(240).collect::<String>())
-                    };
-                    ToolExecutionResult::ok_structured(
-                        payload,
-                        format!("Subagent {} ({}) -> {:?}{}", snap.task_id, snap.role, snap.status, preview),
-                    )
-                }
-            }
+            Ok(snap) => format_spawn_outcome(
+                &snap,
+                "subagent_failed",
+                &format!("Subagent {} ({})", snap.task_id, snap.role),
+                "subagent did not complete",
+            ),
             Err(e) => ToolExecutionResult::err_structured("subagent_error", e, None),
         }
     }
@@ -1972,27 +1844,10 @@ impl ToolHandler for DelegateExpertTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(name) = args
-            .get("expert_name")
-            .or_else(|| args.get("expert_id"))
-            .or_else(|| args.get("expert"))
-            .or_else(|| args.get("name"))
-            .or_else(|| args.get("role"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(name) = first_str_arg(&args, &["expert_name", "expert_id", "expert", "name", "role"]) else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'expert_name'", None);
         };
-        let Some(prompt) = args
-            .get("prompt")
-            .or_else(|| args.get("task"))
-            .or_else(|| args.get("instructions"))
-            .or_else(|| args.get("message"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(prompt) = first_str_arg(&args, &["prompt", "task", "instructions", "message"]) else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
         };
         let (expert, raw) = match find_callable_expert(&self.mgr.store, name) {
@@ -2005,80 +1860,43 @@ impl ToolHandler for DelegateExpertTool {
                 let available: Vec<&str> = raw_records
                     .iter()
                     .filter(|v| is_callable_expert_record(v))
-                    .filter_map(|v| v.get("name").and_then(|x| x.as_str()))
+                    .filter_map(|v| v.get("name").and_then(Value::as_str))
                     .filter(|s| !s.is_empty())
                     .collect();
                 let detail = if available.is_empty() {
                     format!("expert peer '{name}' not found (no saved experts exist)")
                 } else {
-                    format!(
-                        "expert peer '{name}' not found; available experts: {}",
-                        available.join(", ")
-                    )
+                    format!("expert peer '{name}' not found; available experts: {}", available.join(", "))
                 };
                 return ToolExecutionResult::err_structured("expert_not_found", detail, None);
             }
-            Err(msg) => {
-                return ToolExecutionResult::err_structured("expert_unavailable", msg, None);
-            }
+            Err(msg) => return ToolExecutionResult::err_structured("expert_unavailable", msg, None),
         };
-        let effective_system_prompt = resolve_effective_expert_prompt(&expert, &raw);
-        let allowed_tools = resolve_effective_expert_tools(&expert, &raw);
-        let model_override = expert_model_override(&raw).map(str::to_owned);
-        let bg = args
-            .get("background")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let worktree = args
-            .get("worktree")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let timeout_secs = args
-            .get("timeout_secs")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0);
+        let bg = args.get("background").and_then(Value::as_bool).unwrap_or(false);
+        let worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
+        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64).filter(|&n| n > 0);
         match self.mgr.spawn_with_reasoning(
             ctx,
             expert.name.clone(),
-            effective_system_prompt,
+            resolve_effective_expert_prompt(&expert, &raw),
             prompt.to_string(),
             bg,
             24,
             SubagentSpawnOptions {
-                model_override,
-                allowed_tools,
+                model_override: expert_model_override(&raw).map(str::to_owned),
+                allowed_tools: resolve_effective_expert_tools(&expert, &raw),
                 worktree,
                 timeout_secs,
             },
             expert_reasoning_effort(&raw),
             Some(&raw),
         ) {
-            Ok(snap) => {
-                let payload = serde_json::to_value(&snap).unwrap_or(json!({}));
-                if matches!(snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
-                    let detail = snap
-                        .error
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("delegated expert did not complete");
-                    ToolExecutionResult::err_structured(
-                        "delegate_failed",
-                        format!("Delegated to expert '{}' -> {:?}: {}", expert.name, snap.status, detail),
-                        Some(payload),
-                    )
-                } else {
-                    let trimmed_out = snap.output.trim();
-                    let preview = if trimmed_out.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" — {}", trimmed_out.chars().take(240).collect::<String>())
-                    };
-                    ToolExecutionResult::ok_structured(
-                        payload,
-                        format!("Delegated to expert '{}' -> {:?}{}", expert.name, snap.status, preview),
-                    )
-                }
-            }
+            Ok(snap) => format_spawn_outcome(
+                &snap,
+                "delegate_failed",
+                &format!("Delegated to expert '{}'", expert.name),
+                "delegated expert did not complete",
+            ),
             Err(e) => ToolExecutionResult::err_structured("delegate_error", e, Some(json!({
                 "expert_id": expert.id, "expert_name": expert.name, "status": "failed", "has_expert_output": false
             }))),
@@ -2103,7 +1921,7 @@ impl ToolHandler for TaskControlTool {
                         "task_id": { "type": "string" },
                         "task_ids": { "type": "array", "items": { "type": "string" }, "description": "Parallel task IDs for action=wait" },
                         "wait_mode": { "type": "string", "enum": ["any", "all"], "description": "Parallel wait mode (default 'all')" },
-                        "wait_ms": { "type": "integer", "description": "Default 5000" },
+                        "wait_ms": { "type": "integer", "description": "Max wait in ms (default 30000, max 300000; wakes immediately when a task finishes — prefer 60000-180000 for long subagents instead of short polling)" },
                         "message": { "type": "string" }
                     },
                     "required": ["action"]
@@ -2130,14 +1948,11 @@ impl ToolHandler for TaskControlTool {
             Ok(snap)
         };
 
-        let action_norm = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let action = match first_str_arg(&args, &["action"])
             .unwrap_or("list")
-            .to_ascii_lowercase();
-        let action = match action_norm.as_str() {
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "list" => "list",
             "read" | "status" | "get" => "read",
             "wait" => "wait",
@@ -2151,12 +1966,15 @@ impl ToolHandler for TaskControlTool {
                 );
             }
         };
-        let task_id_arg = args
-            .get("task_id")
-            .or_else(|| args.get("id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let task_id_arg = first_str_arg(&args, &["task_id", "id"]);
+        let require_owned = |missing_msg: &str| -> Result<(&str, SubagentTaskSnapshot), ToolExecutionResult> {
+            let Some(id) = task_id_arg else {
+                return Err(ToolExecutionResult::err_structured("missing_param", missing_msg, None));
+            };
+            verify_owner(id)
+                .map(|snap| (id, snap))
+                .map_err(|e| ToolExecutionResult::err_structured("task_error", e, None))
+        };
 
         match action {
             "list" => {
@@ -2170,28 +1988,20 @@ impl ToolHandler for TaskControlTool {
                     format!("Listed {count} subagent task(s)"),
                 )
             }
-            "read" => {
-                let Some(id) = task_id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'task_id'", None);
-                };
-                match verify_owner(id) {
-                    Ok(s) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&s).unwrap_or(json!({})),
-                        format!("Read task {id} ({:?})", s.status),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("task_error", e, None),
-                }
-            }
+            "read" => match require_owned("missing 'task_id'") {
+                Ok((id, s)) => ToolExecutionResult::ok_structured(
+                    serde_json::to_value(&s).unwrap_or(json!({})),
+                    format!("Read task {id} ({:?})", s.status),
+                ),
+                Err(err) => err,
+            },
             "wait" => {
-                let wait_ms = args.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(5_000);
-                let wait_mode_norm = args
-                    .get("wait_mode")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                let wait_ms = args.get("wait_ms").and_then(Value::as_u64).unwrap_or(30_000);
+                let wait_mode = match first_str_arg(&args, &["wait_mode"])
                     .unwrap_or("all")
-                    .to_ascii_lowercase();
-                let wait_mode = match wait_mode_norm.as_str() {
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
                     "any" => WaitMode::Any,
                     "all" => WaitMode::All,
                     other => {
@@ -2203,11 +2013,8 @@ impl ToolHandler for TaskControlTool {
                     }
                 };
                 let cancel = ctx.cancel.as_deref();
-                if let Some(arr) = args.get("task_ids").and_then(|v| v.as_array()) {
-                    let ids: Vec<String> = arr
-                        .iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect();
+                if let Some(arr) = args.get("task_ids").and_then(Value::as_array) {
+                    let ids: Vec<String> = arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect();
                     if ids.is_empty() {
                         return ToolExecutionResult::err_structured(
                             "missing_param",
@@ -2222,10 +2029,7 @@ impl ToolHandler for TaskControlTool {
                     }
                     match self.mgr.wait_many_cancellable(&ids, wait_mode, wait_ms, cancel) {
                         Ok(tasks) => {
-                            let finished = tasks
-                                .iter()
-                                .filter(|s| s.status != TaskStatus::Running)
-                                .count();
+                            let finished = tasks.iter().filter(|s| s.status != TaskStatus::Running).count();
                             let total = tasks.len();
                             ToolExecutionResult::ok_structured(
                                 json!({
@@ -2240,16 +2044,10 @@ impl ToolHandler for TaskControlTool {
                         Err(e) => ToolExecutionResult::err_structured("task_error", e, None),
                     }
                 } else {
-                    let Some(id) = task_id_arg else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "missing 'task_id' or 'task_ids'",
-                            None,
-                        );
+                    let (id, _) = match require_owned("missing 'task_id' or 'task_ids'") {
+                        Ok(v) => v,
+                        Err(err) => return err,
                     };
-                    if let Err(e) = verify_owner(id) {
-                        return ToolExecutionResult::err_structured("task_error", e, None);
-                    }
                     match self.mgr.wait_cancellable(id, wait_ms, cancel) {
                         Ok(s) => ToolExecutionResult::ok_structured(
                             serde_json::to_value(&s).unwrap_or(json!({})),
@@ -2260,12 +2058,10 @@ impl ToolHandler for TaskControlTool {
                 }
             }
             "stop" => {
-                let Some(id) = task_id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'task_id'", None);
+                let (id, _) = match require_owned("missing 'task_id'") {
+                    Ok(v) => v,
+                    Err(err) => return err,
                 };
-                if let Err(e) = verify_owner(id) {
-                    return ToolExecutionResult::err_structured("task_error", e, None);
-                }
                 match self.mgr.stop(id) {
                     Ok(s) => ToolExecutionResult::ok_structured(
                         serde_json::to_value(&s).unwrap_or(json!({})),
@@ -2275,17 +2071,11 @@ impl ToolHandler for TaskControlTool {
                 }
             }
             "send_message" => {
-                let Some(id) = task_id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'task_id'", None);
+                let (id, _) = match require_owned("missing 'task_id'") {
+                    Ok(v) => v,
+                    Err(err) => return err,
                 };
-                if let Err(e) = verify_owner(id) {
-                    return ToolExecutionResult::err_structured("task_error", e, None);
-                }
-                let msg = args
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let msg = args.get("message").and_then(Value::as_str).unwrap_or("").to_string();
                 match self.mgr.send_message(id, msg) {
                     Ok(queued) => ToolExecutionResult::ok_structured(
                         json!({"task_id": id, "queued_messages": queued}),
@@ -2306,107 +2096,120 @@ impl ToolHandler for TaskControlTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loop_runner::ModelCaller;
-    use nola_llm::LlmError;
-    use nola_types::{
-        ModelCapabilities, ModelProtocol, ModelRouteConfig, ModelStopReason, ModelStreamDelta,
-        NormalizedModelResponse, PermissionProfile, StructuredModelRequest, TokenUsage,
-    };
+    use crate::test_support::*;
+    use nola_types::{HistoryMessage, ModelProtocol, StructuredModelRequest};
     use std::sync::Barrier;
 
-    struct BlockingCaller {
-        release: Arc<AtomicBool>,
-        reply: String,
-    }
-
-    impl ModelCaller for BlockingCaller {
-        fn call(
-            &self,
-            _route: &ModelRouteConfig,
-            _req: &StructuredModelRequest,
-            _stream: bool,
-            _on_delta: &mut dyn FnMut(ModelStreamDelta),
-        ) -> Result<NormalizedModelResponse, LlmError> {
-            while !self.release.load(Ordering::SeqCst) {
+    fn blocking_caller(release: Arc<AtomicBool>, reply: &'static str) -> Arc<dyn ModelCaller> {
+        fn_caller(move |_, _, _, _| {
+            while !release.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(10));
             }
-            Ok(NormalizedModelResponse {
-                response_id: Some("r_done".into()),
-                response_model: Some("mock-model".into()),
-                content: self.reply.clone(),
-                reasoning: None,
-                tool_calls: vec![],
-                stop_reason: ModelStopReason::Stop,
-                usage: TokenUsage::default(),
-                continuation: None,
+            Ok(text_response("r_done", reply))
+        })
+    }
+
+    fn subagent_route() -> ModelRouteConfig {
+        let mut r = mock_route(ModelProtocol::OpenAiChat);
+        r.model = "mock-model".into();
+        r.api_key.clear();
+        r.max_output_tokens = Some(4_096);
+        r.prompt_cache_key = None;
+        r
+    }
+
+    fn setup_mgr(store: Store, caller: Arc<dyn ModelCaller>) -> Arc<SubagentManager> {
+        let mgr = Arc::new(SubagentManager::new(store, caller));
+        mgr.configure_parent(subagent_route(), allow_all_policy());
+        mgr
+    }
+
+    fn parent_cfg(
+        policy: EffectivePolicy,
+        approval_callback: Option<ApprovalCallback>,
+        tool_factory: Option<SubagentToolFactory>,
+    ) -> ParentSessionConfig {
+        ParentSessionConfig {
+            route: subagent_route(),
+            policy,
+            hooks: HookRunner::default(),
+            parent_cancel: None,
+            approval_callback,
+            tool_factory,
+        }
+    }
+
+    fn seed_orphan_task(
+        store: &Store,
+        task_id: &str,
+        session_id: &str,
+        parent: &str,
+        steps: usize,
+        active_tool: Option<&str>,
+        last_event: Option<&str>,
+    ) {
+        store
+            .put_module_record(
+                "durable_task",
+                task_id,
+                &SubagentTaskSnapshot {
+                    task_id: task_id.into(),
+                    role: "Orphan".into(),
+                    session_id: session_id.into(),
+                    status: TaskStatus::Running,
+                    cancelling: false,
+                    output: String::new(),
+                    error: None,
+                    steps,
+                    started_at_ms: 1_000,
+                    ended_at_ms: None,
+                    worktree_path: None,
+                    branch: None,
+                    parent_session_id: Some(parent.into()),
+                    parent_task_id: None,
+                    prompt_summary: None,
+                    model: None,
+                    active_tool: active_tool.map(Into::into),
+                    last_event_summary: last_event.map(Into::into),
+                },
+            )
+            .unwrap();
+    }
+
+    fn get_durable(store: &Store, task_id: &str) -> Option<SubagentTaskSnapshot> {
+        store.get_module_record::<SubagentTaskSnapshot>("durable_task", task_id).unwrap()
+    }
+
+    fn first_user_text(req: &StructuredModelRequest) -> String {
+        req.history
+            .iter()
+            .find_map(|m| match m {
+                HistoryMessage::User { content, .. } => Some(content.clone()),
+                _ => None,
             })
-        }
-    }
-
-    fn test_route() -> ModelRouteConfig {
-        ModelRouteConfig {
-            connection_id: "mock".into(),
-            endpoint: "http://127.0.0.1:8081".into(),
-            protocol: ModelProtocol::OpenAiChat,
-            model: "mock-model".into(),
-            api_key: String::new(),
-            context_window: 128_000,
-            compact_threshold_tokens: None,
-            max_output_tokens: Some(4_096),
-            temperature: Some(0.1),
-            top_p: None,
-            top_k: None,
-            capabilities: ModelCapabilities::default(),
-            reasoning_effort: None,
-            prompt_cache_key: None,
-        }
-    }
-
-    fn test_policy() -> EffectivePolicy {
-        EffectivePolicy {
-            profile: PermissionProfile::AllowAll,
-            workspace_trusted: true,
-            network_allowed: true,
-            rules: Vec::new(),
-            plan_mode: false,
-        }
+            .unwrap_or_default()
     }
 
     #[test]
     fn subagent_concurrent_reservation_and_per_parent_inbox_routing() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let release = Arc::new(AtomicBool::new(false));
-        let caller = Arc::new(BlockingCaller {
-            release: Arc::clone(&release),
-            reply: "done".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store, caller));
-        mgr.configure_parent(test_route(), test_policy());
+        let mgr = setup_mgr(env.store.clone(), blocking_caller(Arc::clone(&release), "done"));
 
         // Spawn MAX_CONCURRENT_SUBAGENTS + 4 concurrently and verify strict cap.
         let total = MAX_CONCURRENT_SUBAGENTS + 4;
         let barrier = Arc::new(Barrier::new(total));
-        let mut handles = Vec::new();
-        for i in 0..total {
-            let m = Arc::clone(&mgr);
-            let b = Arc::clone(&barrier);
-            let root = dir.path().to_path_buf();
-            handles.push(thread::spawn(move || {
-                let ctx = ToolContext::new(&root).with_session_id(format!("parent_{}", i % 2));
-                b.wait();
-                m.spawn(
-                    &ctx,
-                    format!("worker-{i}"),
-                    String::new(),
-                    format!("task {i}"),
-                    true,
-                    4,
-                )
-            }));
-        }
-        let mut ok_ids = Vec::new();
-        let mut err_count = 0usize;
+        let handles: Vec<_> = (0..total)
+            .map(|i| {
+                let (m, b, root) = (Arc::clone(&mgr), Arc::clone(&barrier), env.path().to_path_buf());
+                thread::spawn(move || {
+                    let ctx = ToolContext::new(&root).with_session_id(format!("parent_{}", i % 2));
+                    b.wait();
+                    m.spawn(&ctx, format!("worker-{i}"), String::new(), format!("task {i}"), true, 4)
+                })
+            })
+            .collect();
+        let (mut ok_ids, mut err_count) = (Vec::new(), 0usize);
         for h in handles {
             match h.join().unwrap() {
                 Ok(snap) => ok_ids.push(snap.task_id),
@@ -2417,9 +2220,11 @@ mod tests {
         assert_eq!(err_count, 4);
 
         // Register per-parent inboxes for parent_0 and parent_1 before releasing workers.
-        let inbox_0 = Arc::new(Mutex::new(Vec::new()));
-        let inbox_1 = Arc::new(Mutex::new(Vec::new()));
-        let fallback_inbox = Arc::new(Mutex::new(Vec::new()));
+        let (inbox_0, inbox_1, fallback_inbox) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         mgr.set_parent_inbox_for("parent_0", Arc::clone(&inbox_0));
         mgr.set_parent_inbox_for("parent_1", Arc::clone(&inbox_1));
         mgr.set_parent_inbox(Some(Arc::clone(&fallback_inbox)));
@@ -2428,26 +2233,21 @@ mod tests {
         let done = mgr.wait_many(&ok_ids, WaitMode::All, 5_000).unwrap();
         assert!(done.iter().all(|s| s.status == TaskStatus::Completed));
 
-        let p0_count = mgr.list_for_parent("parent_0").len();
-        let p1_count = mgr.list_for_parent("parent_1").len();
+        let (p0_count, p1_count) = (mgr.list_for_parent("parent_0").len(), mgr.list_for_parent("parent_1").len());
         assert_eq!(p0_count + p1_count, MAX_CONCURRENT_SUBAGENTS);
         assert_eq!(inbox_0.lock().unwrap().len(), p0_count);
         assert_eq!(inbox_1.lock().unwrap().len(), p1_count);
         assert!(fallback_inbox.lock().unwrap().is_empty());
 
-        // A named parent without a dedicated inbox must NOT leak into the default fallback inbox.
-        let ctx_other = ToolContext::new(dir.path()).with_session_id("parent_fallback");
-        let snap_named = mgr
-            .spawn(&ctx_other, "fallback".into(), String::new(), "hi".into(), true, 4)
-            .unwrap();
+        // Named parent without dedicated inbox must NOT leak into default fallback inbox.
+        let ctx_other = ToolContext::new(env.path()).with_session_id("parent_fallback");
+        let snap_named = mgr.spawn(&ctx_other, "fallback".into(), String::new(), "hi".into(), true, 4).unwrap();
         mgr.wait(&snap_named.task_id, 5_000).unwrap();
         assert!(fallback_inbox.lock().unwrap().is_empty());
 
-        // Only an unscoped task (parent_session_id == None) routes to the default fallback inbox.
-        let ctx_unscoped = ToolContext::new(dir.path()).with_session_id("");
-        let snap = mgr
-            .spawn(&ctx_unscoped, "fallback".into(), String::new(), "hi".into(), true, 4)
-            .unwrap();
+        // Only an unscoped task (parent_session_id == None) routes to default fallback inbox.
+        let ctx_unscoped = ToolContext::new(env.path()).with_session_id("");
+        let snap = mgr.spawn(&ctx_unscoped, "fallback".into(), String::new(), "hi".into(), true, 4).unwrap();
         mgr.wait(&snap.task_id, 5_000).unwrap();
         assert_eq!(fallback_inbox.lock().unwrap().len(), 1);
         assert!(fallback_inbox.lock().unwrap()[0].contains(&snap.task_id));
@@ -2455,67 +2255,25 @@ mod tests {
 
     #[test]
     fn subagent_send_message_rejects_terminal_and_stop_preserves_terminal_sqlite_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let release = Arc::new(AtomicBool::new(true));
-        let caller = Arc::new(BlockingCaller {
-            release,
-            reply: "all good".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
-        mgr.configure_parent(test_route(), test_policy());
+        let env = TestEnv::new();
+        let mgr = setup_mgr(env.store.clone(), blocking_caller(Arc::new(AtomicBool::new(true)), "all good"));
 
-        let ctx = ToolContext::new(dir.path()).with_session_id("parent_term");
-        let snap = mgr
-            .spawn(&ctx, "worker".into(), String::new(), "quick".into(), false, 4)
-            .unwrap();
+        let ctx = ToolContext::new(env.path()).with_session_id("parent_term");
+        let snap = mgr.spawn(&ctx, "worker".into(), String::new(), "quick".into(), false, 4).unwrap();
         assert_eq!(snap.status, TaskStatus::Completed);
 
-        // send_message must reject already-completed tasks.
-        let err = mgr
-            .send_message(&snap.task_id, "too late".into())
-            .unwrap_err();
+        let err = mgr.send_message(&snap.task_id, "too late".into()).unwrap_err();
         assert!(err.contains("no longer running"));
 
-        // stop() on an already-completed task must NOT overwrite SQLite with Running + cancelling: true.
         let stopped_snap = mgr.stop(&snap.task_id).unwrap();
         assert_eq!(stopped_snap.status, TaskStatus::Completed);
         assert!(!stopped_snap.cancelling);
-        let persisted = store
-            .get_module_record::<SubagentTaskSnapshot>("durable_task", &snap.task_id)
-            .unwrap()
-            .unwrap();
+        let persisted = get_durable(&env.store, &snap.task_id).unwrap();
         assert_eq!(persisted.status, TaskStatus::Completed);
         assert!(!persisted.cancelling);
 
-        // stop_or_mark_cancelled marks an orphaned SQLite Running task as Stopped.
         let orphan_id = "task_orphan_stop_1";
-        store
-            .put_module_record(
-                "durable_task",
-                orphan_id,
-                &SubagentTaskSnapshot {
-                    task_id: orphan_id.into(),
-                    role: "Orphan".into(),
-                    session_id: "sub_orphan".into(),
-                    status: TaskStatus::Running,
-                    cancelling: false,
-                    output: String::new(),
-                    error: None,
-                    steps: 1,
-                    started_at_ms: 1_000,
-                    ended_at_ms: None,
-                    worktree_path: None,
-                    branch: None,
-                    parent_session_id: Some("parent_term".into()),
-                    parent_task_id: None,
-                    prompt_summary: None,
-                    model: None,
-                    active_tool: Some("bash".into()),
-                    last_event_summary: Some("Running bash".into()),
-                },
-            )
-            .unwrap();
+        seed_orphan_task(&env.store, orphan_id, "sub_orphan", "parent_term", 1, Some("bash"), Some("Running bash"));
         let marked = mgr.stop_or_mark_cancelled(orphan_id).unwrap();
         assert_eq!(marked.status, TaskStatus::Stopped);
         assert!(marked.ended_at_ms.is_some());
@@ -2524,7 +2282,6 @@ mod tests {
 
     #[test]
     fn stress_multi_conversation_concurrent_subagents_quota_live_progress_stop_and_inbox_isolation() {
-        use nola_types::{HistoryMessage, ModelToolCall};
         use std::collections::HashSet;
 
         struct EchoSleepTool {
@@ -2534,135 +2291,65 @@ mod tests {
 
         impl ToolHandler for EchoSleepTool {
             fn spec(&self) -> ToolSpec {
-                ToolSpec {
-                    schema: ToolSchema {
-                        name: "echo_tool".into(),
-                        description: "Echo text with a 60ms delay for concurrency testing.".into(),
-                        parameters: json!({
-                            "type": "object",
-                            "properties": {
-                                "text": { "type": "string" },
-                                "hold_for_gate": { "type": "boolean" }
-                            },
-                            "required": ["text"]
-                        }),
-                    },
-                    tier: ToolTier::Core,
-                    domain: CapabilityDomain::System,
-                    read_only: true,
-                }
+                let mut spec = make_tool_spec("echo_tool", CapabilityDomain::System, true);
+                spec.schema.description = "Echo text with a 60ms delay for concurrency testing.".into();
+                spec.schema.parameters = json!({
+                    "type": "object",
+                    "properties": { "text": { "type": "string" }, "hold_for_gate": { "type": "boolean" } },
+                    "required": ["text"]
+                });
+                spec
             }
 
             fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-                let text = args
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let hold = args
-                    .get("hold_for_gate")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let hold = args.get("hold_for_gate").and_then(|v| v.as_bool()).unwrap_or(false);
+                let is_cancelled = || ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
 
-                // Sleep ~60ms in small slices so cancellation is observed immediately.
                 for _ in 0..6 {
-                    if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-                        return ToolExecutionResult::err_structured(
-                            "cancelled",
-                            "echo_tool cancelled",
-                            None,
-                        );
+                    if is_cancelled() {
+                        return ToolExecutionResult::err_structured("cancelled", "echo_tool cancelled", None);
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
-
                 if hold {
                     self.in_step2_count.fetch_add(1, Ordering::SeqCst);
                     while !self.gate.load(Ordering::SeqCst) {
-                        if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-                            return ToolExecutionResult::err_structured(
-                                "cancelled",
-                                "echo_tool cancelled while holding",
-                                None,
-                            );
+                        if is_cancelled() {
+                            return ToolExecutionResult::err_structured("cancelled", "echo_tool cancelled while holding", None);
                         }
                         thread::sleep(Duration::from_millis(10));
                     }
                 }
-
-                ToolExecutionResult::ok_structured(
-                    json!({ "echoed": text }),
-                    format!("echoed: {text}"),
-                )
+                ToolExecutionResult::ok_structured(json!({ "echoed": text }), format!("echoed: {text}"))
             }
         }
 
-        struct MultiStepToolCaller;
-
-        impl ModelCaller for MultiStepToolCaller {
-            fn call(
-                &self,
-                _route: &ModelRouteConfig,
-                req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let tool_results = req
-                    .history
-                    .iter()
-                    .filter(|m| matches!(m, HistoryMessage::Tool { .. }))
-                    .count();
-                let task_label = req
-                    .history
-                    .iter()
-                    .find_map(|m| match m {
-                        HistoryMessage::User { content, .. } => Some(content.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "unknown".into());
-
-                if tool_results < 3 {
-                    let step = tool_results + 1;
-                    Ok(NormalizedModelResponse {
-                        response_id: Some(format!("resp_step_{step}")),
-                        response_model: Some("mock-stress-model".into()),
-                        content: String::new(),
-                        reasoning: None,
-                        tool_calls: vec![ModelToolCall {
-                            call_id: format!("call_{step}_{}", new_id()),
-                            name: "echo_tool".into(),
-                            arguments: json!({
-                                "text": format!("{task_label}:step-{step}"),
-                                "hold_for_gate": step == 2
-                            }),
-                        }],
-                        stop_reason: ModelStopReason::ToolCalls,
-                        usage: TokenUsage::default(),
-                        continuation: None,
-                    })
-                } else {
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("resp_final".into()),
-                        response_model: Some("mock-stress-model".into()),
-                        content: format!("completed {task_label} after {tool_results} tool calls"),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        stop_reason: ModelStopReason::Stop,
-                        usage: TokenUsage::default(),
-                        continuation: None,
-                    })
-                }
+        let caller = fn_caller(|_, req, _, _| {
+            let tool_results = req.history.iter().filter(|m| matches!(m, HistoryMessage::Tool { .. })).count();
+            let task_label = {
+                let s = first_user_text(req);
+                if s.is_empty() { "unknown".into() } else { s }
+            };
+            if tool_results < 3 {
+                let step = tool_results + 1;
+                Ok(tool_response(
+                    &format!("resp_step_{step}"),
+                    vec![tool_call(
+                        &format!("call_{step}_{}", new_id()),
+                        "echo_tool",
+                        json!({ "text": format!("{task_label}:step-{step}"), "hold_for_gate": step == 2 }),
+                    )],
+                ))
+            } else {
+                Ok(text_response("resp_final", format!("completed {task_label} after {tool_results} tool calls")))
             }
-        }
+        });
 
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let gate = Arc::new(AtomicBool::new(false));
-        let in_step2_count = Arc::new(AtomicUsize::new(0));
-
-        let factory_gate = Arc::clone(&gate);
-        let factory_in_step2 = Arc::clone(&in_step2_count);
-        let tool_factory: SubagentToolFactory = Arc::new(move |_workspace: &Path| {
+        let env = TestEnv::new();
+        let (gate, in_step2_count) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (factory_gate, factory_in_step2) = (Arc::clone(&gate), Arc::clone(&in_step2_count));
+        let tool_factory: SubagentToolFactory = Arc::new(move |_| {
             let mut reg = ToolRegistry::default();
             reg.register(Arc::new(EchoSleepTool {
                 gate: Arc::clone(&factory_gate),
@@ -2671,59 +2358,42 @@ mod tests {
             reg
         });
 
-        let mgr = Arc::new(
-            SubagentManager::new(store.clone(), Arc::new(MultiStepToolCaller))
-                .with_tool_factory(tool_factory),
-        );
-        mgr.configure_parent(test_route(), test_policy());
+        let mgr = Arc::new(SubagentManager::new(env.store.clone(), caller).with_tool_factory(tool_factory));
+        mgr.configure_parent(subagent_route(), allow_all_policy());
 
-        // Register isolated per-parent inboxes BEFORE spawning.
-        let alpha_inbox = Arc::new(Mutex::new(Vec::new()));
-        let beta_inbox = Arc::new(Mutex::new(Vec::new()));
-        let fallback_inbox = Arc::new(Mutex::new(Vec::new()));
+        let (alpha_inbox, beta_inbox, fallback_inbox) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         mgr.set_parent_inbox_for("conv-alpha", Arc::clone(&alpha_inbox));
         mgr.set_parent_inbox_for("conv-beta", Arc::clone(&beta_inbox));
         mgr.set_parent_inbox(Some(Arc::clone(&fallback_inbox)));
 
-        // Spawn 8 real concurrent background subagents simultaneously: 4 for conv-alpha, 4 for conv-beta.
         let barrier = Arc::new(Barrier::new(MAX_CONCURRENT_SUBAGENTS));
-        let mut spawn_handles = Vec::with_capacity(MAX_CONCURRENT_SUBAGENTS);
-        for i in 0..MAX_CONCURRENT_SUBAGENTS {
-            let m = Arc::clone(&mgr);
-            let b = Arc::clone(&barrier);
-            let root = dir.path().to_path_buf();
-            let parent_id = if i < 4 { "conv-alpha" } else { "conv-beta" };
-            spawn_handles.push(thread::spawn(move || {
-                let ctx = ToolContext::new(&root).with_session_id(parent_id);
-                b.wait();
-                let snap = m
-                    .spawn(
-                        &ctx,
-                        format!("harness-{parent_id}-{i}"),
-                        String::new(),
-                        format!("work-{parent_id}-{i}"),
-                        true,
-                        8,
-                    )
-                    .expect("initial 8 concurrent spawns must succeed");
-                (parent_id.to_string(), snap.task_id)
-            }));
-        }
+        let spawn_handles: Vec<_> = (0..MAX_CONCURRENT_SUBAGENTS)
+            .map(|i| {
+                let (m, b, root) = (Arc::clone(&mgr), Arc::clone(&barrier), env.path().to_path_buf());
+                let parent_id = if i < 4 { "conv-alpha" } else { "conv-beta" };
+                thread::spawn(move || {
+                    let ctx = ToolContext::new(&root).with_session_id(parent_id);
+                    b.wait();
+                    let snap = m
+                        .spawn(&ctx, format!("harness-{parent_id}-{i}"), String::new(), format!("work-{parent_id}-{i}"), true, 8)
+                        .expect("initial 8 concurrent spawns must succeed");
+                    (parent_id.to_string(), snap.task_id)
+                })
+            })
+            .collect();
 
-        let mut alpha_ids = Vec::new();
-        let mut beta_ids = Vec::new();
+        let (mut alpha_ids, mut beta_ids) = (Vec::new(), Vec::new());
         for h in spawn_handles {
             let (parent_id, task_id) = h.join().unwrap();
-            if parent_id == "conv-alpha" {
-                alpha_ids.push(task_id);
-            } else {
-                beta_ids.push(task_id);
-            }
+            if parent_id == "conv-alpha" { alpha_ids.push(task_id); } else { beta_ids.push(task_id); }
         }
         assert_eq!(alpha_ids.len(), 4);
         assert_eq!(beta_ids.len(), 4);
 
-        // Wait until all 8 subagents are actively executing step 2 inside `echo_tool`.
         let wait_deadline = Instant::now() + Duration::from_secs(10);
         while in_step2_count.load(Ordering::SeqCst) < MAX_CONCURRENT_SUBAGENTS {
             assert!(
@@ -2734,365 +2404,168 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
 
-        // 1. Verify a 9th concurrent spawn is rejected immediately by MAX_CONCURRENT_SUBAGENTS = 8.
-        let ninth_ctx = ToolContext::new(dir.path()).with_session_id("conv-alpha");
+        // 1. 9th concurrent spawn rejected by MAX_CONCURRENT_SUBAGENTS = 8.
+        let ninth_ctx = ToolContext::new(env.path()).with_session_id("conv-alpha");
         let ninth_err = mgr
-            .spawn(
-                &ninth_ctx,
-                "harness-overflow".into(),
-                String::new(),
-                "should-reject".into(),
-                true,
-                4,
-            )
+            .spawn(&ninth_ctx, "harness-overflow".into(), String::new(), "should-reject".into(), true, 4)
             .expect_err("9th concurrent subagent must be rejected by quota");
         assert!(
             ninth_err.contains(&format!("maximum {MAX_CONCURRENT_SUBAGENTS} concurrent subagents")),
             "unexpected quota error: {ninth_err}"
         );
 
-        // 2. Verify live intermediate progress (`steps >= 1`, `active_tool`) is persisted into
-        //    SQLite `durable_task` BEFORE the tasks finish.
+        // 2. Live intermediate progress persisted into SQLite before completion.
         for task_id in alpha_ids.iter().chain(beta_ids.iter()) {
-            let persisted = store
-                .get_module_record::<SubagentTaskSnapshot>("durable_task", task_id)
-                .unwrap()
-                .expect("durable_task record must exist in SQLite while running");
-            assert_eq!(
-                persisted.status,
-                TaskStatus::Running,
-                "task {task_id} should still be Running in SQLite"
-            );
-            assert!(
-                persisted.steps >= 1,
-                "task {task_id} should have live persisted steps >= 1, got {}",
-                persisted.steps
-            );
-            assert_eq!(
-                persisted.active_tool.as_deref(),
-                Some("echo_tool"),
-                "task {task_id} should have live active_tool persisted in SQLite"
-            );
+            let persisted = get_durable(&env.store, task_id).expect("durable_task record must exist in SQLite while running");
+            assert_eq!(persisted.status, TaskStatus::Running, "task {task_id} should still be Running in SQLite");
+            assert!(persisted.steps >= 1, "task {task_id} should have live persisted steps >= 1, got {}", persisted.steps);
+            assert_eq!(persisted.active_tool.as_deref(), Some("echo_tool"), "task {task_id} should have live active_tool persisted in SQLite");
         }
 
-        // 3. Stop 1 specific running subagent in `conv-alpha` mid-execution.
+        // 3. Stop 1 running subagent mid-execution.
         let victim_id = alpha_ids[0].clone();
         let stop_started = Instant::now();
-        let stopped_snap = mgr
-            .stop_or_mark_cancelled(&victim_id)
-            .expect("stop_or_mark_cancelled must succeed");
-        assert!(
-            stop_started.elapsed() < Duration::from_secs(2),
-            "stopping victim subagent took too long: {:?}",
-            stop_started.elapsed()
-        );
-        assert_eq!(
-            stopped_snap.status,
-            TaskStatus::Stopped,
-            "victim task must terminate with TaskStatus::Stopped"
-        );
+        let stopped_snap = mgr.stop_or_mark_cancelled(&victim_id).expect("stop_or_mark_cancelled must succeed");
+        assert!(stop_started.elapsed() < Duration::from_secs(2), "stopping victim subagent took too long: {:?}", stop_started.elapsed());
+        assert_eq!(stopped_snap.status, TaskStatus::Stopped, "victim task must terminate with TaskStatus::Stopped");
         assert!(stopped_snap.ended_at_ms.is_some());
         assert!(!stopped_snap.cancelling);
 
-        // Verify send_message() to that stopped task returns Err(...).
-        let msg_err = mgr
-            .send_message(&victim_id, "late guidance".into())
-            .expect_err("send_message to stopped task must fail");
-        assert!(
-            msg_err.contains("no longer running"),
-            "unexpected send_message error: {msg_err}"
-        );
+        let msg_err = mgr.send_message(&victim_id, "late guidance".into()).expect_err("send_message to stopped task must fail");
+        assert!(msg_err.contains("no longer running"), "unexpected send_message error: {msg_err}");
 
-        // Release the remaining 7 running subagents so they finish their remaining tool steps.
         gate.store(true, Ordering::SeqCst);
 
-        let surviving_ids: Vec<String> = alpha_ids[1..]
-            .iter()
-            .chain(beta_ids.iter())
-            .cloned()
-            .collect();
+        let surviving_ids: Vec<String> = alpha_ids[1..].iter().chain(beta_ids.iter()).cloned().collect();
         assert_eq!(surviving_ids.len(), 7);
-        let finished_snaps = mgr
-            .wait_many(&surviving_ids, WaitMode::All, 15_000)
-            .expect("wait_many on surviving 7 subagents must succeed");
+        let finished_snaps = mgr.wait_many(&surviving_ids, WaitMode::All, 15_000).expect("wait_many on surviving 7 subagents must succeed");
         assert_eq!(finished_snaps.len(), 7);
         for snap in &finished_snaps {
-            assert_eq!(
-                snap.status,
-                TaskStatus::Completed,
-                "surviving task {} must finish Completed, got {:?} (err={:?})",
-                snap.task_id,
-                snap.status,
-                snap.error
-            );
-            assert!(
-                snap.steps >= 3,
-                "surviving task {} should have executed all 3 tool steps, got {}",
-                snap.task_id,
-                snap.steps
-            );
+            assert_eq!(snap.status, TaskStatus::Completed, "surviving task {} must finish Completed, got {:?} (err={:?})", snap.task_id, snap.status, snap.error);
+            assert!(snap.steps >= 3, "surviving task {} should have executed all 3 tool steps, got {}", snap.task_id, snap.steps);
             assert!(snap.output.contains("after 3 tool calls"));
         }
 
-        // 4. Verify per-parent inbox isolation: ZERO cross-conversation leakage!
-        let alpha_msgs = alpha_inbox.lock().unwrap().clone();
-        let beta_msgs = beta_inbox.lock().unwrap().clone();
-        let fallback_msgs = fallback_inbox.lock().unwrap().clone();
-
-        assert_eq!(
-            alpha_msgs.len(),
-            4,
-            "conv-alpha inbox must receive exactly 4 notifications (1 stopped + 3 completed)"
+        // 4. Per-parent inbox isolation.
+        let (alpha_msgs, beta_msgs, fallback_msgs) = (
+            alpha_inbox.lock().unwrap().clone(),
+            beta_inbox.lock().unwrap().clone(),
+            fallback_inbox.lock().unwrap().clone(),
         );
-        assert_eq!(
-            beta_msgs.len(),
-            4,
-            "conv-beta inbox must receive exactly 4 notifications (4 completed)"
-        );
-        assert!(
-            fallback_msgs.is_empty(),
-            "default fallback inbox must remain empty when per-parent inboxes are registered"
-        );
+        assert_eq!(alpha_msgs.len(), 4, "conv-alpha inbox must receive exactly 4 notifications (1 stopped + 3 completed)");
+        assert_eq!(beta_msgs.len(), 4, "conv-beta inbox must receive exactly 4 notifications (4 completed)");
+        assert!(fallback_msgs.is_empty(), "default fallback inbox must remain empty when per-parent inboxes are registered");
 
         let alpha_set: HashSet<&str> = alpha_ids.iter().map(String::as_str).collect();
         let beta_set: HashSet<&str> = beta_ids.iter().map(String::as_str).collect();
-
-        for msg in &alpha_msgs {
-            let matched_alpha = alpha_set.iter().any(|id| msg.contains(id));
-            let leaked_beta = beta_set.iter().any(|id| msg.contains(id));
-            assert!(
-                matched_alpha && !leaked_beta,
-                "conv-alpha inbox received unexpected/leaked message: {msg}"
-            );
-        }
-        for msg in &beta_msgs {
-            let matched_beta = beta_set.iter().any(|id| msg.contains(id));
-            let leaked_alpha = alpha_set.iter().any(|id| msg.contains(id));
-            assert!(
-                matched_beta && !leaked_alpha,
-                "conv-beta inbox received unexpected/leaked message: {msg}"
-            );
+        for (msgs, own, other, label) in [
+            (&alpha_msgs, &alpha_set, &beta_set, "conv-alpha"),
+            (&beta_msgs, &beta_set, &alpha_set, "conv-beta"),
+        ] {
+            for msg in msgs {
+                assert!(
+                    own.iter().any(|id| msg.contains(id)) && !other.iter().any(|id| msg.contains(id)),
+                    "{label} inbox received unexpected/leaked message: {msg}"
+                );
+            }
         }
     }
 
     #[test]
     fn per_parent_config_isolates_cautious_and_allow_all_policies_concurrently() {
-        use nola_types::{HistoryMessage, ModelToolCall};
-
         struct MutatingTool {
             executions: Arc<Mutex<Vec<String>>>,
         }
 
         impl ToolHandler for MutatingTool {
             fn spec(&self) -> ToolSpec {
-                ToolSpec {
-                    schema: ToolSchema {
-                        name: "mutate_file".into(),
-                        description: "Mutating test tool requiring approval in cautious mode.".into(),
-                        parameters: json!({
-                            "type": "object",
-                            "properties": { "tag": { "type": "string" } },
-                            "required": ["tag"]
-                        }),
-                    },
-                    tier: ToolTier::Core,
-                    domain: CapabilityDomain::System,
-                    read_only: false,
-                }
+                let mut spec = make_tool_spec("mutate_file", CapabilityDomain::System, false);
+                spec.schema.description = "Mutating test tool requiring approval in cautious mode.".into();
+                spec.schema.parameters = json!({
+                    "type": "object",
+                    "properties": { "tag": { "type": "string" } },
+                    "required": ["tag"]
+                });
+                spec
             }
 
             fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-                let tag = args
-                    .get("tag")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let tag = args.get("tag").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 self.executions.lock().unwrap().push(tag.clone());
                 ToolExecutionResult::ok_structured(json!({"ok": true, "tag": tag}), "mutated")
             }
         }
 
-        struct OneShotToolCaller;
-        impl ModelCaller for OneShotToolCaller {
-            fn call(
-                &self,
-                _route: &ModelRouteConfig,
-                req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let has_tool_result = req
-                    .history
-                    .iter()
-                    .any(|m| matches!(m, HistoryMessage::Tool { .. }));
-                let tag = req
-                    .history
-                    .iter()
-                    .find_map(|m| match m {
-                        HistoryMessage::User { content, .. } => Some(content.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                if !has_tool_result {
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("r1".into()),
-                        response_model: Some("mock-model".into()),
-                        content: String::new(),
-                        reasoning: None,
-                        tool_calls: vec![ModelToolCall {
-                            call_id: format!("call_{}", new_id()),
-                            name: "mutate_file".into(),
-                            arguments: json!({ "tag": tag }),
-                        }],
-                        stop_reason: ModelStopReason::ToolCalls,
-                        usage: TokenUsage::default(),
-                        continuation: None,
-                    })
-                } else {
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("r2".into()),
-                        response_model: Some("mock-model".into()),
-                        content: format!("finished {tag}"),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        stop_reason: ModelStopReason::Stop,
-                        usage: TokenUsage::default(),
-                        continuation: None,
-                    })
-                }
+        let caller = fn_caller(|_, req, _, _| {
+            let has_tool_result = req.history.iter().any(|m| matches!(m, HistoryMessage::Tool { .. }));
+            let tag = first_user_text(req);
+            if !has_tool_result {
+                Ok(tool_response("r1", vec![tool_call(&format!("call_{}", new_id()), "mutate_file", json!({ "tag": tag }))]))
+            } else {
+                Ok(text_response("r2", format!("finished {tag}")))
             }
-        }
+        });
 
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let executions = Arc::new(Mutex::new(Vec::new()));
         let exec_clone = Arc::clone(&executions);
-        let tool_factory: SubagentToolFactory = Arc::new(move |_ws: &Path| {
+        let tool_factory: SubagentToolFactory = Arc::new(move |_| {
             let mut reg = ToolRegistry::default();
-            reg.register(Arc::new(MutatingTool {
-                executions: Arc::clone(&exec_clone),
-            }));
+            reg.register(Arc::new(MutatingTool { executions: Arc::clone(&exec_clone) }));
             reg
         });
 
-        let mgr = Arc::new(SubagentManager::new(store, Arc::new(OneShotToolCaller)));
-
-        // Legacy global policy is AllowAll — must NOT override conv_a's per-parent Cautious policy!
-        mgr.configure_parent(test_route(), test_policy());
-
+        let mgr = setup_mgr(env.store.clone(), caller);
         let cautious_prompts = Arc::new(AtomicUsize::new(0));
         let cp_clone = Arc::clone(&cautious_prompts);
-        let deny_approval: ApprovalCallback = Arc::new(move |_tool, _args, _reason| {
+        let deny_approval: ApprovalCallback = Arc::new(move |_, _, _| {
             cp_clone.fetch_add(1, Ordering::SeqCst);
             false
         });
 
-        mgr.configure_parent_for(
-            "conv_cautious",
-            ParentSessionConfig {
-                route: test_route(),
-                policy: EffectivePolicy {
-                    profile: PermissionProfile::Cautious,
-                    workspace_trusted: false,
-                    network_allowed: false,
-                    rules: Vec::new(),
-                    plan_mode: false,
-                },
-                hooks: HookRunner::default(),
-                parent_cancel: None,
-                approval_callback: Some(deny_approval),
-                tool_factory: Some(Arc::clone(&tool_factory)),
-            },
-        );
-        mgr.configure_parent_for(
-            "conv_allow_all",
-            ParentSessionConfig {
-                route: test_route(),
-                policy: EffectivePolicy {
-                    profile: PermissionProfile::AllowAll,
-                    workspace_trusted: true,
-                    network_allowed: true,
-                    rules: Vec::new(),
-                    plan_mode: false,
-                },
-                hooks: HookRunner::default(),
-                parent_cancel: None,
-                approval_callback: None,
-                tool_factory: Some(Arc::clone(&tool_factory)),
-            },
-        );
+        let mut cautious = cautious_policy();
+        cautious.workspace_trusted = false;
+        cautious.network_allowed = false;
+        mgr.configure_parent_for("conv_cautious", parent_cfg(cautious, Some(deny_approval), Some(Arc::clone(&tool_factory))));
+        mgr.configure_parent_for("conv_allow_all", parent_cfg(allow_all_policy(), None, Some(Arc::clone(&tool_factory))));
 
         let barrier = Arc::new(Barrier::new(2));
-        let m1 = Arc::clone(&mgr);
-        let b1 = Arc::clone(&barrier);
-        let p1 = dir.path().to_path_buf();
-        let h1 = thread::spawn(move || {
-            let ctx = ToolContext::new(&p1).with_session_id("conv_cautious");
-            b1.wait();
-            m1.spawn(&ctx, "cautious-worker".into(), String::new(), "from_cautious".into(), false, 4)
-                .unwrap()
-        });
+        let spawn_pair = |parent: &'static str, role: &'static str, task: &'static str| {
+            let (m, b, p) = (Arc::clone(&mgr), Arc::clone(&barrier), env.path().to_path_buf());
+            thread::spawn(move || {
+                let ctx = ToolContext::new(&p).with_session_id(parent);
+                b.wait();
+                m.spawn(&ctx, role.into(), String::new(), task.into(), false, 4).unwrap()
+            })
+        };
+        let h1 = spawn_pair("conv_cautious", "cautious-worker", "from_cautious");
+        let h2 = spawn_pair("conv_allow_all", "allow-worker", "from_allow_all");
+        assert_eq!(h1.join().unwrap().status, TaskStatus::Completed);
+        assert_eq!(h2.join().unwrap().status, TaskStatus::Completed);
 
-        let m2 = Arc::clone(&mgr);
-        let b2 = Arc::clone(&barrier);
-        let p2 = dir.path().to_path_buf();
-        let h2 = thread::spawn(move || {
-            let ctx = ToolContext::new(&p2).with_session_id("conv_allow_all");
-            b2.wait();
-            m2.spawn(&ctx, "allow-worker".into(), String::new(), "from_allow_all".into(), false, 4)
-                .unwrap()
-        });
-
-        let snap_a = h1.join().unwrap();
-        let snap_b = h2.join().unwrap();
-        assert_eq!(snap_a.status, TaskStatus::Completed);
-        assert_eq!(snap_b.status, TaskStatus::Completed);
-
-        // conv_cautious MUST have hit its approval callback and been denied (never executed mutate_file)!
+        assert_eq!(cautious_prompts.load(Ordering::SeqCst), 1, "cautious conversation must invoke its approval callback");
         assert_eq!(
-            cautious_prompts.load(Ordering::SeqCst),
-            1,
-            "cautious conversation must invoke its approval callback"
-        );
-        let ran = executions.lock().unwrap().clone();
-        assert_eq!(
-            ran,
+            executions.lock().unwrap().clone(),
             vec!["from_allow_all".to_string()],
             "only conv_allow_all should execute mutate_file without approval; conv_cautious must not escalate"
         );
 
-        let ctx = ToolContext::new(dir.path()).with_session_id("conv_allow_all");
-        let limited = mgr
-            .spawn(&ctx, "reviewer".into(), String::new(), "limited".into(), false, 1)
-            .unwrap();
+        let ctx = ToolContext::new(env.path()).with_session_id("conv_allow_all");
+        let limited = mgr.spawn(&ctx, "reviewer".into(), String::new(), "limited".into(), false, 1).unwrap();
         assert_eq!(limited.status, TaskStatus::Failed);
         assert_eq!(limited.error.as_deref(), Some("max_steps"));
-        let persisted = mgr.store
-            .get_module_record::<SubagentTaskSnapshot>("durable_task", &limited.task_id)
-            .unwrap()
-            .unwrap();
+        let persisted = get_durable(&mgr.store, &limited.task_id).unwrap();
         assert_eq!(persisted.status, TaskStatus::Failed);
         assert_eq!(persisted.error, limited.error);
     }
 
     #[test]
     fn unmodified_completed_worktree_and_branch_are_cleaned_up_automatically() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path();
-
-        // Initialize a minimal git repo with one commit so `git worktree add` succeeds.
+        let env = TestEnv::new();
+        let repo = env.path();
         let run_git = |args: &[&str]| {
-            let out = Command::new("git")
-                .current_dir(repo)
-                .args(args)
-                .output()
-                .expect("git must be installed");
-            assert!(
-                out.status.success(),
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let out = Command::new("git").current_dir(repo).args(args).output().expect("git must be installed");
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         run_git(&["init"]);
@@ -3102,15 +2575,7 @@ mod tests {
         run_git(&["add", "README.md"]);
         run_git(&["commit", "-m", "init"]);
 
-        let store = Store::open_in_memory().unwrap();
-        let release = Arc::new(AtomicBool::new(true));
-        let caller = Arc::new(BlockingCaller {
-            release,
-            reply: "audit clean".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store, caller));
-        mgr.configure_parent(test_route(), test_policy());
-
+        let mgr = setup_mgr(env.store.clone(), blocking_caller(Arc::new(AtomicBool::new(true)), "audit clean"));
         let ctx = ToolContext::new(repo).with_session_id("parent_wt");
         let snap = mgr
             .spawn_with_full_options(
@@ -3120,125 +2585,48 @@ mod tests {
                 "inspect repo".into(),
                 false,
                 4,
-                SubagentSpawnOptions {
-                    model_override: None,
-                    allowed_tools: None,
-                    worktree: true,
-                    timeout_secs: Some(30),
-                },
+                SubagentSpawnOptions { model_override: None, allowed_tools: None, worktree: true, timeout_secs: Some(30) },
             )
             .unwrap();
 
         assert_eq!(snap.status, TaskStatus::Completed);
         let wt_path = PathBuf::from(snap.worktree_path.expect("worktree_path should be recorded"));
         let branch = snap.branch.expect("branch should be recorded");
-
-        assert!(
-            !wt_path.exists(),
-            "unmodified completed worktree directory must be removed: {}",
-            wt_path.display()
-        );
+        assert!(!wt_path.exists(), "unmodified completed worktree directory must be removed: {}", wt_path.display());
         let remaining_branch = run_git(&["branch", "--list", &branch]);
-        assert!(
-            remaining_branch.is_empty(),
-            "unmodified completed worktree branch '{branch}' must be deleted, found: {remaining_branch}"
-        );
+        assert!(remaining_branch.is_empty(), "unmodified completed worktree branch '{branch}' must be deleted, found: {remaining_branch}");
     }
 
     #[test]
     fn cleanup_parent_session_stops_running_subagents_and_removes_durable_records() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let release = Arc::new(AtomicBool::new(false));
-        let caller = Arc::new(BlockingCaller {
-            release: Arc::clone(&release),
-            reply: "done".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
+        let mgr = Arc::new(SubagentManager::new(env.store.clone(), blocking_caller(Arc::clone(&release), "done")));
+        mgr.configure_parent_for("parent_clean", parent_cfg(allow_all_policy(), None, None));
+        mgr.configure_parent_for("parent_keep", parent_cfg(allow_all_policy(), None, None));
 
-        let make_cfg = || ParentSessionConfig {
-            route: test_route(),
-            policy: test_policy(),
-            hooks: HookRunner::default(),
-            parent_cancel: None,
-            approval_callback: None,
-            tool_factory: None,
-        };
-        mgr.configure_parent_for("parent_clean", make_cfg());
-        mgr.configure_parent_for("parent_keep", make_cfg());
+        let ctx_clean = ToolContext::new(env.path()).with_session_id("parent_clean");
+        let ctx_keep = ToolContext::new(env.path()).with_session_id("parent_keep");
+        let clean_snap = mgr.spawn(&ctx_clean, "clean-worker".into(), String::new(), "work".into(), true, 4).unwrap();
+        let keep_snap = mgr.spawn(&ctx_keep, "keep-worker".into(), String::new(), "work".into(), true, 4).unwrap();
 
-        let ctx_clean = ToolContext::new(dir.path()).with_session_id("parent_clean");
-        let ctx_keep = ToolContext::new(dir.path()).with_session_id("parent_keep");
-
-        let clean_snap = mgr
-            .spawn(&ctx_clean, "clean-worker".into(), String::new(), "work".into(), true, 4)
-            .unwrap();
-        let keep_snap = mgr
-            .spawn(&ctx_keep, "keep-worker".into(), String::new(), "work".into(), true, 4)
-            .unwrap();
-
-        // Also seed a persisted orphan Running record for parent_clean.
         let orphan_id = "task_clean_orphan_1";
-        store
-            .put_module_record(
-                "durable_task",
-                orphan_id,
-                &SubagentTaskSnapshot {
-                    task_id: orphan_id.into(),
-                    role: "Orphan".into(),
-                    session_id: "sub_task_clean_orphan_1".into(),
-                    status: TaskStatus::Running,
-                    cancelling: false,
-                    output: String::new(),
-                    error: None,
-                    steps: 0,
-                    started_at_ms: 1000,
-                    ended_at_ms: None,
-                    worktree_path: None,
-                    branch: None,
-                    parent_session_id: Some("parent_clean".into()),
-                    parent_task_id: None,
-                    prompt_summary: None,
-                    model: None,
-                    active_tool: None,
-                    last_event_summary: None,
-                },
-            )
-            .unwrap();
+        seed_orphan_task(&env.store, orphan_id, "sub_task_clean_orphan_1", "parent_clean", 0, None, None);
 
-        let removed = mgr.cleanup_parent_session("parent_clean");
-        assert_eq!(removed, 2, "must remove both active and persisted tasks for parent_clean");
-        assert!(
-            mgr.list_for_parent("parent_clean").is_empty(),
-            "parent_clean must have zero remaining tasks"
-        );
-        assert!(
-            store
-                .get_module_record::<SubagentTaskSnapshot>("durable_task", &clean_snap.task_id)
-                .unwrap()
-                .is_none(),
-            "durable_task for cleaned active subagent must be deleted"
-        );
-        assert!(
-            store
-                .get_module_record::<SubagentTaskSnapshot>("durable_task", orphan_id)
-                .unwrap()
-                .is_none(),
-            "durable_task for cleaned orphan subagent must be deleted"
-        );
+        assert_eq!(mgr.cleanup_parent_session("parent_clean"), 2, "must remove both active and persisted tasks for parent_clean");
+        assert!(mgr.list_for_parent("parent_clean").is_empty(), "parent_clean must have zero remaining tasks");
+        assert!(get_durable(&env.store, &clean_snap.task_id).is_none(), "durable_task for cleaned active subagent must be deleted");
+        assert!(get_durable(&env.store, orphan_id).is_none(), "durable_task for cleaned orphan subagent must be deleted");
 
-        // parent_keep must be completely unaffected and finish cleanly once released.
         assert_eq!(mgr.list_for_parent("parent_keep").len(), 1);
         release.store(true, Ordering::SeqCst);
-        let kept_done = mgr.wait(&keep_snap.task_id, 5_000).unwrap();
-        assert_eq!(kept_done.status, TaskStatus::Completed);
+        assert_eq!(mgr.wait(&keep_snap.task_id, 5_000).unwrap().status, TaskStatus::Completed);
     }
 
     #[test]
     fn subagent_tools_forgive_weak_model_parameter_variants() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        store
+        let env = TestEnv::new();
+        env.store
             .put_module_record(
                 "expert_peer",
                 "exp_audit",
@@ -3255,127 +2643,59 @@ mod tests {
             .unwrap();
 
         let release = Arc::new(AtomicBool::new(true));
-        let caller = Arc::new(BlockingCaller {
-            release: Arc::clone(&release),
-            reply: "done".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store, caller));
-        mgr.configure_parent(test_route(), test_policy());
+        let mgr = setup_mgr(env.store.clone(), blocking_caller(Arc::clone(&release), "done"));
         let mut reg = ToolRegistry::default();
         register_subagent_tools(&mgr, &mut reg);
-        let ctx = ToolContext::new(dir.path()).with_session_id("parent_weak_1");
+        let ctx = ToolContext::new(env.path()).with_session_id("parent_weak_1");
 
-        // spawn_agent: omitted role defaults to "Subagent", task alias for prompt
         let sp1 = reg.execute("spawn_agent", &ctx, json!({"task": "Check status"}));
         assert!(!sp1.is_error, "spawn_agent failed: {:?}", sp1.payload);
         assert_eq!(sp1.payload.to_model_value()["role"], "Subagent");
 
-        // spawn_agent: name alias for role, instructions alias for prompt
-        let sp2 = reg.execute(
-            "spawn_agent",
-            &ctx,
-            json!({"name": "Helper", "instructions": "Verify logs"}),
-        );
+        let sp2 = reg.execute("spawn_agent", &ctx, json!({"name": "Helper", "instructions": "Verify logs"}));
         assert!(!sp2.is_error, "spawn_agent alias failed: {:?}", sp2.payload);
         assert_eq!(sp2.payload.to_model_value()["role"], "Helper");
 
-        // delegate_expert: role alias for expert, message alias for prompt
-        let del = reg.execute(
-            "delegate_expert",
-            &ctx,
-            json!({"role": "Auditor", "message": "Review diff"}),
-        );
+        let del = reg.execute("delegate_expert", &ctx, json!({"role": "Auditor", "message": "Review diff"}));
         assert!(!del.is_error, "delegate_expert alias failed: {:?}", del.payload);
         assert_eq!(del.payload.to_model_value()["role"], "Auditor");
 
-        // task_control: action aliases (status -> read, send -> send_message, cancel -> stop), id alias, wait_mode normalization
-        let tid = sp1.payload.to_model_value()["task_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let read_res = reg.execute(
-            "task_control",
-            &ctx,
-            json!({"action": " STATUS ", "id": tid}),
-        );
+        let tid = sp1.payload.to_model_value()["task_id"].as_str().unwrap().to_string();
+        let read_res = reg.execute("task_control", &ctx, json!({"action": " STATUS ", "id": tid}));
         assert!(!read_res.is_error, "status alias failed: {:?}", read_res.payload);
         assert_eq!(read_res.payload.to_model_value()["task_id"], tid);
 
-        let wait_res = reg.execute(
-            "task_control",
-            &ctx,
-            json!({"action": "wait", "id": tid, "wait_mode": " ANY ", "wait_ms": 100}),
-        );
+        let wait_res = reg.execute("task_control", &ctx, json!({"action": "wait", "id": tid, "wait_mode": " ANY ", "wait_ms": 100}));
         assert!(!wait_res.is_error, "wait_mode norm failed: {:?}", wait_res.payload);
 
-        // Background task to exercise send + cancel aliases
         release.store(false, Ordering::SeqCst);
-        let bg = reg.execute(
-            "spawn_agent",
-            &ctx,
-            json!({"agent": "Worker", "message": "Long task", "background": true}),
-        );
+        let bg = reg.execute("spawn_agent", &ctx, json!({"agent": "Worker", "message": "Long task", "background": true}));
         assert!(!bg.is_error);
-        let bg_id = bg.payload.to_model_value()["task_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let bg_id = bg.payload.to_model_value()["task_id"].as_str().unwrap().to_string();
 
-        let send_res = reg.execute(
-            "task_control",
-            &ctx,
-            json!({"action": "send", "id": bg_id, "message": "ping"}),
-        );
+        let send_res = reg.execute("task_control", &ctx, json!({"action": "send", "id": bg_id, "message": "ping"}));
         assert!(!send_res.is_error, "send alias failed: {:?}", send_res.payload);
 
         release.store(true, Ordering::SeqCst);
-        let cancel_res = reg.execute(
-            "task_control",
-            &ctx,
-            json!({"action": "cancel", "id": bg_id}),
-        );
+        let cancel_res = reg.execute("task_control", &ctx, json!({"action": "cancel", "id": bg_id}));
         assert!(!cancel_res.is_error, "cancel alias failed: {:?}", cancel_res.payload);
     }
 
     #[test]
     fn task_control_scopes_all_actions_to_caller_session_and_wakes_wait_on_cancel() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let release = Arc::new(AtomicBool::new(false));
-        let caller = Arc::new(BlockingCaller {
-            release: Arc::clone(&release),
-            reply: "done".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store, caller));
-        mgr.configure_parent(
-            test_route(),
-            EffectivePolicy {
-                profile: PermissionProfile::AllowAll,
-                workspace_trusted: true,
-                network_allowed: true,
-                rules: Vec::new(),
-                plan_mode: false,
-            },
-        );
-
+        let mgr = setup_mgr(env.store.clone(), blocking_caller(Arc::clone(&release), "done"));
         let mut reg = ToolRegistry::default();
         register_subagent_tools(&mgr, &mut reg);
 
-        let ctx_a = ToolContext::new(dir.path()).with_session_id("sess-owner-A");
-        let ctx_b = ToolContext::new(dir.path()).with_session_id("sess-owner-B");
+        let ctx_a = ToolContext::new(env.path()).with_session_id("sess-owner-A");
+        let ctx_b = ToolContext::new(env.path()).with_session_id("sess-owner-B");
 
-        let spawn_a = reg.execute(
-            "spawn_agent",
-            &ctx_a,
-            json!({"role": "WorkerA", "task": "Long work A", "background": true}),
-        );
+        let spawn_a = reg.execute("spawn_agent", &ctx_a, json!({"role": "WorkerA", "task": "Long work A", "background": true}));
         assert!(!spawn_a.is_error);
-        let task_a = spawn_a.payload.to_model_value()["task_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let task_a = spawn_a.payload.to_model_value()["task_id"].as_str().unwrap().to_string();
 
-        // Session B must NOT see or control Session A's subagent
         let list_b = reg.execute("task_control", &ctx_b, json!({"action": "list"}));
         assert!(!list_b.is_error);
         assert_eq!(list_b.payload.to_model_value()["count"], 0);
@@ -3388,21 +2708,14 @@ mod tests {
             json!({"action": "wait", "task_ids": [task_a], "wait_ms": 200}),
         ] {
             let res = reg.execute("task_control", &ctx_b, cross_call.clone());
-            assert!(
-                res.is_error,
-                "cross-session task_control MUST be rejected: {cross_call}"
-            );
+            assert!(res.is_error, "cross-session task_control MUST be rejected: {cross_call}");
         }
 
-        // Session A can list and read its own subagent
-        let list_a = reg.execute("task_control", &ctx_a, json!({"action": "list"}));
-        assert_eq!(list_a.payload.to_model_value()["count"], 1);
-        let read_a = reg.execute("task_control", &ctx_a, json!({"action": "read", "task_id": task_a}));
-        assert!(!read_a.is_error);
+        assert_eq!(reg.execute("task_control", &ctx_a, json!({"action": "list"})).payload.to_model_value()["count"], 1);
+        assert!(!reg.execute("task_control", &ctx_a, json!({"action": "read", "task_id": task_a})).is_error);
 
-        // Parent cancellation wakes wait_many immediately instead of blocking for 60s
         let parent_cancel = Arc::new(AtomicBool::new(false));
-        let mut ctx_a_cancel = ToolContext::new(dir.path()).with_session_id("sess-owner-A");
+        let mut ctx_a_cancel = ToolContext::new(env.path()).with_session_id("sess-owner-A");
         ctx_a_cancel.cancel = Some(Arc::clone(&parent_cancel));
         let cancel_trigger = Arc::clone(&parent_cancel);
         let trigger_handle = thread::spawn(move || {
@@ -3411,61 +2724,34 @@ mod tests {
         });
 
         let started = Instant::now();
-        let wait_res = reg.execute(
-            "task_control",
-            &ctx_a_cancel,
-            json!({"action": "wait", "task_ids": [task_a], "wait_ms": 60_000}),
-        );
+        let wait_res = reg.execute("task_control", &ctx_a_cancel, json!({"action": "wait", "task_ids": [task_a], "wait_ms": 60_000}));
         let elapsed = started.elapsed();
         trigger_handle.join().unwrap();
         assert!(wait_res.is_error, "cancelled wait should return error");
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "wait_many should wake quickly on parent cancel, took {elapsed:?}"
-        );
+        assert!(elapsed < Duration::from_secs(2), "wait_many should wake quickly on parent cancel, took {elapsed:?}");
 
-        // Clean up background subagent
         release.store(true, Ordering::SeqCst);
         let _ = mgr.stop(&task_a);
     }
 
     #[test]
     fn p1_11_unwinding_worker_does_not_resurrect_deleted_durable_task() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let release = Arc::new(AtomicBool::new(false));
-        let caller = Arc::new(BlockingCaller {
-            release: Arc::clone(&release),
-            reply: "finished late".into(),
-        });
-        let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
-        mgr.configure_parent(test_route(), test_policy());
+        let mgr = setup_mgr(env.store.clone(), blocking_caller(Arc::clone(&release), "finished late"));
 
-        let ctx = ToolContext::new(dir.path()).with_session_id("parent-delete-race");
-        let snap = mgr
-            .spawn(&ctx, "worker".into(), String::new(), "work".into(), true, 4)
-            .unwrap();
-        assert!(
-            store
-                .get_module_record::<SubagentTaskSnapshot>("durable_task", &snap.task_id)
-                .unwrap()
-                .is_some()
-        );
+        let ctx = ToolContext::new(env.path()).with_session_id("parent-delete-race");
+        let snap = mgr.spawn(&ctx, "worker".into(), String::new(), "work".into(), true, 4).unwrap();
+        assert!(get_durable(&env.store, &snap.task_id).is_some());
 
-        // Delete parent session tree in store and forget in-memory workers while worker is still blocked.
-        let _ = store.delete_module_record("durable_task", &snap.task_id);
+        let _ = env.store.delete_module_record("durable_task", &snap.task_id);
         mgr.forget_deleted_parent("parent-delete-race");
 
-        // Now release the blocked worker so its completion path unwinds.
         release.store(true, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(120));
 
-        // The unwinding worker MUST NOT resurrect the deleted durable_task record.
         assert!(
-            store
-                .get_module_record::<SubagentTaskSnapshot>("durable_task", &snap.task_id)
-                .unwrap()
-                .is_none(),
+            get_durable(&env.store, &snap.task_id).is_none(),
             "deleted durable_task must not be resurrected by unwinding subagent thread"
         );
     }

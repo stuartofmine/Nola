@@ -1717,64 +1717,6 @@ private fun DeviceModelCatalogRow(
 }
 
 @Composable
-internal fun HostMessagingRow(
-    messaging: MessagingStatusDto,
-    openingHostManagement: Boolean,
-    onManage: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val connected = messaging.channels.count { it.enabled && it.state == "connected" }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(MODEL_HOST_MESSAGING_CARD_TEST_TAG),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)
-    ) {
-        Icon(
-            Icons.Filled.Security,
-            contentDescription = null,
-            tint = if (messaging.worker.enabled) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp)
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(stringResource(R.string.models_host_messaging_title), style = MaterialTheme.typography.labelLarge)
-            Text(
-                stringResource(
-                    R.string.models_host_messaging_summary,
-                    connected,
-                    messaging.channels.size,
-                    stringResource(if (messaging.worker.enabled) R.string.models_host_messaging_running else R.string.models_host_messaging_stopped)
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                stringResource(R.string.models_host_messaging_providers),
-                style = MaterialTheme.typography.labelSmall,
-                color = NolaColors.primary
-            )
-        }
-        messaging.managementPath?.let { path ->
-            TextButton(
-                modifier = Modifier.testTag(MODEL_HOST_MESSAGING_MANAGE_TEST_TAG),
-                enabled = !openingHostManagement,
-                onClick = { onManage(path) },
-            ) {
-                if (openingHostManagement) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text(stringResource(R.string.models_host_messaging_manage))
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun ModelRow(
     model: ModelInfo,
     isSelected: Boolean,
@@ -2230,63 +2172,6 @@ internal fun ModelInferenceTestSheet(
                 SmoothStreamingMarkdownRenderer(text = output, isStreaming = running)
             }
             Spacer(Modifier.height(NolaSpacing.lg))
-        }
-    }
-}
-
-@Composable
-private fun ConnectionTestRow(
-    testing: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = NolaSpacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                stringResource(R.string.models_test_connection),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                stringResource(R.string.models_verify_endpoint),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Button(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = enabled),
-            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-        ) {
-            if (testing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor
-                )
-                Spacer(Modifier.size(7.dp))
-            } else {
-                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(7.dp))
-            }
-            Text(
-                stringResource(
-                    if (testing) R.string.models_testing_connection else R.string.models_test_connection
-                )
-            )
         }
     }
 }

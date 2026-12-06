@@ -1,5 +1,6 @@
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelParameters
 import kotlinx.serialization.json.*
@@ -44,7 +45,7 @@ internal fun readConversationParameters(stored: String?, model: ModelInfo): Mode
 internal fun readExpertConversationParameters(settings: JsonObject, model: ModelInfo, declared: JsonObject): ModelParameters {
     val key = conversationParameterKey(model)
     val overrides = (settings["modelOverrides"] as? JsonObject)?.get(key) as? JsonObject ?: JsonObject(emptyMap())
-    val defaults = Json { encodeDefaults = true }.encodeToJsonElement(ModelParameters.serializer(), ModelParameters()).jsonObject
+    val defaults = NolaJson.Wire.encodeToJsonElement(ModelParameters.serializer(), ModelParameters()).jsonObject
     val fields = JsonObject(defaults + declared + overrides)
     val presentation=JsonObject(declared.filterKeys { it in setOf("customSystemPrompt","responseStyle","showThinking","enableRetrieval","streamOutput") } +
         ((settings["clientModelPresentation"] as? JsonObject)?.get(key) as? JsonObject).orEmpty())

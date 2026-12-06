@@ -1,6 +1,11 @@
 package com.nola.llm.provider
 
 import com.nola.core.AgentCoreNative
+import com.nola.core.NolaJson
+import com.nola.core.bool
+import com.nola.core.int
+import com.nola.core.obj
+import com.nola.core.str
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelWireProtocol
 import com.nola.domain.model.providerMessages
@@ -13,17 +18,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -31,12 +30,11 @@ import kotlinx.serialization.json.putJsonObject
  * Single-source Core remote LLM streaming client for Android.
  *
  * Delegates OpenAI Chat Completions, OpenAI Responses (including encrypted
- * reasoning continuation replay), privacy redaction, retry backoff, and reactive
- * image-unsupported HTTP 400 fallback directly to Rust Core (`nola-llm`).
+ * reasoning continuation replay), Anthropic Messages, privacy redaction,
+ * retry backoff, and reactive image-unsupported HTTP 400 fallback directly
+ * to Rust Core (`nola-llm`).
  */
 internal object CoreRemoteLlmClient {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
     fun isAvailableFor(config: OpenAiProvider.Config): Boolean {
         val url = config.baseUrl.trim().lowercase()
         return AgentCoreNative.isLlmStreamAvailable &&
@@ -54,7 +52,7 @@ internal object CoreRemoteLlmClient {
         }
         val enableThinking = input.userPrefs["enable_thinking"] != "false"
         val reasoningEffort = if (enableThinking) {
-            config.reasoningSelection?.get("value")?.jsonPrimitive?.contentOrNull
+            config.reasoningSelection?.str("value")
                 ?: if (config.executionCapabilities.reasoning) "medium" else null
         } else {
             null
@@ -92,9 +90,7 @@ internal object CoreRemoteLlmClient {
                     }
                 })
             }
-            if (input.tools.isNotEmpty()) {
-                put("tools", JsonArray(input.tools))
-            }
+            if (input.tools.isNotEmpty()) put("tools", JsonArray(input.tools))
             input.providerContinuation?.let { put("provider_continuation", it) }
             val stops = config.stopSequences.lines().map(String::trim).filter(String::isNotEmpty)
             if (config.seed != null || stops.isNotEmpty() || config.topK != null || config.repetitionPenalty != null) {
@@ -113,77 +109,55 @@ internal object CoreRemoteLlmClient {
         input: ModelInput,
         config: OpenAiProvider.Config,
     ): Flow<LlmStreamEvent> = flow {
-        val requestBytes = buildCoreRequestPayload(input, config)
-        val handle = AgentCoreNative.nativeLlmStreamStart(requestBytes)
+        val handle = AgentCoreNative.nativeLlmStreamStart(buildCoreRequestPayload(input, config))
         if (handle == 0L) {
             throw IllegalStateException("Core remote LLM stream failed to start for model '${config.model}'")
         }
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val raw = AgentCoreNative.nativeLlmStreamPoll(handle, 100)
-                    ?: break
-                val event = json.decodeFromString<JsonObject>(raw.toString(Charsets.UTF_8))
-                when (event["kind"]?.jsonPrimitive?.contentOrNull) {
-                    "idle" -> continue
+                val raw = AgentCoreNative.nativeLlmStreamPoll(handle, 100) ?: break
+                val event = NolaJson.Lenient.decodeFromString<JsonObject>(raw.toString(Charsets.UTF_8))
+                when (event.str("kind")) {
+                    "idle", "stream_reset" -> continue
                     "eof" -> break
-                    "stream_reset" -> continue
-                    "text_delta" -> {
-                        val text = event["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (text.isNotEmpty()) emit(LlmStreamEvent.TextDelta(text))
-                    }
-                    "reasoning_delta" -> {
-                        val text = event["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (text.isNotEmpty()) emit(LlmStreamEvent.ReasoningDelta(text))
-                    }
-                    "tool_call_delta" -> {
-                        emit(
-                            LlmStreamEvent.ToolCallDelta(
-                                index = event["index"]?.jsonPrimitive?.intOrNull ?: 0,
-                                callId = event["call_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                                capabilityId = event["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                                argumentsDelta = event["arguments_delta"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                            )
+                    "text_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.TextDelta(it)) }
+                    "reasoning_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.ReasoningDelta(it)) }
+                    "tool_call_delta" -> emit(
+                        LlmStreamEvent.ToolCallDelta(
+                            index = event.int("index") ?: 0,
+                            callId = event.str("call_id").orEmpty(),
+                            capabilityId = event.str("name").orEmpty(),
+                            argumentsDelta = event.str("arguments_delta").orEmpty(),
                         )
-                    }
+                    )
                     "usage" -> {
-                        val prompt = event["input_tokens"]?.jsonPrimitive?.intOrNull
-                        val completion = event["output_tokens"]?.jsonPrimitive?.intOrNull
-                        val total = if (prompt != null && completion != null) prompt + completion else null
+                        val prompt = event.int("input_tokens")
+                        val completion = event.int("output_tokens")
                         emit(
                             LlmStreamEvent.Usage(
                                 LlmStreamUsage(
                                     promptTokens = prompt,
-                                    cachedInputTokens = event["cache_read_tokens"]?.jsonPrimitive?.intOrNull,
-                                    cacheWriteInputTokens = event["cache_write_tokens"]?.jsonPrimitive?.intOrNull,
+                                    cachedInputTokens = event.int("cache_read_tokens"),
+                                    cacheWriteInputTokens = event.int("cache_write_tokens"),
                                     completionTokens = completion,
-                                    totalTokens = total,
-                                    reasoningTokens = event["reasoning_tokens"]?.jsonPrimitive?.intOrNull,
+                                    totalTokens = if (prompt != null && completion != null) prompt + completion else null,
+                                    reasoningTokens = event.int("reasoning_tokens"),
                                 )
                             )
                         )
                     }
-                    "continuation" -> {
-                        (event["value"] as? JsonObject)?.let { emit(LlmStreamEvent.Continuation(it)) }
-                    }
+                    "continuation" -> event.obj("value")?.let { emit(LlmStreamEvent.Continuation(it)) }
                     "completed" -> {
-                        val finish = event["stop_reason"]?.jsonPrimitive?.contentOrNull ?: "stop"
-                        emit(LlmStreamEvent.Completed(finish))
+                        emit(LlmStreamEvent.Completed(event.str("stop_reason") ?: "stop"))
                         break
                     }
-                    "error" -> {
-                        val status = event["status_code"]?.jsonPrimitive?.intOrNull ?: 500
-                        val retryable = event["retryable"]?.jsonPrimitive?.booleanOrNull ?: false
-                        val code = event["code"]?.jsonPrimitive?.contentOrNull
-                        val message = event["message"]?.jsonPrimitive?.contentOrNull
-                            ?: "Core remote LLM stream error"
-                        throw LlmRequestException(
-                            statusCode = status,
-                            retryable = retryable,
-                            providerErrorCode = code,
-                            message = message,
-                        )
-                    }
+                    "error" -> throw LlmRequestException(
+                        statusCode = event.int("status_code") ?: 500,
+                        retryable = event.bool("retryable") ?: false,
+                        providerErrorCode = event.str("code"),
+                        message = event.str("message") ?: "Core remote LLM stream error",
+                    )
                 }
             }
         } finally {
@@ -191,32 +165,4 @@ internal object CoreRemoteLlmClient {
             AgentCoreNative.nativeLlmStreamFree(handle)
         }
     }.flowOn(Dispatchers.IO)
-
-    fun streamSummaryText(
-        input: ModelInput,
-        config: OpenAiProvider.Config,
-    ): Flow<String> = flow {
-        val enableThinking = input.userPrefs["enable_thinking"] != "false"
-        var thinkingOpen = false
-        streamEvents(input, config).collect { event ->
-            when (event) {
-                is LlmStreamEvent.ReasoningDelta -> if (enableThinking && event.text.isNotEmpty()) {
-                    if (!thinkingOpen) {
-                        emit("<think>")
-                        thinkingOpen = true
-                    }
-                    emit(event.text)
-                }
-                is LlmStreamEvent.TextDelta -> {
-                    if (thinkingOpen) {
-                        emit("</think>\n")
-                        thinkingOpen = false
-                    }
-                    emit(event.text)
-                }
-                else -> Unit
-            }
-        }
-        if (thinkingOpen) emit("</think>\n")
-    }
 }

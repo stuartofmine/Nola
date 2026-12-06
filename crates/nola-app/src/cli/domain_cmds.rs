@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Domain CLI subcommand handlers: MCP, skills, memory, goals, sessions, modules, rooms, scheduler, update, wiki.
 
+use crate::json_args::JsonValueExt;
 use super::*;
 
 pub(super) fn handle_mcp_cmd(
@@ -518,9 +519,7 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
             let ts = nola_types::now_ms();
             let id = explicit_id
                 .or_else(|| {
-                    draft
-                        .get("id")
-                        .and_then(|v| v.as_str())
+                    draft.str_any(&["id"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(new_id);
@@ -536,34 +535,23 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                     .map(|(s, k)| (s.to_string(), k.to_string()))
                     .unwrap_or_else(|| ("global".to_string(), m.namespace.clone()))
             });
-            let scope = draft
-                .get("scope")
-                .and_then(|v| v.as_str())
+            let scope = draft.str_any(&["scope"])
                 .map(ToString::to_string)
                 .or_else(|| existing_parts.as_ref().map(|(s, _)| s.clone()))
                 .unwrap_or_else(|| "global".to_string());
-            let kind = draft
-                .get("kind")
-                .and_then(|v| v.as_str())
+            let kind = draft.str_any(&["kind"])
                 .map(ToString::to_string)
                 .or_else(|| existing_parts.as_ref().map(|(_, k)| k.clone()))
                 .unwrap_or_else(|| "other".to_string());
-            let content = draft
-                .get("content")
-                .and_then(|v| v.as_str())
+            let content = draft.str_any(&["content"])
                 .map(ToString::to_string)
                 .or_else(|| existing.as_ref().map(|m| m.content.clone()))
                 .unwrap_or_default();
-            let title = draft
-                .get("summary")
-                .or_else(|| draft.get("title"))
-                .and_then(|v| v.as_str())
+            let title = draft.str_any(&["summary", "title"])
                 .map(ToString::to_string)
                 .or_else(|| existing.as_ref().map(|m| m.title.clone()))
                 .unwrap_or_else(|| kind.clone());
-            let tags: Vec<String> = draft
-                .get("tags")
-                .and_then(|v| v.as_array())
+            let tags: Vec<String> = draft.arr_any(&["tags"])
                 .map(|a| {
                     a.iter()
                         .filter_map(|v| v.as_str().map(ToString::to_string))
@@ -619,16 +607,14 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                 meta.entry("provenance_kind".to_string())
                     .or_insert_with(|| json!(prov_kind));
             }
-            let mut supersedes: Vec<String> = meta
-                .get("supersedes")
-                .and_then(|v| v.as_array())
+            let mut supersedes: Vec<String> = meta.arr_any(&["supersedes"])
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|v| v.as_str().map(ToString::to_string))
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(draft_sup) = draft.get("supersedes").and_then(|v| v.as_array()) {
+            if let Some(draft_sup) = draft.arr_any(&["supersedes"]) {
                 for s in draft_sup.iter().filter_map(|v| v.as_str()) {
                     if !s.trim().is_empty() && !supersedes.iter().any(|x| x == s) {
                         supersedes.push(s.to_string());
@@ -847,10 +833,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             let referenced_tools: BTreeSet<String> = events
                 .iter()
                 .filter_map(|ev| {
-                    ev.payload
-                        .get("name")
-                        .or_else(|| ev.payload.get("tool_name"))
-                        .and_then(|v| v.as_str())
+                    ev.payload.str_any(&["name", "tool_name"])
                         .map(ToString::to_string)
                 })
                 .collect();
@@ -1232,12 +1215,10 @@ pub(super) fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
                 .map_err(|e| format!("failed to read feed '{}': {e}", feed.display()))?;
             let verified = verify_signed_feed_bytes(&source_bytes, &feed_bytes)?;
             if let Some(ref target) = target_filter {
-                let found = verified
-                    .get("targets")
-                    .and_then(|v| v.as_array())
+                let found = verified.arr_any(&["targets"])
                     .is_some_and(|arr| {
                         arr.iter().any(|t| {
-                            t.get("target").and_then(|s| s.as_str()) == Some(target.as_str())
+                            t.str_any(&["target"]) == Some(target.as_str())
                         })
                     });
                 if !found {
@@ -1320,11 +1301,9 @@ pub(super) fn handle_wiki_cmd(
             arch["total_symbols"].as_u64().unwrap_or(0),
             arch["total_edges"].as_u64().unwrap_or(0),
         ));
-        if let Some(mods) = arch.get("modules").and_then(|v| v.as_array()) {
+        if let Some(mods) = arch.arr_any(&["modules"]) {
             for m in mods {
-                let langs = m
-                    .get("languages")
-                    .and_then(|v| v.as_array())
+                let langs = m.arr_any(&["languages"])
                     .map(|a| {
                         a.iter()
                             .filter_map(|x| x.as_str())
@@ -1341,9 +1320,7 @@ pub(super) fn handle_wiki_cmd(
                 ));
             }
         }
-        if let Some(deps) = arch
-            .get("cross_file_dependencies")
-            .and_then(|v| v.as_array())
+        if let Some(deps) = arch.arr_any(&["cross_file_dependencies"])
         {
             if !deps.is_empty() {
                 md.push_str("\n## Cross-File Dependencies\n\n");

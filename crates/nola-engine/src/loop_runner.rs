@@ -45,7 +45,8 @@ use crate::policy::EffectivePolicy;
 const MAX_PARALLEL_READ_TOOLS: usize = 12;
 const MAX_CONSECUTIVE_OUTPUT_LIMITS: usize = 5;
 const MAX_CONSECUTIVE_EMPTY_RESPONSES: usize = 3;
-const MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS: usize = 3;
+const MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS: usize = 24;
+const TOOL_MEDIA_EVICTION_HIGH_WATERMARK: usize = 32;
 const MAX_DYNAMIC_OVERFLOW_HALVINGS: usize = 6;
 
 #[derive(Debug, Error)]
@@ -185,14 +186,7 @@ pub struct HttpModelCaller {
 
 impl HttpModelCaller {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> {
-        Ok(Self {
-            client: LlmClient::new(timeout_secs)?,
-            verified_local: None,
-            expert_resolver: None,
-            fallbacks: Vec::new(),
-            generation: GenerationParams::default(),
-            on_retry: None,
-        })
+        Ok(Self::from_client(LlmClient::new(timeout_secs)?))
     }
 
     pub fn from_client(client: LlmClient) -> Self {
@@ -563,6 +557,148 @@ pub fn load_session_usage(store: &Store, session_id: &str) -> TokenUsage {
         .unwrap_or_default()
 }
 
+fn build_route_budget(route: &ModelRouteConfig, window: usize) -> ContextBudget {
+    ContextBudget::for_window(window, route.capabilities.reasoning)
+        .with_explicit_output_limit(route.max_output_tokens)
+        .with_explicit_compact_threshold(route.compact_threshold_tokens)
+}
+
+fn calibrate_budget(budget: ContextBudget, calibration: f64) -> ContextBudget {
+    ContextBudget {
+        context_window_tokens: ((budget.context_window_tokens as f64) / calibration)
+            .round()
+            .max(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS as f64) as usize,
+        explicit_compact_threshold_tokens: budget
+            .explicit_compact_threshold_tokens
+            .map(|t| ((t as f64) / calibration).round().max(1_024.0) as usize),
+        ..budget
+    }
+}
+
+fn resolve_learned_window(
+    saved_window: Option<usize>,
+    saved_model: Option<&str>,
+    route_model: &str,
+    configured: usize,
+) -> Option<usize> {
+    saved_window
+        .filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
+        .filter(|_| saved_model.is_none_or(|m| m == route_model))
+}
+
+fn apply_live_workspace_switch(
+    run_ctx: &mut ToolContext,
+    live_workspace: &RwLock<PathBuf>,
+    active_policy: &mut EffectivePolicy,
+    middleware: &ToolExecutionMiddleware,
+    store: &Store,
+    session_id: &str,
+    new_ws: &str,
+) -> bool {
+    let new_path = PathBuf::from(new_ws);
+    if !new_path.is_dir() {
+        return false;
+    }
+    if run_ctx.workspace_root != new_path {
+        run_ctx.workspace_root = new_path.clone();
+        if let Ok(mut ws) = live_workspace.write() {
+            *ws = new_path;
+        }
+        active_policy.apply_durable_grants(store, session_id, &run_ctx.workspace_root);
+        middleware.update_policy(active_policy.clone());
+    }
+    true
+}
+
+fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
+    MiddlewareOutcome {
+        result: ToolExecutionResult::err_structured(code, msg, None),
+        reminders: Vec::new(),
+    }
+}
+
+struct SessionStatePersister {
+    session_id: String,
+    key: String,
+    revision: u64,
+}
+
+impl SessionStatePersister {
+    fn save(
+        &mut self,
+        store: &Store,
+        history: &[HistoryMessage],
+        policy: &EffectivePolicy,
+        activated_tools: &[String],
+        usage: &TokenUsage,
+        token_calibration: f64,
+        effective_context_window: Option<usize>,
+        model: &str,
+    ) -> Result<(), AgentError> {
+        let next_revision = self.revision.saturating_add(1);
+        let val = serde_json::to_value(PersistedSessionStateRef {
+            history,
+            policy,
+            activated_tools,
+            usage,
+            revision: next_revision,
+            token_calibration: token_calibration.clamp(1.0, 2.5),
+            effective_context_window,
+            effective_context_model: effective_context_window.map(|_| model),
+        })
+        .unwrap_or(json!({}));
+        if !store.set_kv_cas_json_revision(&self.key, &val, Some(self.revision))? {
+            return Err(AgentError::ConcurrentSessionConflict {
+                session_id: self.session_id.clone(),
+                reason: format!(
+                    "stored state at '{}' advanced past expected revision {}",
+                    self.key, self.revision
+                ),
+            });
+        }
+        self.revision = next_revision;
+        Ok(())
+    }
+
+    fn save_with_partial(
+        &mut self,
+        store: &Store,
+        history: &mut Vec<HistoryMessage>,
+        text: &str,
+        reasoning: &str,
+        policy: &EffectivePolicy,
+        activated_tools: &[String],
+        usage: &TokenUsage,
+        token_calibration: f64,
+        effective_context_window: Option<usize>,
+        model: &str,
+    ) -> Result<(), AgentError> {
+        let has_partial = !text.is_empty() || !reasoning.is_empty();
+        if has_partial {
+            history.push(HistoryMessage::Assistant {
+                content: text.to_owned(),
+                reasoning: (!reasoning.is_empty()).then(|| reasoning.to_owned()),
+                tool_calls: Vec::new(),
+                continuation: None,
+            });
+        }
+        let res = self.save(
+            store,
+            history,
+            policy,
+            activated_tools,
+            usage,
+            token_calibration,
+            effective_context_window,
+            model,
+        );
+        if has_partial {
+            history.pop();
+        }
+        res
+    }
+}
+
 /// Immediately compact `session_state:{session_id}` on disk (using an LLM summarizer when
 /// `llm` & `route` are provided, falling back to deterministic ledger compaction otherwise),
 /// persist the compacted state, and append a `compaction_marker` event.
@@ -575,24 +711,21 @@ pub fn compact_session_now(
     let state_key = format!("session_state:{session_id}");
     let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else {
         let summary = "No persisted messages to compact.".to_string();
-        let _ = store.append_event(
-            session_id,
-            "compaction_marker",
-            json!({
-                "conversation_id": session_id,
-                "before_messages": 0,
-                "after_messages": 0,
-                "summary": &summary,
-            }),
-            DEFAULT_MAX_EVENTS_PER_SCOPE,
-        );
-        return Ok(json!({
-            "ok": true,
+        let marker = json!({
             "conversation_id": session_id,
             "before_messages": 0,
             "after_messages": 0,
             "summary": summary,
-        }));
+        });
+        let _ = store.append_event(
+            session_id,
+            "compaction_marker",
+            marker.clone(),
+            DEFAULT_MAX_EVENTS_PER_SCOPE,
+        );
+        let mut resp = marker;
+        resp.as_object_mut().unwrap().insert("ok".into(), json!(true));
+        return Ok(resp);
     };
 
     let mut state: PersistedSessionState = serde_json::from_value(raw_state)
@@ -602,19 +735,14 @@ pub fn compact_session_now(
         Some(r) => {
             let configured =
                 resolve_context_window((r.context_window >= 512).then_some(r.context_window));
-            let effective = state
-                .effective_context_window
-                .filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
-                .filter(|_| {
-                    state
-                        .effective_context_model
-                        .as_deref()
-                        .is_none_or(|m| m == r.model)
-                })
-                .unwrap_or(configured);
-            ContextBudget::for_window(effective, r.capabilities.reasoning)
-                .with_explicit_output_limit(r.max_output_tokens)
-                .with_explicit_compact_threshold(r.compact_threshold_tokens)
+            let effective = resolve_learned_window(
+                state.effective_context_window,
+                state.effective_context_model.as_deref(),
+                &r.model,
+                configured,
+            )
+            .unwrap_or(configured);
+            build_route_budget(r, effective)
         }
         None => ContextBudget::for_window(
             state
@@ -646,37 +774,31 @@ pub fn compact_session_now(
     state.revision = expected_rev.saturating_add(1);
     let persisted = serde_json::to_value(&state)
         .map_err(|e| format!("failed to serialize compacted session state: {e}"))?;
-    let committed = store
+    if !store
         .set_kv_cas_json_revision(&state_key, &persisted, Some(expected_rev))
-        .map_err(|e| e.to_string())?;
-    if !committed {
+        .map_err(|e| e.to_string())?
+    {
         return Err(format!(
             "concurrent session update conflict while compacting '{session_id}' (expected revision {expected_rev})"
         ));
     }
-    let _ = store.append_event(
-        session_id,
-        "compaction_marker",
-        json!({
-            "conversation_id": session_id,
-            "before_messages": before_messages,
-            "after_messages": after_messages,
-            "tokens_before": report.tokens_before,
-            "tokens_after": report.tokens_after,
-            "summary": &summary,
-        }),
-        DEFAULT_MAX_EVENTS_PER_SCOPE,
-    );
-
-    Ok(json!({
-        "ok": true,
+    let marker = json!({
         "conversation_id": session_id,
         "before_messages": before_messages,
         "after_messages": after_messages,
         "tokens_before": report.tokens_before,
         "tokens_after": report.tokens_after,
         "summary": summary,
-    }))
+    });
+    let _ = store.append_event(
+        session_id,
+        "compaction_marker",
+        marker.clone(),
+        DEFAULT_MAX_EVENTS_PER_SCOPE,
+    );
+    let mut resp = marker;
+    resp.as_object_mut().unwrap().insert("ok".into(), json!(true));
+    Ok(resp)
 }
 
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
@@ -855,19 +977,12 @@ impl AgentEngine {
                         if saved.token_calibration.is_finite() {
                             persisted_token_calibration = saved.token_calibration.clamp(1.0, 2.5);
                         }
-                        if let Some(saved_window) = saved
-                            .effective_context_window
-                            .filter(|&w| {
-                                w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS
-                                    && w < configured_context_window
-                            })
-                            .filter(|_| {
-                                saved
-                                    .effective_context_model
-                                    .as_deref()
-                                    .is_none_or(|m| m == cfg.route.model)
-                            })
-                        {
+                        if let Some(saved_window) = resolve_learned_window(
+                            saved.effective_context_window,
+                            saved.effective_context_model.as_deref(),
+                            &cfg.route.model,
+                            configured_context_window,
+                        ) {
                             learned_context_window = Some(saved_window);
                         }
                         saved.history
@@ -1031,12 +1146,7 @@ impl AgentEngine {
 
         let mut effective_context_window =
             learned_context_window.unwrap_or(configured_context_window);
-        let mut budget = ContextBudget::for_window(
-            effective_context_window,
-            cfg.route.capabilities.reasoning,
-        )
-        .with_explicit_output_limit(cfg.route.max_output_tokens)
-        .with_explicit_compact_threshold(cfg.route.compact_threshold_tokens);
+        let mut budget = build_route_budget(&cfg.route, effective_context_window);
 
         let mut loop_guard = LoopGuard::default();
         let mut compaction_breaker = CompactionLoopBreaker::default();
@@ -1123,18 +1233,33 @@ impl AgentEngine {
 
         let mut active_route = cfg.route.clone();
         active_route.context_window = effective_context_window;
+        if let Some(base_key) = active_route
+            .prompt_cache_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let sid_hash = &sha256_hex(session_id.as_bytes())[..16];
+            if !base_key.ends_with(sid_hash) {
+                let prefix: String = base_key.chars().take(47).collect();
+                active_route.prompt_cache_key = Some(format!("{prefix}:{sid_hash}"));
+            }
+        }
+        let mut persister = SessionStatePersister {
+            session_id: session_id.clone(),
+            key: state_key,
+            revision: state_revision,
+        };
         // A process can exit while the provider is still preparing its first token.
-        self.persist_state(
-            &session_id,
-            &state_key,
+        persister.save(
+            &self.store,
             &history,
             &active_policy,
             catalog.active_names(),
             &session_usage,
             token_calibration,
             learned_context_window,
-            learned_context_window.map(|_| active_route.model.as_str()),
-            &mut state_revision,
+            &active_route.model,
         )?;
         'turn: loop {
             if cfg.cancel.load(Ordering::Relaxed) {
@@ -1201,15 +1326,7 @@ impl AgentEngine {
             };
             let raw_overhead = estimate_request_tokens(&probe_req);
             // Scale overhead upward by calibration factor when provider tokenizer counts higher
-            let mut calibrated_budget = ContextBudget {
-                context_window_tokens: ((budget.context_window_tokens as f64) / token_calibration)
-                    .round()
-                    .max(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS as f64) as usize,
-                explicit_compact_threshold_tokens: budget.explicit_compact_threshold_tokens.map(
-                    |t| ((t as f64) / token_calibration).round().max(1_024.0) as usize,
-                ),
-                ..budget
-            };
+            let mut calibrated_budget = calibrate_budget(budget, token_calibration);
 
             // Real LLM-assisted Tier-2 summarizer closure with automatic deterministic fallback
             // if the summarization call fails or returns empty content.
@@ -1366,31 +1483,18 @@ impl AgentEngine {
                 };
                 let mut checkpoint =
                     |history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str| {
-                        let has_partial = !text.is_empty() || !reasoning.is_empty();
-                        if has_partial {
-                            history.push(HistoryMessage::Assistant {
-                                content: text.to_owned(),
-                                reasoning: (!reasoning.is_empty()).then(|| reasoning.to_owned()),
-                                tool_calls: Vec::new(),
-                                continuation: None,
-                            });
-                        }
-                        let result = self.persist_state(
-                            &session_id,
-                            &state_key,
+                        persister.save_with_partial(
+                            &self.store,
                             history,
+                            text,
+                            reasoning,
                             &active_policy,
                             catalog.active_names(),
                             &session_usage,
                             token_calibration,
                             learned_context_window,
-                            learned_context_window.map(|_| active_route.model.as_str()),
-                            &mut state_revision,
-                        );
-                        if has_partial {
-                            history.pop();
-                        }
-                        result
+                            &active_route.model,
+                        )
                     };
                 let response = self.caller.call_cancellable(
                     &active_route,
@@ -1505,26 +1609,8 @@ impl AgentEngine {
                             overflow_halvings += 1;
                             learned_context_window = Some(effective_context_window);
                             active_route.context_window = effective_context_window;
-                            budget = ContextBudget::for_window(
-                                effective_context_window,
-                                active_route.capabilities.reasoning,
-                            )
-                            .with_explicit_output_limit(active_route.max_output_tokens)
-                            .with_explicit_compact_threshold(active_route.compact_threshold_tokens);
-                            calibrated_budget = ContextBudget {
-                                context_window_tokens: ((budget.context_window_tokens as f64)
-                                    / token_calibration)
-                                    .round()
-                                    .max(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS as f64)
-                                    as usize,
-                                explicit_compact_threshold_tokens: budget
-                                    .explicit_compact_threshold_tokens
-                                    .map(|t| {
-                                        ((t as f64) / token_calibration).round().max(1_024.0)
-                                            as usize
-                                    }),
-                                ..budget
-                            };
+                            budget = build_route_budget(&active_route, effective_context_window);
+                            calibrated_budget = calibrate_budget(budget, token_calibration);
 
                             let overflow_summarizer =
                                 |slice: &[HistoryMessage], limit| -> Option<String> {
@@ -1562,33 +1648,18 @@ impl AgentEngine {
                         }
 
                         if !made_progress {
-                            let has_partial =
-                                !partial_text.is_empty() || !partial_reasoning.is_empty();
-                            if has_partial {
-                                history.push(HistoryMessage::Assistant {
-                                    content: partial_text.clone(),
-                                    reasoning: (!partial_reasoning.is_empty())
-                                        .then(|| partial_reasoning.clone()),
-                                    tool_calls: Vec::new(),
-                                    continuation: None,
-                                });
-                            }
-                            let persist_res = self.persist_state(
-                                &session_id,
-                                &state_key,
-                                &history,
+                            persister.save_with_partial(
+                                &self.store,
+                                &mut history,
+                                &partial_text,
+                                &partial_reasoning,
                                 &active_policy,
                                 catalog.active_names(),
                                 &session_usage,
                                 token_calibration,
                                 learned_context_window,
-                                learned_context_window.map(|_| active_route.model.as_str()),
-                                &mut state_revision,
-                            );
-                            if has_partial {
-                                history.pop();
-                            }
-                            persist_res?;
+                                &active_route.model,
+                            )?;
                             return Err(AgentError::Llm(error));
                         }
                         if last_checkpoint.is_some() {
@@ -1609,17 +1680,15 @@ impl AgentEngine {
                             }
                         }
                         token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
-                        self.persist_state(
-                            &session_id,
-                            &state_key,
+                        persister.save(
+                            &self.store,
                             &history,
                             &active_policy,
                             catalog.active_names(),
                             &session_usage,
                             token_calibration,
                             learned_context_window,
-                            learned_context_window.map(|_| active_route.model.as_str()),
-                            &mut state_revision,
+                            &active_route.model,
                         )?;
                         request.history = history.clone();
                         request.max_output_tokens = budget.reserved_output_tokens;
@@ -1742,60 +1811,46 @@ impl AgentEngine {
             // Handle OutputLimit cleanly (truncated tool calls were already atomically discarded!)
             if resp.stop_reason == ModelStopReason::OutputLimit {
                 consecutive_output_limits += 1;
-                if consecutive_output_limits >= MAX_CONSECUTIVE_OUTPUT_LIMITS {
+                let reached_limit = consecutive_output_limits >= MAX_CONSECUTIVE_OUTPUT_LIMITS;
+                if reached_limit {
                     final_text = if cfg.json_schema.is_some() {
                         resp.content
                     } else {
                         join_assistant_segments(&accumulated_text_segments)
                     };
-                    self.persist_state(
-                        &session_id,
-                        &state_key,
-                        &history,
-                        &active_policy,
-                        catalog.active_names(),
-                        &session_usage,
-                        token_calibration,
-                        learned_context_window,
-                        learned_context_window.map(|_| active_route.model.as_str()),
-                        &mut state_revision,
-                    )?;
-                    break;
+                } else {
+                    pending_reminders.push(RuntimeReminder {
+                        tag: "output_limit".into(),
+                        text: "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits.".into(),
+                    });
                 }
-                pending_reminders.push(RuntimeReminder {
-                    tag: "output_limit".into(),
-                    text: "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits.".into(),
-                });
-                self.persist_state(
-                    &session_id,
-                    &state_key,
+                persister.save(
+                    &self.store,
                     &history,
                     &active_policy,
                     catalog.active_names(),
                     &session_usage,
                     token_calibration,
                     learned_context_window,
-                    learned_context_window.map(|_| active_route.model.as_str()),
-                    &mut state_revision,
+                    &active_route.model,
                 )?;
+                if reached_limit {
+                    break;
+                }
                 continue;
             }
             consecutive_output_limits = 0;
 
             // Final assistant response (no tool calls)
             if resp.tool_calls.is_empty() {
-                // Guard against reasoning-only empty turns (e.g. model streamed thousands of
-                // reasoning tokens then stopped with empty content & no tool calls): nudge to continue!
+                // Guard against reasoning-only empty turns: nudge to continue!
                 if resp.content.trim().is_empty() {
                     consecutive_empty_responses += 1;
                     if consecutive_empty_responses <= MAX_CONSECUTIVE_EMPTY_RESPONSES {
                         if matches!(
                             history.last(),
-                            Some(HistoryMessage::Assistant {
-                                content,
-                                tool_calls,
-                                ..
-                            }) if content.trim().is_empty() && tool_calls.is_empty()
+                            Some(HistoryMessage::Assistant { content, tool_calls, .. })
+                                if content.trim().is_empty() && tool_calls.is_empty()
                         ) {
                             history.pop();
                         }
@@ -1803,17 +1858,15 @@ impl AgentEngine {
                             tag: "empty_response".into(),
                             text: "Your previous turn produced only internal reasoning with empty visible output and no tool calls. Continue directly by invoking the next tool call or providing your final answer.".into(),
                         });
-                        self.persist_state(
-                            &session_id,
-                            &state_key,
+                        persister.save(
+                            &self.store,
                             &history,
                             &active_policy,
                             catalog.active_names(),
                             &session_usage,
                             token_calibration,
                             learned_context_window,
-                            learned_context_window.map(|_| active_route.model.as_str()),
-                            &mut state_revision,
+                            &active_route.model,
                         )?;
                         continue;
                     }
@@ -1826,17 +1879,15 @@ impl AgentEngine {
                 } else {
                     join_assistant_segments(&accumulated_text_segments)
                 };
-                self.persist_state(
-                    &session_id,
-                    &state_key,
+                persister.save(
+                    &self.store,
                     &history,
                     &active_policy,
                     catalog.active_names(),
                     &session_usage,
                     token_calibration,
                     learned_context_window,
-                    learned_context_window.map(|_| active_route.model.as_str()),
-                    &mut state_revision,
+                    &active_route.model,
                 )?;
                 break;
             }
@@ -1854,63 +1905,41 @@ impl AgentEngine {
                 );
             }
 
-            // Skill batch hygiene: `skill_load` MUST be invoked alone first before calling other
-            // tools so the model actually reads the skill instructions before acting.
-            let has_skill_load = resp.tool_calls.iter().any(|tc| tc.name == "skill_load");
-            let has_non_skill_load = resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
-            let mixed_skill_batch = has_skill_load && has_non_skill_load;
+            // Skill batch hygiene: `skill_load` MUST be invoked alone first.
+            let mixed_skill_batch = resp.tool_calls.iter().any(|tc| tc.name == "skill_load")
+                && resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
 
             // Execute tool batch: read-only batches (including read-only git actions) run in parallel!
             let all_read_only = !mixed_skill_batch
                 && resp.tool_calls.len() > 1
-                && resp.tool_calls.iter().all(|tc| {
-                    if tc.name == "set_workspace" {
-                        return false;
-                    }
-                    if tc.name == "git" {
-                        return matches!(
-                            tc.arguments.get("action").and_then(|v| v.as_str()).unwrap_or(""),
-                            "status" | "diff" | "log" | "show" | "blame" | "worktree_list"
-                        );
-                    }
-                    self.registry
-                        .get(&tc.name)
-                        .map(|h| h.spec().read_only)
-                        .unwrap_or(false)
+                && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
+                    "set_workspace" => false,
+                    "git" => matches!(
+                        tc.arguments.get("action").and_then(Value::as_str).unwrap_or(""),
+                        "status" | "diff" | "log" | "show" | "blame" | "worktree_list"
+                    ),
+                    name => self.registry.get(name).is_some_and(|h| h.spec().read_only),
                 });
 
             let outcomes: Vec<MiddlewareOutcome> = if mixed_skill_batch {
                 resp.tool_calls
                     .iter()
-                    .map(|_| MiddlewareOutcome {
-                        result: ToolExecutionResult::err_structured(
+                    .map(|_| {
+                        err_outcome(
                             "mixed_skill_load_batch",
                             "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools.",
-                            None,
-                        ),
-                        reminders: Vec::new(),
+                        )
                     })
                     .collect()
             } else if all_read_only {
                 let mut collected = Vec::with_capacity(resp.tool_calls.len());
                 for chunk in resp.tool_calls.chunks(MAX_PARALLEL_READ_TOOLS) {
-                    if cfg.cancel.load(Ordering::Relaxed)
-                    {
+                    if cfg.cancel.load(Ordering::Relaxed) {
                         cancelled = true;
-                        for _ in chunk {
-                            collected.push(MiddlewareOutcome {
-                                result: ToolExecutionResult::err_structured(
-                                    "cancelled",
-                                    "execution cancelled",
-                                    None,
-                                ),
-                                reminders: Vec::new(),
-                            });
-                        }
+                        collected.extend(chunk.iter().map(|_| err_outcome("cancelled", "execution cancelled")));
                         continue;
                     }
-                    let mw = &middleware;
-                    let run_ctx_ref = &run_ctx;
+                    let (mw, run_ctx_ref) = (&middleware, &run_ctx);
                     let chunk_out: Vec<_> = std::thread::scope(|s| {
                         let handles: Vec<_> = chunk
                             .iter()
@@ -1923,13 +1952,8 @@ impl AgentEngine {
                         handles
                             .into_iter()
                             .map(|h| {
-                                h.join().unwrap_or_else(|_| MiddlewareOutcome {
-                                    result: ToolExecutionResult::err_structured(
-                                        "tool_panic",
-                                        "parallel read-only tool thread panicked",
-                                        None,
-                                    ),
-                                    reminders: Vec::new(),
+                                h.join().unwrap_or_else(|_| {
+                                    err_outcome("tool_panic", "parallel read-only tool thread panicked")
                                 })
                             })
                             .collect()
@@ -1940,41 +1964,30 @@ impl AgentEngine {
             } else {
                 let mut collected = Vec::with_capacity(resp.tool_calls.len());
                 for tc in &resp.tool_calls {
-                    if cfg.cancel.load(Ordering::Relaxed)
-                    {
+                    if cfg.cancel.load(Ordering::Relaxed) {
                         cancelled = true;
-                        collected.push(MiddlewareOutcome {
-                            result: ToolExecutionResult::err_structured(
-                                "cancelled",
-                                "execution cancelled",
-                                None,
-                            ),
-                            reminders: Vec::new(),
-                        });
+                        collected.push(err_outcome("cancelled", "execution cancelled"));
                         continue;
                     }
-                    let outcome = middleware.execute(
-                        &self.registry,
-                        &run_ctx,
-                        &tc.name,
-                        tc.arguments.clone(),
-                    );
+                    let outcome =
+                        middleware.execute(&self.registry, &run_ctx, &tc.name, tc.arguments.clone());
                     if tc.name == "set_workspace" && !outcome.result.is_error {
-                        let val = outcome.result.payload.to_model_value();
-                        if let Some(new_ws) = val.get("workspace_root").and_then(|v| v.as_str()) {
-                            let new_path = std::path::PathBuf::from(new_ws);
-                            if new_path.is_dir() {
-                                run_ctx.workspace_root = new_path.clone();
-                                if let Ok(mut ws) = live_workspace.write() {
-                                    *ws = new_path;
-                                }
-                                active_policy.apply_durable_grants(
-                                    &self.store,
-                                    &session_id,
-                                    &run_ctx.workspace_root,
-                                );
-                                middleware.update_policy(active_policy.clone());
-                            }
+                        if let Some(new_ws) = outcome
+                            .result
+                            .payload
+                            .to_model_value()
+                            .get("workspace_root")
+                            .and_then(Value::as_str)
+                        {
+                            apply_live_workspace_switch(
+                                &mut run_ctx,
+                                &live_workspace,
+                                &mut active_policy,
+                                &middleware,
+                                &self.store,
+                                &session_id,
+                                new_ws,
+                            );
                         }
                     }
                     collected.push(outcome);
@@ -1984,29 +1997,22 @@ impl AgentEngine {
 
             let mut guard_batch = Vec::with_capacity(resp.tool_calls.len());
             for (tc, out) in resp.tool_calls.iter().zip(outcomes) {
-                // Auto-activate ONLY explicitly requested deferred tools returned by `tool_search`
-                // strictly at tail (never blindly activating all 40 tools on an empty browse query!).
                 if tc.name == "tool_search" && !out.result.is_error {
                     let val = out.result.payload.to_model_value();
-                    if let Some(arr) = val.get("activate_names").and_then(|v| v.as_array()) {
+                    if let Some(arr) = val.get("activate_names").and_then(Value::as_array) {
                         let names: Vec<String> = arr
                             .iter()
-                            .filter_map(|v| v.as_str())
+                            .filter_map(Value::as_str)
                             .take(8)
                             .map(ToString::to_string)
                             .collect();
                         catalog.activate_tail(&names, &self.registry);
                     }
                 }
-                // Reference loaded skill concisely as an ephemeral tail reminder without duplicating
-                // the full skill body (which is already present in the tool result above!).
                 if tc.name == "skill_load" && !out.result.is_error {
                     let val = out.result.payload.to_model_value();
-                    if val.get("body").and_then(|v| v.as_str()).is_some() {
-                        let skill_name = val
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("skill");
+                    if val.get("body").and_then(Value::as_str).is_some() {
+                        let skill_name = val.get("name").and_then(Value::as_str).unwrap_or("skill");
                         pending_reminders.push(RuntimeReminder {
                             tag: format!("skill:{skill_name}"),
                             text: format!(
@@ -2015,26 +2021,18 @@ impl AgentEngine {
                         });
                     }
                 }
-                // Live workspace switch: immediately update `run_ctx.workspace_root`, refresh
-                // workspace-scoped durable grants, and persist onto the SQLite `Session` row so
-                // subsequent tools in this turn (and reloads across all clients) use the new root.
                 if tc.name == "set_workspace" && !out.result.is_error {
                     let val = out.result.payload.to_model_value();
-                    if let Some(new_ws) = val.get("workspace_root").and_then(|v| v.as_str()) {
-                        let new_path = std::path::PathBuf::from(new_ws);
-                        if new_path.is_dir() {
-                            if run_ctx.workspace_root != new_path {
-                                run_ctx.workspace_root = new_path.clone();
-                                if let Ok(mut ws) = live_workspace.write() {
-                                    *ws = new_path;
-                                }
-                                active_policy.apply_durable_grants(
-                                    &self.store,
-                                    &session_id,
-                                    &run_ctx.workspace_root,
-                                );
-                                middleware.update_policy(active_policy.clone());
-                            }
+                    if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
+                        if apply_live_workspace_switch(
+                            &mut run_ctx,
+                            &live_workspace,
+                            &mut active_policy,
+                            &middleware,
+                            &self.store,
+                            &session_id,
+                            new_ws,
+                        ) {
                             if let Ok(Some(mut sess)) = self.store.get_session(&session_id) {
                                 sess.workspace_root = new_ws.to_string();
                                 sess.updated_at_ms = now_ms();
@@ -2119,9 +2117,20 @@ impl AgentEngine {
                 pending_reminders.extend(rems.drain(..));
             }
 
-            // Cap active tool media attachments in history (keeping the newest 3) so long
-            // vision sessions do not re-prefill dozens of stale base64 images every turn.
-            evict_stale_tool_media(&mut history, MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS);
+            // Retain up to TOOL_MEDIA_EVICTION_HIGH_WATERMARK active tool media attachments
+            // before batch-evicting down to MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS. This keeps
+            // multi-view vision sessions (CAD drawings, sheet music, multi-page screenshots)
+            // intact without LRU thrashing or per-turn KV-cache prefix invalidation.
+            let total_tool_media: usize = history
+                .iter()
+                .map(|m| match m {
+                    HistoryMessage::Tool { media, .. } => media.len(),
+                    _ => 0,
+                })
+                .sum();
+            if total_tool_media > TOOL_MEDIA_EVICTION_HIGH_WATERMARK {
+                evict_stale_tool_media(&mut history, MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS);
+            }
 
             match loop_guard.observe_batch_verdict(&guard_batch) {
                 LoopGuardVerdict::Continue => {}
@@ -2147,33 +2156,29 @@ impl AgentEngine {
                         tool_calls: Vec::new(),
                         continuation: None,
                     });
-                    self.persist_state(
-                        &session_id,
-                        &state_key,
+                    persister.save(
+                        &self.store,
                         &history,
                         &active_policy,
                         catalog.active_names(),
                         &session_usage,
                         token_calibration,
                         learned_context_window,
-                        learned_context_window.map(|_| active_route.model.as_str()),
-                        &mut state_revision,
+                        &active_route.model,
                     )?;
                     break;
                 }
             }
 
-            self.persist_state(
-                &session_id,
-                &state_key,
+            persister.save(
+                &self.store,
                 &history,
                 &active_policy,
                 catalog.active_names(),
                 &session_usage,
                 token_calibration,
                 learned_context_window,
-                learned_context_window.map(|_| active_route.model.as_str()),
-                &mut state_revision,
+                &active_route.model,
             )?;
         }
 
@@ -2234,47 +2239,6 @@ impl AgentEngine {
 
     pub fn load_session_events(&self, session_id: &str, after_seq: i64) -> Result<EventPage, StoreError> {
         self.store.events_after(session_id, after_seq, 500)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn persist_state(
-        &self,
-        session_id: &str,
-        key: &str,
-        history: &[HistoryMessage],
-        policy: &EffectivePolicy,
-        activated_tools: &[String],
-        usage: &TokenUsage,
-        token_calibration: f64,
-        effective_context_window: Option<usize>,
-        effective_context_model: Option<&str>,
-        expected_revision: &mut u64,
-    ) -> Result<(), AgentError> {
-        let next_revision = expected_revision.saturating_add(1);
-        let val = serde_json::to_value(PersistedSessionStateRef {
-            history,
-            policy,
-            activated_tools,
-            usage,
-            revision: next_revision,
-            token_calibration: token_calibration.clamp(1.0, 2.5),
-            effective_context_window,
-            effective_context_model,
-        })
-        .unwrap_or(json!({}));
-        let committed =
-            self.store
-                .set_kv_cas_json_revision(key, &val, Some(*expected_revision))?;
-        if !committed {
-            return Err(AgentError::ConcurrentSessionConflict {
-                session_id: session_id.to_string(),
-                reason: format!(
-                    "stored state at '{key}' advanced past expected revision {expected_revision}"
-                ),
-            });
-        }
-        *expected_revision = next_revision;
-        Ok(())
     }
 
     fn emit_and_persist(
@@ -2979,12 +2943,12 @@ fn accept_compaction_summary(resp: &NormalizedModelResponse) -> Option<String> {
     }
 }
 
-fn summarize_history_with_caller(
-    caller: &dyn ModelCaller,
+fn summarize_history_with(
     route: &ModelRouteConfig,
     slice: &[HistoryMessage],
     limit: usize,
     cancel: Option<Arc<AtomicBool>>,
+    mut invoke: impl FnMut(&ModelRouteConfig, &StructuredModelRequest, &CallParams) -> Option<NormalizedModelResponse>,
 ) -> Option<String> {
     if slice.is_empty() {
         return None;
@@ -2993,14 +2957,24 @@ fn summarize_history_with_caller(
     for concise_retry in [false, true] {
         let req = build_compaction_summary_request(slice, concise_retry, limit);
         let params = compaction_summary_call_params(cancel.clone());
-        let resp = caller
-            .call_cancellable(&summary_route, &req, &params, false, &mut |_| {})
-            .ok()?;
+        let resp = invoke(&summary_route, &req, &params)?;
         if let Some(summary) = accept_compaction_summary(&resp) {
             return Some(summary);
         }
     }
     None
+}
+
+fn summarize_history_with_caller(
+    caller: &dyn ModelCaller,
+    route: &ModelRouteConfig,
+    slice: &[HistoryMessage],
+    limit: usize,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Option<String> {
+    summarize_history_with(route, slice, limit, cancel, |r, req, params| {
+        caller.call_cancellable(r, req, params, false, &mut |_| {}).ok()
+    })
 }
 
 fn summarize_history_with_llm_client(
@@ -3009,21 +2983,14 @@ fn summarize_history_with_llm_client(
     slice: &[HistoryMessage],
     limit: usize,
 ) -> Option<String> {
-    if slice.is_empty() || route.model.trim().is_empty() || route.endpoint.trim().is_empty() {
+    if route.model.trim().is_empty() || route.endpoint.trim().is_empty() {
         return None;
     }
-    let summary_route = compaction_summary_route(route);
-    for concise_retry in [false, true] {
-        let req = build_compaction_summary_request(slice, concise_retry, limit);
-        let params = compaction_summary_call_params(None);
-        let resp = client
-            .complete_with_call_params(&summary_route, &req, &params, false, &mut |_| {})
-            .ok()?;
-        if let Some(summary) = accept_compaction_summary(&resp) {
-            return Some(summary);
-        }
-    }
-    None
+    summarize_history_with(route, slice, limit, None, |r, req, params| {
+        client
+            .complete_with_call_params(r, req, params, false, &mut |_| {})
+            .ok()
+    })
 }
 
 fn extract_compacted_summary(history: &[HistoryMessage]) -> Option<String> {
@@ -3239,21 +3206,26 @@ fn push_or_merge_assistant_history(
             }
 
             let prev_text_snapshot = prev_content.clone();
+            let partition_anthropic = |items: Vec<Value>, insert_text: Option<&str>| {
+                let (mut thinking, other): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|b| {
+                    matches!(
+                        b.get("type").and_then(Value::as_str),
+                        Some("thinking" | "redacted_thinking")
+                    )
+                });
+                if let Some(txt) = insert_text {
+                    thinking.push(serde_json::json!({ "type": "text", "text": txt }));
+                }
+                thinking.extend(other);
+                thinking
+            };
             *prev_continuation = match (prev_continuation.take(), continuation) {
                 (Some(mut prev_c), Some(next_c))
                     if prev_c.protocol == next_c.protocol && prev_c.model == next_c.model =>
                 {
                     prev_c.items.extend(next_c.items);
                     if prev_c.protocol == nola_types::ModelProtocol::AnthropicMessages {
-                        let (mut thinking, other): (Vec<Value>, Vec<Value>) =
-                            prev_c.items.into_iter().partition(|b| {
-                                matches!(
-                                    b.get("type").and_then(|v| v.as_str()),
-                                    Some("thinking" | "redacted_thinking")
-                                )
-                            });
-                        thinking.extend(other);
-                        prev_c.items = thinking;
+                        prev_c.items = partition_anthropic(prev_c.items, None);
                     }
                     if next_c.response_id.is_some() {
                         prev_c.response_id = next_c.response_id;
@@ -3263,19 +3235,7 @@ fn push_or_merge_assistant_history(
                 (None, Some(mut next_c))
                     if next_c.protocol == nola_types::ModelProtocol::AnthropicMessages =>
                 {
-                    let (mut thinking, other): (Vec<Value>, Vec<Value>) =
-                        next_c.items.into_iter().partition(|b| {
-                            matches!(
-                                b.get("type").and_then(|v| v.as_str()),
-                                Some("thinking" | "redacted_thinking")
-                            )
-                        });
-                    thinking.push(serde_json::json!({
-                        "type": "text",
-                        "text": prev_text_snapshot
-                    }));
-                    thinking.extend(other);
-                    next_c.items = thinking;
+                    next_c.items = partition_anthropic(next_c.items, Some(&prev_text_snapshot));
                     Some(next_c)
                 }
                 _ => None,
@@ -3327,123 +3287,78 @@ fn join_assistant_segments(segments: &[String]) -> String {
 #[cfg(test)]
 mod multi_step_text_tests {
     use super::*;
-    use nola_types::{ModelCapabilities, ModelProtocol, ModelToolCall, PermissionProfile};
+    use crate::test_support::*;
+    use nola_types::{ModelCapabilities, ModelProtocol};
+    use std::sync::atomic::AtomicUsize;
 
-    struct StreamingMultiStepCaller {
-        responses: Mutex<Vec<NormalizedModelResponse>>,
+    fn seed_persisted_state(store: &Store, sid: &str, title: &str, dir: &Path, history: Vec<HistoryMessage>, revision: u64) {
+        store
+            .set_kv(
+                &format!("session_state:{sid}"),
+                &serde_json::to_value(PersistedSessionState {
+                    history,
+                    policy: EffectivePolicy::default(),
+                    activated_tools: vec![],
+                    usage: TokenUsage::default(),
+                    revision,
+                    token_calibration: 1.0,
+                    effective_context_window: None,
+                    effective_context_model: None,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        seed_session(store, sid, title, dir);
     }
 
-    impl ModelCaller for StreamingMultiStepCaller {
-        fn call(
-            &self,
-            _route: &ModelRouteConfig,
-            _req: &StructuredModelRequest,
-            stream: bool,
-            on_delta: &mut dyn FnMut(ModelStreamDelta),
-        ) -> Result<NormalizedModelResponse, LlmError> {
-            let resp = self.responses.lock().unwrap().remove(0);
-            if stream && !resp.content.is_empty() {
-                on_delta(ModelStreamDelta::Text(resp.content.clone()));
-            }
-            Ok(resp)
-        }
+    fn base_route(protocol: ModelProtocol, model: &str, context_window: usize) -> ModelRouteConfig {
+        let mut r = mock_route(protocol);
+        r.model = model.into();
+        r.context_window = context_window;
+        r.max_output_tokens = Some(4096);
+        r.temperature = None;
+        r.prompt_cache_key = None;
+        r
+    }
+
+    fn run_cfg(sid: Option<&str>, resume: bool, route: ModelRouteConfig, max_steps: usize) -> AgentRunConfig {
+        let mut cfg = test_run_config(sid, route, allow_all_policy());
+        cfg.resume = resume;
+        cfg.frozen_system_blocks = vec![];
+        cfg.host_capabilities = HostCapabilities::default();
+        cfg.max_steps = max_steps;
+        cfg
     }
 
     #[test]
     fn multi_step_assistant_markdown_before_tool_calls_is_preserved_in_stream_and_final_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let step1_md = "## Report\n| Metric | Value |\n|---|---|\n| Latency | 12ms |\n\n```rust\nfn ok() -> bool { true }\n```";
         let step2_md = "Interactive summary rendered cleanly.";
-        let caller = Arc::new(StreamingMultiStepCaller {
-            responses: Mutex::new(vec![
-                NormalizedModelResponse {
-                    response_id: Some("r1".into()),
-                    response_model: Some("mock".into()),
-                    content: step1_md.into(),
-                    reasoning: None,
-                    tool_calls: vec![ModelToolCall {
-                        call_id: "call_1".into(),
-                        name: "write_file".into(),
-                        arguments: json!({"path": "out.txt", "content": "ok"}),
-                    }],
-                    stop_reason: ModelStopReason::ToolCalls,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                },
-                NormalizedModelResponse {
-                    response_id: Some("r2".into()),
-                    response_model: Some("mock".into()),
-                    content: step2_md.into(),
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                },
-            ]),
-        });
-        let engine = AgentEngine::new(
-            store.clone(),
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            caller,
+        let caller = Arc::new(ScriptedCaller::streaming(vec![
+            text_and_tools_response(
+                "r1",
+                step1_md,
+                vec![tool_call("call_1", "write_file", json!({"path": "out.txt", "content": "ok"}))],
+            ),
+            text_response("r2", step2_md),
+        ]));
+        let mut cfg = run_cfg(
+            Some("sess-multistep"),
+            false,
+            base_route(ModelProtocol::OpenAiChat, "mock-model", 32_768),
+            5,
         );
-        let mut streamed = String::new();
-        let mut turn_completed_text = String::new();
-        let res = engine
-            .run(
-                &ctx,
-                "Generate report",
-                AgentRunConfig {
-                    session_id: Some("sess-multistep".into()),
-                    resume: false,
-                    route: ModelRouteConfig {
-                        connection_id: "mock".into(),
-                        protocol: ModelProtocol::OpenAiChat,
-                        endpoint: "http://127.0.0.1:1/v1".into(),
-                        api_key: String::new(),
-                        model: "mock-model".into(),
-                        context_window: 32_768,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(4096),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![FrozenSystemBlock {
-                        id: "sys".into(),
-                        text: "System".into(),
-                    }],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 5,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: true,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
-                |ev| match ev {
-                    AgentEvent::TextDelta { delta } => streamed.push_str(&delta),
-                    AgentEvent::TurnCompleted { final_text, .. } => {
-                        turn_completed_text = final_text;
-                    }
-                    _ => {}
-                },
-            )
+        cfg.frozen_system_blocks = vec![FrozenSystemBlock { id: "sys".into(), text: "System".into() }];
+        cfg.stream = true;
+        let (mut streamed, mut turn_completed_text) = (String::new(), String::new());
+        let res = env
+            .engine(caller)
+            .run(&env.ctx, "Generate report", cfg, |ev| match ev {
+                AgentEvent::TextDelta { delta } => streamed.push_str(&delta),
+                AgentEvent::TurnCompleted { final_text, .. } => turn_completed_text = final_text,
+                _ => {}
+            })
             .unwrap();
 
         let expected = format!("{step1_md}\n\n{step2_md}");
@@ -3461,10 +3376,7 @@ mod multi_step_text_tests {
             "Request payload size exceeds the limit: 20971520 bytes.",
         ] {
             assert!(
-                is_context_overflow_error(&LlmError::Status {
-                    status: 400,
-                    body: msg.into(),
-                }),
+                is_context_overflow_error(&LlmError::Status { status: 400, body: msg.into() }),
                 "should detect overflow: {msg}"
             );
         }
@@ -3476,10 +3388,7 @@ mod multi_step_text_tests {
 
     #[test]
     fn output_limit_and_empty_retry_do_not_leave_consecutive_assistants() {
-        let mut history = vec![HistoryMessage::User {
-            content: "Write a long answer".into(),
-            media: vec![],
-        }];
+        let mut history = vec![user_msg("Write a long answer")];
         push_or_merge_assistant_history(&mut history, "Part 1".into(), None, vec![], None);
         push_or_merge_assistant_history(
             &mut history,
@@ -3498,11 +3407,7 @@ mod multi_step_text_tests {
         );
         assert_eq!(history.len(), 2, "must not leave consecutive Assistant messages");
         match &history[1] {
-            HistoryMessage::Assistant {
-                content,
-                continuation,
-                ..
-            } => {
+            HistoryMessage::Assistant { content, continuation, .. } => {
                 assert_eq!(content, "Part 1\n\nPart 2");
                 let items = &continuation.as_ref().unwrap().items;
                 assert_eq!(items[0]["type"], "thinking");
@@ -3516,10 +3421,7 @@ mod multi_step_text_tests {
 
         // Empty whitespace-only trailing Assistant is replaced cleanly
         let mut history2 = vec![
-            HistoryMessage::User {
-                content: "Hi".into(),
-                media: vec![],
-            },
+            user_msg("Hi"),
             HistoryMessage::Assistant {
                 content: "   ".into(),
                 reasoning: Some("stale".into()),
@@ -3537,307 +3439,63 @@ mod multi_step_text_tests {
 
     #[test]
     fn placeholder_titles_are_replaced_on_first_user_message_while_custom_titles_persist() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let tools = Arc::new(ToolRegistry::with_builtin_tools());
-        let ctx = ToolContext::new(dir.path());
+        let route = base_route(ModelProtocol::OpenAiChat, "mock-model", 32_768);
 
-        for (idx, placeholder) in ["", "New Conversation", "新对话", "新對話"]
-            .iter()
-            .enumerate()
-        {
+        for (idx, placeholder) in ["", "New Conversation", "新对话", "新對話"].iter().enumerate() {
             let sid = format!("sess-placeholder-{idx}");
-            store
-                .upsert_session(&Session {
-                    id: sid.clone(),
-                    title: (*placeholder).into(),
-                    workspace_root: dir.path().display().to_string(),
-                    model_connection: None,
-                    model_id: None,
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                })
+            seed_session(&env.store, &sid, placeholder, env.path());
+            let caller = Arc::new(ScriptedCaller::new(vec![text_response("r1", "ok")]));
+            let engine = AgentEngine::new(env.store.clone(), Arc::clone(&tools), caller);
+            engine
+                .run(&env.ctx, "Fix login timeout bug", run_cfg(Some(&sid), true, route.clone(), 2), |_| {})
                 .unwrap();
-            let caller = Arc::new(StreamingMultiStepCaller {
-                responses: Mutex::new(vec![NormalizedModelResponse {
-                    response_id: Some("r1".into()),
-                    response_model: Some("mock-model".into()),
-                    content: "ok".into(),
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                }]),
-            });
-            let engine = AgentEngine::new(store.clone(), Arc::clone(&tools), caller);
-            let _ = engine
-                .run(
-                    &ctx,
-                    "Fix login timeout bug",
-                    AgentRunConfig {
-                        session_id: Some(sid.clone()),
-                        resume: true,
-                        route: ModelRouteConfig {
-                            connection_id: "mock".into(),
-                            protocol: ModelProtocol::OpenAiChat,
-                            endpoint: "http://127.0.0.1:1/v1".into(),
-                            api_key: String::new(),
-                            model: "mock-model".into(),
-                            context_window: 32_768,
-                            compact_threshold_tokens: None,
-                            max_output_tokens: Some(4096),
-                            temperature: None,
-                            top_p: None,
-                            top_k: None,
-                            reasoning_effort: None,
-                            prompt_cache_key: None,
-                            capabilities: ModelCapabilities::default(),
-                        },
-                        frozen_system_blocks: vec![],
-                        host_capabilities: HostCapabilities::default(),
-                        policy: EffectivePolicy {
-                            profile: PermissionProfile::AllowAll,
-                            workspace_trusted: true,
-                            network_allowed: true,
-                            rules: vec![],
-                            plan_mode: false,
-                        },
-                        hooks: HookRunner::default(),
-                        approval: None,
-                        max_steps: 2,
-                        force_tool_set: ForceToolSet::Auto,
-                        stream: false,
-                        json_schema: None,
-                        cancel: Arc::new(AtomicBool::new(false)),
-                        auto_recall_memory: false,
-                        inbox: None,
-                    },
-                    |_| {},
-                )
-                .unwrap();
-            let updated = store.get_session(&sid).unwrap().unwrap();
+            let updated = env.store.get_session(&sid).unwrap().unwrap();
             assert_eq!(
                 updated.title, "Fix login timeout bug",
                 "placeholder '{placeholder}' should be auto-titled"
             );
         }
 
-        // Custom title must be preserved
         let custom_sid = "sess-custom-title";
-        store
-            .upsert_session(&Session {
-                id: custom_sid.into(),
-                title: "My Custom Title".into(),
-                workspace_root: dir.path().display().to_string(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
+        seed_session(&env.store, custom_sid, "My Custom Title", env.path());
+        let caller = Arc::new(ScriptedCaller::new(vec![text_response("r1", "ok")]));
+        let engine = AgentEngine::new(env.store.clone(), tools, caller);
+        engine
+            .run(&env.ctx, "Another message", run_cfg(Some(custom_sid), true, route, 2), |_| {})
             .unwrap();
-        let caller = Arc::new(StreamingMultiStepCaller {
-            responses: Mutex::new(vec![NormalizedModelResponse {
-                response_id: Some("r1".into()),
-                response_model: Some("mock-model".into()),
-                content: "ok".into(),
-                reasoning: None,
-                tool_calls: vec![],
-                stop_reason: ModelStopReason::Stop,
-                usage: TokenUsage::default(),
-                continuation: None,
-            }]),
-        });
-        let engine = AgentEngine::new(store.clone(), tools, caller);
-        let _ = engine
-            .run(
-                &ctx,
-                "Another message",
-                AgentRunConfig {
-                    session_id: Some(custom_sid.into()),
-                    resume: true,
-                    route: ModelRouteConfig {
-                        connection_id: "mock".into(),
-                        protocol: ModelProtocol::OpenAiChat,
-                        endpoint: "http://127.0.0.1:1/v1".into(),
-                        api_key: String::new(),
-                        model: "mock-model".into(),
-                        context_window: 32_768,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(4096),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 2,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
-                |_| {},
-            )
-            .unwrap();
-        assert_eq!(
-            store.get_session(custom_sid).unwrap().unwrap().title,
-            "My Custom Title"
-        );
+        assert_eq!(env.store.get_session(custom_sid).unwrap().unwrap().title, "My Custom Title");
     }
 
-    struct OverflowThenFailCaller {
-        calls: Mutex<usize>,
-    }
+    #[test]
+    fn reactive_compaction_persists_history_even_when_retry_fails() {
+        let env = TestEnv::new();
+        let sid = "sess-overflow-persist";
+        let big = "x".repeat(7000);
+        let initial_history: Vec<HistoryMessage> = (0..16)
+            .flat_map(|i| [user_msg(format!("User message {i}: {big}")), assistant_msg(format!("Assistant reply {i}: {big}"), vec![])])
+            .collect();
+        let initial_tokens = crate::compaction::estimate_history_tokens(&initial_history);
+        seed_persisted_state(&env.store, sid, "Overflow Test", env.path(), initial_history, 1);
 
-    impl ModelCaller for OverflowThenFailCaller {
-        fn call(
-            &self,
-            route: &ModelRouteConfig,
-            req: &StructuredModelRequest,
-            stream: bool,
-            on_delta: &mut dyn FnMut(ModelStreamDelta),
-        ) -> Result<NormalizedModelResponse, LlmError> {
-            self.call_cancellable(route, req, &CallParams::default(), stream, on_delta)
-        }
-
-        fn call_cancellable(
-            &self,
-            _route: &ModelRouteConfig,
-            _request: &StructuredModelRequest,
-            _params: &CallParams,
-            _stream: bool,
-            _on_delta: &mut dyn FnMut(ModelStreamDelta),
-        ) -> Result<NormalizedModelResponse, LlmError> {
-            let mut n = self.calls.lock().unwrap();
-            *n += 1;
-            if *n == 1 {
+        let calls = AtomicUsize::new(0);
+        let caller = cancellable_fn_caller(move |_, _, _, _, _| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Err(LlmError::Status {
                     status: 400,
                     body: "The input token count exceeds the maximum number of tokens".into(),
                 })
             } else {
-                Err(LlmError::Status {
-                    status: 503,
-                    body: "upstream temporarily unavailable".into(),
-                })
+                Err(LlmError::Status { status: 503, body: "upstream temporarily unavailable".into() })
             }
-        }
-    }
-
-    #[test]
-    fn reactive_compaction_persists_history_even_when_retry_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let sid = "sess-overflow-persist";
-        let big = "x".repeat(7000);
-        let initial_history: Vec<HistoryMessage> = (0..16)
-            .flat_map(|i| {
-                vec![
-                    HistoryMessage::User {
-                        content: format!("User message {i}: {big}"),
-                        media: vec![],
-                    },
-                    HistoryMessage::Assistant {
-                        content: format!("Assistant reply {i}: {big}"),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        continuation: None,
-                    },
-                ]
-            })
-            .collect();
-        let initial_tokens = crate::compaction::estimate_history_tokens(&initial_history);
-        store
-            .set_kv(
-                &format!("session_state:{sid}"),
-                &serde_json::to_value(PersistedSessionState {
-                    history: initial_history,
-                    policy: EffectivePolicy::default(),
-                    activated_tools: vec![],
-                    usage: TokenUsage::default(),
-                    revision: 1,
-                    token_calibration: 1.0,
-                    effective_context_window: None,
-                    effective_context_model: None,
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        store
-            .upsert_session(&Session {
-                id: sid.into(),
-                title: "Overflow Test".into(),
-                workspace_root: dir.path().display().to_string(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .unwrap();
-
-        let caller = Arc::new(OverflowThenFailCaller {
-            calls: Mutex::new(0),
         });
-        let tools = Arc::new(ToolRegistry::with_builtin_tools());
-        let engine = AgentEngine::new(store.clone(), tools, caller);
-        let ctx = ToolContext::new(dir.path());
-        let err = engine
+        let err = env
+            .engine(caller)
             .run(
-                &ctx,
+                &env.ctx,
                 "Trigger overflow",
-                AgentRunConfig {
-                    session_id: Some(sid.into()),
-                    resume: true,
-                    route: ModelRouteConfig {
-                        connection_id: "mock".into(),
-                        protocol: ModelProtocol::Gemini,
-                        endpoint: "http://127.0.0.1:1/v1".into(),
-                        api_key: String::new(),
-                        model: "gemini-2.5-pro".into(),
-                        context_window: 100_000,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(4096),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 2,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
+                run_cfg(Some(sid), true, base_route(ModelProtocol::Gemini, "gemini-2.5-pro", 100_000), 2),
                 |_| {},
             )
             .expect_err("retry should fail with 503");
@@ -3846,11 +3504,9 @@ mod multi_step_text_tests {
             "expected 503 on retry failure, got: {err:?}"
         );
 
-        let saved = store
-            .get_kv(&format!("session_state:{sid}"))
-            .unwrap()
-            .unwrap();
-        let saved_state: PersistedSessionState = serde_json::from_value(saved).unwrap();
+        let saved_state: PersistedSessionState =
+            serde_json::from_value(env.store.get_kv(&format!("session_state:{sid}")).unwrap().unwrap())
+                .unwrap();
         let saved_tokens = crate::compaction::estimate_history_tokens(&saved_state.history);
         assert!(
             saved_state.revision > 1 && saved_tokens < initial_tokens,
@@ -3868,146 +3524,50 @@ mod multi_step_text_tests {
             raw_bytes_len: 3,
             sha256: "abc".into(),
         };
-        let mut gemini_route = ModelRouteConfig {
-            connection_id: "gemini".into(),
-            protocol: ModelProtocol::Gemini,
-            endpoint: "https://generativelanguage.googleapis.com".into(),
-            api_key: "k".into(),
-            model: "gemini-2.5-flash".into(),
-            context_window: 128_000,
-            compact_threshold_tokens: None,
-            max_output_tokens: Some(4_096),
-            temperature: None,
-            top_p: None,
-            top_k: None,
-            reasoning_effort: None,
-            prompt_cache_key: None,
-            capabilities: ModelCapabilities::default(),
-        };
-        let (accepted, notes) = filter_media_for_route(&[audio.clone()], &gemini_route);
+        let mut route = base_route(ModelProtocol::Gemini, "gemini-2.5-flash", 128_000);
+        let (accepted, notes) = filter_media_for_route(&[audio.clone()], &route);
         assert_eq!(accepted.len(), 1, "Gemini must accept supported audio mime");
         assert!(notes.is_empty(), "unexpected notes: {notes:?}");
 
-        gemini_route.protocol = ModelProtocol::AnthropicMessages;
-        let (accepted_anth, notes_anth) = filter_media_for_route(&[audio], &gemini_route);
+        route.protocol = ModelProtocol::AnthropicMessages;
+        let (accepted_anth, notes_anth) = filter_media_for_route(&[audio], &route);
         assert!(accepted_anth.is_empty(), "Anthropic must omit audio mime");
         assert_eq!(notes_anth.len(), 1);
     }
 
     #[test]
     fn p1_16_anthropic_token_calibration_includes_cache_read_and_write_tokens() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let sid = "sess-anth-cal";
-
-        struct TwoStepAnthropicCaller {
-            calls: std::sync::atomic::AtomicUsize,
-        }
-        impl ModelCaller for TwoStepAnthropicCaller {
-            fn call(
-                &self,
-                _route: &ModelRouteConfig,
-                _req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let n = self.calls.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    // Simulate Anthropic where input_tokens is tiny (10) while cache_read + cache_write
-                    // is much larger than our local estimate, pushing token_calibration up.
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("m1".into()),
-                        response_model: Some("claude".into()),
-                        content: String::new(),
-                        reasoning: None,
-                        tool_calls: vec![ModelToolCall {
-                            call_id: "tc1".into(),
-                            name: "list_dir".into(),
-                            arguments: json!({"path": "."}),
-                        }],
-                        stop_reason: ModelStopReason::ToolCalls,
-                        usage: TokenUsage {
-                            input_tokens: 10,
-                            output_tokens: 20,
-                            cache_read_tokens: 5_000,
-                            cache_write_tokens: 2_000,
-                            reasoning_tokens: 0,
-                            usage_reported: true,
-                        },
-                        continuation: None,
-                    })
-                } else {
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("m2".into()),
-                        response_model: Some("claude".into()),
-                        content: "done".into(),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        stop_reason: ModelStopReason::Stop,
-                        usage: TokenUsage {
-                            input_tokens: 10,
-                            output_tokens: 5,
-                            cache_read_tokens: 5_000,
-                            cache_write_tokens: 0,
-                            reasoning_tokens: 0,
-                            usage_reported: true,
-                        },
-                        continuation: None,
-                    })
-                }
-            }
-        }
-
-        let engine = AgentEngine::new(
-            store,
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            Arc::new(TwoStepAnthropicCaller {
-                calls: std::sync::atomic::AtomicUsize::new(0),
-            }),
-        );
-        let ctx = ToolContext::new(dir.path());
-        let res = engine
+        let env = TestEnv::new();
+        let mut r1 = tool_response("m1", vec![tool_call("tc1", "list_dir", json!({"path": "."}))]);
+        r1.usage = TokenUsage {
+            input_tokens: 10,
+            output_tokens: 20,
+            cache_read_tokens: 5_000,
+            cache_write_tokens: 2_000,
+            reasoning_tokens: 0,
+            usage_reported: true,
+        };
+        let mut r2 = text_response("m2", "done");
+        r2.usage = TokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 5_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            usage_reported: true,
+        };
+        let caller = Arc::new(ScriptedCaller::new(vec![r1, r2]));
+        let res = env
+            .engine(caller)
             .run(
-                &ctx,
+                &env.ctx,
                 "check",
-                AgentRunConfig {
-                    session_id: Some(sid.into()),
-                    resume: false,
-                    route: ModelRouteConfig {
-                        connection_id: "anthropic".into(),
-                        protocol: ModelProtocol::AnthropicMessages,
-                        endpoint: "https://api.anthropic.com".into(),
-                        api_key: "k".into(),
-                        model: "claude-sonnet-4-5".into(),
-                        context_window: 128_000,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(4_096),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 4,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
+                run_cfg(
+                    Some("sess-anth-cal"),
+                    false,
+                    base_route(ModelProtocol::AnthropicMessages, "claude-sonnet-4-5", 128_000),
+                    4,
+                ),
                 |_| {},
             )
             .unwrap();
@@ -4018,356 +3578,110 @@ mod multi_step_text_tests {
 
     #[test]
     fn p1_17_checkpoint_failure_sets_attempt_cancel_and_aborts_stream_immediately() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let sid = "sess-ckpt-abort";
-
-        struct ConflictOnFirstDeltaCaller {
-            store: Store,
-            sid: String,
-            deltas_emitted: Arc<std::sync::atomic::AtomicUsize>,
-            saw_cancel: Arc<AtomicBool>,
-        }
-        impl ModelCaller for ConflictOnFirstDeltaCaller {
-            fn call(
-                &self,
-                _route: &ModelRouteConfig,
-                _req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                unreachable!("call_cancellable should be invoked")
-            }
-
-            fn call_cancellable(
-                &self,
-                _route: &ModelRouteConfig,
-                _req: &StructuredModelRequest,
-                params: &CallParams,
-                _stream: bool,
-                on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                // Bump persisted revision out-of-band so the first streaming checkpoint hits StateConflict.
-                let key = format!("session_state:{}", self.sid);
-                let _ = self.store.set_kv(
-                    &key,
-                    &serde_json::to_value(PersistedSessionState {
-                        history: vec![],
-                        policy: EffectivePolicy::default(),
-                        activated_tools: vec![],
-                        usage: TokenUsage::default(),
-                        revision: 99,
-                        token_calibration: 1.0,
-                        effective_context_window: None,
-                        effective_context_model: None,
-                    })
-                    .unwrap(),
-                );
-                for i in 0..10 {
-                    if params
-                        .cancel
-                        .as_ref()
-                        .is_some_and(|c| c.load(Ordering::SeqCst))
-                    {
-                        self.saw_cancel.store(true, Ordering::SeqCst);
-                        return Err(LlmError::Cancelled);
-                    }
-                    self.deltas_emitted.fetch_add(1, Ordering::SeqCst);
-                    on_delta(ModelStreamDelta::Text(format!("chunk-{i} ")));
-                }
-                Ok(NormalizedModelResponse {
-                    response_id: Some("r1".into()),
-                    response_model: Some("m".into()),
-                    content: "finished".into(),
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                })
-            }
-        }
-
-        let deltas_emitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let deltas_emitted = Arc::new(AtomicUsize::new(0));
         let saw_cancel = Arc::new(AtomicBool::new(false));
         let outer_cancel = Arc::new(AtomicBool::new(false));
-        let engine = AgentEngine::new(
-            store.clone(),
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            Arc::new(ConflictOnFirstDeltaCaller {
-                store,
-                sid: sid.into(),
-                deltas_emitted: Arc::clone(&deltas_emitted),
-                saw_cancel: Arc::clone(&saw_cancel),
-            }),
-        );
-        let ctx = ToolContext::new(dir.path());
-        let err = engine
-            .run(
-                &ctx,
-                "stream",
-                AgentRunConfig {
-                    session_id: Some(sid.into()),
-                    resume: false,
-                    route: ModelRouteConfig {
-                        connection_id: "openai".into(),
-                        protocol: ModelProtocol::OpenAiChat,
-                        endpoint: "http://127.0.0.1:9".into(),
-                        api_key: "k".into(),
-                        model: "gpt-4o".into(),
-                        context_window: 128_000,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(1_024),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 2,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: true,
-                    json_schema: None,
-                    cancel: Arc::clone(&outer_cancel),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
-                |_| {},
-            )
-            .expect_err("checkpoint conflict must abort turn");
+        let store_c = env.store.clone();
+        let dir_c = env.path().to_path_buf();
+        let deltas_c = Arc::clone(&deltas_emitted);
+        let saw_cancel_c = Arc::clone(&saw_cancel);
+        let caller = cancellable_fn_caller(move |_, _, params, _, on_delta| {
+            seed_persisted_state(&store_c, sid, "conflict", &dir_c, vec![], 99);
+            for i in 0..10 {
+                if params.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    saw_cancel_c.store(true, Ordering::SeqCst);
+                    return Err(LlmError::Cancelled);
+                }
+                deltas_c.fetch_add(1, Ordering::SeqCst);
+                on_delta(ModelStreamDelta::Text(format!("chunk-{i} ")));
+            }
+            Ok(text_response("r1", "finished"))
+        });
+        let mut cfg = run_cfg(Some(sid), false, base_route(ModelProtocol::OpenAiChat, "gpt-4o", 128_000), 2);
+        cfg.stream = true;
+        cfg.cancel = Arc::clone(&outer_cancel);
+        let err = env.engine(caller).run(&env.ctx, "stream", cfg, |_| {}).expect_err("checkpoint conflict must abort turn");
 
         assert!(
             matches!(err, AgentError::ConcurrentSessionConflict { .. }),
             "expected ConcurrentSessionConflict, got {err:?}"
         );
-        assert!(
-            saw_cancel.load(Ordering::SeqCst),
-            "attempt-cancel flag must be set immediately when checkpoint fails"
-        );
-        assert_eq!(
-            deltas_emitted.load(Ordering::SeqCst),
-            1,
-            "stream must abort right after the first failing checkpoint delta"
-        );
-        assert!(
-            !outer_cancel.load(Ordering::SeqCst),
-            "outer cfg.cancel must not be mutated by checkpoint failure"
-        );
+        assert!(saw_cancel.load(Ordering::SeqCst), "attempt-cancel flag must be set immediately when checkpoint fails");
+        assert_eq!(deltas_emitted.load(Ordering::SeqCst), 1, "stream must abort right after the first failing checkpoint delta");
+        assert!(!outer_cancel.load(Ordering::SeqCst), "outer cfg.cancel must not be mutated by checkpoint failure");
     }
 
     #[test]
     fn p1_18_set_workspace_applies_immediately_to_subsequent_tools_in_same_batch() {
-        let dir_old = tempfile::tempdir().unwrap();
+        let env = TestEnv::new();
         let dir_new = tempfile::tempdir().unwrap();
-        std::fs::write(dir_old.path().join("marker.txt"), "OLD_WS").unwrap();
+        std::fs::write(env.path().join("marker.txt"), "OLD_WS").unwrap();
         std::fs::write(dir_new.path().join("marker.txt"), "NEW_WS").unwrap();
-        let new_ws_str = dir_new.path().display().to_string();
-
-        struct BatchWorkspaceCaller {
-            new_ws: String,
-            calls: std::sync::atomic::AtomicUsize,
-            observed_tool_output: Arc<Mutex<String>>,
-        }
-        impl ModelCaller for BatchWorkspaceCaller {
-            fn call(
-                &self,
-                _route: &ModelRouteConfig,
-                req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let n = self.calls.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("b1".into()),
-                        response_model: Some("m".into()),
-                        content: String::new(),
-                        reasoning: None,
-                        tool_calls: vec![
-                            ModelToolCall {
-                                call_id: "c_ws".into(),
-                                name: "set_workspace".into(),
-                                arguments: json!({"path": self.new_ws}),
-                            },
-                            ModelToolCall {
-                                call_id: "c_read".into(),
-                                name: "read_file".into(),
-                                arguments: json!({"path": "marker.txt"}),
-                            },
-                        ],
-                        stop_reason: ModelStopReason::ToolCalls,
-                        usage: TokenUsage::default(),
-                        continuation: None,
-                    })
-                } else {
-                    for msg in &req.history {
-                        if let HistoryMessage::Tool {
-                            call_id, payload, ..
-                        } = msg
-                        {
-                            if call_id == "c_read" {
-                                *self.observed_tool_output.lock().unwrap() =
-                                    payload.to_model_string();
-                            }
-                        }
-                    }
-                    Ok(NormalizedModelResponse {
-                        response_id: Some("b2".into()),
-                        response_model: Some("m".into()),
-                        content: "switched and read".into(),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        stop_reason: ModelStopReason::Stop,
-                        usage: TokenUsage::default(),
-                        continuation: None,
-                    })
-                }
-            }
-        }
+        let new_ws = dir_new.path().display().to_string();
 
         let observed = Arc::new(Mutex::new(String::new()));
-        let store = Store::open_in_memory().unwrap();
-        let engine = AgentEngine::new(
-            store,
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            Arc::new(BatchWorkspaceCaller {
-                new_ws: new_ws_str,
-                calls: std::sync::atomic::AtomicUsize::new(0),
-                observed_tool_output: Arc::clone(&observed),
-            }),
-        );
-        let ctx = ToolContext::new(dir_old.path());
-        let res = engine
+        let observed_c = Arc::clone(&observed);
+        let calls = AtomicUsize::new(0);
+        let caller = fn_caller(move |_, req, _, _| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(tool_response(
+                    "b1",
+                    vec![
+                        tool_call("c_ws", "set_workspace", json!({"path": new_ws})),
+                        tool_call("c_read", "read_file", json!({"path": "marker.txt"})),
+                    ],
+                ))
+            } else {
+                for msg in &req.history {
+                    if let HistoryMessage::Tool { call_id, payload, .. } = msg {
+                        if call_id == "c_read" {
+                            *observed_c.lock().unwrap() = payload.to_model_string();
+                        }
+                    }
+                }
+                Ok(text_response("b2", "switched and read"))
+            }
+        });
+        let res = env
+            .engine(caller)
             .run(
-                &ctx,
+                &env.ctx,
                 "switch and read",
-                AgentRunConfig {
-                    session_id: Some("sess-batch-ws".into()),
-                    resume: false,
-                    route: ModelRouteConfig {
-                        connection_id: "openai".into(),
-                        protocol: ModelProtocol::OpenAiChat,
-                        endpoint: "http://127.0.0.1:9".into(),
-                        api_key: "k".into(),
-                        model: "gpt-4o".into(),
-                        context_window: 128_000,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(1_024),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 4,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
+                run_cfg(Some("sess-batch-ws"), false, base_route(ModelProtocol::OpenAiChat, "gpt-4o", 128_000), 4),
                 |_| {},
             )
             .unwrap();
         assert_eq!(res.final_text, "switched and read");
         let read_out = observed.lock().unwrap().clone();
-        assert!(
-            read_out.contains("NEW_WS"),
-            "subsequent read_file in same batch must read from new workspace, got: {read_out}"
-        );
-        assert!(
-            !read_out.contains("OLD_WS"),
-            "subsequent read_file must not read from old workspace: {read_out}"
-        );
+        assert!(read_out.contains("NEW_WS"), "subsequent read_file in same batch must read from new workspace, got: {read_out}");
+        assert!(!read_out.contains("OLD_WS"), "subsequent read_file must not read from old workspace: {read_out}");
     }
 
     #[test]
     fn reactive_image_fallback_strips_media_and_retries_when_provider_rejects_vision() {
-        use std::sync::atomic::AtomicUsize;
-
-        struct VisionRejectThenOkCaller {
-            calls: AtomicUsize,
-            saw_image_first: AtomicBool,
-            saw_omission_second: AtomicBool,
-        }
-
-        impl ModelCaller for VisionRejectThenOkCaller {
-            fn call(
-                &self,
-                _route: &ModelRouteConfig,
-                req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let n = self.calls.fetch_add(1, Ordering::SeqCst);
-                let has_img = request_has_image_media(req);
-                if n == 0 {
-                    self.saw_image_first.store(has_img, Ordering::SeqCst);
-                    return Err(LlmError::Status {
-                        status: 400,
-                        body: "model 'custom-text-only' does not support image_url inputs".into(),
-                    });
-                }
-                assert!(
-                    !has_img,
-                    "retry request after image rejection must strip image media"
-                );
-                let has_note = req.history.iter().any(|m| match m {
-                    HistoryMessage::User { content, .. } => content.contains("Media omitted"),
-                    _ => false,
+        let env = TestEnv::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let saw_image_first = Arc::new(AtomicBool::new(false));
+        let saw_omission_second = Arc::new(AtomicBool::new(false));
+        let (calls_c, saw_img_c, saw_omit_c) = (Arc::clone(&calls), Arc::clone(&saw_image_first), Arc::clone(&saw_omission_second));
+        let caller = fn_caller(move |_, req, _, _| {
+            let has_img = request_has_image_media(req);
+            if calls_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                saw_img_c.store(has_img, Ordering::SeqCst);
+                return Err(LlmError::Status {
+                    status: 400,
+                    body: "model 'custom-text-only' does not support image_url inputs".into(),
                 });
-                self.saw_omission_second.store(has_note, Ordering::SeqCst);
-                Ok(NormalizedModelResponse {
-                    response_id: Some("r_ok".into()),
-                    response_model: Some("custom-text-only".into()),
-                    content: "fallback succeeded".into(),
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                })
             }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let caller = Arc::new(VisionRejectThenOkCaller {
-            calls: AtomicUsize::new(0),
-            saw_image_first: AtomicBool::new(false),
-            saw_omission_second: AtomicBool::new(false),
+            assert!(!has_img, "retry request after image rejection must strip image media");
+            let has_note = req.history.iter().any(|m| {
+                matches!(m, HistoryMessage::User { content, .. } if content.contains("Media omitted"))
+            });
+            saw_omit_c.store(has_note, Ordering::SeqCst);
+            Ok(text_response("r_ok", "fallback succeeded"))
         });
-        let engine = AgentEngine::new(
-            store,
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            caller.clone(),
-        );
-        let ctx = ToolContext::new(dir.path());
         let png_att = MediaAttachment {
             mime_type: "image/png".into(),
             filename: "score.png".into(),
@@ -4375,611 +3689,181 @@ mod multi_step_text_tests {
             raw_bytes_len: 8,
             sha256: "testsha256".into(),
         };
-        let res = engine
+        let res = env
+            .engine(caller)
             .run_with_media(
-                &ctx,
+                &env.ctx,
                 "inspect this image",
                 vec![png_att],
-                AgentRunConfig {
-                    session_id: Some("sess-vision-fallback".into()),
-                    resume: false,
-                    route: ModelRouteConfig {
-                        connection_id: "custom".into(),
-                        protocol: ModelProtocol::OpenAiChat,
-                        endpoint: "http://127.0.0.1:9".into(),
-                        api_key: "k".into(),
-                        model: "custom-text-only".into(),
-                        context_window: 128_000,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(1_024),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(), // undeclared -> optimistic image_input=true
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 4,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
+                run_cfg(Some("sess-vision-fallback"), false, base_route(ModelProtocol::OpenAiChat, "custom-text-only", 128_000), 4),
                 |_| {},
             )
             .unwrap();
         assert_eq!(res.final_text, "fallback succeeded");
-        assert!(caller.saw_image_first.load(Ordering::SeqCst));
-        assert!(caller.saw_omission_second.load(Ordering::SeqCst));
-        assert_eq!(caller.calls.load(Ordering::SeqCst), 2);
+        assert!(saw_image_first.load(Ordering::SeqCst));
+        assert!(saw_omission_second.load(Ordering::SeqCst));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
     fn compaction_summary_bidirectional_sampling_preserves_head_goal_and_latest_tail_progress() {
-        let mut slice = vec![HistoryMessage::User {
-            content: "ORIGINAL_GOAL_MARKER: migrate billing service to Rust".into(),
-            media: vec![],
-        }];
+        let mut slice = vec![user_msg("ORIGINAL_GOAL_MARKER: migrate billing service to Rust")];
         for i in 0..40 {
-            slice.push(HistoryMessage::Assistant {
-                content: format!("Middle step {i}: {}", "filler ".repeat(160)),
-                reasoning: None,
-                tool_calls: vec![],
-                continuation: None,
-            });
+            slice.push(assistant_msg(format!("Middle step {i}: {}", "filler ".repeat(160)), vec![]));
         }
-        slice.push(HistoryMessage::Assistant {
-            content: "LATEST_CRITICAL_DISCOVERY: webhook HMAC bug fixed in src/billing.rs".into(),
-            reasoning: None,
-            tool_calls: vec![],
-            continuation: None,
-        });
+        slice.push(assistant_msg("LATEST_CRITICAL_DISCOVERY: webhook HMAC bug fixed in src/billing.rs", vec![]));
 
         let req = build_compaction_summary_request(&slice, false, 1024);
         let HistoryMessage::User { content, .. } = &req.history[0] else {
             panic!("expected user summary prompt");
         };
-        assert!(
-            content.contains("ORIGINAL_GOAL_MARKER"),
-            "head original goal must be preserved"
-        );
-        assert!(
-            content.contains("LATEST_CRITICAL_DISCOVERY"),
-            "tail latest critical progress must NEVER be truncated away"
-        );
+        assert!(content.contains("ORIGINAL_GOAL_MARKER"), "head original goal must be preserved");
+        assert!(content.contains("LATEST_CRITICAL_DISCOVERY"), "tail latest critical progress must NEVER be truncated away");
         assert!(content.contains("middle messages omitted"));
     }
 
     #[test]
     fn context_aware_cjk_auto_recall_respects_supersedes_privacy_and_pre_compaction_flush() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let now = now_ms();
+        let put_mem = |id: &str, title: &str, content: &str, tags: Vec<&str>, ts: i64, meta: Option<Value>| {
+            env.store
+                .upsert_memory(&MemoryItem {
+                    id: id.into(),
+                    namespace: "default".into(),
+                    title: title.into(),
+                    content: content.into(),
+                    tags: tags.into_iter().map(Into::into).collect(),
+                    created_at_ms: ts,
+                    updated_at_ms: ts,
+                })
+                .unwrap();
+            if let Some(m) = meta {
+                env.store.put_module_record("memory_meta", id, &m).unwrap();
+            }
+        };
+        put_mem("m-old", "部署方式", "以前部署用手工 SSH。", vec![], now - 10_000, Some(json!({"superseded_by": "m-new", "sensitivity": "normal"})));
+        put_mem("m-new", "部署方式偏好", "生产部署统一使用 Docker Compose 和蓝绿发布。", vec!["部署"], now, None);
+        put_mem("m-secret", "部署密钥提示", "生产部署内部跳板机密钥路径。", vec!["部署"], now, Some(json!({"sensitivity": "sensitive", "importance": 1.0})));
 
-        // Superseded old memory
-        store
-            .upsert_memory(&MemoryItem {
-                id: "m-old".into(),
-                namespace: "default".into(),
-                title: "部署方式".into(),
-                content: "以前部署用手工 SSH。".into(),
-                tags: vec![],
-                created_at_ms: now - 10_000,
-                updated_at_ms: now - 10_000,
-            })
-            .unwrap();
-        store
-            .put_module_record(
-                "memory_meta",
-                "m-old",
-                &json!({"superseded_by": "m-new", "sensitivity": "normal"}),
-            )
-            .unwrap();
-
-        // Active Chinese preference
-        store
-            .upsert_memory(&MemoryItem {
-                id: "m-new".into(),
-                namespace: "default".into(),
-                title: "部署方式偏好".into(),
-                content: "生产部署统一使用 Docker Compose 和蓝绿发布。".into(),
-                tags: vec!["部署".into()],
-                created_at_ms: now,
-                updated_at_ms: now,
-            })
-            .unwrap();
-
-        // Sensitive memory that MUST NOT be recalled on external cloud routes
-        store
-            .upsert_memory(&MemoryItem {
-                id: "m-secret".into(),
-                namespace: "default".into(),
-                title: "部署密钥提示".into(),
-                content: "生产部署内部跳板机密钥路径。".into(),
-                tags: vec!["部署".into()],
-                created_at_ms: now,
-                updated_at_ms: now,
-            })
-            .unwrap();
-        store
-            .put_module_record(
-                "memory_meta",
-                "m-secret",
-                &json!({"sensitivity": "sensitive", "importance": 1.0}),
-            )
-            .unwrap();
-
-        // Context-aware query on anaphoric "继续" picks up prior turn topic "部署方案"
-        let history = vec![
-            HistoryMessage::User {
-                content: "帮我检查一下生产部署方案".into(),
-                media: vec![],
-            },
-            HistoryMessage::User {
-                content: "继续".into(),
-                media: vec![],
-            },
-        ];
+        let history = vec![user_msg("帮我检查一下生产部署方案"), user_msg("继续")];
         let q = extract_context_aware_recall_query("继续", &history);
-        let hits = recall_scoped_memories(&store, &q, dir.path(), "sess-cjk", 5, 800, true);
+        let hits = recall_scoped_memories(&env.store, &q, env.path(), "sess-cjk", 5, 800, true);
         assert_eq!(hits.len(), 1, "expected only active non-sensitive Chinese memory: {hits:?}");
         assert_eq!(hits[0].id, "m-new");
 
-        // Pre-compaction flush persists user directives before Tier-2 folds them
-        let ws_ns = workspace_memory_namespace(dir.path());
+        let ws_ns = workspace_memory_namespace(env.path());
         flush_durable_memories_before_fold(
-            &store,
+            &env.store,
             &ws_ns,
             "sess-cjk",
-            &[HistoryMessage::User {
-                content: "记住：以后所有数据库迁移脚本必须提供回滚方案。".into(),
-                media: vec![],
-            }],
+            &[user_msg("记住：以后所有数据库迁移脚本必须提供回滚方案。")],
         );
-        let flushed_hits =
-            recall_scoped_memories(&store, "数据库迁移回滚方案", dir.path(), "sess-cjk", 5, 800, true);
+        let flushed_hits = recall_scoped_memories(&env.store, "数据库迁移回滚方案", env.path(), "sess-cjk", 5, 800, true);
         assert!(
             flushed_hits.iter().any(|m| m.content.contains("回滚方案")),
             "pre-compaction flush must persist durable directive into SQLite: {flushed_hits:?}"
         );
     }
 
+    fn make_overflow_window_caller(
+        seen_windows: Arc<Mutex<Vec<usize>>>,
+        err_body: &'static str,
+        ok_text: &'static str,
+    ) -> Arc<dyn ModelCaller> {
+        fn_caller(move |route, req, _, _| {
+            let is_summarizer = req.frozen_system_prefix.iter().any(|b| b.id == "compaction_summarizer");
+            if !is_summarizer {
+                seen_windows.lock().unwrap().push(route.context_window);
+            }
+            if route.context_window > 65_536 {
+                return Err(LlmError::Status { status: 400, body: err_body.into() });
+            }
+            Ok(text_response("r_ok", if is_summarizer { "Concise compacted summary" } else { ok_text }))
+        })
+    }
+
     #[test]
     fn context_window_defaults_to_256k_and_halves_dynamically_on_overflow() {
-        struct HalvingOverflowCaller {
-            seen_windows: Mutex<Vec<usize>>,
-        }
-        impl ModelCaller for HalvingOverflowCaller {
-            fn call(
-                &self,
-                route: &ModelRouteConfig,
-                req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let is_summarizer = req
-                    .frozen_system_prefix
-                    .iter()
-                    .any(|b| b.id == "compaction_summarizer");
-                if !is_summarizer {
-                    self.seen_windows.lock().unwrap().push(route.context_window);
-                }
-                // Simulate a model whose true window is ~64K while undeclared (0 -> 256K default):
-                // Generic overflow error without explicit number must halve 262_144 -> 131_072 -> 65_536.
-                if route.context_window > 65_536 {
-                    return Err(LlmError::Status {
-                        status: 400,
-                        body: r#"{"error":{"code":"context_length_exceeded","message":"Prompt is too long for this model."}}"#.into(),
-                    });
-                }
-                Ok(NormalizedModelResponse {
-                    response_id: None,
-                    response_model: None,
-                    content: if is_summarizer {
-                        "Concise compacted summary".into()
-                    } else {
-                        "recovered after dynamic halving".into()
-                    },
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let sid = "sess-dynamic-halve";
         let big = "context_payload_token_".repeat(120);
         let initial_history: Vec<HistoryMessage> = (0..18)
-            .flat_map(|i| {
-                [
-                    HistoryMessage::User {
-                        content: format!("User turn {i}: {big}"),
-                        media: vec![],
-                    },
-                    HistoryMessage::Assistant {
-                        content: format!("Assistant turn {i}: {big}"),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        continuation: None,
-                    },
-                ]
-            })
+            .flat_map(|i| [user_msg(format!("User turn {i}: {big}")), assistant_msg(format!("Assistant turn {i}: {big}"), vec![])])
             .collect();
-        store
-            .set_kv(
-                &format!("session_state:{sid}"),
-                &serde_json::to_value(PersistedSessionState {
-                    history: initial_history,
-                    policy: EffectivePolicy::default(),
-                    activated_tools: vec![],
-                    usage: TokenUsage::default(),
-                    revision: 1,
-                    token_calibration: 1.0,
-                    effective_context_window: None,
-                    effective_context_model: None,
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        store
-            .upsert_session(&Session {
-                id: sid.into(),
-                title: "Dynamic Halve Test".into(),
-                workspace_root: dir.path().display().to_string(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .unwrap();
+        seed_persisted_state(&env.store, sid, "Dynamic Halve Test", env.path(), initial_history, 1);
 
-        let caller = Arc::new(HalvingOverflowCaller {
-            seen_windows: Mutex::new(Vec::new()),
-        });
-        let tools = Arc::new(ToolRegistry::with_builtin_tools());
-        let engine = AgentEngine::new(store.clone(), tools, caller.clone());
-        let ctx = ToolContext::new(dir.path());
-        let make_cfg = || AgentRunConfig {
-            session_id: Some(sid.into()),
-            resume: true,
-            route: ModelRouteConfig {
-                connection_id: "mock".into(),
-                protocol: ModelProtocol::OpenAiChat,
-                endpoint: "http://127.0.0.1:1/v1".into(),
-                api_key: String::new(),
-                model: "undeclared-window-model".into(),
-                // Undeclared context window (0) must resolve to Core default 256K (262_144)
-                context_window: 0,
-                compact_threshold_tokens: None,
-                max_output_tokens: Some(4096),
-                temperature: None,
-                top_p: None,
-                top_k: None,
-                reasoning_effort: None,
-                prompt_cache_key: None,
-                capabilities: ModelCapabilities::default(),
-            },
-            frozen_system_blocks: vec![],
-            host_capabilities: HostCapabilities::default(),
-            policy: EffectivePolicy {
-                profile: PermissionProfile::AllowAll,
-                workspace_trusted: true,
-                network_allowed: true,
-                rules: vec![],
-                plan_mode: false,
-            },
-            hooks: HookRunner::default(),
-            approval: None,
-            max_steps: 2,
-            force_tool_set: ForceToolSet::Auto,
-            stream: false,
-            json_schema: None,
-            cancel: Arc::new(AtomicBool::new(false)),
-            auto_recall_memory: false,
-            inbox: None,
-        };
-
-        let res = engine.run(&ctx, "Continue work", make_cfg(), |_| {}).unwrap();
-        assert_eq!(res.final_text, "recovered after dynamic halving");
-        let windows_turn1 = caller.seen_windows.lock().unwrap().clone();
-        assert_eq!(
-            windows_turn1,
-            vec![262_144, 131_072, 65_536],
-            "undeclared window must start at 256K and dynamically halve on overflow: {windows_turn1:?}"
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let caller = make_overflow_window_caller(
+            Arc::clone(&seen),
+            r#"{"error":{"code":"context_length_exceeded","message":"Prompt is too long for this model."}}"#,
+            "recovered after dynamic halving",
         );
+        let engine = env.engine(caller);
+        let make_cfg = || run_cfg(Some(sid), true, base_route(ModelProtocol::OpenAiChat, "undeclared-window-model", 0), 2);
+
+        let res = engine.run(&env.ctx, "Continue work", make_cfg(), |_| {}).unwrap();
+        assert_eq!(res.final_text, "recovered after dynamic halving");
+        let windows_turn1 = seen.lock().unwrap().clone();
+        assert_eq!(windows_turn1, vec![262_144, 131_072, 65_536], "undeclared window must start at 256K and dynamically halve on overflow: {windows_turn1:?}");
 
         let saved: PersistedSessionState =
-            serde_json::from_value(store.get_kv(&format!("session_state:{sid}")).unwrap().unwrap())
-                .unwrap();
+            serde_json::from_value(env.store.get_kv(&format!("session_state:{sid}")).unwrap().unwrap()).unwrap();
         assert_eq!(saved.effective_context_window, Some(65_536));
-        assert_eq!(
-            saved.effective_context_model.as_deref(),
-            Some("undeclared-window-model")
-        );
+        assert_eq!(saved.effective_context_model.as_deref(), Some("undeclared-window-model"));
 
-        // Next resumed turn on the same model must start directly at the learned 65_536 window
-        // without triggering repeated 256K -> 128K overflows!
-        caller.seen_windows.lock().unwrap().clear();
-        let res2 = engine.run(&ctx, "Next turn", make_cfg(), |_| {}).unwrap();
+        seen.lock().unwrap().clear();
+        let res2 = engine.run(&env.ctx, "Next turn", make_cfg(), |_| {}).unwrap();
         assert_eq!(res2.final_text, "recovered after dynamic halving");
-        assert_eq!(
-            *caller.seen_windows.lock().unwrap(),
-            vec![65_536],
-            "resumed session must reuse learned halved context window"
-        );
+        assert_eq!(*seen.lock().unwrap(), vec![65_536], "resumed session must reuse learned halved context window");
     }
 
     #[test]
     fn context_window_converges_directly_when_overflow_error_reports_exact_limit() {
-        struct ExactLimitOverflowCaller {
-            seen_windows: Mutex<Vec<usize>>,
-        }
-        impl ModelCaller for ExactLimitOverflowCaller {
-            fn call(
-                &self,
-                route: &ModelRouteConfig,
-                req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                let is_summarizer = req
-                    .frozen_system_prefix
-                    .iter()
-                    .any(|b| b.id == "compaction_summarizer");
-                if !is_summarizer {
-                    self.seen_windows.lock().unwrap().push(route.context_window);
-                }
-                if route.context_window > 65_536 {
-                    return Err(LlmError::Status {
-                        status: 400,
-                        body: r#"{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 65536 tokens."}}"#.into(),
-                    });
-                }
-                Ok(NormalizedModelResponse {
-                    response_id: None,
-                    response_model: None,
-                    content: if is_summarizer {
-                        "Compact summary".into()
-                    } else {
-                        "converged directly".into()
-                    },
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
+        let env = TestEnv::new();
         let sid = "sess-exact-limit";
         let big = "exact_limit_payload_".repeat(120);
         let initial_history: Vec<HistoryMessage> = (0..12)
-            .flat_map(|i| {
-                [
-                    HistoryMessage::User {
-                        content: format!("User {i}: {big}"),
-                        media: vec![],
-                    },
-                    HistoryMessage::Assistant {
-                        content: format!("Assistant {i}: {big}"),
-                        reasoning: None,
-                        tool_calls: vec![],
-                        continuation: None,
-                    },
-                ]
-            })
+            .flat_map(|i| [user_msg(format!("User {i}: {big}")), assistant_msg(format!("Assistant {i}: {big}"), vec![])])
             .collect();
-        store
-            .set_kv(
-                &format!("session_state:{sid}"),
-                &serde_json::to_value(PersistedSessionState {
-                    history: initial_history,
-                    policy: EffectivePolicy::default(),
-                    activated_tools: vec![],
-                    usage: TokenUsage::default(),
-                    revision: 1,
-                    token_calibration: 1.0,
-                    effective_context_window: None,
-                    effective_context_model: None,
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        store
-            .upsert_session(&Session {
-                id: sid.into(),
-                title: "Exact Limit".into(),
-                workspace_root: dir.path().display().to_string(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .unwrap();
+        seed_persisted_state(&env.store, sid, "Exact Limit", env.path(), initial_history, 1);
 
-        let caller = Arc::new(ExactLimitOverflowCaller {
-            seen_windows: Mutex::new(Vec::new()),
-        });
-        let engine = AgentEngine::new(
-            store.clone(),
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            caller.clone(),
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let caller = make_overflow_window_caller(
+            Arc::clone(&seen),
+            r#"{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 65536 tokens."}}"#,
+            "converged directly",
         );
-        let res = engine
-            .run(
-                &ToolContext::new(dir.path()),
-                "Continue",
-                AgentRunConfig {
-                    session_id: Some(sid.into()),
-                    resume: true,
-                    route: ModelRouteConfig {
-                        connection_id: "mock".into(),
-                        protocol: ModelProtocol::OpenAiChat,
-                        endpoint: "http://127.0.0.1:1/v1".into(),
-                        api_key: String::new(),
-                        model: "exact-limit-model".into(),
-                        context_window: 0,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(4096),
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: ModelCapabilities::default(),
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 2,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
-                |_| {},
-            )
+        let res = env
+            .engine(caller)
+            .run(&env.ctx, "Continue", run_cfg(Some(sid), true, base_route(ModelProtocol::OpenAiChat, "exact-limit-model", 0), 2), |_| {})
             .unwrap();
         assert_eq!(res.final_text, "converged directly");
-        assert_eq!(
-            *caller.seen_windows.lock().unwrap(),
-            vec![262_144, 65_536],
-            "must jump directly from 262_144 to reported 65_536 in one step"
-        );
+        assert_eq!(*seen.lock().unwrap(), vec![262_144, 65_536], "must jump directly from 262_144 to reported 65_536 in one step");
     }
 
     #[test]
     fn reactive_sampling_fallback_strips_params_and_retries_when_provider_rejects_temperature() {
-        struct SamplingRejectingCaller {
-            seen: Mutex<Vec<(Option<f64>, Option<f64>, Option<u32>, bool)>>,
-        }
-        impl ModelCaller for SamplingRejectingCaller {
-            fn call(
-                &self,
-                route: &ModelRouteConfig,
-                _req: &StructuredModelRequest,
-                _stream: bool,
-                _on_delta: &mut dyn FnMut(ModelStreamDelta),
-            ) -> Result<NormalizedModelResponse, LlmError> {
-                self.seen.lock().unwrap().push((
-                    route.temperature,
-                    route.top_p,
-                    route.top_k,
-                    route.capabilities.sampling_parameters,
-                ));
-                if route.capabilities.sampling_parameters && route.temperature.is_some() {
-                    return Err(LlmError::Status {
-                        status: 400,
-                        body: r#"{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'temperature' is not supported with this model."}}"#.into(),
-                    });
-                }
-                Ok(NormalizedModelResponse {
-                    response_id: None,
-                    response_model: None,
-                    content: "sampling stripped ok".into(),
-                    reasoning: None,
-                    tool_calls: vec![],
-                    stop_reason: ModelStopReason::Stop,
-                    usage: TokenUsage::default(),
-                    continuation: None,
-                })
+        let env = TestEnv::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_c = Arc::clone(&seen);
+        let caller = fn_caller(move |route, _, _, _| {
+            seen_c.lock().unwrap().push((route.temperature, route.top_p, route.top_k, route.capabilities.sampling_parameters));
+            if route.capabilities.sampling_parameters && route.temperature.is_some() {
+                return Err(LlmError::Status {
+                    status: 400,
+                    body: r#"{"error":{"type":"invalid_request_error","message":"Unsupported parameter: 'temperature' is not supported with this model."}}"#.into(),
+                });
             }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open_in_memory().unwrap();
-        let caller = Arc::new(SamplingRejectingCaller {
-            seen: Mutex::new(Vec::new()),
+            Ok(text_response("r_ok", "sampling stripped ok"))
         });
-        let engine = AgentEngine::new(
-            store,
-            Arc::new(ToolRegistry::with_builtin_tools()),
-            caller.clone(),
-        );
-        let mut caps = ModelCapabilities::default();
-        caps.sampling_parameters = true;
-        let res = engine
-            .run(
-                &ToolContext::new(dir.path()),
-                "Hello",
-                AgentRunConfig {
-                    session_id: None,
-                    resume: false,
-                    route: ModelRouteConfig {
-                        connection_id: "mock".into(),
-                        protocol: ModelProtocol::OpenAiResponses,
-                        endpoint: "http://127.0.0.1:1/v1".into(),
-                        api_key: String::new(),
-                        model: "reasoning-model".into(),
-                        context_window: 262_144,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: Some(4096),
-                        temperature: Some(0.3),
-                        top_p: Some(0.9),
-                        top_k: Some(40),
-                        reasoning_effort: None,
-                        prompt_cache_key: None,
-                        capabilities: caps,
-                    },
-                    frozen_system_blocks: vec![],
-                    host_capabilities: HostCapabilities::default(),
-                    policy: EffectivePolicy {
-                        profile: PermissionProfile::AllowAll,
-                        workspace_trusted: true,
-                        network_allowed: true,
-                        rules: vec![],
-                        plan_mode: false,
-                    },
-                    hooks: HookRunner::default(),
-                    approval: None,
-                    max_steps: 2,
-                    force_tool_set: ForceToolSet::Auto,
-                    stream: false,
-                    json_schema: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    auto_recall_memory: false,
-                    inbox: None,
-                },
-                |_| {},
-            )
-            .unwrap();
+        let mut route = base_route(ModelProtocol::OpenAiResponses, "reasoning-model", 262_144);
+        route.temperature = Some(0.3);
+        route.top_p = Some(0.9);
+        route.top_k = Some(40);
+        route.capabilities = ModelCapabilities { sampling_parameters: true, ..ModelCapabilities::default() };
+        let res = env.engine(caller).run(&env.ctx, "Hello", run_cfg(None, false, route, 2), |_| {}).unwrap();
         assert_eq!(res.final_text, "sampling stripped ok");
-        assert_eq!(
-            *caller.seen.lock().unwrap(),
-            vec![
-                (Some(0.3), Some(0.9), Some(40), true),
-                (None, None, None, false),
-            ]
-        );
+        assert_eq!(*seen.lock().unwrap(), vec![(Some(0.3), Some(0.9), Some(40), true), (None, None, None, false)]);
     }
 }

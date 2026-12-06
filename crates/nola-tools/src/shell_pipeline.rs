@@ -24,6 +24,10 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::file_pipeline::{path_within_workspace, resolve_path};
+use crate::process_util::{
+    configure_process_group, drain_pipe_bounded, finish_pipe_readers, kill_process_group,
+    prune_exited_entries,
+};
 use crate::sandbox::build_shell_command;
 use crate::{ToolContext, ToolHandler};
 
@@ -221,48 +225,10 @@ fn drain_head_tail(reader: &mut dyn Read, target: &Mutex<HeadTailCapture>) {
     }
 }
 
-#[cfg(unix)]
-fn child_exited_without_reap(pid: libc::pid_t) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    #[cfg(target_os = "linux")]
-    let exited_pid = unsafe { info.si_pid() };
-    #[cfg(not(target_os = "linux"))]
-    let exited_pid = info.si_pid;
-    rc == 0 && exited_pid == pid
-}
+const SHELL_KILL_GRACE: Duration = Duration::from_millis(150);
 
-fn kill_process_group(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pgid = child.id() as libc::pid_t;
-        if pgid > 0 {
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
-            }
-            let grace_deadline = Instant::now() + Duration::from_millis(150);
-            while Instant::now() < grace_deadline {
-                if child_exited_without_reap(pgid) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(15));
-            }
-            // Send SIGKILL to the process group BEFORE reaping `child` so the PGID
-            // cannot be recycled while any SIGTERM-ignoring grandchild is still alive.
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+fn kill_shell_group(child: &mut Child) {
+    kill_process_group(child, SHELL_KILL_GRACE);
 }
 
 fn read_workspace_regular_artifact(workspace_root: &Path, path: &Path) -> Option<Vec<u8>> {
@@ -274,14 +240,6 @@ fn read_workspace_regular_artifact(workspace_root: &Path, path: &Path) -> Option
         return None;
     }
     fs::read(path).ok()
-}
-
-fn configure_process_group(cmd: &mut std::process::Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
 }
 
 struct BackgroundJob {
@@ -329,7 +287,7 @@ impl Drop for ShellExecutionPipeline {
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
                 let mut ch = job.child.lock().unwrap();
-                kill_process_group(&mut ch);
+                kill_shell_group(&mut ch);
             }
         }
     }
@@ -341,7 +299,7 @@ impl ShellExecutionPipeline {
             .map(|(_, job)| job).collect();
         for job in jobs {
             let mut child = job.child.lock().unwrap();
-            kill_process_group(&mut child);
+            kill_shell_group(&mut child);
             let mut exit = job.exit_code.lock().unwrap();
             if exit.is_none() {
                 *exit = Some(-1);
@@ -380,19 +338,9 @@ impl ShellExecutionPipeline {
         jobs: &mut BTreeMap<String, Arc<BackgroundJob>>,
         max_retained: usize,
     ) {
-        let mut exited: Vec<(u64, String)> = jobs
-            .iter()
-            .filter(|(_, job)| job.observed_exit_code().is_some())
-            .map(|(id, job)| (job.seq, id.clone()))
-            .collect();
-        if exited.len() <= max_retained {
-            return;
-        }
-        exited.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let to_evict = exited.len() - max_retained;
-        for (_, id) in exited.into_iter().take(to_evict) {
-            jobs.remove(&id);
-        }
+        prune_exited_entries(jobs, max_retained, |_, job| {
+            job.observed_exit_code().map(|_| job.seq)
+        });
     }
 
     fn spawn_background(&self, mut cmd: std::process::Command, raw_command: &str, owner: &str) -> Result<String, String> {
@@ -407,11 +355,11 @@ impl ShellExecutionPipeline {
         let mut readers = Vec::new();
         if let Some(mut stdout) = child.stdout.take() {
             let buf = Arc::clone(&out_buf);
-            readers.push(thread::spawn(move || drain_pipe(&mut stdout, &buf)));
+            readers.push(thread::spawn(move || drain_pipe_bounded(&mut stdout, &buf, MAX_CAPTURED_BYTES)));
         }
         if let Some(mut stderr) = child.stderr.take() {
             let buf = Arc::clone(&err_buf);
-            readers.push(thread::spawn(move || drain_pipe(&mut stderr, &buf)));
+            readers.push(thread::spawn(move || drain_pipe_bounded(&mut stderr, &buf, MAX_CAPTURED_BYTES)));
         }
 
         let (seq, id) = {
@@ -457,7 +405,7 @@ impl ShellExecutionPipeline {
         let mut cancelled = false;
         if stop {
             let mut ch = job.child.lock().unwrap();
-            kill_process_group(&mut ch);
+            kill_shell_group(&mut ch);
             *job.exit_code.lock().unwrap() = Some(-1);
         } else {
             let deadline = Instant::now() + Duration::from_millis(wait_ms);
@@ -496,21 +444,6 @@ impl ShellExecutionPipeline {
             res["cancelled"] = json!(true);
         }
         Ok(res)
-    }
-}
-
-fn drain_pipe(reader: &mut dyn Read, target: &Mutex<Vec<u8>>) {
-    let mut chunk = [0u8; 4096];
-    while let Ok(n) = reader.read(&mut chunk) {
-        if n == 0 {
-            break;
-        }
-        if let Ok(mut buf) = target.lock() {
-            let remaining = MAX_CAPTURED_BYTES.saturating_sub(buf.len());
-            if remaining > 0 {
-                buf.extend_from_slice(&chunk[..n.min(remaining)]);
-            }
-        }
     }
 }
 
@@ -733,13 +666,13 @@ impl ToolHandler for BashTool {
                         .is_some_and(|c| c.load(Ordering::Relaxed))
                     {
                         cancelled = true;
-                        kill_process_group(&mut child);
+                        kill_shell_group(&mut child);
                         reaped = true;
                         break 130;
                     }
                     if Instant::now() >= deadline {
                         timed_out = true;
-                        kill_process_group(&mut child);
+                        kill_shell_group(&mut child);
                         reaped = true;
                         break 124;
                     }
@@ -748,49 +681,19 @@ impl ToolHandler for BashTool {
                 Err(_) => break -1,
             }
         };
-        let pipes_finished = |out: &Option<thread::JoinHandle<()>>,
-                              err: &Option<thread::JoinHandle<()>>| {
-            out.as_ref().is_none_or(thread::JoinHandle::is_finished)
-                && err.as_ref().is_none_or(thread::JoinHandle::is_finished)
-        };
-        if !pipes_finished(&t_out, &t_err) {
-            let grace_deadline = (Instant::now() + Duration::from_millis(250)).min(deadline);
-            while !pipes_finished(&t_out, &t_err) {
-                if ctx
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::Relaxed))
-                {
-                    cancelled = true;
-                    exit_code = 130;
-                    break;
-                }
-                if Instant::now() >= grace_deadline {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            if !pipes_finished(&t_out, &t_err) {
-                if !reaped {
-                    kill_process_group(&mut child);
-                    reaped = true;
-                }
-                let kill_deadline = Instant::now() + Duration::from_millis(200);
-                while !pipes_finished(&t_out, &t_err) && Instant::now() < kill_deadline {
-                    thread::sleep(Duration::from_millis(10));
-                }
-            }
-        }
-        let _ = reaped;
-        if let Some(h) = t_out {
-            if h.is_finished() {
-                let _ = h.join();
-            }
-        }
-        if let Some(h) = t_err {
-            if h.is_finished() {
-                let _ = h.join();
-            }
+        let grace_deadline = (Instant::now() + Duration::from_millis(250)).min(deadline);
+        if finish_pipe_readers(
+            &mut child,
+            reaped,
+            t_out,
+            t_err,
+            grace_deadline,
+            SHELL_KILL_GRACE,
+            Duration::from_millis(200),
+            ctx.cancel.as_ref(),
+        ) {
+            cancelled = true;
+            exit_code = 130;
         }
         let duration_ms = started.elapsed().as_millis() as u64;
 

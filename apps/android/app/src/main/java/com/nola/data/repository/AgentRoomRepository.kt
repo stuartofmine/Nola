@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.data.local.AndroidApplicationRuntime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -85,7 +86,7 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
     }
     constructor(runtime: AndroidApplicationRuntime) : this({ runtime.execute(it) })
 
-    private val lenientJson = Json { ignoreUnknownKeys = true }
+    private val lenientJson = NolaJson.Default
 
     private inline fun <reified T> command(body: JsonObject, decoder: Json = lenientJson): T = decoder.decodeFromJsonElement(
         execute(buildJsonObject { put("type", "agent_room"); put("command", body) })
@@ -101,7 +102,7 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
 
     fun directory(): AgentDirectory = command(buildJsonObject { put("type", "directory") })
 
-    fun roleTemplates(): ExpertRoleCatalog = command<ExpertRoleCatalog>(buildJsonObject { put("type", "role_templates") }, Json { ignoreUnknownKeys = true }).validated()
+    fun roleTemplates(): ExpertRoleCatalog = command<ExpertRoleCatalog>(buildJsonObject { put("type", "role_templates") }, NolaJson.Default).validated()
 
     fun ensureForConversation(conversationId: String, atMs: Long = System.currentTimeMillis()): ConversationRoomAssociation =
         command(buildJsonObject {

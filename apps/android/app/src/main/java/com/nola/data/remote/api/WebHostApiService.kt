@@ -1,5 +1,6 @@
 package com.nola.data.remote.api
 
+import com.nola.core.NolaJson
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.remote.dto.AgentSettingsResponse
@@ -9,7 +10,6 @@ import com.nola.core.AndroidAgentPermissionMode
 import java.util.TimeZone
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -57,11 +57,7 @@ data class GitHubSkillInstallResult(
     @SerialName("manifest_loaded") val manifestLoaded: Boolean = false,
 )
 
-private val workspaceListingJson = Json {
-    ignoreUnknownKeys = true
-    encodeDefaults = true
-    coerceInputValues = true
-}
+private val workspaceListingJson = NolaJson.WireCoerced
 
 fun parseHostWorkspaceDirectoryListing(raw: JsonObject): HostWorkspaceDirectoryListing =
     workspaceListingJson.decodeFromJsonElement(raw)
@@ -281,21 +277,6 @@ interface WebHostApiService {
         answer: String?,
         pinnedCertificateSha256: String = "",
     ): JsonObject = error("v2 user-input response is unavailable")
-
-    suspend fun v2ListUiSurfaces(
-        hostBaseUrl: String,
-        token: String,
-        conversationId: String,
-        pinnedCertificateSha256: String = "",
-    ): JsonObject = error("v2 A2UI surfaces are unavailable")
-
-    suspend fun v2PreviewUiSurface(
-        hostBaseUrl: String,
-        token: String,
-        conversationId: String,
-        input: JsonObject,
-        pinnedCertificateSha256: String = "",
-    ): JsonObject = error("v2 A2UI preview is unavailable")
 
     suspend fun v2SubmitUiInteraction(
         hostBaseUrl: String,

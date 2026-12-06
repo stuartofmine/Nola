@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Messaging channel gateway routing, worker reconciliation, and webhook secret normalization.
 
+use crate::json_args::JsonValueExt;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,9 +39,7 @@ pub(super) fn reconcile_messaging_worker(
     workspace_root: &Path,
 ) -> bool {
     let snap = load_messaging_worker_snapshot(store);
-    let enabled = snap
-        .get("enabled")
-        .and_then(|v| v.as_bool())
+    let enabled = snap.bool_any(&["enabled"])
         .unwrap_or(false);
     let mut guard = worker_slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(prev) = guard.take() {
@@ -82,7 +81,7 @@ pub(super) fn handle_gateway_route(
         .get_kv("model_gateway_access")
         .ok()
         .flatten()
-        .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
+        .and_then(|v| v.bool_any(&["enabled"]))
         .unwrap_or(false);
     let expected_hash = store
         .get_kv("gateway_token_hash")
@@ -154,11 +153,7 @@ pub(super) fn handle_gateway_route(
     // Resolve requested `body["model"]` against `cfg.llm.connections` (and `web_model_profiles`)!
     let mut forward_body = raw_body.to_vec();
     if let Ok(mut parsed_body) = serde_json::from_slice::<Value>(raw_body) {
-        if let Some(req_model) = parsed_body
-            .get("model")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(req_model) = parsed_body.str_non_empty(&["model"])
             .map(ToString::to_string)
         {
             if let Some((conn_id, model_id)) =
@@ -313,8 +308,8 @@ pub(super) fn handle_gateway_route(
                 .and_then(|v| v.get("usage").cloned())
                 .map(|u| {
                     json!({
-                        "input_tokens": u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(|x| x.as_u64()),
-                        "output_tokens": u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(|x| x.as_u64())
+                        "input_tokens": u.u64_any(&["prompt_tokens", "input_tokens"]),
+                        "output_tokens": u.u64_any(&["completion_tokens", "output_tokens"])
                     })
                 })
                 .unwrap_or(Value::Null);
@@ -362,21 +357,18 @@ pub(super) fn load_messaging_worker_snapshot(store: &Store) -> Value {
         .ok()
         .flatten()
         .unwrap_or_else(|| json!({}));
-    let poll_secs = saved
-        .get("poll_seconds")
-        .or_else(|| saved.get("poll_interval_secs"))
-        .and_then(|v| v.as_i64())
+    let poll_secs = saved.i64_any(&["poll_seconds", "poll_interval_secs"])
         .unwrap_or(5)
         .clamp(1, 300);
     let mut out = json!({
-        "enabled": saved.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
-        "backend_url": saved.get("backend_url").or_else(|| saved.get("url")).and_then(|v| v.as_str()).unwrap_or(""),
-        "has_access_token": saved.get("has_access_token").and_then(|v| v.as_bool()).unwrap_or(false),
-        "execution_backend": saved.get("execution_backend").and_then(|v| v.as_str()).unwrap_or("nola"),
-        "turn_timeout_seconds": saved.get("turn_timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(600).clamp(30, 14400),
+        "enabled": saved.bool_any(&["enabled"]).unwrap_or(false),
+        "backend_url": saved.str_or(&["backend_url", "url"], ""),
+        "has_access_token": saved.bool_any(&["has_access_token"]).unwrap_or(false),
+        "execution_backend": saved.str_or(&["execution_backend"], "nola"),
+        "turn_timeout_seconds": saved.i64_any(&["turn_timeout_seconds"]).unwrap_or(600).clamp(30, 14400),
         "poll_seconds": poll_secs,
         "poll_interval_secs": poll_secs,
-        "project_root": saved.get("project_root").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
+        "project_root": saved.str_any(&["project_root"]).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
     });
     if let Some(dst) = out.as_object_mut() {
         for key in [
@@ -399,18 +391,11 @@ pub(super) fn channel_vault_secret_key(conn_id: &str) -> String {
 }
 
 pub(super) fn persist_channel_secret_and_normalize(store: &Store, raw: &Value) -> Value {
-    let conn_id = raw
-        .get("connection_id")
-        .or_else(|| raw.get("id"))
-        .and_then(|v| v.as_str())
+    let conn_id = raw.str_any(&["connection_id", "id"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    if let Some(secret) = raw
-        .get("webhook_secret")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(secret) = raw.str_non_empty(&["webhook_secret"])
     {
         if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
             let _ = vault.set_secret(&channel_vault_secret_key(&conn_id), secret);
@@ -425,47 +410,25 @@ pub(super) fn persist_channel_secret_and_normalize(store: &Store, raw: &Value) -
 }
 
 pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
-    let conn_id = raw
-        .get("connection_id")
-        .or_else(|| raw.get("id"))
-        .and_then(|v| v.as_str())
+    let conn_id = raw.str_any(&["connection_id", "id"])
         .filter(|s| !s.trim().is_empty())
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let kind = raw
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("telegram");
-    let display_name = raw
-        .get("display_name")
-        .or_else(|| raw.get("name"))
-        .and_then(|v| v.as_str())
+    let kind = raw.str_or(&["kind"], "telegram");
+    let display_name = raw.str_any(&["display_name", "name"])
         .unwrap_or(&conn_id);
-    let account_id = raw.get("account_id").and_then(|v| v.as_str()).unwrap_or("");
-    let credential_ref = raw
-        .get("credential_ref")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let webhook_secret_ref = raw
-        .get("webhook_secret_ref")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let verify_token_ref = raw
-        .get("verify_token_ref")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let account_id = raw.str_or(&["account_id"], "");
+    let credential_ref = raw.str_or(&["credential_ref"], "");
+    let webhook_secret_ref = raw.str_or(&["webhook_secret_ref"], "");
+    let verify_token_ref = raw.str_or(&["verify_token_ref"], "");
     let provider_config = raw
         .get("provider_config")
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let enabled = raw
-        .get("enabled")
-        .and_then(|v| v.as_bool())
+    let enabled = raw.bool_any(&["enabled"])
         .unwrap_or(false);
-    let state = raw
-        .get("state")
-        .and_then(|v| v.as_str())
+    let state = raw.str_any(&["state"])
         .unwrap_or(if enabled { "ready" } else { "disabled" });
     let has_vault_secret = Vault::open(resolve_vault_path_for_store(store))
         .ok()
@@ -475,9 +438,7 @@ pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
                 .flatten()
         })
         .is_some_and(|s| !s.trim().is_empty());
-    let has_legacy_secret = raw
-        .get("webhook_secret")
-        .and_then(|v| v.as_str())
+    let has_legacy_secret = raw.str_any(&["webhook_secret"])
         .is_some_and(|s| !s.trim().is_empty());
     let has_webhook_secret = has_vault_secret || has_legacy_secret;
 
@@ -487,9 +448,7 @@ pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
         .or_else(|| provider_config.get("webhook_url"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let updated_at_ms = raw
-        .get("updated_at_ms")
-        .and_then(|v| v.as_i64())
+    let updated_at_ms = raw.i64_any(&["updated_at_ms"])
         .unwrap_or_else(now_ms);
 
     let mut out = json!({
@@ -509,7 +468,7 @@ pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
         "has_webhook_secret": has_webhook_secret,
         "updated_at_ms": updated_at_ms
     });
-    if let Some(last_rx) = raw.get("last_received_at").and_then(|v| v.as_str()) {
+    if let Some(last_rx) = raw.str_any(&["last_received_at"]) {
         out["last_received_at"] = json!(last_rx);
     }
     // SEC-7: NEVER expose plaintext `webhook_secret` in API responses!
@@ -517,10 +476,7 @@ pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
 }
 
 pub(super) fn resolve_channel_webhook_secret(store: &Store, channel: &Value) -> String {
-    let conn_id = channel
-        .get("connection_id")
-        .or_else(|| channel.get("id"))
-        .and_then(|v| v.as_str())
+    let conn_id = channel.str_any(&["connection_id", "id"])
         .map(str::trim)
         .unwrap_or("");
     if !conn_id.is_empty() {
@@ -532,19 +488,11 @@ pub(super) fn resolve_channel_webhook_secret(store: &Store, channel: &Value) -> 
             }
         }
     }
-    if let Some(s) = channel
-        .get("webhook_secret")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(s) = channel.str_non_empty(&["webhook_secret"])
     {
         return s.to_string();
     }
-    if let Some(ref_name) = channel
-        .get("webhook_secret_ref")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(ref_name) = channel.str_non_empty(&["webhook_secret_ref"])
     {
         if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
             if let Ok(Some(sec)) = vault.get_secret(ref_name) {

@@ -212,7 +212,7 @@ class RustBuildCacheTests(unittest.TestCase):
 
     def test_mac_runtime_dependency_writer_escapes_paths_and_excludes_builds(self):
         fixture = self.root / 'runtime workspace'
-        for name in ['crates/target', 'third_party/a2ui/spec',
+        for name in ['crates/target',
                      'apps/macos/Resources/NolaBuiltInSkills.bundle', 'target/debug']:
             (fixture / name).mkdir(parents=True, exist_ok=True)
         resource = fixture / 'crates/model # catalog.json'

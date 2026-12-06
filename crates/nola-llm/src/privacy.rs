@@ -355,6 +355,47 @@ fn secret_field(name: &str) -> bool {
     )
 }
 
+fn replace_fixed_patterns(text: &mut String, pairs: &[(&Regex, &str)]) -> usize {
+    let mut total = 0usize;
+    for (pattern, replacement) in pairs {
+        let mut hits = 0usize;
+        if let Cow::Owned(result) = pattern.replace_all(text, |_: &Captures<'_>| {
+            hits = hits.saturating_add(1);
+            *replacement
+        }) {
+            *text = result;
+        }
+        total = total.saturating_add(hits);
+    }
+    total
+}
+
+fn redact_userinfo_in_place(text: &mut String) -> usize {
+    let mut hits = 0usize;
+    if let Cow::Owned(result) = USERINFO.replace_all(text, |c: &Captures<'_>| {
+        if &c[2] == "[CREDENTIAL]" || &c[2] == "[REDACTED]" {
+            c[0].to_string()
+        } else {
+            hits = hits.saturating_add(1);
+            format!("{}[CREDENTIAL]@", &c[1])
+        }
+    }) {
+        *text = result;
+    }
+    hits
+}
+
+fn redact_bearer_in_place(text: &mut String) -> usize {
+    let mut hits = 0usize;
+    if let Cow::Owned(result) = BEARER.replace_all(text, |c: &Captures<'_>| {
+        hits = hits.saturating_add(1);
+        format!("{}[CREDENTIAL]", &c[1])
+    }) {
+        *text = result;
+    }
+    hits
+}
+
 fn redact_string_in_place(
     text: &mut String,
     extra_secrets: &[&str],
@@ -376,54 +417,25 @@ fn redact_string_in_place(
         }
     }
 
-    for pattern in [&*PRIVATE_KEY, &*ACCESS_KEY] {
-        let mut hits = 0usize;
-        if let Cow::Owned(result) = pattern.replace_all(text, |_: &Captures<'_>| {
-            hits = hits.saturating_add(1);
-            "[CREDENTIAL]"
-        }) {
-            *text = result;
-        }
-        count = count.saturating_add(hits);
-    }
-
-    let mut userinfo_hits = 0usize;
-    if let Cow::Owned(result) = USERINFO.replace_all(text, |c: &Captures<'_>| {
-        if &c[2] == "[CREDENTIAL]" || &c[2] == "[REDACTED]" {
-            c[0].to_string()
-        } else {
-            userinfo_hits = userinfo_hits.saturating_add(1);
-            format!("{}[CREDENTIAL]@", &c[1])
-        }
-    }) {
-        *text = result;
-    }
-    count = count.saturating_add(userinfo_hits);
-
-    let mut bearer_hits = 0usize;
-    if let Cow::Owned(result) = BEARER.replace_all(text, |c: &Captures<'_>| {
-        bearer_hits = bearer_hits.saturating_add(1);
-        format!("{}[CREDENTIAL]", &c[1])
-    }) {
-        *text = result;
-    }
-    count = count.saturating_add(bearer_hits);
+    count = count.saturating_add(replace_fixed_patterns(
+        text,
+        &[
+            (&*PRIVATE_KEY, "[CREDENTIAL]"),
+            (&*ACCESS_KEY, "[CREDENTIAL]"),
+        ],
+    ));
+    count = count.saturating_add(redact_userinfo_in_place(text));
+    count = count.saturating_add(redact_bearer_in_place(text));
 
     if options.redact_pii {
-        for (pattern, replacement) in [
-            (&*EMAIL, "[EMAIL]"),
-            (&*ID, "[ID]"),
-            (&*PHONE, "[PHONE]"),
-        ] {
-            let mut hits = 0usize;
-            if let Cow::Owned(result) = pattern.replace_all(text, |_: &Captures<'_>| {
-                hits = hits.saturating_add(1);
-                replacement
-            }) {
-                *text = result;
-            }
-            count = count.saturating_add(hits);
-        }
+        count = count.saturating_add(replace_fixed_patterns(
+            text,
+            &[
+                (&*EMAIL, "[EMAIL]"),
+                (&*ID, "[ID]"),
+                (&*PHONE, "[PHONE]"),
+            ],
+        ));
     }
 
     let mut labeled_hits = 0usize;
@@ -619,31 +631,18 @@ impl PrivacyRedactor {
             return String::new();
         }
         let mut out = input.to_string();
-        for (re, replacement) in [
-            (&*PRIVATE_KEY, "[REDACTED_PRIVATE_KEY]"),
-            (&*LEGACY_SK, "[REDACTED_API_KEY]"),
-            (&*LEGACY_GH, "[REDACTED_GITHUB_TOKEN]"),
-            (&*LEGACY_AWS, "[REDACTED_AWS_KEY]"),
-            (&*LEGACY_OTHER_KEYS, "[CREDENTIAL]"),
-        ] {
-            if let Cow::Owned(result) = re.replace_all(&out, replacement) {
-                out = result;
-            }
-        }
-        if let Cow::Owned(result) = USERINFO.replace_all(&out, |c: &Captures<'_>| {
-            if &c[2] == "[CREDENTIAL]" || &c[2] == "[REDACTED]" {
-                c[0].to_string()
-            } else {
-                format!("{}[CREDENTIAL]@", &c[1])
-            }
-        }) {
-            out = result;
-        }
-        if let Cow::Owned(result) = BEARER.replace_all(&out, |c: &Captures<'_>| {
-            format!("{}[CREDENTIAL]", &c[1])
-        }) {
-            out = result;
-        }
+        replace_fixed_patterns(
+            &mut out,
+            &[
+                (&*PRIVATE_KEY, "[REDACTED_PRIVATE_KEY]"),
+                (&*LEGACY_SK, "[REDACTED_API_KEY]"),
+                (&*LEGACY_GH, "[REDACTED_GITHUB_TOKEN]"),
+                (&*LEGACY_AWS, "[REDACTED_AWS_KEY]"),
+                (&*LEGACY_OTHER_KEYS, "[CREDENTIAL]"),
+            ],
+        );
+        redact_userinfo_in_place(&mut out);
+        redact_bearer_in_place(&mut out);
         out
     }
 

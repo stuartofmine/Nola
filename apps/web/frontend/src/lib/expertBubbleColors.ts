@@ -59,21 +59,6 @@ export function expertBubbleColor(host: string, agent: string, fallback?: string
     return expertBubbleColors[Math.abs(hash) % expertBubbleColors.length];
 }
 
-export function saveExpertBubbleColor(host: string, agent: string, color: ExpertBubbleColor): boolean {
-    if (!agent || !valid(color)) return false;
-    load();
-    saved.set(key(host, agent), color);
-    let persisted = false;
-    try {
-        localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(saved)));
-        persisted = true;
-    } catch {
-        /* Session-local preference still applies. */
-    }
-    for (const listener of listeners) listener();
-    return persisted;
-}
-
 export function observeExpertBubbleColors(listener: () => void): () => void {
     listeners.add(listener);
     return () => listeners.delete(listener);

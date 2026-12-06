@@ -137,6 +137,44 @@ fn normalize_scope_path(raw: &str) -> String {
     }
 }
 
+fn is_active_subagent_wait_batch(batch: &[(String, Value, ToolExecutionResult)]) -> bool {
+    if batch.is_empty() {
+        return false;
+    }
+    let all_wait_or_inspect = batch.iter().all(|(name, args, _)| {
+        name == "task_control"
+            && matches!(
+                args.get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("list")
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "wait" | "read" | "status" | "get" | "list"
+            )
+    });
+    if !all_wait_or_inspect {
+        return false;
+    }
+    batch.iter().any(|(_, _, res)| {
+        let val = res.payload.to_model_value();
+        let single_running = val
+            .get("status")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("running"));
+        let any_task_running = val
+            .get("tasks")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| {
+                arr.iter().any(|t| {
+                    t.get("status")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("running"))
+                })
+            });
+        single_running || any_task_running
+    })
+}
+
 fn canonicalize_json(val: &Value) -> Value {
     match val {
         Value::Object(map) => {
@@ -181,6 +219,12 @@ impl LoopGuard {
             return LoopGuardVerdict::Continue;
         }
 
+        // Waiting on or polling actively running background subagents is forward progress;
+        // do not escalate identical_streak or kill the parent while children are still running.
+        if all_ok && is_active_subagent_wait_batch(batch) {
+            return LoopGuardVerdict::Continue;
+        }
+
         // Canonical sorted batch signature so permuting parallel tool calls cannot evade detection.
         let mut call_sigs: Vec<String> = batch
             .iter()
@@ -199,11 +243,15 @@ impl LoopGuard {
         }
 
         // Investigation resource-family stall tracking (catches A->B->A->B alternation & drifting line ranges).
+        // Non-identical error-free media views (e.g. cross-referencing multiple crops of a CAD drawing or score)
+        // are excluded from stall escalation; exact identical repeats are still caught by `identical_streak`.
+        let is_non_repeat_media_inspection =
+            all_ok && !is_repeat && batch.iter().any(|(_, _, r)| !r.media.is_empty());
         let inv_ids: Vec<Option<InvestigationIdentity>> = batch
             .iter()
             .map(|(n, a, _)| investigation_identity(n, a))
             .collect();
-        if inv_ids.iter().all(|id| id.is_some()) {
+        if !is_non_repeat_media_inspection && inv_ids.iter().all(|id| id.is_some()) {
             let mut batch_ids: Vec<InvestigationIdentity> =
                 inv_ids.into_iter().flatten().collect();
             batch_ids.sort();

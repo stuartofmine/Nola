@@ -10,53 +10,6 @@ import com.nola.core.AgentCoreCapabilityActivationEnvelope
 import com.nola.domain.model.HostAgentPermissionRequest
 import com.nola.domain.model.HostAgentToolEvent
 
-internal fun hostToolMetaFlag(meta: Map<String, Any>, key: String): Boolean {
-    return when (val value = meta[key]) {
-        is Boolean -> value
-        is Number -> value.toDouble() == 1.0
-        is String -> value.trim().lowercase() in setOf("true", "1", "yes", "y", "on")
-        else -> false
-    }
-}
-
-internal fun hostToolResultStatus(eventError: Boolean, meta: Map<String, Any>): String {
-    return when {
-        hostToolMetaFlag(meta, "permission_required") -> "permission_required"
-        eventError -> "error"
-        else -> "done"
-    }
-}
-
-internal fun hostToolResultError(eventError: Boolean, meta: Map<String, Any>): Boolean {
-    return eventError && !hostToolMetaFlag(meta, "permission_required")
-}
-
-internal fun hostToolMetaText(meta: Map<String, Any>, key: String): String? {
-    return when (val value = meta[key]) {
-        is String -> value.trim().takeIf { it.isNotEmpty() }
-        is Number -> value.toString()
-        is Boolean -> value.toString()
-        else -> null
-    }
-}
-
-internal fun hostToolResultSummary(
-    display: String?,
-    text: String,
-    pageTitle: String?,
-    downloadFilename: String?,
-    sensitive: Boolean
-): String? {
-    if (sensitive) return null
-    return listOf(display, pageTitle, downloadFilename, text.trim().take(200))
-        .firstNotNullOfOrNull { value -> value?.trim()?.takeIf { it.isNotBlank() } }
-}
-
-internal fun canResumeHostPermission(
-    permissionResumeCount: Int,
-    maxPermissionResumes: Int
-): Boolean = maxPermissionResumes <= 0 || permissionResumeCount < maxPermissionResumes
-
 internal fun upsertHostToolEvent(
     events: List<HostAgentToolEvent>,
     event: HostAgentToolEvent

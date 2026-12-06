@@ -476,6 +476,7 @@
 				B10000000000000000000005 /* Frameworks */,
 				B10000000000000000000006 /* Resources */,
 				E80000000000000000000001 /* Bundle Playwright Runtime */,
+				E80000000000000000000002 /* Bundle Chrome Extension */,
 				F1000000000000000000000C /* Embed Nola Runtime Products */,
 			);
 			buildRules = (
@@ -735,6 +736,32 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "\"${SRCROOT}/scripts/bundle_playwright_runtime.sh\"\n";
+		};
+		E80000000000000000000002 /* Bundle Chrome Extension */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/apps/web/native_browser/extension/manifest.json",
+				"$(SRCROOT)/apps/web/native_browser/extension/background.js",
+				"$(SRCROOT)/apps/web/native_browser/extension/popup.html",
+				"$(SRCROOT)/apps/web/native_browser/extension/popup.js",
+			);
+			name = "Bundle Chrome Extension";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/NolaChromeExtension.bundle/manifest.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/NolaChromeExtension.bundle/background.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/NolaChromeExtension.bundle/popup.html",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/NolaChromeExtension.bundle/popup.js",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nSRC=\"${SRCROOT}/apps/web/native_browser/extension\"\nDEST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/NolaChromeExtension.bundle\"\nrm -rf \"${DEST}\"\nmkdir -p \"${DEST}\"\nfor file in manifest.json background.js popup.html popup.js; do\n  cp -p \"${SRC}/${file}\" \"${DEST}/${file}\"\ndone\n";
 		};
 		F1000000000000000000000C /* Embed Nola Runtime Products */ = {
 			isa = PBXShellScriptBuildPhase;

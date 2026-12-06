@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Crate-internal shared wire request, JSON extraction, response finalization,
+//! and SSE streaming accumulation helpers used across all 5 provider adapters.
+
+use std::collections::BTreeMap;
+use std::io::BufRead;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use nola_types::{
+    ModelCapabilities, ModelProtocol, ModelStopReason, ModelStreamDelta, ModelToolCall,
+    NormalizedModelResponse, ProviderContinuation, StructuredModelRequest, TokenUsage,
+};
+use serde_json::Value;
+
+use crate::adapter::{
+    collect_request_media, finalize_response, parse_tool_arguments, LlmError, ProtocolMediaLimits,
+};
+use crate::sse::{ReasoningProgressGuard, SseReader};
+
+pub(crate) fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+pub(crate) fn owned_str(v: &Value, key: &str) -> Option<String> {
+    str_field(v, key).map(ToString::to_string)
+}
+
+pub(crate) fn u64_field(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+pub(crate) fn non_empty_string(s: String) -> Option<String> {
+    (!s.is_empty()).then_some(s)
+}
+
+pub(crate) fn allows_tool_calls(stop_reason: ModelStopReason) -> bool {
+    !matches!(
+        stop_reason,
+        ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
+    )
+}
+
+pub(crate) fn resolve_v1_endpoint(base: &str, suffix: &str) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    if trimmed.ends_with(suffix) {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}{suffix}")
+    } else {
+        format!("{trimmed}/v1{suffix}")
+    }
+}
+
+pub(crate) fn normalized_media_mime(mime: &str) -> String {
+    let lower = mime.trim().to_ascii_lowercase();
+    if lower == "image/jpg" {
+        "image/jpeg".to_string()
+    } else {
+        lower
+    }
+}
+
+pub(crate) fn validate_request_media(
+    limits: ProtocolMediaLimits,
+    req: &StructuredModelRequest,
+    caps: &ModelCapabilities,
+) -> Result<(), LlmError> {
+    let all_media = collect_request_media(req);
+    limits.validate_all(&all_media, caps)
+}
+
+pub(crate) fn json_headers(
+    extra: &[(&str, &str)],
+    auth: Option<(&str, String)>,
+) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".into(), "application/json".into());
+    for (k, v) in extra {
+        headers.insert((*k).into(), (*v).into());
+    }
+    if let Some((k, v)) = auth {
+        headers.insert(k.into(), v);
+    }
+    headers
+}
+
+pub(crate) fn bearer_headers(api_key: &str) -> BTreeMap<String, String> {
+    let trimmed = api_key.trim();
+    let auth = (!trimmed.is_empty()).then(|| ("authorization", format!("Bearer {trimmed}")));
+    json_headers(&[], auth)
+}
+
+pub(crate) fn strip_json_keys(val: &mut Value, keys: &[&str]) {
+    match val {
+        Value::Object(map) => {
+            for k in keys {
+                map.remove(*k);
+            }
+            for v in map.values_mut() {
+                strip_json_keys(v, keys);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr.iter_mut() {
+                strip_json_keys(v, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn build_continuation(
+    protocol: ModelProtocol,
+    model: &str,
+    response_id: Option<&str>,
+    items: Vec<Value>,
+    stop_reason: ModelStopReason,
+) -> Option<ProviderContinuation> {
+    if items.is_empty() || !allows_tool_calls(stop_reason) {
+        None
+    } else {
+        Some(ProviderContinuation {
+            protocol,
+            model: model.to_string(),
+            response_id: response_id.map(ToString::to_string),
+            items,
+        })
+    }
+}
+
+pub(crate) fn finalize_partial_tool_calls(
+    stop_reason: ModelStopReason,
+    partials: impl IntoIterator<Item = (String, String, String)>,
+) -> Result<Vec<ModelToolCall>, LlmError> {
+    let mut tool_calls = Vec::new();
+    if allows_tool_calls(stop_reason) {
+        for (call_id, name, raw_args) in partials {
+            if !name.is_empty() {
+                tool_calls.push(ModelToolCall {
+                    call_id,
+                    name,
+                    arguments: parse_tool_arguments(&raw_args)?,
+                });
+            }
+        }
+    }
+    Ok(tool_calls)
+}
+
+pub(crate) enum SseFrame {
+    Done,
+    Json { event: Option<String>, payload: Value },
+}
+
+pub(crate) fn for_each_sse_frame(
+    reader: &mut dyn BufRead,
+    cancel: Option<Arc<AtomicBool>>,
+    mut handler: impl FnMut(SseFrame) -> Result<(), LlmError>,
+) -> Result<(), LlmError> {
+    let mut sse = SseReader::new(reader).with_cancel(cancel);
+    while let Some(ev) = sse.next_event()? {
+        let trimmed = ev.data.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "[DONE]" {
+            handler(SseFrame::Done)?;
+            continue;
+        }
+        let payload: Value = serde_json::from_str(trimmed)?;
+        handler(SseFrame::Json {
+            event: ev.event,
+            payload,
+        })?;
+    }
+    Ok(())
+}
+
+pub(crate) struct SseResponseAccumulator {
+    pub response_id: Option<String>,
+    pub response_model: Option<String>,
+    pub content: String,
+    pub reasoning: String,
+    pub stop_reason: ModelStopReason,
+    pub usage: TokenUsage,
+    pub saw_terminal: bool,
+    reasoning_guard: ReasoningProgressGuard,
+}
+
+impl SseResponseAccumulator {
+    pub(crate) fn new() -> Self {
+        Self {
+            response_id: None,
+            response_model: None,
+            content: String::new(),
+            reasoning: String::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            saw_terminal: false,
+            reasoning_guard: ReasoningProgressGuard::new(),
+        }
+    }
+
+    pub(crate) fn set_id_if_none(&mut self, id: Option<&str>) {
+        if self.response_id.is_none() {
+            self.response_id = id.map(ToString::to_string);
+        }
+    }
+
+    pub(crate) fn set_model_if_none(&mut self, model: Option<&str>) {
+        if self.response_model.is_none() {
+            self.response_model = model.map(ToString::to_string);
+        }
+    }
+
+    pub(crate) fn push_text(
+        &mut self,
+        text: &str,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) {
+        if !text.is_empty() {
+            self.content.push_str(text);
+            on_delta(ModelStreamDelta::Text(text.to_string()));
+        }
+    }
+
+    pub(crate) fn push_reasoning(
+        &mut self,
+        text: &str,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<(), LlmError> {
+        if !text.is_empty() {
+            self.reasoning_guard.observe_reasoning(text)?;
+            self.reasoning.push_str(text);
+            on_delta(ModelStreamDelta::Reasoning(text.to_string()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn require_terminal(&self, err_msg: &str) -> Result<(), LlmError> {
+        if !self.saw_terminal {
+            return Err(LlmError::Wire(err_msg.into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finalize(
+        self,
+        tool_calls: Vec<ModelToolCall>,
+        continuation: Option<ProviderContinuation>,
+    ) -> NormalizedModelResponse {
+        finalize_response(
+            self.response_id,
+            self.response_model,
+            self.content,
+            non_empty_string(self.reasoning),
+            tool_calls,
+            self.stop_reason,
+            self.usage,
+            continuation,
+        )
+    }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Materialize Nola's deterministic 20-case Terminal-Bench 4.0.0 baseline."""
+"""Materialize Nola's deterministic 20-case Terminal-Bench 4.1.0 baseline."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from pathlib import Path
 
 
 UPSTREAM_REPOSITORY = "https://github.com/harbor-framework/terminal-bench.git"
-UPSTREAM_VERSION = "v4.0.0"
-UPSTREAM_REVISION = "452bf305c6daa62fc59061d22133a7cbc7c1572e"
+UPSTREAM_VERSION = "v4.1.0"
+UPSTREAM_REVISION = "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440"
 UPSTREAM_GIT_ARCHIVE_SHA256 = (
-    "75a4c00bbe6d8a5405455d3f4ea9bda968a526609a74608e1926b9b3305aa2b5"
+    "4af1ff603dbcb8d369743d14b2011075a432297e1831628a157a58162d7e94b6"
 )
-SEED = "nola-terminal-bench-v4.0.0-20"
+SEED = "nola-terminal-bench-v4.1.0-20"
 CATEGORY_QUOTAS = {
     "Hardware": 2,
     "ML": 3,
@@ -163,7 +163,7 @@ def materialize(upstream: Path, output: Path) -> None:
 
     pool = load_pool(upstream)
     if len(pool) != 66:
-        raise ValueError(f"expected 66 tasks in Terminal-Bench 4.0.0, found {len(pool)}")
+        raise ValueError(f"expected 66 tasks in Terminal-Bench 4.1.0, found {len(pool)}")
     selected = select_cases(pool)
     if len(selected) != 20 or len({case["id"] for case in selected}) != 20:
         raise ValueError("selection must contain exactly 20 unique tasks")
@@ -205,7 +205,7 @@ def materialize(upstream: Path, output: Path) -> None:
     manifest = {
         "schema_version": 1,
         "name": "terminal-bench",
-        "variant": "v4.0.0-nola-20",
+        "variant": "v4.1.0-nola-20",
         "upstream": {
             "repository": UPSTREAM_REPOSITORY,
             "revision": UPSTREAM_REVISION,

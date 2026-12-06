@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "name": "terminal-bench",
-  "variant": "v4.0.0-nola-20",
+  "variant": "v4.1.0-nola-20",
   "upstream": {
     "repository": "https://github.com/harbor-framework/terminal-bench.git",
-    "revision": "452bf305c6daa62fc59061d22133a7cbc7c1572e",
-    "artifact_sha256": "75a4c00bbe6d8a5405455d3f4ea9bda968a526609a74608e1926b9b3305aa2b5",
+    "revision": "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440",
+    "artifact_sha256": "4af1ff603dbcb8d369743d14b2011075a432297e1831628a157a58162d7e94b6",
     "license_spdx": "Apache-2.0",
     "license_files": [
       {
@@ -16,7 +16,7 @@
   },
   "selection": {
     "method": "category quotas with evenly spaced expert-effort ranks",
-    "seed": "nola-terminal-bench-v4.0.0-20",
+    "seed": "nola-terminal-bench-v4.1.0-20",
     "count": 20,
     "source_pool_count": 66,
     "category_quotas": {
@@ -48,23 +48,23 @@
     {
       "id": "batched-eval-parity",
       "source_path": "tasks/batched-eval-parity",
-      "sha256": "b1b0615455fb8767ba8de9798f51c572800da1fccf1b6e66ecba6cd750c0ee93",
+      "sha256": "2b3807d80298223c2645c072a37bbdb30c07e20bb009f23e79f943d3ccae25d4",
       "category": "ML",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "f9b7572461c0263731973adc9c03caaa8541144bbd32bd0f3f5f1fa24fa64b81",
+          "sha256": "3e2a323efe4b8e0dad0b0e88d03b73bd0ada37e3214a8ed7874d0b857cd17b24",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "961b82f377700090e82df396f1b4ad59dc0d96ca8bd2b85afad1b4c2a0e29bbe",
+          "sha256": "747bcafa18cd4dc672407c6e74b8287f97e700e6b58be6b3f91bbaab15b7c611",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "b6a9b6a83e86e234dac10d6762bed1532b36a54e830b6a4a474e919f2e21cf14",
+          "sha256": "27390676efd76d048bcc398305bfe1e6f70267c3eaa58fd643007a52e5ee42b0",
           "role": "tests"
         },
         {
@@ -77,23 +77,23 @@
     {
       "id": "data-anonymization",
       "source_path": "tasks/data-anonymization",
-      "sha256": "4d61802f741636fe0e8546b9867aee5fd1ece182660e27379bd599309e3d7bce",
+      "sha256": "3fc26b444a25d9888ae75c42c5e8cb72754f2ede1809cb6891352f80bfe8daf1",
       "category": "Software",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "18886a592f71f491661a00016c25598c6393035fdf3b37ddbf89fb0ac6be9e84",
+          "sha256": "51e02406725bb837f3a90858f6e08ff11873bf7870a4d71c6180db1a65376dda",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "9b0ea0b0a00d1b352bda7bbb31dcea15149cebda632fe0934d4dd2f0b99b8624",
+          "sha256": "5c85515f10b602abd2f306461218fdaa300635863de7b5312d47461276eb548f",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "e14ccece4a587b0d2d8ff830208844f76be7ba226727afb2cd52165b6fc92543",
+          "sha256": "53b4257db40195a3032b1b38bb42a336d4e6de57f18d2522c93adf505fee8faa",
           "role": "tests"
         },
         {
@@ -106,23 +106,23 @@
     {
       "id": "embedding-drift-monitor",
       "source_path": "tasks/embedding-drift-monitor",
-      "sha256": "fb09619137162727dae18a381e99945e93186559ec2d5b920c2322693b78d922",
+      "sha256": "17b47841066dd694f5fe17a8bcd938997bd50747f0e8950287faee96aedf9f89",
       "category": "ML",
       "difficulty": "medium",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "ac799e963328258b3301d52e5c58f2dfb10cf575850dd997ceef89cce463da3d",
+          "sha256": "579468864b0eb94c9cb60cb456f93ef7e9ffff05c60ffc5fa6ebda766c82f245",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "f5e17839c2613f903de51c91cf09a161877537dca3a32d1881fc5447cbc21e65",
+          "sha256": "77c2b7776d09c2e756bf05fcac07dba131e769bdcfee11a20512d489b1cb0d34",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "f2aec2402e87a55fe8ad9d8b98533ef3f71ddd6784a9f480c5f76e8d797017e3",
+          "sha256": "1090d6d63c061df70203cae399182f9e5c0c447361ffb56f6918dc4822f16f4b",
           "role": "tests"
         },
         {
@@ -135,13 +135,13 @@
     {
       "id": "fin-saccr-rwa",
       "source_path": "tasks/fin-saccr-rwa",
-      "sha256": "694875941f89fbc9bfecc1c4c5f561c17a32e1eb0414ff7fd17ac8e3ed530757",
+      "sha256": "56ef5537ae788f2c1e8276955296c0430c5c7ae5be03c327ad2e9e97ac15ca1c",
       "category": "Operations",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "8c65d87bfc462bebccd5df55cbc0efb40c9bbd27dfb2ad9359d700640bd8b9e1",
+          "sha256": "3caf42f26b2710df3193126b9d6a610188fa1471ed496e344e592c1e6ff76799",
           "role": "descriptor"
         },
         {
@@ -151,7 +151,7 @@
         },
         {
           "path": "tests/test.sh",
-          "sha256": "f1205c11c6dd85ee0659c3d5977a84a4f05e4c4b2b6376bb6f06d2d06f94ea7e",
+          "sha256": "289e19a7908a304937a5af335515cf1ee0d16b1d2ca1f185a5d4ec34f1a281f3",
           "role": "tests"
         },
         {
@@ -164,23 +164,23 @@
     {
       "id": "foodstuff-beta-activity",
       "source_path": "tasks/foodstuff-beta-activity",
-      "sha256": "bed499b2545afd2511b4559b4023efd1c18c1d2c374e66518e3ca6355c7365db",
+      "sha256": "98f9f34b22230ddff5bc73f02c87a7fa6dfd00f6c5b3a96d1a26eeeabd0b7ac1",
       "category": "Science",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "91d54d22dde55748957c08022907eb2d1058c73da8c5ab74d04eedfbb96ea07d",
+          "sha256": "f7c66b73f4a11d9bdee9a5502f2df868e7d81c04dae37ebd6efc563940410912",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "1247e9659a4d4504d037877c99f5ce78b9420bb2a62e9478bcc7c9e7caa9ab8e",
+          "sha256": "c16d93587fcad73b258d1eaa11c7095de1c3e52fff17086cfcf2cb9a919da71a",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "4b386db8150259613978b006e3228bd8a3f3c7a161dd37d79a1d294cd699d8de",
+          "sha256": "289e19a7908a304937a5af335515cf1ee0d16b1d2ca1f185a5d4ec34f1a281f3",
           "role": "tests"
         },
         {
@@ -191,25 +191,54 @@
       ]
     },
     {
+      "id": "formal-crypto",
+      "source_path": "tasks/formal-crypto",
+      "sha256": "818799a1632d35862d4f58452768759fb0ddf07c94abe70a72e329ac8912fa07",
+      "category": "Security",
+      "difficulty": "medium",
+      "required_files": [
+        {
+          "path": "task.toml",
+          "sha256": "e32c045534ddeecc0f26cdd95ecbcf30f4c3fa72d1026aadb996d5d6fb220acd",
+          "role": "descriptor"
+        },
+        {
+          "path": "environment/Dockerfile",
+          "sha256": "9978aa9c2794c90136e7f0881ab8c1076e8d4dd0fbd2f96a539c2834403fee96",
+          "role": "environment"
+        },
+        {
+          "path": "tests/test.sh",
+          "sha256": "7b573b1d479944cc7e750ed5a1d2dd37a7bf2ad48e4910516a385b50f2b720e5",
+          "role": "tests"
+        },
+        {
+          "path": "solution/solve.sh",
+          "sha256": "d7b258ccac17fccd7ee52b382033f5bd19e93ef71f4335349d0975f9c575f0ee",
+          "role": "solution"
+        }
+      ]
+    },
+    {
       "id": "freecad-platform-drawing",
       "source_path": "tasks/freecad-platform-drawing",
-      "sha256": "6b0be2f10477ba9eac1539419a7ffff4abee3d704bc92ee0ecd44022677569db",
+      "sha256": "8063339afbb0736a3152d8a035b52af90962c7e63ea3fe7fe507f5d0297f086b",
       "category": "Hardware",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "7eebb9b936297bb76aff891806f22a09da9cae7e26dba5123773cb22f83c6aa8",
+          "sha256": "dee0741c57a63b6d94c34d8bba028d4be5b2daf4142e974f2983f8f3961dfebc",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "203c1a8633812a9b02a0ae1f5fe4b773f2ccc0c368538a382dc2c79962e82822",
+          "sha256": "a296ce9fb5a17ff5e2a66fc1b2f55ed2d14e2c548dc8143ea51220d2daec245d",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "ef2a54cfaf0e85aafdaa7a996a80687fde9ff30335197c30b9ba9f3e6cf14681",
+          "sha256": "416deffccc3c74c336887f2603af8abbc711ea6169b4aab6a808d684e43903fd",
           "role": "tests"
         },
         {
@@ -220,30 +249,59 @@
       ]
     },
     {
-      "id": "freight-dispatch-shift",
-      "source_path": "tasks/freight-dispatch-shift",
-      "sha256": "02faa844de4c3641e36144f91fe624086113c1ff3ce78eea5838d642d199b837",
+      "id": "gsea-proteomics",
+      "source_path": "tasks/gsea-proteomics",
+      "sha256": "6636b0dc916571dbb30b9fd2dab71d9ee00ed58283eb3dd8f2505d94eaceebb7",
+      "category": "Science",
+      "difficulty": "medium",
+      "required_files": [
+        {
+          "path": "task.toml",
+          "sha256": "e29ae61e040a341b5b4492d43650058798b693039fd0195ed63c1e4a06e22c30",
+          "role": "descriptor"
+        },
+        {
+          "path": "environment/Dockerfile",
+          "sha256": "2b0fa6d88ea3969eed143a4415563ba3505d5390a18b0f036d60f4b2ce6ac9d2",
+          "role": "environment"
+        },
+        {
+          "path": "tests/test.sh",
+          "sha256": "289e19a7908a304937a5af335515cf1ee0d16b1d2ca1f185a5d4ec34f1a281f3",
+          "role": "tests"
+        },
+        {
+          "path": "solution/solve.sh",
+          "sha256": "1f9c80d03ebbf300fd381c1c782bea76d35e53576b18296b07eedb6a50150def",
+          "role": "solution"
+        }
+      ]
+    },
+    {
+      "id": "heat-pump-warranty",
+      "source_path": "tasks/heat-pump-warranty",
+      "sha256": "0f05b2e0eafe4afe716dd3a2a887d11c764d78ee3c81599d0a61cfd2ba267c6e",
       "category": "Operations",
       "difficulty": "medium",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "86135de889075359544ad500df45798ec7814d5c8b8ebd72cfcdd6552d81b40e",
+          "sha256": "36985f757f62823687c0881108b39746c6c4a973f1b2505d3fbe922356b23c93",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "2280f01b043411455542ea4c5b006d9b67823e84c3672e4d6108a9bba61f9962",
+          "sha256": "11e5ac57f579398756ec7d2bda64512b6d410faf8012a8be3f25d60918978e8c",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "93209742d7681b30c87e70da38ec6ecc8eb1a2df5f13ad073fee8cae635f54ad",
+          "sha256": "569c416e32093e6dc913a921a4c489f55f7a414206c43b13e1e371c93d8f0ad7",
           "role": "tests"
         },
         {
           "path": "solution/solve.sh",
-          "sha256": "1cebc2abb3359a0167c07bfd2a010667a980ea8c93021166109caa423b494c97",
+          "sha256": "2d2f62a7e54a142a6d9aa637bec454539e76f4fd2eb8274393a2058f58db7926",
           "role": "solution"
         }
       ]
@@ -251,23 +309,23 @@
     {
       "id": "html-js-filter",
       "source_path": "tasks/html-js-filter",
-      "sha256": "e6b0aef17370afb380885ad1bf8a51d4f2506b5ac25003e9b1776529bafa7ebc",
+      "sha256": "d73fb848855eeda24de5589fcda73858eda812baf6666ca178468c4caf1613a4",
       "category": "Security",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "7827b16c102b8d48d09061ce4251b3f1f6ecb4f4e9e4879a3f06b0db095df985",
+          "sha256": "d273179c3aa6db8d12b8c5a7cdc132f11941285438e58e10b88864ce319e83ec",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "3e5dec7c555b1ace7ebacf0fd57a6575760084e6c47f7c1dfc3064accca72dbb",
+          "sha256": "403d738aad0ff5a0c4dbf3c33f986e290d2541fb134f258ee81a403187b205d8",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "558413c04cf97413153770a26007f581098b2e0ea5d082d55eadf84c934fbf1d",
+          "sha256": "228edab97b43a3e3e3395ceb337a898e9201afc2a58420c50f69b4f04e6281b2",
           "role": "tests"
         },
         {
@@ -278,25 +336,54 @@
       ]
     },
     {
+      "id": "kv-live-surgery",
+      "source_path": "tasks/kv-live-surgery",
+      "sha256": "994d4e5dde4482e7cf9c6bfb6e199ff0787aac7deb8aa13eecc7e5a8ec2e318b",
+      "category": "Software",
+      "difficulty": "medium",
+      "required_files": [
+        {
+          "path": "task.toml",
+          "sha256": "c77374257a6ccb6cdb0e80fd0279289a92abf5e59af177fabcac270cc322293f",
+          "role": "descriptor"
+        },
+        {
+          "path": "environment/Dockerfile",
+          "sha256": "86316b1ad7d77743f6417e72ef5cba49ed9fd99f000a96ff447c704b510ba4ce",
+          "role": "environment"
+        },
+        {
+          "path": "tests/test.sh",
+          "sha256": "569c416e32093e6dc913a921a4c489f55f7a414206c43b13e1e371c93d8f0ad7",
+          "role": "tests"
+        },
+        {
+          "path": "solution/solve.sh",
+          "sha256": "b8d128148a26c3f3f2d762d6fedb18f49a3d583332ad78119591bad76eea4cf6",
+          "role": "solution"
+        }
+      ]
+    },
+    {
       "id": "lake-temp-glm",
       "source_path": "tasks/lake-temp-glm",
-      "sha256": "a999313c5cec16c9b814efe9b6b0299457e82272ed7fa7c214bfd79e05f3ca88",
+      "sha256": "104b9daab49b89a036bfa605a83383d1f3a7289534688c02bf9f1e257deb5788",
       "category": "Science",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "565268868b0aa9e8457315eaa757e6bd2b9e7f062645bfa99c78786ebb48884d",
+          "sha256": "71afa4d2b2e90cc755579bdf61701ff4e295f36a0f491542f8537b8ffaa76621",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "1e13b96fdb0c766390114f58a7b2a66f0a27e64e4bbd7d2eb9e94d7310bb99f0",
+          "sha256": "f3e587e08b928f87f5b6fcb9c3c74e5cfc22e2c682e12c5f27433ab50b5169a0",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "082b7007b6c376fbda9e616073a05be91470241908f9a120b89e4abb1a78fe44",
+          "sha256": "671944e859ad0ec897e368e680309bb1efc746834397bbb7c20e880250c46fbe",
           "role": "tests"
         },
         {
@@ -307,54 +394,25 @@
       ]
     },
     {
-      "id": "live-database-cutover",
-      "source_path": "tasks/live-database-cutover",
-      "sha256": "023df2bbe14d48fa129b026df5cb0a6967bfc75a5e6f59460f87bb23ef131e36",
-      "category": "Software",
-      "difficulty": "high",
-      "required_files": [
-        {
-          "path": "task.toml",
-          "sha256": "3d92be60d134825cdc7c0dc70603938c912200f96cb9c4ffb9d8a297192b5941",
-          "role": "descriptor"
-        },
-        {
-          "path": "environment/Dockerfile",
-          "sha256": "bc7177d250e64562603dd2e9910f0bf7a54d8ab17c4a3583490160a0245ef884",
-          "role": "environment"
-        },
-        {
-          "path": "tests/test.sh",
-          "sha256": "d56cdd393f0baf8c9f8d97e42a900912dde9bf641376656a9a24cd7c2fb2561b",
-          "role": "tests"
-        },
-        {
-          "path": "solution/solve.sh",
-          "sha256": "f3fd68a25ca2879cf6f3573f7e8bdcad6d40c30a18fdbb54c09cfd28d4887b3c",
-          "role": "solution"
-        }
-      ]
-    },
-    {
       "id": "medical-claims-processing",
       "source_path": "tasks/medical-claims-processing",
-      "sha256": "7d9077882900e98c608ce7d059ee31380810faf3d811e6205fb8c6f6272546b6",
+      "sha256": "d8a09329ada24d33d11e89557c295a70bb4d7a0d5808c64f7e04f3ca45e73c1d",
       "category": "Operations",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "4e708cabde1c5bd73be280e558ee286ae69349551e5ce438b56e9b4371a28ff0",
+          "sha256": "3ca0089b8138603b8cea5212eb87f531bae44ddfb9b3affca614144f069d1cf0",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "1fcbbfa602f789a2ed9f0112c1a5c40bc2932de3228783b43a9f901fddf9d488",
+          "sha256": "57fa13400dd6d9fdd0de8a27450d7daf6644d602734bba92da1f354180b669b2",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "374712fe883daa5b9b618e1abf93c8e250f604e91867e90aea21cadc25a111e2",
+          "sha256": "7a176ea93cf6a66723f2d20a5a370b87e27e1df7b3306e352a4734a0e14efd4c",
           "role": "tests"
         },
         {
@@ -367,23 +425,23 @@
     {
       "id": "music-harmony",
       "source_path": "tasks/music-harmony",
-      "sha256": "7f6eda4d651cc59fe7e52673175843cb3707498fe91103cafd7c167092bbc6e8",
+      "sha256": "26ef19ca0e4896bf7a036aae2382e8316b3154af5c31847993578d09749351e1",
       "category": "Media",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "178e02eb0ed798f6e968668c9745b4bfaa72f91db5e65d99caff1c82806eccee",
+          "sha256": "97432a32bde996c5b6470dbe65b406f01a02c0cd07cb9678adad0400cc6e6618",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "1343d0c9d7fe52d579c40802cc81dfd91685bc1cc9c65ede2a55e35787ccd8b4",
+          "sha256": "180cdf404b519e67e78e166c3caab0d81c0a8a4a8cc9a5c1940bbace570e0380",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "59aec72f94d794d82e2d3af27f47cbee51ea5a35d57c81863ccc21a34b4729b4",
+          "sha256": "d7f47c4754f94d107921bd189573130c4489110577aad14f466bc0477540943d",
           "role": "tests"
         },
         {
@@ -396,23 +454,23 @@
     {
       "id": "photonic-waveguide-routing",
       "source_path": "tasks/photonic-waveguide-routing",
-      "sha256": "19fdb36e512fc5ef220eb0766cdb417cced0ae3de880c95f297931981a7fe3c6",
+      "sha256": "602e7704ba0eeb52896d7700acfcc3dfd02ba99458d2b288fb1a6f43aef80a47",
       "category": "Software",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "b9e17fb3072bb5cf02b98acb2980e891b7a51615ac4dce386771a868d6be3f33",
+          "sha256": "7f56e32425b012ba98f05ca8e24cd8ca5dd242e80d92e6b84b63d4802f44e10e",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "acfbce96479581637576c3694d691607b257521659b43b80cabeea5237479a47",
+          "sha256": "db0491f05f40551bc9e5bc98534ad73a5ca1515fd0041e7cd326d775e1bf7d1a",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "5334dfab48287c4c548a6f7f4eaedd5fd992946cd69f5f2f5f85454fdf8cf544",
+          "sha256": "6f8d41273f5a13f64a63b3d03f5012c0a426661784eb6f09a92ec37350905161",
           "role": "tests"
         },
         {
@@ -425,23 +483,23 @@
     {
       "id": "retro-console-soc",
       "source_path": "tasks/retro-console-soc",
-      "sha256": "0f2b173a3e4c1cbd19a9b6abff858fd56d6b9610649a01476838553ecf490b62",
+      "sha256": "6cccc85a26b64a0b9e7910aca080383ee22a367dc853aa328b6802d9255d5100",
       "category": "Hardware",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "73def52f650ac70782ad6e3a817723e48b12a201eaebac75b3b099d58161b22a",
+          "sha256": "46383a2d0cb8f9a901d5d95290bfaff6711a039ecab18b48cbe64369b3d878b2",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "bc2c9675ac131dc966ee3090c5bdec58b408b4536b3a261401603da4b7520896",
+          "sha256": "85c39aee959f27092aa4722b24b70e970a67e947a2715211ec75c72fd05ef5ef",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "cd87e7c699a87d64933eb7f518ec21f48f71a711458721347bedbc2e8bfad05f",
+          "sha256": "5c7c42bdefb8bb1b597a4170cd24fd3065577c200b6efd129ff1e03187e909ff",
           "role": "tests"
         },
         {
@@ -454,23 +512,23 @@
     {
       "id": "satb-audio-transcription",
       "source_path": "tasks/satb-audio-transcription",
-      "sha256": "1e6cb3bdeff4c4ca606ca36b0b1a524bec806b1c599f10078652bfeb644033a9",
+      "sha256": "502283b33d03ad082901829344e288d8e7c54fd106ee5900b510120108097403",
       "category": "Media",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "cc0a2112c98594a71791233fe9850ffcb13c1f4d51c83c946725ff725f07142e",
+          "sha256": "eafc01366fbadeedf9d1788ff531c3e4f95512f5a4f5c0f0d4b4231c922cb472",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "fda5aabf7e96ab49f7a753a0c61d7e2fb93171ecfc29d18891378f1a59413f60",
+          "sha256": "646c08e91248ffc0d6fb3a428fdf5ab0eff8b6564faeb012b7970fac0f07fe66",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "88aaf98e639f5f5b45aec03155a57e0bd36c5526f1d22a7769ee86be551b8dcf",
+          "sha256": "505d2a064f7d95b26bd9a7359567a66f97902c1e4126c1210cc779258ac5d5a7",
           "role": "tests"
         },
         {
@@ -481,30 +539,30 @@
       ]
     },
     {
-      "id": "shadow-relay",
-      "source_path": "tasks/shadow-relay",
-      "sha256": "a3c3c90cf1ad887fd30876af874d75a6956088cedc4d0fc6aa0b2b2095f9a7e9",
-      "category": "Security",
-      "difficulty": "medium",
+      "id": "session-window-debug",
+      "source_path": "tasks/session-window-debug",
+      "sha256": "3668ea46bf3a8361cc0d908757acb114ade3bfc7ff5fa18c3033c3e8163f9f2a",
+      "category": "Software",
+      "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "d726fe0585e7890ffaad5f5028175e5d116d6613a9b481c294bb92d88ab25498",
+          "sha256": "6bbd8fed0afdbd96ad1e0030c1da8b93792b51853fd1891285c6e478eaf34adf",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "1c3cdc2ce3982410a5a6b0e9f9679a9ce5dec4f588f4401cc01a2009870c3abe",
+          "sha256": "bf8126fe0a4136fa1975386ec70fe9e649de64724648d5b342ebc307ff4c098c",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "f72911447abc4ee5747515bdbd3059550134627349a7bddd9369ca9e1180f72b",
+          "sha256": "129048965dbd97ed492be1d551a8e1ab9a639f620800bb153f5336474fa2b780",
           "role": "tests"
         },
         {
           "path": "solution/solve.sh",
-          "sha256": "31fc31b2facc5c46a6c00ca044d9b06ca2a2f4f97fe3409995c1b7a8adbcb4ac",
+          "sha256": "65bd595888facb9b283e795d028869e5f63adabb413310dbc61764e16f407f60",
           "role": "solution"
         }
       ]
@@ -512,23 +570,23 @@
     {
       "id": "takens-embedding-lean",
       "source_path": "tasks/takens-embedding-lean",
-      "sha256": "056774ee95c4d4b6ae1c2ede0a22aa30ecfbb56dcc8837b8d15c27f6f79d4b69",
+      "sha256": "a25832e3bf78f2e839a4593bf0e1bc3accbab9a0aba6a43d9b9da0dc58585c6e",
       "category": "Science",
       "difficulty": "high",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "1a91bb7febcb8e256ec59397f34fad5c5172785ee1542a72cb3e0b1bd17c2e76",
+          "sha256": "28827f30d023ca8a0d3bb2ffad81c8c1c782fd5c05ea610e9bd3be3c29310e5e",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "5c5381969842635c8adf95e95edb1d0d1e0f19495c73c1e232155cbe33c2defe",
+          "sha256": "11f33a0561d827536389f5d4ec24c64db56ea45de9ef2a7074b73b63d98be136",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "2e3c5994eb7f915099ab69f6d508c4717e698196dc681fe65b0a028a02892d9e",
+          "sha256": "24f78a0239f8507f1991b1065e975cbf5cc01dfa9d1228f0956b9311d75fe152",
           "role": "tests"
         },
         {
@@ -539,88 +597,30 @@
       ]
     },
     {
-      "id": "vf2-speedup-networkx",
-      "source_path": "tasks/vf2-speedup-networkx",
-      "sha256": "66d7d2995b237aef3a0b2038103eb445e67c16728601ccc54b32456820341900",
-      "category": "Software",
-      "difficulty": "medium",
-      "required_files": [
-        {
-          "path": "task.toml",
-          "sha256": "56beb527be8643b3562500999113fff01e07513654b5f1efc3a49e3c71a39dd0",
-          "role": "descriptor"
-        },
-        {
-          "path": "environment/Dockerfile",
-          "sha256": "1d919da9e55b8460e51c576ff240c0c455cc18d99a79d6ad0a16637ac499e204",
-          "role": "environment"
-        },
-        {
-          "path": "tests/test.sh",
-          "sha256": "5a22192e233aa8cd71c1fccfcace7c495257cd81e01fe319e41e891cf67ef438",
-          "role": "tests"
-        },
-        {
-          "path": "solution/solve.sh",
-          "sha256": "221b70b38b9beb0b1b46433a184a3bf0db01ddf19cbaf4bf52faa0eeb7c0c858",
-          "role": "solution"
-        }
-      ]
-    },
-    {
       "id": "vllm-deepseek-streaming",
       "source_path": "tasks/vllm-deepseek-streaming",
-      "sha256": "a8563c2692334b620a453802fed0251df112084b0a02f9ba1064f4a045ca21e7",
+      "sha256": "3d0c9e8c4ffb955a50786f3de3890f9c63d19eb85aa8336cbc63ab4f8d49b9c7",
       "category": "ML",
       "difficulty": "low",
       "required_files": [
         {
           "path": "task.toml",
-          "sha256": "34410d4b263105ad2eecb525af66935c1c996b9df2a2f69e125585ccbc2b16dd",
+          "sha256": "f94e0b421fbd6659ddb4a37a3225b614307dffcbc587122a88df677f97317ca8",
           "role": "descriptor"
         },
         {
           "path": "environment/Dockerfile",
-          "sha256": "ae3ebe85b86ea4184c41c238d7c77c0f68ec1e7225f1db1342ed43de1e133392",
+          "sha256": "bdd68a3920c84f5eedc9511f1e024dbd35b819c7c1fb2b406345c41c87e08e02",
           "role": "environment"
         },
         {
           "path": "tests/test.sh",
-          "sha256": "1d87ec2227648eab6f9327be203691619ca1168fb5e65a46839841fdfe6700e5",
+          "sha256": "dc74ce8cb07334b47ad290453ca452b85b219507edc3fe156900bf6f45539489",
           "role": "tests"
         },
         {
           "path": "solution/solve.sh",
           "sha256": "f5ad93f3bdd1b218d16f0d4c0b8119a97de280285e6e4bcf853af59f6af254fd",
-          "role": "solution"
-        }
-      ]
-    },
-    {
-      "id": "wdm-design",
-      "source_path": "tasks/wdm-design",
-      "sha256": "8267dcb32ac381f4390559ecb02f3bfe593748fc65fd8e07b7aee73af76e2139",
-      "category": "Science",
-      "difficulty": "medium",
-      "required_files": [
-        {
-          "path": "task.toml",
-          "sha256": "9df2a2015331e4e619b93eaef69b6ee968143c4641e0e5682cbdef43f5d48f90",
-          "role": "descriptor"
-        },
-        {
-          "path": "environment/Dockerfile",
-          "sha256": "a74f26c989b4125872ba86c48ab4b409daec8d5755cb58e0766b8f0b169a69d1",
-          "role": "environment"
-        },
-        {
-          "path": "tests/test.sh",
-          "sha256": "7972bfc86215b9477c75e402ccb386727f76a3e68baa3cc189385edd722bd094",
-          "role": "tests"
-        },
-        {
-          "path": "solution/solve.sh",
-          "sha256": "8260cec1797c6e0f66ebd828ee91a62274f0ee2a6d102efa46bce16c3e972eab",
           "role": "solution"
         }
       ]

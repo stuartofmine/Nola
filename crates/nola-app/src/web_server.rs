@@ -8,10 +8,11 @@
 //! - Complete business module REST endpoints aligned with `apps/web/frontend`, iOS, macOS & Android
 //! - Safe static asset & SPA serving (`/ui/*`, `/static/*`, and SPA fallback).
 
+use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,7 +56,7 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::config::{
-    build_frozen_system_blocks, default_home_dir, load_active_config, read_config_file_safe,
+    build_frozen_system_blocks, default_home_dir, load_active_config,
     resolve_model_route, resolve_vault_path_for_store, save_applied_config, vault_secret_key,
     ConnectionConfig, DefaultModelSelection, ModelEntry,
 };
@@ -79,7 +80,6 @@ mod chat_sse;
 mod gateway;
 mod helpers;
 mod interactions;
-mod model_import;
 mod model_inventory;
 mod network_guard;
 mod oauth;
@@ -103,7 +103,11 @@ use chat_sse::*;
 use gateway::*;
 use helpers::*;
 use interactions::*;
-use model_import::*;
+use crate::model_import::{
+    handle_web_model_import_commit, handle_web_model_import_plan,
+};
+#[cfg(test)]
+use crate::model_import::parse_model_import_candidates;
 use model_inventory::*;
 use network_guard::*;
 use oauth::*;
@@ -894,59 +898,41 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .or_else(|| extract_cookie_value(&req, "nola_session"))
                 .unwrap_or_else(|| access_token.clone());
             let owner = sha256_hex(owner_tok.as_bytes());
-            let op = body
-                .get("operation")
-                .or_else(|| body.get("action"))
-                .and_then(|v| v.as_str())
+            let op = body.str_any(&["operation", "action"])
                 .map(str::trim);
             let result = match op {
                 Some("connect") | Some("grant") => {
-                    let expected = body
-                        .get("expectedHostId")
-                        .or_else(|| body.get("expected_host_id"))
-                        .and_then(|v| v.as_str());
+                    let expected = body.str_any(&["expectedHostId", "expected_host_id"]);
                     if let Some(exp) = expected {
                         if exp != host_id.as_str() {
                             Err(TailcatLeaseError::new(
                                 409,
                                 "transport_host_identity_mismatch",
                             ))
-                        } else if let Some(public) = body
-                            .get("clientPublicKey")
-                            .or_else(|| body.get("client_public_key"))
-                            .and_then(|v| v.as_str())
+                        } else if let Some(public) = body.str_any(&["clientPublicKey", "client_public_key"])
                         {
                             tailcat_leases.create_lease(tailcat, host_id, owner, public)
                         } else {
                             Err(TailcatLeaseError::new(400, "client_public_key_required"))
                         }
-                    } else if let Some(public) = body
-                        .get("clientPublicKey")
-                        .or_else(|| body.get("client_public_key"))
-                        .and_then(|v| v.as_str())
+                    } else if let Some(public) = body.str_any(&["clientPublicKey", "client_public_key"])
                     {
                         tailcat_leases.create_lease(tailcat, host_id, owner, public)
                     } else {
                         Err(TailcatLeaseError::new(400, "client_public_key_required"))
                     }
                 }
-                Some("renew") => body
-                    .get("leaseId")
-                    .or_else(|| body.get("lease_id"))
-                    .and_then(|v| v.as_str())
+                Some("renew") => body.str_any(&["leaseId", "lease_id"])
                     .ok_or_else(|| TailcatLeaseError::new(400, "transport_lease_required"))
                     .and_then(|lease_id| tailcat_leases.renew_lease(&owner, lease_id)),
-                Some("close") => body
-                    .get("leaseId")
-                    .or_else(|| body.get("lease_id"))
-                    .and_then(|v| v.as_str())
+                Some("close") => body.str_any(&["leaseId", "lease_id"])
                     .ok_or_else(|| TailcatLeaseError::new(400, "transport_lease_required"))
                     .and_then(|lease_id| tailcat_leases.close_lease(&owner, lease_id)),
                 _ => Err(TailcatLeaseError::new(400, "unknown_transport_operation")),
             };
             match result {
                 Ok(value) => {
-                    let _ = respond_api_json(req, 200, &value, crypto_tok);
+                    reply_ok(req, &value, crypto_tok);
                 }
                 Err(err) => {
                     let payload = match err.detail {
@@ -960,14 +946,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/web/login") | (Method::Post, "/api/login") => {
-            let supplied_token = body
-                .get("token")
-                .or_else(|| body.get("access_token"))
-                .or_else(|| body.get("accessToken"))
-                .or_else(|| body.get("password"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let supplied_token = body.str_non_empty(&["token", "access_token", "accessToken", "password"]);
 
             let authorized = match supplied_token {
                 Some(tok) => ct_eq(tok, access_token),
@@ -1065,7 +1044,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "current_build":res.current_build, "channel":res.channel, "target":res.target,
                         "update_available":res.update_available, "release":release});
                     match store.set_kv("latest_update_snapshot", &json!({"snapshot":snapshot,"checked_at":Utc::now().timestamp()})) {
-                        Ok(()) => { let _ = respond_api_json(req, 200, &snapshot, crypto_tok); }
+                        Ok(()) => { reply_ok(req, &snapshot, crypto_tok); }
                         Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); }
                     }
                 }
@@ -1077,7 +1056,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/software-update/package") => {
             let Some(release_id) = parse_query_str(query, "release_id").filter(|id| !id.trim().is_empty()) else {
-                let _ = respond_api_json(req, 400, &json!({"error":"missing_release_id"}), crypto_tok);
+                reply_err(req, 400, "missing_release_id", crypto_tok);
                 return;
             };
             let checked = match check_for_update("", env!("CARGO_PKG_VERSION")) {
@@ -1086,7 +1065,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
             let Some(offer) = checked.latest.filter(|m| checked.update_available &&
                 m.release_id.as_deref() == Some(release_id.as_str()) && m.kind != "store" && !m.sha256.is_empty()) else {
-                let _ = respond_api_json(req, 404, &json!({"error":"release_not_found"}), crypto_tok);
+                reply_err(req, 404, "release_not_found", crypto_tok);
                 return;
             };
             let pkg_url = offer.download_url;
@@ -1095,9 +1074,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let dest_dir = default_home_dir().join(".nola/updates");
             match nola_modules::updater::download_update_package_with_size(&pkg_url, &expected_sha, offer.size, &dest_dir) {
                 Ok(receipt) => {
-                    let saved_path = receipt
-                        .get("path")
-                        .and_then(|v| v.as_str())
+                    let saved_path = receipt.str_any(&["path"])
                         .map(PathBuf::from);
                     let Some(file_path) = saved_path else {
                         let _ = respond_api_json(
@@ -1166,17 +1143,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let manifest_id = new_id();
             let issued_at_ms = now_ms();
             let expires_at_ms = issued_at_ms.saturating_add(300_000);
-            let client_id = body
-                .get("client_id")
-                .or_else(|| body.get("clientId"))
-                .and_then(|v| v.as_str())
+            let client_id = body.str_any(&["client_id", "clientId"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("nola-client");
-            let session_id = body
-                .get("session_id")
-                .or_else(|| body.get("sessionId"))
-                .or_else(|| body.get("conversation_id"))
-                .and_then(|v| v.as_str())
+            let session_id = body.str_any(&["session_id", "sessionId", "conversation_id"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("default-session");
             let paired = has_expected_host_id(&body);
@@ -1244,12 +1214,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 plans.insert(manifest_id, plan.clone());
             }
             let payload = wrap_paired_result(&store, host_id, &body, plan);
-            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+            reply_ok(req, &payload, crypto_tok);
         }
         (Method::Post, "/api/agent/tool-plan/read") => {
-            let mid = body
-                .get("manifest_id")
-                .or_else(|| body.get("manifestId"))
+            let mid = body.val_any(&["manifest_id", "manifestId"])
                 .or_else(|| body.pointer("/reference/manifest_id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
@@ -1307,13 +1275,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 })
             };
             let payload = wrap_paired_result(&store, host_id, &body, plan);
-            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+            reply_ok(req, &payload, crypto_tok);
         }
         (Method::Post, "/api/web-handoff") => {
-            let raw_target = body
-                .get("target")
-                .and_then(|v| v.as_str())
-                .unwrap_or("/settings");
+            let raw_target = body.str_or(&["target"], "/settings");
             let (code, safe_path) = mint_web_handoff(handoffs, raw_target, Instant::now());
             let handoff_path = format!("/auth/mobile-handoff/{code}");
             let _ = respond_api_json(
@@ -1359,34 +1324,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/attachments/parse") => {
-            let filename = body
-                .get("filename")
-                .or_else(|| body.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("attachment");
-            let mime_type = body
-                .get("mime_type")
-                .or_else(|| body.get("mimeType"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("application/octet-stream");
-            let b64 = body
-                .get("data_base64")
-                .or_else(|| body.get("dataBase64"))
-                .or_else(|| body.get("base64"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let filename = body.str_or(&["filename", "name"], "attachment");
+            let mime_type = body.str_or(&["mime_type", "mimeType"], "application/octet-stream");
+            let b64 = body.str_or(&["data_base64", "dataBase64", "base64"], "");
             match base64_decode(b64) {
                 Ok(bytes) => {
                     let parsed = parse_attachment_payload(filename, mime_type, &bytes);
-                    let _ = respond_api_json(req, 200, &parsed, crypto_tok);
+                    reply_ok(req, &parsed, crypto_tok);
                 }
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_base64", "message": e}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_base64", e, crypto_tok);
                 }
             }
         }
@@ -1456,7 +1403,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Post, "/api/activity") => {
             let page =
                 build_activity_page(&store, &suite, active_cancels, pending_interactions, &body);
-            let _ = respond_api_json(req, 200, &page, crypto_tok);
+            reply_ok(req, &page, crypto_tok);
         }
         (Method::Post, "/api/activity/detail") => {
             let detail = build_activity_detail(
@@ -1467,7 +1414,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 host_id,
                 &body,
             );
-            let _ = respond_api_json(req, 200, &detail, crypto_tok);
+            reply_ok(req, &detail, crypto_tok);
         }
         (Method::Get, "/api/results") => {
             let results: Vec<Value> = suite.list_records("automation_result").unwrap_or_default();
@@ -1479,7 +1426,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         {
             let id = percent_decode_path(p.trim_start_matches("/api/results/"));
             if let Ok(Some(rec)) = suite.get_record::<Value>("automation_result", &id) {
-                let _ = respond_api_json(req, 200, &rec, crypto_tok);
+                reply_ok(req, &rec, crypto_tok);
             } else {
                 let _ =
                     respond_api_json(req, 404, &json!({"error": "result_not_found"}), crypto_tok);
@@ -1507,23 +1454,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 source_ids.as_deref(),
                 limit,
             );
-            let _ = respond_api_json(req, 200, &res, crypto_tok);
+            reply_ok(req, &res, crypto_tok);
         }
         (Method::Post, "/api/documents/search") => {
-            let q = body
-                .get("query")
-                .or_else(|| body.get("q"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let limit = body
-                .get("limit")
-                .and_then(|v| v.as_u64())
+            let q = body.str_or(&["query", "q"], "");
+            let limit = body.u64_any(&["limit"])
                 .unwrap_or(20)
                 .clamp(1, 100) as usize;
-            let source_ids: Option<Vec<String>> = body
-                .get("sourceIds")
-                .or_else(|| body.get("source_ids"))
-                .and_then(|v| v.as_array())
+            let source_ids: Option<Vec<String>> = body.arr_any(&["sourceIds", "source_ids"])
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|x| {
@@ -1536,11 +1474,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 })
                 .filter(|v| !v.is_empty())
                 .or_else(|| {
-                    body.get("sourceId")
-                        .or_else(|| body.get("source_id"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    body.str_non_empty(&["sourceId", "source_id"])
                         .map(|s| vec![s.to_string()])
                 });
             let res = execute_documents_search(
@@ -1550,7 +1484,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 source_ids.as_deref(),
                 limit,
             );
-            let _ = respond_api_json(req, 200, &res, crypto_tok);
+            reply_ok(req, &res, crypto_tok);
         }
         (Method::Get, "/api/workspace/worktrees") => {
             let (status, payload) =
@@ -1563,7 +1497,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/workspace/diff") => {
             let review = build_workspace_review(host_id, "workspace", &suite.workspace_root);
-            let _ = respond_api_json(req, 200, &review, crypto_tok);
+            reply_ok(req, &review, crypto_tok);
         }
         (Method::Get, "/api/workspace/checkpoints") => {
             let checkpoints: Vec<Value> = suite
@@ -1636,18 +1570,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/harness-plugins") | (Method::Post, "/api/harness/plugins") => {
-            let action = body
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("library")
+            let action = body.str_or(&["action"], "library")
                 .trim();
             match action {
                 "install" => {
-                    let source = body
-                        .get("source")
-                        .or_else(|| body.get("path"))
-                        .or_else(|| body.get("name"))
-                        .and_then(|v| v.as_str())
+                    let source = body.str_any(&["source", "path", "name"])
                         .map(str::trim)
                         .unwrap_or("");
                     if source.is_empty() {
@@ -1658,14 +1585,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             crypto_tok,
                         );
                     } else {
-                        let runtime = body
-                            .get("runtime")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("dsh");
-                        let profile = body
-                            .get("profile")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("web");
+                        let runtime = body.str_or(&["runtime"], "dsh");
+                        let profile = body.str_or(&["profile"], "web");
                         match install_plugin_package(
                             &store,
                             &suite.workspace_root,
@@ -1689,7 +1610,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                         serde_json::to_value(&reconciled).unwrap_or(Value::Null),
                                     );
                                 }
-                                let _ = respond_api_json(req, 200, &catalog, crypto_tok);
+                                reply_ok(req, &catalog, crypto_tok);
                             }
                             Err(e) => {
                                 let _ = respond_api_json(
@@ -1728,7 +1649,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     };
                     match outcome {
                         Ok(true) => (),
-                        Ok(false) => { let _ = respond_api_json(req, 404, &json!({"error":"plugin_not_registered"}), crypto_tok); return; }
+                        Ok(false) => { reply_err(req, 404, "plugin_not_registered", crypto_tok); return; }
                         Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); return; }
                     }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
@@ -1740,11 +1661,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             serde_json::to_value(&reconciled).unwrap_or(Value::Null),
                         );
                     }
-                    let _ = respond_api_json(req, 200, &catalog, crypto_tok);
+                    reply_ok(req, &catalog, crypto_tok);
                 }
                 _ => {
                     let catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
-                    let _ = respond_api_json(req, 200, &catalog, crypto_tok);
+                    reply_ok(req, &catalog, crypto_tok);
                 }
             }
         }
@@ -1752,22 +1673,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let records = match suite.list_records::<PluginRecord>("plugin") {
                 Ok(records) => records,
                 Err(err) => {
-                    let _ = respond_api_json(req, 500, &json!({"error":"plugin_error","message":err.to_string()}), crypto_tok);
+                    reply_err_msg(req, 500, "plugin_error", err.to_string(), crypto_tok);
                     return;
                 }
             };
             let pages = active_desktop_plugin_pages(&suite.workspace_root, &records);
-            if let Some(requested_id) = body
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(requested_id) = body.str_non_empty(&["id"])
             {
                 if let Some(found) = pages
                     .into_iter()
-                    .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(requested_id))
+                    .find(|p| p.str_any(&["id"]) == Some(requested_id))
                 {
-                    let _ = respond_api_json(req, 200, &found, crypto_tok);
+                    reply_ok(req, &found, crypto_tok);
                 } else {
                     let _ = respond_api_json(
                         req,
@@ -1818,7 +1735,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let is_mobile = raw_path.starts_with("/api/mobile/");
                 match handle_assistant_journal_http(&store, &suite, host_id, &body, is_mobile) {
                     Ok(payload) => {
-                        let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                        reply_ok(req, &payload, crypto_tok);
                     }
                     Err((code, msg)) => {
                         let _ = respond_api_json(
@@ -1832,9 +1749,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             if is_conversations_list_read_post(&body) {
-                let limit = body
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
+                let limit = body.u64_any(&["limit"])
                     .unwrap_or(200)
                     .clamp(1, 500) as usize;
                 match store.list_root_sessions(limit) {
@@ -1845,7 +1760,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             .collect();
                         let inner = json!({"conversations": conversations, "sessions": list});
                         let payload = wrap_paired_result(&store, host_id, &body, inner);
-                        let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                        reply_ok(req, &payload, crypto_tok);
                     }
                     Err(e) => {
                         let _ = respond_api_json(
@@ -1858,26 +1773,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 return;
             }
-            let perm_opt = body
-                .get("permissionProfile")
-                .or_else(|| body.get("permission_profile"))
-                .and_then(|v| v.as_str());
+            let perm_opt = body.str_any(&["permissionProfile", "permission_profile"]);
             if let Some(perm) = perm_opt {
                 if let Err(err) = PermissionProfile::parse_strict(perm) {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_permission_profile", "message": err}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                     return;
                 }
             }
-            let requested_workspace = body
-                .get("workspace_root")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let requested_workspace = body.str_non_empty(&["workspace_root"]);
             let resolved_workspace = if let Some(raw_ws) = requested_workspace {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
                     Ok(path) => path.display().to_string(),
@@ -1907,32 +1810,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let ts = now_ms();
             let sess = Session {
                 id: id.clone(),
-                title: body
-                    .get("title")
-                    .and_then(|v| v.as_str())
+                title: body.str_any(&["title"])
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("New Conversation")
                     .to_string(),
                 workspace_root: resolved_workspace,
-                model_connection: body
-                    .get("selectedModelSource")
-                    .and_then(|v| v.as_str())
+                model_connection: body.str_any(&["selectedModelSource"])
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string),
-                model_id: body
-                    .get("selectedModelId")
-                    .and_then(|v| v.as_str())
+                model_id: body.str_any(&["selectedModelId"])
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string),
                 created_at_ms: ts,
                 updated_at_ms: ts,
             };
-            let reasoning_opt = body
-                .get("reasoningEffort")
-                .or_else(|| body.get("reasoning_effort"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let reasoning_opt = body.str_non_empty(&["reasoningEffort", "reasoning_effort"]);
             if perm_opt.is_some() || reasoning_opt.is_some() {
                 let mut meta = json!({
                     "isPinned": false,
@@ -1951,7 +1843,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(()) => {
                     let conv = session_to_conversation_json(&store, &sess);
                     let payload = wrap_paired_result(&store, host_id, &body, conv);
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
                 Err(e) => {
                     let _ =
@@ -1969,7 +1861,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let (messages, events) = reconstruct_v2_messages(&store, &id);
             let latest_seq = events
                 .last()
-                .and_then(|e| e.get("seq").and_then(|s| s.as_i64()))
+                .and_then(|e| e.i64_any(&["seq"]))
                 .unwrap_or(0);
             let usage = session_usage_json(&store, &id);
             let _ = respond_api_json(
@@ -1998,9 +1890,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let after = parse_query_i64(query, "after_seq")
                 .or_else(|| {
-                    body.get("after_seq")
-                        .or_else(|| body.get("afterSeq"))
-                        .and_then(|v| v.as_i64())
+                    body.i64_any(&["after_seq", "afterSeq"])
                 })
                 .unwrap_or(0);
             let paired_events = has_expected_host_id(&body)
@@ -2050,7 +1940,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         inner
                     };
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
                 Ok(EventPage::ResyncRequired {
                     earliest_retained_seq,
@@ -2076,7 +1966,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         inner
                     };
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
                 Err(e) => {
                     let _ =
@@ -2144,8 +2034,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 let mut md = format!("# {title}\n\n");
                 for m in &messages {
-                    let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("unknown");
-                    let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    let role = m.str_or(&["role"], "unknown");
+                    let content = m.str_or(&["content"], "");
                     md.push_str(&format!("## {role}\n\n{content}\n\n"));
                 }
                 let _ = respond_api_json(
@@ -2177,15 +2067,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         conv
                     };
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
                 Ok(None) => {
-                    let _ = respond_api_json(
-                        req,
-                        404,
-                        &json!({"error": "conversation_not_found"}),
-                        crypto_tok,
-                    );
+                    reply_err(req, 404, "conversation_not_found", crypto_tok);
                 }
                 Err(e) => {
                     let _ =
@@ -2201,24 +2086,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/configuration"),
             );
             let paired = has_expected_host_id(&body);
-            let op = body.get("operation").and_then(|v| v.as_str());
+            let op = body.str_any(&["operation"]);
             let action_obj = body.get("action").and_then(|v| v.as_object());
             if let Some(act) = action_obj {
-                let act_type = act.get("type").and_then(|v| v.as_str()).unwrap_or("read");
+                let act_type = act.str_or(&["type"], "read");
                 let apply_selection = |sess: &mut Session, sel: Option<&Value>| -> Value {
                     let Some(sel_obj) = sel.and_then(|v| v.as_object()) else {
                         return Value::Null;
                     };
-                    let kind = sel_obj
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("inherit");
+                    let kind = sel_obj.str_or(&["kind"], "inherit");
                     if kind == "model" {
-                        if let Some(pid) = sel_obj
-                            .get("profile_id")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
+                        if let Some(pid) = sel_obj.str_non_empty(&["profile_id"])
                         {
                             if let Some((ep, m)) = pid.split_once(':') {
                                 sess.model_connection = Some(ep.to_string());
@@ -2250,9 +2128,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 .ok()
                                 .flatten()
                                 .unwrap_or_else(|| json!({}));
-                            let rev = meta
-                                .get("configurationRevision")
-                                .and_then(|v| v.as_i64())
+                            let rev = meta.i64_any(&["configurationRevision"])
                                 .unwrap_or(1)
                                 .max(1);
                             let sel_id = meta
@@ -2269,9 +2145,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     },
                     "create" => {
                         let ts = now_ms();
-                        let title = act
-                            .get("title")
-                            .and_then(|v| v.as_str())
+                        let title = act.str_any(&["title"])
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or("Conversation")
                             .to_string();
@@ -2310,9 +2184,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 .ok()
                                 .flatten()
                                 .unwrap_or_else(|| json!({"configurationRevision": 1}));
-                            let cur_rev = meta
-                                .get("configurationRevision")
-                                .and_then(|v| v.as_i64())
+                            let cur_rev = meta.i64_any(&["configurationRevision"])
                                 .unwrap_or(1)
                                 .max(1);
                             let next_rev = cur_rev + 1;
@@ -2349,10 +2221,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let is_post_read = method == Method::Post && is_read_only_post(&body);
             if paired && method == Method::Post && op.is_none() {
                 // Paired iOS/macOS frontier query: auto-synthesize frontier even for non-existent conversations!
-                let client_id = body
-                    .get("client_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("nola-client");
+                let client_id = body.str_or(&["client_id"], "nola-client");
                 let (cfg_rev_val, parent_msg_val) = match store.get_session(&id) {
                     Ok(Some(_sess)) => {
                         let meta = store
@@ -2360,15 +2229,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             .ok()
                             .flatten()
                             .unwrap_or_else(|| json!({}));
-                        let rev = meta
-                            .get("configurationRevision")
-                            .and_then(|v| v.as_i64())
+                        let rev = meta.i64_any(&["configurationRevision"])
                             .unwrap_or(1)
                             .max(1);
                         let (msgs, _) = reconstruct_v2_messages(&store, &id);
                         let last_msg = msgs.last();
                         let last_msg_id = last_msg
-                            .and_then(|m| m.get("id").and_then(|v| v.as_str()))
+                            .and_then(|m| m.str_any(&["id"]))
                             .map(ToString::to_string);
                         let paired_last_id = store
                             .get_kv(&format!("paired_latest:{id}:{client_id}"))
@@ -2400,7 +2267,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             (Some(paired_id), Some(raw_id))
                                 if raw_id.starts_with("msg-")
                                     && last_msg
-                                        .and_then(|m| m.get("role").and_then(|v| v.as_str()))
+                                        .and_then(|m| m.str_any(&["role"]))
                                         == Some("assistant") =>
                             {
                                 json!(paired_id)
@@ -2422,7 +2289,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "parent_message_id": parent_msg_val
                 });
                 let payload = wrap_paired_result(&store, host_id, &body, frontier);
-                let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                reply_ok(req, &payload, crypto_tok);
                 return;
             }
             if is_post_read {
@@ -2430,15 +2297,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(Some(sess)) => {
                         if paired {
                             let conv = conversation_configuration_json(&store, &sess);
-                            let rev = conv
-                                .get("configurationRevision")
-                                .and_then(|v| v.as_i64())
+                            let rev = conv.i64_any(&["configurationRevision"])
                                 .unwrap_or(1)
                                 .max(1);
-                            let perm = conv
-                                .get("permissionProfile")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("workspace_auto");
+                            let perm = conv.str_or(&["permissionProfile"], "workspace_auto");
                             let settings_snap = build_agent_settings_snapshot(&store, &suite);
                             let perm_cfg = json!({
                                 "conversation_id": id,
@@ -2456,10 +2318,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 "state": "inactive"
                             });
                             let payload = wrap_paired_result(&store, host_id, &body, perm_cfg);
-                            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                            reply_ok(req, &payload, crypto_tok);
                         } else {
                             let conv = conversation_configuration_json(&store, &sess);
-                            let _ = respond_api_json(req, 200, &conv, crypto_tok);
+                            reply_ok(req, &conv, crypto_tok);
                         }
                     }
                     Ok(None) => {
@@ -2481,14 +2343,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 "state": "inactive"
                             });
                             let payload = wrap_paired_result(&store, host_id, &body, perm_cfg);
-                            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                            reply_ok(req, &payload, crypto_tok);
                         } else {
-                            let _ = respond_api_json(
-                                req,
-                                404,
-                                &json!({"error": "conversation_not_found"}),
-                                crypto_tok,
-                            );
+                            reply_err(req, 404, "conversation_not_found", crypto_tok);
                         }
                     }
                     Err(e) => {
@@ -2502,18 +2359,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 return;
             }
-            let perm_opt = body
-                .get("permissionProfile")
-                .or_else(|| body.get("permission_profile"))
-                .and_then(|v| v.as_str());
+            let perm_opt = body.str_any(&["permissionProfile", "permission_profile"]);
             if let Some(perm) = perm_opt {
                 if let Err(err) = PermissionProfile::parse_strict(perm) {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_permission_profile", "message": err}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                     return;
                 }
             }
@@ -2523,14 +2372,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
                         || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
                     );
-                    let current_cfg_rev = meta
-                        .get("configurationRevision")
-                        .and_then(|v| v.as_i64())
+                    let current_cfg_rev = meta.i64_any(&["configurationRevision"])
                         .unwrap_or(1);
-                    if let Some(expected) = body
-                        .get("expectedRevision")
-                        .or_else(|| body.get("expected_revision"))
-                        .and_then(|v| v.as_i64())
+                    if let Some(expected) = body.i64_any(&["expectedRevision", "expected_revision"])
                     {
                         if expected != current_cfg_rev {
                             let conflict = json!({
@@ -2547,27 +2391,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             return;
                         }
                     }
-                    if let Some(pinned) = body.get("isPinned").and_then(|v| v.as_bool()) {
+                    if let Some(pinned) = body.bool_any(&["isPinned"]) {
                         meta["isPinned"] = json!(pinned);
                     }
-                    let model_override = body
-                        .get("selectedModelId")
-                        .and_then(|v| v.as_str())
+                    let model_override = body.str_any(&["selectedModelId"])
                         .map(|mid| (!mid.is_empty()).then_some(mid));
-                    let reasoning_effort = body
-                        .get("reasoningEffort")
-                        .and_then(|v| v.as_str())
+                    let reasoning_effort = body.str_any(&["reasoningEffort"])
                         .map(|effort| (!effort.is_empty()).then_some(effort));
-                    if let Some(src) = body.get("selectedModelSource").and_then(|v| v.as_str()) {
+                    if let Some(src) = body.str_any(&["selectedModelSource"]) {
                         sess.model_connection = (!src.is_empty()).then(|| src.to_string());
                     }
-                    if let Some(mid) = body.get("selectedModelId").and_then(|v| v.as_str()) {
+                    if let Some(mid) = body.str_any(&["selectedModelId"]) {
                         sess.model_id = (!mid.is_empty()).then(|| mid.to_string());
                     }
                     if let Some(perm) = perm_opt {
                         meta["permissionProfile"] = json!(perm.trim());
                     }
-                    if let Some(effort) = body.get("reasoningEffort").and_then(|v| v.as_str()) {
+                    if let Some(effort) = body.str_any(&["reasoningEffort"]) {
                         meta["reasoningEffort"] = json!(effort);
                     }
                     match body.get("knowledge") {
@@ -2584,23 +2424,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             let mut current_k = load_conversation_knowledge(&store, &id);
                             if let Some(dst) = current_k.as_object_mut() {
                                 if let Some(kp) =
-                                    k_patch.get("keyPointsMarkdown").and_then(|v| v.as_str())
+                                    k_patch.str_any(&["keyPointsMarkdown"])
                                 {
                                     dst.insert("keyPointsMarkdown".into(), json!(kp));
                                     dst.insert("summary".into(), json!(kp));
                                 }
                                 if let Some(wiki) =
-                                    k_patch.get("wikiMarkdown").and_then(|v| v.as_str())
+                                    k_patch.str_any(&["wikiMarkdown"])
                                 {
                                     dst.insert("wikiMarkdown".into(), json!(wiki));
                                 }
                                 if let Some(summary) =
-                                    k_patch.get("summary").and_then(|v| v.as_str())
+                                    k_patch.str_any(&["summary"])
                                 {
                                     dst.insert("summary".into(), json!(summary));
                                 }
                                 if let Some(entries) =
-                                    k_patch.get("entries").and_then(|v| v.as_array())
+                                    k_patch.arr_any(&["entries"])
                                 {
                                     dst.insert("entries".into(), Value::Array(entries.clone()));
                                 }
@@ -2626,10 +2466,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     );
                     let snapshot = conversation_configuration_json(&store, &sess);
                     let resp_val = if paired {
-                        let perm = snapshot
-                            .get("permissionProfile")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("workspace_auto");
+                        let perm = snapshot.str_or(&["permissionProfile"], "workspace_auto");
                         let settings_snap = build_agent_settings_snapshot(&store, &suite);
                         wrap_paired_result(
                             &store,
@@ -2654,14 +2491,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         json!({"status": "committed", "snapshot": snapshot})
                     };
-                    let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                    reply_ok(req, &resp_val, crypto_tok);
                 }
                 Ok(None) => {
                     if paired {
-                        let next_rev = body
-                            .get("expectedRevision")
-                            .or_else(|| body.get("expected_revision"))
-                            .and_then(|v| v.as_i64())
+                        let next_rev = body.i64_any(&["expectedRevision", "expected_revision"])
                             .unwrap_or(0)
                             + 1;
                         let perm = perm_opt.unwrap_or("workspace_auto").trim();
@@ -2706,7 +2540,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 "state": "inactive"
                             }),
                         );
-                        let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                        reply_ok(req, &payload, crypto_tok);
                     } else {
                         let _ = respond_api_json(
                             req,
@@ -2780,7 +2614,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
             let review = build_workspace_review(host_id, &id, &ws_root);
-            let _ = respond_api_json(req, 200, &review, crypto_tok);
+            reply_ok(req, &review, crypto_tok);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/")
@@ -2885,12 +2719,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/cancel"),
             );
-            if let Some(command_id) = body
-                .get("command_id")
-                .or_else(|| body.get("commandId"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            if let Some(command_id) = body.str_non_empty(&["command_id", "commandId"])
             {
                 let cancelled = store.with_write_tx(|tx| {
                     if let Some(client) = body["client_id"].as_str() {
@@ -2928,7 +2757,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 } else {
                     inner
                 };
-                let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                reply_ok(req, &payload, crypto_tok);
                 return;
             }
             if is_paired_task_cancellation_body(&body) {
@@ -2954,12 +2783,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let current = store.get_kv(&format!("paired_worker:{id}"));
                 let (Ok(Some(saved)), Ok(current)) = (saved, current) else {
                     drop(workers);
-                    let _ = respond_api_json(req,409,&json!({"error":"submission_not_found"}),crypto_tok);
+                    reply_err(req, 409, "submission_not_found", crypto_tok);
                     return;
                 };
                 if saved["identity"] != *identity || identity["source_host_id"] != host_id.as_str() || identity["conversation_id"] != id {
                     drop(workers);
-                    let _ = respond_api_json(req,409,&json!({"error":"submission_identity_mismatch"}),crypto_tok);
+                    reply_err(req, 409, "submission_identity_mismatch", crypto_tok);
                     return;
                 }
                 let is_current = current.as_ref().and_then(Value::as_str) == Some(run);
@@ -3003,7 +2832,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &id,
             );
             let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-            let _ = respond_api_json(req, 200, &val, crypto_tok);
+            reply_ok(req, &val, crypto_tok);
         }
         (Method::Patch, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") =>
@@ -3020,7 +2849,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             ) {
                 Ok(snap) => {
                     let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-                    let _ = respond_api_json(req, 200, &val, crypto_tok);
+                    reply_ok(req, &val, crypto_tok);
                 }
                 Err((code, message)) => {
                     let status = match code { "storage_error" => 500, "conversation_not_found" => 404, _ => 400 };
@@ -3036,19 +2865,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/permission") =>
         {
-            let req_id = body
-                .get("request_id")
-                .or_else(|| body.get("requestId"))
+            let req_id = body.val_any(&["request_id", "requestId"])
                 .or_else(|| body.pointer("/resolution/request_id"))
                 .or_else(|| body.get("id"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             if body.pointer("/resolution/type") == Some(&json!("intervention")) {
-                let _ = respond_api_json(req, 422, &json!({"error":"unsupported_permission_intervention"}), crypto_tok);
+                reply_err(req, 422, "unsupported_permission_intervention", crypto_tok);
                 return;
             }
             let Some((allow, scope)) = parse_permission_resolution(&body) else {
-                let _ = respond_api_json(req, 422, &json!({"error":"invalid_permission_decision"}), crypto_tok);
+                reply_err(req, 422, "invalid_permission_decision", crypto_tok);
                 return;
             };
             let conversation_id = percent_decode_path(
@@ -3059,7 +2886,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || body.get("session_id").is_some_and(|value| value != &conversation_id)
                 || body.get("host_id").is_some_and(|value| value != host_id.as_str())
             {
-                let _ = respond_api_json(req, 409, &json!({"error":"permission_owner_mismatch"}), crypto_tok);
+                reply_err(req, 409, "permission_owner_mismatch", crypto_tok);
                 return;
             }
             let pending_info = if allow && scope == "always" {
@@ -3102,15 +2929,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/user-input"),
             );
-            let req_id = body
-                .get("request_id")
-                .or_else(|| body.get("requestId"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let answer = body
-                .get("answer")
-                .or_else(|| body.get("text"))
-                .and_then(|v| v.as_str())
+            let req_id = body.str_or(&["request_id", "requestId"], "");
+            let answer = body.str_any(&["answer", "text"])
                 .map(ToString::to_string);
             let resolved =
                 pending_interactions.resolve_question(&conversation_id, req_id, answer);
@@ -3145,7 +2965,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 json!({"surfaces": surfaces})
             };
-            let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+            reply_ok(req, &resp_val, crypto_tok);
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-surface-revision") =>
@@ -3170,7 +2990,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             } else {
                                 json!({"snapshot": snapshot})
                             };
-                            let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                            reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
                             let _ = respond_api_json(req, 409, &json!({"error": e}), crypto_tok);
@@ -3178,12 +2998,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
                 _ => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_ui_revision_ref"}),
-                        crypto_tok,
-                    );
+                    reply_err(req, 400, "invalid_ui_revision_ref", crypto_tok);
                 }
             }
         }
@@ -3201,7 +3016,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .get("identity")
                 .cloned()
                 .and_then(|v| serde_json::from_value::<UiSurfaceIdentity>(v).ok());
-            let base_rev = payload.get("base_revision").and_then(|v| v.as_u64());
+            let base_rev = payload.u64_any(&["base_revision"]);
             match identity {
                 Some(id) if id.owner.conversation_id == conv_id => {
                     match read_ui_surface_changes(&store, &id, base_rev) {
@@ -3211,7 +3026,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             } else {
                                 json!({"update": update})
                             };
-                            let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                            reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
                             let _ = respond_api_json(req, 409, &json!({"error": e}), crypto_tok);
@@ -3219,12 +3034,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
                 _ => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_ui_changes_query"}),
-                        crypto_tok,
-                    );
+                    reply_err(req, 400, "invalid_ui_changes_query", crypto_tok);
                 }
             }
         }
@@ -3251,7 +3061,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             } else {
                                 json!({"preview": preview})
                             };
-                            let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                            reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
                             let _ = respond_api_json(req, 409, &json!({"error": e}), crypto_tok);
@@ -3259,12 +3069,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
                 _ => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_ui_preview_input"}),
-                        crypto_tok,
-                    );
+                    reply_err(req, 400, "invalid_ui_preview_input", crypto_tok);
                 }
             }
         }
@@ -3278,12 +3083,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let is_mobile = raw_path.starts_with("/api/mobile/");
             let paired = is_mobile || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
-            let queued_submission_id = payload
-                .get("submission_id")
-                .or_else(|| payload.get("submissionId"))
-                .or_else(|| payload.get("request_id"))
-                .or_else(|| payload.get("requestId"))
-                .and_then(|v| v.as_str())
+            let queued_submission_id = payload.str_any(&["submission_id", "submissionId", "request_id", "requestId"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
@@ -3332,7 +3132,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             } else {
                                 inner
                             };
-                            let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                            reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
                             let is_conflict = e.contains("revision conflict")
@@ -3345,7 +3145,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             });
                             if paired {
                                 let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
-                                let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                                reply_ok(req, &resp_val, crypto_tok);
                             } else {
                                 let http_status = if is_conflict { 409 } else { 422 };
                                 let _ = respond_api_json(req, http_status, &err_payload, crypto_tok);
@@ -3361,7 +3161,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     });
                     if paired {
                         let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
-                        let _ = respond_api_json(req, 200, &resp_val, crypto_tok);
+                        reply_ok(req, &resp_val, crypto_tok);
                     } else {
                         let _ = respond_api_json(req, 400, &err_payload, crypto_tok);
                     }
@@ -3376,12 +3176,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/truncate"),
             );
             if active_cancels.lock().unwrap().contains_key(&conv_id) {
-                let _ = respond_api_json(
-                    req,
-                    409,
-                    &json!({"error": "active_run_in_progress", "message": "cannot truncate while a run is active"}),
-                    crypto_tok,
-                );
+                reply_err_msg(req, 409, "active_run_in_progress", "cannot truncate while a run is active", crypto_tok);
                 return;
             }
             let boundary = match parse_message_boundary(&body) {
@@ -3392,10 +3187,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return;
                 }
             };
-            let keep_message = body
-                .get("keepMessage")
-                .or_else(|| body.get("keep_message"))
-                .and_then(|v| v.as_bool())
+            let keep_message = body.bool_any(&["keepMessage", "keep_message"])
                 .unwrap_or(false);
             match store.truncate_at(&conv_id, boundary, keep_message) {
                 Ok((from_seq, deleted)) => {
@@ -3421,12 +3213,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/compact"),
             );
             if active_cancels.lock().unwrap().contains_key(&conv_id) {
-                let _ = respond_api_json(
-                    req,
-                    409,
-                    &json!({"error": "active_run_in_progress", "message": "cannot compact while a run is active"}),
-                    crypto_tok,
-                );
+                reply_err_msg(req, 409, "active_run_in_progress", "cannot compact while a run is active", crypto_tok);
                 return;
             }
             let cfg = load_active_config(&store);
@@ -3434,20 +3221,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let route = resolve_model_route(&cfg).ok();
             match compact_session_now(&store, llm.as_ref(), route.as_ref(), &conv_id) {
                 Ok(mut report) => {
-                    let before_msgs = report
-                        .get("before_messages")
-                        .and_then(|v| v.as_u64())
+                    let before_msgs = report.u64_any(&["before_messages"])
                         .unwrap_or(0);
-                    let after_msgs = report
-                        .get("after_messages")
-                        .and_then(|v| v.as_u64())
+                    let after_msgs = report.u64_any(&["after_messages"])
                         .unwrap_or(0);
                     let replaced_item_count = before_msgs.saturating_sub(after_msgs);
                     let remaining_item_count = after_msgs;
                     let compacted = replaced_item_count > 0;
-                    let used_tokens = report
-                        .get("tokens_after")
-                        .and_then(|v| v.as_u64())
+                    let used_tokens = report.u64_any(&["tokens_after"])
                         .unwrap_or(0);
                     let context_window_tokens = route
                         .as_ref()
@@ -3483,7 +3264,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         );
                     }
                     let payload = wrap_paired_result(&store, host_id, &body, report);
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
                 Err(e) => {
                     let _ = respond_api_json(req, 500, &json!({"error": e}), crypto_tok);
@@ -3520,10 +3301,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || p == "/api/chat/agent/v2/goal" =>
         {
             let conv_id = if p == "/api/chat/agent/v2/goal" {
-                body.get("conversation_id")
-                    .or_else(|| body.get("conversationId"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("default")
+                body.str_or(&["conversation_id", "conversationId"], "default")
                     .to_string()
             } else {
                 percent_decode_path(
@@ -3552,11 +3330,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || p == "/api/chat/agent/v2/device-tool" =>
         {
             let conv_id = if p == "/api/chat/agent/v2/device-tool" {
-                body.get("conversation_id")
-                    .or_else(|| body.get("conversationId"))
-                    .or_else(|| body.get("session_id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("default")
+                body.str_or(&["conversation_id", "conversationId", "session_id"], "default")
                     .to_string()
             } else {
                 percent_decode_path(
@@ -3564,13 +3338,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .trim_end_matches("/device-tool"),
                 )
             };
-            let req_id = body
-                .get("request_id")
-                .or_else(|| body.get("requestId"))
-                .or_else(|| body.get("call_id"))
-                .or_else(|| body.get("callId"))
-                .or_else(|| body.get("tool_call_id"))
-                .and_then(|v| v.as_str())
+            let req_id = body.str_any(&["request_id", "requestId", "call_id", "callId", "tool_call_id"])
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
@@ -3585,8 +3353,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     json!({
                         "request_id": req_id,
                         "resolved": resolved,
-                        "ok": body.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
-                        "tool": body.get("tool").or_else(|| body.get("name")).cloned().unwrap_or(Value::Null)
+                        "ok": body.bool_any(&["ok"]).unwrap_or(true),
+                        "tool": body.val_any(&["tool", "name"]).cloned().unwrap_or(Value::Null)
                     }),
                     50_000,
                 );
@@ -3663,7 +3431,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 let payload = if paired
                     || status != 200
-                    || receipt.get("status").and_then(Value::as_str) == Some("stopped")
+                    || receipt.str_any(&["status"]) == Some("stopped")
                 {
                     receipt
                 } else {
@@ -3696,8 +3464,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let goal_projection = build_goal_projection(&store, &conv_id, &goal);
             let expected_host_q = parse_query_str(query, "expected_host_id")
                 .or_else(|| {
-                    body.get("expected_host_id")
-                        .and_then(|v| v.as_str())
+                    body.str_any(&["expected_host_id"])
                         .map(ToString::to_string)
                 })
                 .filter(|s| !s.trim().is_empty());
@@ -3709,9 +3476,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .enumerate()
                         .map(|(idx, t)| {
                             json!({
-                                "id": t.get("id").and_then(|v| v.as_str()).map(ToString::to_string).unwrap_or_else(|| format!("todo-{idx}")),
-                                "content": t.get("content").or_else(|| t.get("title")).and_then(|v| v.as_str()).unwrap_or(""),
-                                "status": t.get("status").and_then(|v| v.as_str()).unwrap_or("pending")
+                                "id": t.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("todo-{idx}")),
+                                "content": t.str_or(&["content", "title"], ""),
+                                "status": t.str_or(&["status"], "pending")
                             })
                         })
                         .collect();
@@ -3768,15 +3535,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let needs_resp = pending_interactions.conversation_needs_response(&conv_id);
             let expected_host_q = parse_query_str(query, "expected_host_id")
                 .or_else(|| {
-                    body.get("expected_host_id")
-                        .and_then(|v| v.as_str())
+                    body.str_any(&["expected_host_id"])
                         .map(ToString::to_string)
                 })
                 .filter(|s| !s.trim().is_empty());
             let client_id_q = parse_query_str(query, "client_id")
                 .or_else(|| {
-                    body.get("client_id")
-                        .and_then(|v| v.as_str())
+                    body.str_any(&["client_id"])
                         .map(ToString::to_string)
                 })
                 .filter(|s| !s.trim().is_empty());
@@ -3784,23 +3549,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let client_id = client_id_q.unwrap_or_else(|| "nola-client".into());
                 let expected_run_id = parse_query_str(query, "expected_run_id")
                     .or_else(|| {
-                        body.get("expected_run_id")
-                            .and_then(|v| v.as_str())
+                        body.str_any(&["expected_run_id"])
                             .map(ToString::to_string)
                     })
                     .filter(|s| !s.trim().is_empty());
                 let expected_asst_id = parse_query_str(query, "assistant_message_id")
                     .or_else(|| {
-                        body.get("assistant_message_id")
-                            .and_then(|v| v.as_str())
+                        body.str_any(&["assistant_message_id"])
                             .map(ToString::to_string)
                     })
                     .filter(|s| !s.trim().is_empty());
                 if expected_host_q.as_deref().is_some_and(|h| h != host_id) {
-                    let _ = respond_api_json(req,409,&json!({"error":"host_mismatch"}),crypto_tok);
+                    reply_err(req, 409, "host_mismatch", crypto_tok);
                 } else {
                     match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),active_cancels,pending_interactions) {
-                        Ok(observation) => { let _ = respond_api_json(req,200,&observation,crypto_tok); }
+                        Ok(observation) => { reply_ok(req, &observation, crypto_tok); }
                         Err(error) => { let _ = respond_api_json(req,409,&json!({"error":error}),crypto_tok); }
                     }
                 }
@@ -3840,7 +3603,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "goal": goal,
                     "recentEvents": recent
                 });
-                let _ = respond_api_json(req, 200, &inner, crypto_tok);
+                reply_ok(req, &inner, crypto_tok);
             }
         }
         (Method::Get, p) | (Method::Post, p)
@@ -3870,7 +3633,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 body.clone()
             };
             let res = handle_conversation_recall(&store, &conv_id, &recall_body);
-            let _ = respond_api_json(req, 200, &res, crypto_tok);
+            reply_ok(req, &res, crypto_tok);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/artifacts") =>
@@ -3937,7 +3700,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/data-sources"),
             );
             match conversation_source_projection(&store, &suite, &conv_id) {
-                Ok(payload) => { let _ = respond_api_json(req, 200, &payload, crypto_tok); }
+                Ok(payload) => { reply_ok(req, &payload, crypto_tok); }
                 Err((code, message)) => {
                     let status = if code == "not_found" {
                         404
@@ -3954,7 +3717,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let requested = parse_query_str(query, "path");
             match crate::web_api::list_host_workspace_directories(&store, &suite, requested.as_deref()) {
                 Ok(payload) => {
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
                 Err((code, message)) => {
                     let status = if code == "sensitive_workspace_path"
@@ -3981,19 +3744,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/workspace"),
             );
             let Some(mut sess) = store.get_session(&conv_id).ok().flatten() else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "conversation_not_found", "message": "Conversation not found"}),
-                    crypto_tok,
-                );
+                reply_err_msg(req, 404, "conversation_not_found", "Conversation not found", crypto_tok);
                 return;
             };
-            let raw_ws = body
-                .get("workspace_root")
-                .or_else(|| body.get("workspaceRoot"))
-                .or_else(|| body.get("path"))
-                .and_then(|v| v.as_str())
+            let raw_ws = body.str_any(&["workspace_root", "workspaceRoot", "path"])
                 .map(str::trim)
                 .unwrap_or("");
             let resolved = if raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default") {
@@ -4024,12 +3778,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             sess.workspace_root = resolved.display().to_string();
             sess.updated_at_ms = now_ms();
             if let Err(e) = store.upsert_session(&sess) {
-                let _ = respond_api_json(
-                    req,
-                    500,
-                    &json!({"error": "storage_error", "message": e.to_string()}),
-                    crypto_tok,
-                );
+                reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
                 return;
             }
             let _ = respond_api_json(
@@ -4101,15 +3850,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match store_conversation_resource_upload(&store, &conv_id, &body) {
                 Ok(meta) => {
-                    let _ = respond_api_json(req, 200, &meta, crypto_tok);
+                    reply_ok(req, &meta, crypto_tok);
                 }
                 Err(msg) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_resource", "message": msg}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_resource", msg, crypto_tok);
                 }
             }
         }
@@ -4123,25 +3867,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let resources = collect_conversation_resources_raw(&store, &conv_id);
                 if let Some(found) = resources.into_iter().find(|r| {
                     let candidates = [
-                        r.get("resourceId").and_then(|v| v.as_str()),
-                        r.get("id").and_then(|v| v.as_str()),
-                        r.get("resource_id").and_then(|v| v.as_str()),
-                        r.get("displayName").and_then(|v| v.as_str()),
-                        r.get("name").and_then(|v| v.as_str()),
+                        r.str_any(&["resourceId"]),
+                        r.str_any(&["id"]),
+                        r.str_any(&["resource_id"]),
+                        r.str_any(&["displayName"]),
+                        r.str_any(&["name"]),
                     ];
                     candidates.into_iter().flatten().any(|c| c == resource_id)
                 }) {
-                    let mime = found
-                        .get("mimeType")
-                        .or_else(|| found.get("mime_type"))
-                        .and_then(|v| v.as_str())
+                    let mime = found.str_any(&["mimeType", "mime_type"])
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or("application/pdf");
-                    let display_name = found
-                        .get("displayName")
-                        .or_else(|| found.get("filename"))
-                        .or_else(|| found.get("name"))
-                        .and_then(|v| v.as_str())
+                    let display_name = found.str_any(&["displayName", "filename", "name"])
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or("document.pdf");
                     if let Some(raw_bytes) = extract_resource_raw_bytes(&found) {
@@ -4171,7 +3908,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             .with_header(nosniff);
                         let _ = req.respond(resp);
                     } else {
-                        let _ = respond_api_json(req, 200, &found, crypto_tok);
+                        reply_ok(req, &found, crypto_tok);
                     }
                 } else {
                     let _ = respond_api_json(
@@ -4182,12 +3919,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     );
                 }
             } else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "resource_not_found"}),
-                    crypto_tok,
-                );
+                reply_err(req, 404, "resource_not_found", crypto_tok);
             }
         }
         (Method::Post, p)
@@ -4198,7 +3930,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/messages/receipt"),
             );
             let resp = handle_task_guidance_http(&store, host_id, &conv_id, &body, true);
-            let _ = respond_api_json(req, 200, &resp, crypto_tok);
+            reply_ok(req, &resp, crypto_tok);
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages") =>
@@ -4213,7 +3945,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if is_assistant_journal_operation(&body) {
                 match handle_assistant_journal_http(&store, &suite, host_id, &body, is_mobile) {
                     Ok(payload) => {
-                        let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                        reply_ok(req, &payload, crypto_tok);
                     }
                     Err((code, msg)) => {
                         let _ = respond_api_json(
@@ -4226,7 +3958,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 return;
             }
-            if body.get("operation").and_then(|v| v.as_str()) == Some("task_child_window") {
+            if body.str_any(&["operation"]) == Some("task_child_window") {
                 let child_conv_id = body
                     .pointer("/destination/child_conversation_id")
                     .or_else(|| body.pointer("/destination/childConversationID"))
@@ -4255,7 +3987,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         } else {
                             window
                         };
-                        let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                        reply_ok(req, &payload, crypto_tok);
                     }
                     Err((code, msg)) => {
                         let _ = respond_api_json(
@@ -4269,21 +4001,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             if is_task_guidance_post(&body, accepts_sse) {
-                let receipt_only = body
-                    .get("receipt_only")
-                    .or_else(|| body.get("receiptOnly"))
-                    .and_then(|v| v.as_bool())
+                let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"])
                     .unwrap_or(false);
                 let resp =
                     handle_task_guidance_http(&store, host_id, &conv_id, &body, receipt_only);
-                let _ = respond_api_json(req, 200, &resp, crypto_tok);
+                reply_ok(req, &resp, crypto_tok);
                 return;
             }
             if is_messages_read_post_with_accept(&body, accepts_sse) {
                 let (messages, events) = reconstruct_v2_messages(&store, &conv_id);
                 let latest_seq = events
                     .last()
-                    .and_then(|e| e.get("seq").and_then(|s| s.as_i64()))
+                    .and_then(|e| e.i64_any(&["seq"]))
                     .unwrap_or(0);
                 let usage = session_usage_json(&store, &conv_id);
                 let inner = json!({
@@ -4296,21 +4025,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "eventSequence": latest_seq
                 });
                 let payload = wrap_paired_result(&store, host_id, &body, inner);
-                let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                reply_ok(req, &payload, crypto_tok);
                 return;
             }
-            if let Some(perm) = body
-                .get("permissionProfile")
-                .or_else(|| body.get("permission_profile"))
-                .and_then(|v| v.as_str())
+            if let Some(perm) = body.str_any(&["permissionProfile", "permission_profile"])
             {
                 if let Err(err) = PermissionProfile::parse_strict(perm) {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_permission_profile", "message": err}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                     return;
                 }
             }
@@ -4356,15 +4077,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match store.get_session(&id) {
                 Ok(Some(sess)) => {
                     let conv = session_to_conversation_json(&store, &sess);
-                    let _ = respond_api_json(req, 200, &conv, crypto_tok);
+                    reply_ok(req, &conv, crypto_tok);
                 }
                 Ok(None) => {
-                    let _ = respond_api_json(
-                        req,
-                        404,
-                        &json!({"error": "conversation_not_found"}),
-                        crypto_tok,
-                    );
+                    reply_err(req, 404, "conversation_not_found", crypto_tok);
                 }
                 Err(e) => {
                     let _ =
@@ -4382,7 +4098,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if method == Method::Post
                 && body.get("identity").is_some_and(|v| v.is_object())
                 && (body.get("request_digest").is_some_and(|v| v.is_string())
-                    || body.get("operation").and_then(|v| v.as_str()) == Some("prepare"))
+                    || body.str_any(&["operation"]) == Some("prepare"))
             {
                 let is_mobile = raw_path.starts_with("/api/mobile/");
                 let receipt = handle_remote_submission_reconciliation(
@@ -4405,7 +4121,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 } else {
                     receipt
                 };
-                let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                reply_ok(req, &payload, crypto_tok);
                 return;
             }
             if method == Method::Post && is_read_only_post(&body) {
@@ -4413,15 +4129,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(Some(sess)) => {
                         let conv = session_to_conversation_json(&store, &sess);
                         let payload = wrap_paired_result(&store, host_id, &body, conv);
-                        let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                        reply_ok(req, &payload, crypto_tok);
                     }
                     Ok(None) => {
-                        let _ = respond_api_json(
-                            req,
-                            404,
-                            &json!({"error": "conversation_not_found"}),
-                            crypto_tok,
-                        );
+                        reply_err(req, 404, "conversation_not_found", crypto_tok);
                     }
                     Err(e) => {
                         let _ = respond_api_json(
@@ -4440,33 +4151,29 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
                         || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
                     );
-                    if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
+                    if let Some(title) = body.str_any(&["title"]) {
                         sess.title = title.to_string();
                         let next_rev =
-                            meta.get("revision").and_then(|v| v.as_i64()).unwrap_or(1) + 1;
+                            meta.i64_any(&["revision"]).unwrap_or(1) + 1;
                         meta["revision"] = json!(next_rev);
                     }
                     let mut cfg_changed = false;
-                    let model_override = body
-                        .get("selectedModelId")
-                        .and_then(|v| v.as_str())
+                    let model_override = body.str_any(&["selectedModelId"])
                         .map(|mid| (!mid.is_empty()).then_some(mid));
-                    if let Some(src) = body.get("selectedModelSource").and_then(|v| v.as_str()) {
+                    if let Some(src) = body.str_any(&["selectedModelSource"]) {
                         sess.model_connection = (!src.is_empty()).then(|| src.to_string());
                         cfg_changed = true;
                     }
-                    if let Some(mid) = body.get("selectedModelId").and_then(|v| v.as_str()) {
+                    if let Some(mid) = body.str_any(&["selectedModelId"]) {
                         sess.model_id = (!mid.is_empty()).then(|| mid.to_string());
                         cfg_changed = true;
                     }
-                    if let Some(pinned) = body.get("isPinned").and_then(|v| v.as_bool()) {
+                    if let Some(pinned) = body.bool_any(&["isPinned"]) {
                         meta["isPinned"] = json!(pinned);
                         cfg_changed = true;
                     }
                     if cfg_changed {
-                        let next_cfg = meta
-                            .get("configurationRevision")
-                            .and_then(|v| v.as_i64())
+                        let next_cfg = meta.i64_any(&["configurationRevision"])
                             .unwrap_or(1)
                             + 1;
                         meta["configurationRevision"] = json!(next_cfg);
@@ -4492,7 +4199,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             } else {
                                 conv
                             };
-                            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                            reply_ok(req, &payload, crypto_tok);
                         }
                         Err(e) => {
                             let _ = respond_api_json(
@@ -4505,12 +4212,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
                 Ok(None) => {
-                    let _ = respond_api_json(
-                        req,
-                        404,
-                        &json!({"error": "conversation_not_found"}),
-                        crypto_tok,
-                    );
+                    reply_err(req, 404, "conversation_not_found", crypto_tok);
                 }
                 Err(e) => {
                     let _ =
@@ -4560,33 +4262,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/models/config") | (Method::Post, "/api/model-profiles") => {
             let mut cfg = load_active_config(&store);
-            let conn_id = body
-                .get("connection_id")
-                .or_else(|| body.get("connectionId"))
-                .and_then(|v| v.as_str())
+            let conn_id = body.str_any(&["connection_id", "connectionId"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("default")
                 .to_string();
-            let endpoint = body
-                .get("endpoint")
-                .or_else(|| body.get("baseUrl"))
-                .or_else(|| body.get("base_url"))
-                .and_then(|v| v.as_str())
+            let endpoint = body.str_any(&["endpoint", "baseUrl", "base_url"])
                 .map(ToString::to_string);
-            let model = body
-                .get("model")
-                .or_else(|| body.get("modelName"))
-                .or_else(|| body.get("modelId"))
-                .and_then(|v| v.as_str())
+            let model = body.str_any(&["model", "modelName", "modelId"])
                 .map(ToString::to_string);
-            let protocol = body
-                .get("protocol")
-                .and_then(|v| v.as_str())
+            let protocol = body.str_any(&["protocol"])
                 .map(ToString::to_string);
-            let api_key = body
-                .get("api_key")
-                .or_else(|| body.get("apiKey"))
-                .and_then(|v| v.as_str())
+            let api_key = body.str_any(&["api_key", "apiKey"])
                 .map(ToString::to_string);
 
             if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
@@ -4596,10 +4282,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Some(proto) = protocol {
                     existing.protocol = Some(proto);
                 }
-                let clear_key = body
-                    .get("clear_api_key")
-                    .or_else(|| body.get("clearApiKey"))
-                    .and_then(|v| v.as_bool())
+                let clear_key = body.bool_any(&["clear_api_key", "clearApiKey"])
                     .unwrap_or(false);
                 if clear_key {
                     existing.api_key = None;
@@ -4666,7 +4349,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/model-profiles/catalog/replace") => {
-            if let Some(endpoints) = body.get("endpoints").and_then(|v| v.as_array()) {
+            if let Some(endpoints) = body.arr_any(&["endpoints"]) {
                 let mut cfg = load_active_config(&store);
                 let prev_default = cfg.llm.default_model.clone();
                 let prev_conns_full = cfg.llm.connections.clone();
@@ -4689,9 +4372,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .unwrap_or_default()
                     .into_iter()
                     .filter_map(|p| {
-                        let has_conn_id = p
-                            .get("connectionId")
-                            .and_then(|v| v.as_str())
+                        let has_conn_id = p.str_any(&["connectionId"])
                             .is_some_and(|s| !s.trim().is_empty());
                         if has_conn_id {
                             p.pointer("/endpoint/id")
@@ -4735,31 +4416,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let mut best_default: Option<(i64, String, String)> = None;
 
                 for (ep_idx, ep) in endpoints.iter().enumerate() {
-                    let ep_id = ep
-                        .get("id")
-                        .and_then(|v| v.as_str())
+                    let ep_id = ep.str_any(&["id"])
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(new_id);
                     new_conn_ids.insert(ep_id.clone());
-                    let ep_name = ep
-                        .get("name")
-                        .and_then(|v| v.as_str())
+                    let ep_name = ep.str_any(&["name"])
                         .unwrap_or(&ep_id)
                         .to_string();
-                    let base_url = ep
-                        .get("baseURL")
-                        .or_else(|| ep.get("url"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let base_url = ep.str_or(&["baseURL", "url"], "")
                         .to_string();
-                    let wire_proto = ep
-                        .get("wireProtocol")
-                        .or_else(|| ep.get("protocol"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("chat_completions")
+                    let wire_proto = ep.str_or(&["wireProtocol", "protocol"], "chat_completions")
                         .to_string();
-                    let ep_enabled = ep.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let ep_enabled = ep.bool_any(&["enabled"]).unwrap_or(true);
                     let rust_proto = match wire_proto.as_str() {
                         "anthropic" => "anthropic",
                         "siwc_responses" => "siwc_responses",
@@ -4769,35 +4438,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     };
 
                     let mut conn_models = Vec::new();
-                    if let Some(models) = ep.get("models").and_then(|v| v.as_array()) {
+                    if let Some(models) = ep.arr_any(&["models"]) {
                         for (m_idx, m) in models.iter().enumerate() {
-                            let model_name = m
-                                .get("modelName")
-                                .or_else(|| m.get("modelId"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
+                            let model_name = m.str_or(&["modelName", "modelId"], "")
                                 .to_string();
                             if model_name.is_empty() {
                                 continue;
                             }
-                            let prof_id = m
-                                .get("id")
-                                .and_then(|v| v.as_str())
+                            let prof_id = m.str_any(&["id"])
                                 .filter(|s| !s.is_empty())
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| format!("{ep_id}:{model_name}"));
-                            let display_name = m
-                                .get("displayName")
-                                .and_then(|v| v.as_str())
+                            let display_name = m.str_any(&["displayName"])
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(&model_name)
                                 .to_string();
                             let enabled =
-                                m.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                            let priority = m.get("priority").and_then(|v| v.as_i64()).unwrap_or(50);
-                            let caps: Vec<String> = m
-                                .get("capabilities")
-                                .and_then(|v| v.as_array())
+                                m.bool_any(&["enabled"]).unwrap_or(true);
+                            let priority = m.i64_any(&["priority"]).unwrap_or(50);
+                            let caps: Vec<String> = m.arr_any(&["capabilities"])
                                 .map(|a| {
                                     a.iter()
                                         .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -4822,9 +4481,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 .get("executionCapabilities")
                                 .and_then(|v| v.as_object())
                                 .map(|ec| {
-                                    let reasoning_flag = ec
-                                        .get("reasoning")
-                                        .and_then(|v| v.as_bool())
+                                    let reasoning_flag = ec.bool_any(&["reasoning"])
                                         .unwrap_or(inferred.reasoning);
                                     let supported_levels = m
                                         .pointer("/reasoning/supportedLevels")
@@ -4846,22 +4503,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                         .and_then(|v| v.as_bool())
                                         .unwrap_or(reasoning_flag);
                                     ModelCapabilities {
-                                        tool_calls: ec
-                                            .get("toolCalls")
-                                            .and_then(|v| v.as_bool())
+                                        tool_calls: ec.bool_any(&["toolCalls"])
                                             .unwrap_or(inferred.tool_calls),
-                                        image_input: ec
-                                            .get("imageInput")
-                                            .and_then(|v| v.as_bool())
+                                        image_input: ec.bool_any(&["imageInput"])
                                             .unwrap_or(inferred.image_input),
-                                        native_pdf_input: ec
-                                            .get("nativePdfInput")
-                                            .and_then(|v| v.as_bool())
+                                        native_pdf_input: ec.bool_any(&["nativePdfInput"])
                                             .unwrap_or(inferred.native_pdf_input),
                                         reasoning: reasoning_flag,
-                                        sampling_parameters: ec
-                                            .get("samplingParameters")
-                                            .and_then(|v| v.as_bool())
+                                        sampling_parameters: ec.bool_any(&["samplingParameters"])
                                             .unwrap_or(inferred.sampling_parameters),
                                         stream_reasoning: reasoning_flag,
                                         supported_reasoning_levels: supported_levels,
@@ -4870,30 +4519,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 });
                             conn_models.push(ModelEntry {
                                 id: model_name.clone(),
-                                context_window: params
-                                    .get("maxContextLength")
-                                    .and_then(|v| v.as_u64())
+                                context_window: params.u64_any(&["maxContextLength"])
                                     .map(|n| n as usize)
                                     .filter(|&n| n >= 512),
-                                compact_threshold_tokens: params
-                                    .get("compactThresholdTokens")
-                                    .or_else(|| params.get("compact_threshold_tokens"))
-                                    .and_then(|v| v.as_u64())
+                                compact_threshold_tokens: params.u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
                                     .map(|n| n as usize)
                                     .filter(|&n| n >= 1_024),
-                                max_output_tokens: params
-                                    .get("maxOutputTokens")
-                                    .and_then(|v| v.as_u64())
+                                max_output_tokens: params.u64_any(&["maxOutputTokens"])
                                     .map(|n| n as usize),
                                 temperature: params.get("temperature").and_then(|v| v.as_f64()),
                                 top_p: params
                                     .get("topP")
                                     .or_else(|| params.get("top_p"))
                                     .and_then(|v| v.as_f64()),
-                                top_k: params
-                                    .get("topK")
-                                    .or_else(|| params.get("top_k"))
-                                    .and_then(|v| v.as_u64())
+                                top_k: params.u64_any(&["topK", "top_k"])
                                     .filter(|&n| n >= 1)
                                     .and_then(|n| u32::try_from(n).ok()),
                                 reasoning_effort: None,
@@ -4983,7 +4622,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let ep_match = p.pointer("/endpoint/id").and_then(|v| v.as_str())
                             == Some(def_conn.as_str());
                         let m_match =
-                            p.get("modelName").and_then(|v| v.as_str()) == Some(def_model.as_str());
+                            p.str_any(&["modelName"]) == Some(def_model.as_str());
                         if ep_match && m_match {
                             p["selected"] = json!(true);
                         }
@@ -5021,21 +4660,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/local-models") => {
             let llama_status = probe_engine_status("llama.cpp");
             let vllm_status = probe_engine_status("vllm");
-            let llama_ready = llama_status
-                .get("ready")
-                .and_then(|v| v.as_bool())
+            let llama_ready = llama_status.bool_any(&["ready"])
                 .unwrap_or(false);
-            let vllm_ready = vllm_status
-                .get("ready")
-                .and_then(|v| v.as_bool())
+            let vllm_ready = vllm_status.bool_any(&["ready"])
                 .unwrap_or(false);
             let hardware = probe_hardware();
             let running = LocalModelProcessManager::global().list_running_models();
             let running_ids: HashSet<String> = running
                 .iter()
                 .filter_map(|r| {
-                    r.get("id")
-                        .and_then(|v| v.as_str())
+                    r.str_any(&["id"])
                         .map(ToString::to_string)
                 })
                 .collect();
@@ -5049,10 +4683,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let items: Vec<Value> = raw_items
                 .into_iter()
                 .map(|mut m| {
-                    let id = m
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let id = m.str_or(&["id"], "")
                         .to_string();
                     let is_running = running_ids.contains(&id);
                     let is_selected = selected_local_id.as_deref() == Some(id.as_str());
@@ -5093,7 +4724,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .collect();
             let mut dl_status = ModelDownloadManager::global().current_status(&store);
             enrich_download_status_json(&store, &mut dl_status);
-            let acquisition = if dl_status.get("status").and_then(|v| v.as_str()) == Some("idle") {
+            let acquisition = if dl_status.str_any(&["status"]) == Some("idle") {
                 Value::Null
             } else {
                 dl_status.clone()
@@ -5140,46 +4771,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/local-models/search") => {
-            let q = body
-                .get("query")
-                .or_else(|| body.get("q"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let eng = body
-                .get("engine")
-                .and_then(|v| v.as_str())
-                .unwrap_or("llama.cpp");
-            let src = body
-                .get("source")
-                .and_then(|v| v.as_str())
-                .unwrap_or("huggingface");
-            let mirror = body
-                .get("mirror")
-                .or_else(|| body.get("mirror_base"))
-                .and_then(|v| v.as_str());
+            let q = body.str_or(&["query", "q"], "");
+            let eng = body.str_or(&["engine"], "llama.cpp");
+            let src = body.str_or(&["source"], "huggingface");
+            let mirror = body.str_any(&["mirror", "mirror_base"]);
             let hw = probe_hardware();
             match search_hub_models(q, eng, mirror) {
                 Ok(results) => {
                     let candidates: Vec<Value> = results
                             .iter()
                             .map(|item| {
-                                let repo = item
-                                    .get("repository")
-                                    .or_else(|| item.get("id"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
+                                let repo = item.str_or(&["repository", "id"], "")
                                     .to_string();
-                                let download_bytes = item
-                                    .get("downloadBytes")
-                                    .and_then(|v| v.as_u64())
+                                let download_bytes = item.u64_any(&["downloadBytes"])
                                     .unwrap_or(0);
-                                let est_mem = item
-                                    .get("estimatedMemoryBytes")
-                                    .and_then(|v| v.as_u64())
+                                let est_mem = item.u64_any(&["estimatedMemoryBytes"])
                                     .unwrap_or(download_bytes);
-                                let ctx_tokens = item
-                                    .get("contextTokens")
-                                    .and_then(|v| v.as_u64())
+                                let ctx_tokens = item.u64_any(&["contextTokens"])
                                     .unwrap_or(32_768);
                                 let plan = item
                                     .get("plan")
@@ -5190,7 +4798,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                             "engine": eng,
                                             "source": src,
                                             "repository": repo,
-                                            "device": if hw.get("unifiedMemory").and_then(|v| v.as_bool()) == Some(true) { "unified" } else { "cpu" }
+                                            "device": if hw.bool_any(&["unifiedMemory"]) == Some(true) { "unified" } else { "cpu" }
                                         })
                                     });
                                 let mut cand = item.clone();
@@ -5207,7 +4815,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             .collect();
                     let rec_source = if results
                         .iter()
-                        .any(|r| r.get("offlineFallback").and_then(|v| v.as_bool()) == Some(false))
+                        .any(|r| r.bool_any(&["offlineFallback"]) == Some(false))
                     {
                         "hub"
                     } else {
@@ -5261,7 +4869,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/local-models/engine-status") => {
             let eng = parse_query_str(query, "engine").unwrap_or_else(|| "llama.cpp".into());
             let st = probe_engine_status(&eng);
-            let ready = st.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+            let ready = st.bool_any(&["ready"]).unwrap_or(false);
             let _ = respond_api_json(
                 req,
                 200,
@@ -5274,22 +4882,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/local-models/setup-engine") => {
-            let eng = body
-                .get("engine")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let eng = body.str_non_empty(&["engine"])
                 .unwrap_or("llama.cpp");
-            let opt_in = body
-                .get("opt_in_install")
-                .or_else(|| body.get("optInInstall"))
-                .or_else(|| body.get("autoInstall"))
-                .and_then(|v| v.as_bool())
+            let opt_in = body.bool_any(&["opt_in_install", "optInInstall", "autoInstall"])
                 .unwrap_or(true);
             let setup = run_engine_setup_with_opt_in(eng, opt_in);
-            let ready = setup
-                .get("ready")
-                .and_then(|v| v.as_bool())
+            let ready = setup.bool_any(&["ready"])
                 .unwrap_or(false);
             let _ = respond_api_json(
                 req,
@@ -5297,7 +4895,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &json!({
                     "ok": true,
                     "ready": ready,
-                    "installed": setup.get("installed").and_then(|v| v.as_bool()).unwrap_or(ready),
+                    "installed": setup.bool_any(&["installed"]).unwrap_or(ready),
                     "engineStatus": setup.get("status").cloned().unwrap_or(Value::Null),
                     "steps": setup.get("steps").cloned().unwrap_or_else(|| json!([])),
                     "message": setup.get("message").cloned().unwrap_or(Value::Null),
@@ -5335,10 +4933,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .or_else(|| body.pointer("/files/0"));
             let file_name = first_file
                 .and_then(|f| {
-                    f.get("filename")
-                        .or_else(|| f.get("name"))
-                        .or_else(|| f.get("path"))
-                        .and_then(|v| v.as_str())
+                    f.str_any(&["filename", "name", "path"])
                 })
                 .or_else(|| {
                     body.pointer("/plan/variant")
@@ -5348,10 +4943,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            let url = body
-                .get("url")
-                .or_else(|| body.get("downloadUrl"))
-                .or_else(|| body.get("download_url"))
+            let url = body.val_any(&["url", "downloadUrl", "download_url"])
                 .or_else(|| body.pointer("/plan/url"))
                 .or_else(|| first_file.and_then(|f| f.get("url")))
                 .and_then(|v| v.as_str())
@@ -5378,18 +4970,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .or_else(|| file_name.clone())
                 .or_else(|| (!repo.is_empty()).then(|| repo.clone()))
                 .unwrap_or_else(|| format!("model-{}", &new_id()[..8]));
-            let requested_dest = body
-                .get("dest_path")
-                .or_else(|| body.get("destPath"))
-                .and_then(|v| v.as_str());
+            let requested_dest = body.str_any(&["dest_path", "destPath"]);
             let _ = fs::create_dir_all(managed_local_models_dir());
             let dest_path = confined_local_model_dest_path(requested_dest, &model_name)
                 .display()
                 .to_string();
-            let expected_bytes = body
-                .get("expected_bytes")
-                .or_else(|| body.get("expectedBytes"))
-                .or_else(|| body.get("totalBytes"))
+            let expected_bytes = body.val_any(&["expected_bytes", "expectedBytes", "totalBytes"])
                 .or_else(|| first_file.and_then(|f| f.get("bytes")))
                 .and_then(|v| v.as_u64());
             let sha256 = body
@@ -5405,10 +4991,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_str())
                 .map(ToString::to_string);
             let plan = ModelDownloadPlan {
-                id: body
-                    .get("id")
-                    .or_else(|| body.get("downloadId"))
-                    .and_then(|v| v.as_str())
+                id: body.str_any(&["id", "downloadId"])
                     .map(ToString::to_string),
                 name: model_name,
                 engine: eng,
@@ -5450,19 +5033,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/local-models/cancel") => {
             let current = ModelDownloadManager::global().current_status(&store);
-            let dl_id = body
-                .get("id")
-                .or_else(|| body.get("downloadId"))
-                .or_else(|| body.get("download_id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let dl_id = body.str_non_empty(&["id", "downloadId", "download_id"])
                 .map(ToString::to_string)
                 .or_else(|| {
-                    current
-                        .get("downloadId")
-                        .or_else(|| current.get("id"))
-                        .and_then(|v| v.as_str())
+                    current.str_any(&["downloadId", "id"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_default();
@@ -5485,23 +5059,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .cloned()
                 .unwrap_or_else(probe_hardware);
             let mut rec = recommend_local_models(&hw);
-            let q_filter = body
-                .get("query")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let q_filter = body.str_or(&["query"], "")
                 .trim()
                 .to_ascii_lowercase();
-            let engine_filter = body
-                .get("engine")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let engine_filter = body.str_non_empty(&["engine"])
                 .map(|s| s.to_ascii_lowercase());
-            let source_filter = body
-                .get("source")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let source_filter = body.str_non_empty(&["source"])
                 .map(|s| s.to_ascii_lowercase());
             if let Some(cands) = rec.get_mut("candidates").and_then(|v| v.as_array_mut()) {
                 // Append curated vLLM candidates so `engine == "vllm"` (or unfiltered) includes vLLM options!
@@ -5533,11 +5096,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }
                     }
                     if !q_filter.is_empty() {
-                        let repo = item
-                            .get("repository")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let variant = item.get("variant").and_then(|v| v.as_str()).unwrap_or("");
+                        let repo = item.str_or(&["repository"], "");
+                        let variant = item.str_or(&["variant"], "");
                         let hay = format!("{repo} {variant}").to_ascii_lowercase();
                         if !hay.contains(&q_filter) {
                             return false;
@@ -5546,7 +5106,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     true
                 });
             }
-            let _ = respond_api_json(req, 200, &rec, crypto_tok);
+            reply_ok(req, &rec, crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/local-models/") && p.ends_with("/start") => {
             let id = percent_decode_path(
@@ -5554,21 +5114,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/start"),
             );
             let rec = suite.get_record::<Value>("local_model", &id).ok().flatten();
-            let engine = body
-                .get("engine")
-                .and_then(|v| v.as_str())
+            let engine = body.str_any(&["engine"])
                 .or_else(|| {
                     rec.as_ref()
-                        .and_then(|r| r.get("engine").and_then(|v| v.as_str()))
+                        .and_then(|r| r.str_any(&["engine"]))
                 })
                 .unwrap_or("llama.cpp");
-            let model_path = body
-                .get("model_path")
-                .or_else(|| body.get("path"))
-                .and_then(|v| v.as_str())
+            let model_path = body.str_any(&["model_path", "path"])
                 .or_else(|| {
                     rec.as_ref()
-                        .and_then(|r| r.get("path").and_then(|v| v.as_str()))
+                        .and_then(|r| r.str_any(&["path"]))
                 })
                 .unwrap_or("");
             let port_num = match body.get("port") {
@@ -5584,13 +5139,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 Some(value) => match value.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port > 0) {
                     Some(port) => port,
-                    None => { let _ = respond_api_json(req, 400, &json!({"error":"invalid_port"}), crypto_tok); return; }
+                    None => { reply_err(req, 400, "invalid_port", crypto_tok); return; }
                 }
             };
-            let mut extra_args: Vec<String> = body
-                .get("extra_args")
-                .or_else(|| body.get("args"))
-                .and_then(|v| v.as_array())
+            let mut extra_args: Vec<String> = body.arr_any(&["extra_args", "args"])
                 .map(|a| {
                     a.iter()
                         .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -5664,8 +5216,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let running = LocalModelProcessManager::global().list_running_models();
             let run_ep = running
                 .iter()
-                .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
-                .and_then(|r| r.get("endpoint").and_then(|v| v.as_str()))
+                .find(|r| r.str_any(&["id"]) == Some(id.as_str()))
+                .and_then(|r| r.str_any(&["endpoint"]))
                 .map(|ep| format!("{}/v1", ep.trim_end_matches('/')));
             let rec = suite.get_record::<Value>("local_model", &id).ok().flatten();
             let preferred = rec.as_ref().and_then(|r| r["name"].as_str()).unwrap_or(&id);
@@ -5680,7 +5232,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
             } else {
-                let endpoint = body.get("endpoint").and_then(Value::as_str)
+                let endpoint = body.str_any(&["endpoint"])
                     .map(str::to_owned).or(run_ep).unwrap_or_else(|| "http://127.0.0.1:8081/v1".into());
                 (endpoint, preferred.to_owned())
             };
@@ -5783,14 +5335,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         // --- Model Connections, Real Probe, Import & Gateway ---
         (Method::Get, "/api/model-connections") => {
             let inventory = build_model_connections_inventory(&store, &suite);
-            let _ = respond_api_json(req, 200, &inventory, crypto_tok);
+            reply_ok(req, &inventory, crypto_tok);
         }
         (Method::Post, "/api/model-connections/discover") => {
-            let conn_id = body
-                .get("connection_id")
-                .or_else(|| body.get("connectionId"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let conn_id = body.str_or(&["connection_id", "connectionId"], "");
             let mut cfg = load_active_config(&store);
             let allow_meta_refresh = cfg.network_policy.as_deref() != Some("deny");
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
@@ -5880,22 +5428,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let _ = respond_api_json(req, 200, &json!({"cancelled": true}), crypto_tok);
         }
         (Method::Post, "/api/model-connections") => {
-            let cmd_type = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let cmd_type = body.str_or(&["type"], "");
             if cmd_type == "set_connection_capability_override" {
-                let conn_id = body
-                    .get("connection_id")
-                    .or_else(|| body.get("connectionId"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let model_id = body
-                    .get("model_id")
-                    .or_else(|| body.get("modelId"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let protocol = body
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("chat_completions");
+                let conn_id = body.str_or(&["connection_id", "connectionId"], "");
+                let model_id = body.str_or(&["model_id", "modelId"], "");
+                let protocol = body.str_or(&["protocol"], "chat_completions");
                 let caps = body.get("capabilities").cloned().unwrap_or(Value::Null);
                 let kv_key = format!("model_cap_override:{conn_id}:{model_id}");
                 if caps.is_null() {
@@ -5912,22 +5449,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     );
                 }
             } else if cmd_type == "configure_connection_models" {
-                let conn_id = body
-                    .get("connection_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let enabled_ids: Vec<String> = body
-                    .get("enabled_model_ids")
-                    .and_then(|v| v.as_array())
+                let conn_id = body.str_or(&["connection_id"], "");
+                let enabled_ids: Vec<String> = body.arr_any(&["enabled_model_ids"])
                     .map(|a| {
                         a.iter()
                             .filter_map(|x| x.as_str().map(ToString::to_string))
                             .collect()
                     })
                     .unwrap_or_default();
-                let selected_id = body
-                    .get("selected_model_id")
-                    .and_then(|v| v.as_str())
+                let selected_id = body.str_any(&["selected_model_id"])
                     .map(ToString::to_string);
                 let mut cfg = load_active_config(&store);
                 if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
@@ -5964,10 +5494,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 sync_web_model_profiles_cache(&store);
             } else {
-                let conn_id = body
-                    .get("id")
-                    .or_else(|| body.get("connection_id"))
-                    .and_then(|v| v.as_str())
+                let conn_id = body.str_any(&["id", "connection_id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
@@ -5979,21 +5506,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     obj.insert("updated_at_ms".into(), json!(now_ms()));
                 }
                 let _ = suite.upsert_record("model_connection", &conn_id, &sanitized);
-                if let Some(base_url) = body
-                    .get("base_url")
-                    .or_else(|| body.get("endpoint"))
-                    .and_then(|v| v.as_str())
+                if let Some(base_url) = body.str_any(&["base_url", "endpoint"])
                     .filter(|s| !s.trim().is_empty())
                 {
                     let mut cfg = load_active_config(&store);
-                    let api_key = body
-                        .get("api_key")
-                        .or_else(|| body.get("apiKey"))
-                        .and_then(|v| v.as_str())
+                    let api_key = body.str_any(&["api_key", "apiKey"])
                         .map(ToString::to_string);
-                    let protocol = body
-                        .get("protocol")
-                        .and_then(|v| v.as_str())
+                    let protocol = body.str_any(&["protocol"])
                         .map(ToString::to_string);
                     if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id)
                     {
@@ -6020,7 +5539,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 sync_web_model_profiles_cache(&store);
             }
             let inventory = build_model_connections_inventory(&store, &suite);
-            let _ = respond_api_json(req, 200, &inventory, crypto_tok);
+            reply_ok(req, &inventory, crypto_tok);
         }
         (Method::Post, "/api/model-connections/kimi-login/owners")
         | (Method::Post, "/api/model-connections/opencode-login/owners")
@@ -6048,471 +5567,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/model-connections/probe") => {
             let probe_res = run_real_model_connection_probe(&store, &body);
-            let _ = respond_api_json(req, 200, &probe_res, crypto_tok);
+            reply_ok(req, &probe_res, crypto_tok);
         }
         (Method::Post, "/api/model-import/plan") => {
-            let plan_id = new_id();
-            let expires_at_ms = now_ms().saturating_add(300_000);
-            let source = body
-                .get("source")
-                .and_then(|v| v.as_str())
-                .unwrap_or("open_code");
-            let path_str = body
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let include_credentials = body
-                .get("include_credentials")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let allow_environment = body
-                .get("allow_environment")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let cred_path_str = body
-                .get("credential_path")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-
-            if path_str.is_empty() {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"error": "import_path_required", "message": "import file path is required"}),
-                    crypto_tok,
-                );
-                return;
-            }
-            let target_path = Path::new(path_str);
-            // SEC-7: Reject sensitive paths (~/.ssh, ~/.nola/vault*, .env, etc.) and symlinks/>1MiB!
-            if is_sensitive_local_path(target_path) {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({"error": "forbidden_path", "message": "refusing to read sensitive local path"}),
-                    crypto_tok,
-                );
-                return;
-            }
-            let raw = match read_config_file_safe(target_path) {
-                Ok(content) => content,
-                Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_import_file", "message": e}),
-                        crypto_tok,
-                    );
-                    return;
-                }
-            };
-            let credential_raw = if include_credentials {
-                if let Some(cp) = cred_path_str {
-                    let cred_path = Path::new(cp);
-                    if is_sensitive_local_path(cred_path) {
-                        let _ = respond_api_json(
-                            req,
-                            403,
-                            &json!({"error": "forbidden_path", "message": "refusing to read sensitive credential path"}),
-                            crypto_tok,
-                        );
-                        return;
-                    }
-                    match read_config_file_safe(cred_path) {
-                        Ok(c) => Some(c),
-                        Err(e) => {
-                            let _ = respond_api_json(
-                                req,
-                                400,
-                                &json!({"error": "invalid_credential_file", "message": e}),
-                                crypto_tok,
-                            );
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            let parsed_candidates = match parse_model_import_candidates(
-                source,
-                path_str,
-                &raw,
-                credential_raw.as_deref(),
-                include_credentials,
-                allow_environment,
-            ) {
-                Ok(list) => list,
-                Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "import_parse_failed", "message": e}),
-                        crypto_tok,
-                    );
-                    return;
-                }
-            };
-
-            let cfg = load_active_config(&store);
-            let existing_conn_revs: BTreeMap<String, i64> = {
-                let mut map = BTreeMap::new();
-                for c in &cfg.llm.connections {
-                    map.insert(c.id.clone(), 1);
-                }
-                for rec in suite
-                    .list_records::<Value>("model_connection")
-                    .unwrap_or_default()
-                {
-                    if let Some(cid) = rec.get("id").and_then(|v| v.as_str()) {
-                        let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
-                        map.insert(cid.to_string(), rev);
-                    }
-                }
-                map
-            };
-
-            let mut candidates: Vec<Value> = Vec::new();
-            let mut internal_secrets = serde_json::Map::new();
-            for cand in parsed_candidates {
-                let candidate_id = format!("imp-{}", cand.id);
-                let has_cred = cand.api_key.is_some() || cand.api_key_env.is_some();
-                let credential_status = if !include_credentials {
-                    "not_requested"
-                } else if has_cred {
-                    "available"
-                } else {
-                    "unavailable"
-                };
-                if has_cred {
-                    internal_secrets.insert(
-                        candidate_id.clone(),
-                        json!({
-                            "api_key": cand.api_key,
-                            "api_key_env": cand.api_key_env
-                        }),
-                    );
-                }
-                let existing_revision = existing_conn_revs
-                    .get(&cand.id)
-                    .copied()
-                    .map(|r| json!(r))
-                    .unwrap_or(Value::Null);
-                let models: Vec<Value> = cand
-                    .models
-                    .iter()
-                    .map(|m| {
-                        let caps = infer_model_capabilities(&m.model_id, None);
-                        let mut modalities = vec!["text".to_string()];
-                        if caps.image_input {
-                            modalities.push("image".to_string());
-                        }
-                        json!({
-                            "model_id": m.model_id,
-                            "display_name": m.display_name,
-                            "protocol": m.protocol,
-                            "context_window": m.context_window,
-                            "modalities": modalities,
-                            "reasoning_levels": caps.supported_reasoning_levels
-                        })
-                    })
-                    .collect();
-                candidates.push(json!({
-                    "candidate_id": candidate_id,
-                    "connection": {
-                        "id": cand.id,
-                        "display_name": cand.display_name,
-                        "base_url": cand.base_url,
-                        "protocols": [cand.protocol],
-                        "source": cand.source,
-                        "source_id": Value::Null,
-                        "account_id": Value::Null,
-                        "enabled": true
-                    },
-                    "models": models,
-                    "credential_status": credential_status,
-                    "issue": Value::Null,
-                    "existing_revision": existing_revision
-                }));
-            }
-
-            let public_plan = json!({
-                "plan_id": plan_id,
-                "expires_at_ms": expires_at_ms,
-                "candidates": candidates
-            });
-            let stored_plan = json!({
-                "plan_id": plan_id,
-                "expires_at_ms": expires_at_ms,
-                "candidates": candidates,
-                "internal_secrets": Value::Object(internal_secrets)
-            });
-            let _ = store.set_kv(&format!("model_import_plan:{plan_id}"), &stored_plan);
-            let _ = respond_api_json(req, 200, &public_plan, crypto_tok);
+            let (status, payload) =
+                handle_web_model_import_plan(&store, &suite, &body, is_sensitive_local_path);
+            let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Post, "/api/model-import/commit") => {
-            let plan_id = body.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
-            let plan_key = format!("model_import_plan:{plan_id}");
-            let plan = store.get_kv(&plan_key).ok().flatten();
-            let Some(plan_val) = plan else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "import_plan_not_found"}),
-                    crypto_tok,
-                );
-                return;
-            };
-            if let Some(exp) = plan_val.get("expires_at_ms").and_then(|v| v.as_i64()) {
-                if now_ms() >= exp {
-                    let _ = store.set_kv(&plan_key, &Value::Null);
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "import_plan_expired"}),
-                        crypto_tok,
-                    );
-                    return;
-                }
-            }
-            let candidates = plan_val
-                .get("candidates")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let internal_secrets = plan_val
-                .get("internal_secrets")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            let selections = body
-                .get("selections")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let mut cfg = load_active_config(&store);
-            let mut results: Vec<Value> = Vec::new();
-            let mut any_imported = false;
-            for sel in selections {
-                let cid = sel
-                    .get("candidate_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let update_existing = sel
-                    .get("update_existing")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let enable_models = sel
-                    .get("enable_models")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let display_override = sel
-                    .get("display_name")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-
-                if let Some(cand) = candidates
-                    .iter()
-                    .find(|c| c.get("candidate_id").and_then(|v| v.as_str()) == Some(cid))
-                {
-                    let conn_id = cand
-                        .pointer("/connection/id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(cid)
-                        .to_string();
-                    let display_name = display_override
-                        .or_else(|| {
-                            cand.pointer("/connection/display_name")
-                                .and_then(|v| v.as_str())
-                        })
-                        .unwrap_or(&conn_id)
-                        .to_string();
-                    let base_url = cand
-                        .pointer("/connection/base_url")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let wire_proto = cand
-                        .pointer("/connection/protocols/0")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("chat_completions")
-                        .to_string();
-                    let rust_proto = match wire_proto.as_str() {
-                        "anthropic" => "anthropic",
-                        "responses" | "openai_responses" => "openai_responses",
-                        "gemini" | "google_gemini" => "gemini",
-                        _ => "openai_chat",
-                    };
-                    let conn_source = cand
-                        .pointer("/connection/source")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("import")
-                        .to_string();
-
-                    let already_exists = cfg.llm.connections.iter().any(|c| c.id == conn_id)
-                        || suite
-                            .get_record::<Value>("model_connection", &conn_id)
-                            .ok()
-                            .flatten()
-                            .is_some();
-                    if already_exists
-                        && !update_existing
-                        && cand.get("existing_revision").is_some_and(|v| !v.is_null())
-                    {
-                        results.push(json!({
-                            "candidate_id": cid,
-                            "connection_id": conn_id,
-                            "status": "skipped",
-                            "error": "connection_already_exists"
-                        }));
-                        continue;
-                    }
-
-                    let sec_entry = internal_secrets.get(cid);
-                    let imported_api_key = sec_entry
-                        .and_then(|s| s.get("api_key"))
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string);
-                    let imported_api_key_env = sec_entry
-                        .and_then(|s| s.get("api_key_env"))
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string);
-
-                    let raw_models = cand
-                        .get("models")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let models: Vec<ModelEntry> = raw_models
-                        .iter()
-                        .filter_map(|m| {
-                            m.get("model_id")
-                                .and_then(|v| v.as_str())
-                                .map(|id| ModelEntry {
-                                    id: id.to_string(),
-                                    context_window: m
-                                        .get("context_window")
-                                        .and_then(|v| v.as_u64())
-                                        .map(|n| n as usize),
-                                    compact_threshold_tokens: None,
-                                    max_output_tokens: None,
-                                    temperature: None,
-                                    top_p: None,
-                                    top_k: None,
-                                    reasoning_effort: None,
-                                    capabilities: None,
-                                })
-                        })
-                        .collect();
-
-                    if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id)
-                    {
-                        existing.endpoint = base_url.clone();
-                        existing.protocol = Some(rust_proto.into());
-                        existing.provider = Some(conn_source.clone());
-                        if let Some(k) = imported_api_key.clone() {
-                            existing.api_key = Some(k);
-                        }
-                        if let Some(env_k) = imported_api_key_env.clone() {
-                            existing.api_key_env = Some(env_k);
-                        }
-                        for m in &models {
-                            if !existing.models.iter().any(|e| e.id == m.id) {
-                                existing.models.push(m.clone());
-                            }
-                        }
-                    } else {
-                        cfg.llm.connections.push(ConnectionConfig {
-                            id: conn_id.clone(),
-                            endpoint: base_url.clone(),
-                            protocol: Some(rust_proto.into()),
-                            provider: Some(conn_source.clone()),
-                            api_key: imported_api_key,
-                            api_key_env: imported_api_key_env,
-                            models: models.clone(),
-                        });
-                    }
-
-                    // Upsert `model_connection` record alongside `cfg.llm.connections`
-                    let prev_rec_rev = suite
-                        .get_record::<Value>("model_connection", &conn_id)
-                        .ok()
-                        .flatten()
-                        .and_then(|r| r.get("revision").and_then(|v| v.as_i64()))
-                        .unwrap_or(0);
-                    let conn_record = json!({
-                        "id": conn_id,
-                        "display_name": display_name,
-                        "base_url": base_url,
-                        "endpoint": base_url,
-                        "protocol": wire_proto,
-                        "protocols": [wire_proto],
-                        "source": conn_source,
-                        "source_id": Value::Null,
-                        "account_id": Value::Null,
-                        "enabled": true,
-                        "revision": prev_rec_rev + 1,
-                        "catalog": {
-                            "observed_at_ms": now_ms(),
-                            "models": raw_models
-                        },
-                        "capability_assessments": [],
-                        "updated_at_ms": now_ms()
-                    });
-                    let _ = suite.upsert_record("model_connection", &conn_id, &conn_record);
-
-                    let enabled_keys: Vec<String> = if enable_models {
-                        models
-                            .iter()
-                            .map(|m| format!("{wire_proto}:{}", m.id))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    if enable_models {
-                        let _ = store.set_kv(
-                            &format!("model_conn_selections:{conn_id}"),
-                            &json!({"enabled": enabled_keys}),
-                        );
-                        if cfg.llm.default_model.is_none() {
-                            if let Some(first_m) = models.first() {
-                                cfg.llm.default_model = Some(DefaultModelSelection {
-                                    connection: conn_id.clone(),
-                                    model: first_m.id.clone(),
-                                });
-                            }
-                        }
-                    }
-
-                    any_imported = true;
-                    results.push(json!({
-                        "candidate_id": cid,
-                        "connection_id": conn_id,
-                        "status": "imported",
-                        "error": Value::Null
-                    }));
-                } else {
-                    results.push(json!({
-                        "candidate_id": cid,
-                        "connection_id": Value::Null,
-                        "status": "skipped",
-                        "error": "candidate_not_found"
-                    }));
-                }
-            }
-            if any_imported {
-                let _ = save_applied_config(&store, &cfg);
-                sync_web_model_profiles_cache(&store);
-            }
-            // Clear stored plan (including any ephemeral credentials) after commit
-            let _ = store.set_kv(&plan_key, &Value::Null);
-            let _ = respond_api_json(req, 200, &Value::Array(results), crypto_tok);
+            let (status, payload) = handle_web_model_import_commit(
+                &store,
+                &suite,
+                &body,
+                sync_web_model_profiles_cache,
+            );
+            let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/model-endpoints/") && p.ends_with("/discover") => {
             let ep_id = percent_decode_path(
@@ -6544,12 +5613,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
             } else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "endpoint_not_found"}),
-                    crypto_tok,
-                );
+                reply_err(req, 404, "endpoint_not_found", crypto_tok);
             }
         }
         (Method::Get, p)
@@ -6560,14 +5624,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/credential"),
             );
             if let Some(payload) = build_endpoint_credential_response(&store, &ep_id) {
-                let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                reply_ok(req, &payload, crypto_tok);
             } else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "endpoint_not_found"}),
-                    crypto_tok,
-                );
+                reply_err(req, 404, "endpoint_not_found", crypto_tok);
             }
         }
         (Method::Post, p) | (Method::Put, p)
@@ -6577,16 +5636,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/model-endpoints/")
                     .trim_end_matches("/credential"),
             );
-            let action = body
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let action = body.str_or(&["action"], "")
                 .trim();
-            let api_key = body
-                .get("apiKey")
-                .or_else(|| body.get("api_key"))
-                .or_else(|| body.get("secret"))
-                .and_then(|v| v.as_str())
+            let api_key = body.str_any(&["apiKey", "api_key", "secret"])
                 .map(|s| s.trim().to_string());
             let mut cfg = load_active_config(&store);
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
@@ -6601,15 +5653,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     bump_endpoint_credential_revision(&store, &ep_id);
                     let payload = build_endpoint_credential_response(&store, &ep_id)
                         .unwrap_or_else(|| json!({"ok": true, "endpointID": ep_id}));
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply_ok(req, &payload, crypto_tok);
                 }
             } else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "endpoint_not_found"}),
-                    crypto_tok,
-                );
+                reply_err(req, 404, "endpoint_not_found", crypto_tok);
             }
         }
         (Method::Delete, p)
@@ -6639,7 +5686,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "hasApiKey": false
                 })
             });
-            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+            reply_ok(req, &payload, crypto_tok);
         }
         (Method::Post, p) | (Method::Patch, p)
             if p.starts_with("/api/model-endpoints/") && p.ends_with("/configuration") =>
@@ -6648,20 +5695,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/model-endpoints/")
                     .trim_end_matches("/configuration"),
             );
-            let new_name = body
-                .get("name")
-                .and_then(|v| v.as_str())
+            let new_name = body.str_any(&["name"])
                 .map(ToString::to_string);
-            let new_enabled = body.get("enabled").and_then(|v| v.as_bool());
-            let new_url = body
-                .get("baseURL")
-                .or_else(|| body.get("url"))
-                .and_then(|v| v.as_str())
+            let new_enabled = body.bool_any(&["enabled"]);
+            let new_url = body.str_any(&["baseURL", "url"])
                 .map(ToString::to_string);
-            let new_proto = body
-                .get("wireProtocol")
-                .or_else(|| body.get("protocol"))
-                .and_then(|v| v.as_str())
+            let new_proto = body.str_any(&["wireProtocol", "protocol"])
                 .map(ToString::to_string);
             let mut cfg = load_active_config(&store);
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
@@ -6708,7 +5747,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             if let Some(ref proto) = new_proto {
                                 p_obj.insert("protocol".into(), json!(proto));
                             }
-                            let rev = p_obj.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
+                            let rev = p_obj.i64_any(&["revision"]).unwrap_or(1);
                             p_obj.insert("revision".into(), json!(rev + 1));
                         }
                     }
@@ -6725,19 +5764,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!([]));
-            let _ = respond_api_json(req, 200, &clients, crypto_tok);
+            reply_ok(req, &clients, crypto_tok);
         }
         (Method::Post, "/api/model-gateway/clients/plan") => {
-            let source = body
-                .get("source")
-                .and_then(|v| v.as_str())
-                .unwrap_or("open_code");
-            let path_str = body
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let source = body.str_or(&["source"], "open_code");
+            let path_str = body.str_or(&["path"], "")
                 .trim();
-            let model_id = body.get("model_id").and_then(|v| v.as_str()).unwrap_or("");
+            let model_id = body.str_or(&["model_id"], "");
             let plan_id = new_id();
             let expires_at_ms = now_ms().saturating_add(300_000);
             let plan = json!({
@@ -6749,21 +5782,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "expires_at_ms": expires_at_ms
             });
             let _ = store.set_kv(&format!("gateway_client_plan:{plan_id}"), &plan);
-            let _ = respond_api_json(req, 200, &plan, crypto_tok);
+            reply_ok(req, &plan, crypto_tok);
         }
         (Method::Post, "/api/model-gateway/clients/commit") => {
-            let plan_id = body.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
+            let plan_id = body.str_or(&["plan_id"], "");
             let Some(plan) = store
                 .get_kv(&format!("gateway_client_plan:{plan_id}"))
                 .ok()
                 .flatten()
             else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "gateway_client_plan_not_found"}),
-                    crypto_tok,
-                );
+                reply_err(req, 404, "gateway_client_plan_not_found", crypto_tok);
                 return;
             };
             let receipt = json!({
@@ -6781,13 +5809,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_default();
             clients.push(receipt.clone());
             let _ = store.set_kv("model_gateway_clients", &Value::Array(clients));
-            let _ = respond_api_json(req, 200, &receipt, crypto_tok);
+            reply_ok(req, &receipt, crypto_tok);
         }
         (Method::Post, "/api/model-gateway/clients/disconnect") => {
-            let receipt_id = body
-                .get("receipt_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let receipt_id = body.str_or(&["receipt_id"], "");
             let mut clients: Vec<Value> = store
                 .get_kv("model_gateway_clients")
                 .ok()
@@ -6795,7 +5820,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default();
             let before = clients.len();
-            clients.retain(|c| c.get("receipt_id").and_then(|v| v.as_str()) != Some(receipt_id));
+            clients.retain(|c| c.str_any(&["receipt_id"]) != Some(receipt_id));
             let removed = clients.len() < before;
             let _ = store.set_kv("model_gateway_clients", &Value::Array(clients));
             let _ = respond_api_json(
@@ -6811,25 +5836,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"revision": 1, "enabled": false}));
-            let _ = respond_api_json(req, 200, &access, crypto_tok);
+            reply_ok(req, &access, crypto_tok);
         }
         (Method::Post, "/api/model-gateway/access") => {
-            let revoke = body
-                .get("revoke")
-                .and_then(|v| v.as_bool())
+            let revoke = body.bool_any(&["revoke"])
                 .unwrap_or(false);
             let prev_rev = store
                 .get_kv("model_gateway_access")
                 .ok()
                 .flatten()
-                .and_then(|v| v.get("revision").and_then(|r| r.as_i64()))
+                .and_then(|v| v.i64_any(&["revision"]))
                 .unwrap_or(1);
             let next_rev = prev_rev + 1;
             let saved = json!({"revision": next_rev, "enabled": !revoke});
             let _ = store.set_kv("model_gateway_access", &saved);
             if revoke {
                 let _ = store.set_kv("gateway_token_hash", &Value::Null);
-                let _ = respond_api_json(req, 200, &saved, crypto_tok);
+                reply_ok(req, &saved, crypto_tok);
             } else {
                 let token = format!("nola_gw_{}", generate_hex_token_32());
                 let token_hash = sha256_hex(token.as_bytes());
@@ -6913,11 +5936,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .filter(|s| !s.trim().is_empty())
                 })
                 .or_else(|| {
-                    body.get("expected_host_id")
-                        .or_else(|| body.get("expectedHostId"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    body.str_non_empty(&["expected_host_id", "expectedHostId"])
                         .map(ToString::to_string)
                 });
             if let Some(exp) = expected_host {
@@ -6949,12 +5968,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         return;
                     };
                     if let Err(err) = PermissionProfile::parse_strict(perm) {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({"error": "invalid_permission_profile", "message": err}),
-                            crypto_tok,
-                        );
+                        reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                         return;
                     }
                 }
@@ -7000,7 +6014,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let mut ids = HashSet::new();
                 items.iter().any(|item| !item.is_object() || item["server_id"].as_str().or(item["id"].as_str()).is_some_and(|id| !ids.insert(id)))
             })) {
-                let _ = respond_api_json(req, 400, &json!({"error":"invalid_mcp_servers"}), crypto_tok);
+                reply_err(req, 400, "invalid_mcp_servers", crypto_tok);
                 return;
             }
             if let Some(raw_default) = body.get("default_workspace_dir") {
@@ -7016,25 +6030,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         return;
                     }
                 } else if !raw_default.is_null() && !raw_default.is_string() {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_workspace_path", "message": "default_workspace_dir must be a string or null"}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_workspace_path", "default_workspace_dir must be a string or null", crypto_tok);
                     return;
                 }
             }
             let validated_shared_roots: Option<Vec<String>> = if let Some(raw_roots) =
-                body.get("shared_root_dirs").or_else(|| body.get("allowed_dirs"))
+                body.val_any(&["shared_root_dirs", "allowed_dirs"])
             {
                 let Some(arr) = raw_roots.as_array() else {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "invalid_shared_root_dirs", "message": "shared_root_dirs must be an array of directory paths"}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "invalid_shared_root_dirs", "shared_root_dirs must be an array of directory paths", crypto_tok);
                     return;
                 };
                 let mut out = Vec::new();
@@ -7158,12 +6162,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             if let Err(e) = saved {
-                let _ = respond_api_json(
-                    req,
-                    500,
-                    &json!({"error":"settings_write_failed","message":e.to_string()}),
-                    crypto_tok,
-                );
+                reply_err_msg(req, 500, "settings_write_failed", e.to_string(), crypto_tok);
                 return;
             }
             for id in removed_servers {
@@ -7221,8 +6220,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .flatten()
                 .and_then(|v| {
-                    v.get("enabled")
-                        .and_then(|b| b.as_bool())
+                    v.bool_any(&["enabled"])
                         .or_else(|| v.as_bool())
                 })
                 .unwrap_or(true);
@@ -7234,13 +6232,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Put, "/api/assistant/memory-default") => {
-            let enabled = body
-                .get("enabled")
-                .and_then(|v| v.as_bool())
+            let enabled = body.bool_any(&["enabled"])
                 .unwrap_or(true);
             let saved = json!({"enabled": enabled, "hostAllowed": true});
             let _ = store.set_kv("assistant_memory_default", &saved);
-            let _ = respond_api_json(req, 200, &saved, crypto_tok);
+            reply_ok(req, &saved, crypto_tok);
         }
         (Method::Get, "/api/assistant/retrieval-default") => {
             let val = store
@@ -7248,11 +6244,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"enabled": true}));
-            let _ = respond_api_json(req, 200, &val, crypto_tok);
+            reply_ok(req, &val, crypto_tok);
         }
         (Method::Put, "/api/assistant/retrieval-default") => {
             let _ = store.set_kv("assistant_retrieval_default", &body);
-            let _ = respond_api_json(req, 200, &body, crypto_tok);
+            reply_ok(req, &body, crypto_tok);
         }
 
         // --- Business Modules (Skills, Memory, Goals, Rooms, Experts, Automations, DataSources, MCP) ---
@@ -7266,167 +6262,41 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_default();
             let trimmed_q = q.trim();
             if trimmed_q.is_empty() {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({
-                        "ok": false,
-                        "error": "invalid_argument",
-                        "message": "query parameter 'q' must not be empty"
-                    }),
-                    crypto_tok,
-                );
+                let _ = respond_api_json(req, 400, &json!({"ok": false, "error": "invalid_argument", "message": "query parameter 'q' must not be empty"}), crypto_tok);
                 return;
             }
             let limit = parse_query_str(query, "limit").and_then(|s| s.parse::<usize>().ok());
-            if load_active_config(&store)
-                .network_policy
-                .as_deref()
-                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
-            {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({
-                        "ok": false,
-                        "error": "network_denied",
-                        "message": "github_skill blocked by network policy"
-                    }),
-                    crypto_tok,
-                );
-                return;
-            }
-            match nola_modules::search_github_skills(trimmed_q, limit) {
-                Ok(results) => {
-                    let count = results.len();
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "query": trimmed_q,
-                            "count": count,
-                            "results": results
-                        }),
-                        crypto_tok,
-                    );
-                }
+            match crate::daemon::github_skills_search(&store, trimmed_q, limit) {
+                Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((code, message)) => {
-                    let status = if code == "invalid_argument" { 400 } else { 502 };
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({
-                            "ok": false,
-                            "error": code,
-                            "message": message
-                        }),
-                        crypto_tok,
-                    );
+                    let status = match code {
+                        "invalid_argument" => 400,
+                        "network_denied" => 403,
+                        _ => 502,
+                    };
+                    let _ = respond_api_json(req, status, &json!({"ok": false, "error": code, "message": message}), crypto_tok);
                 }
             }
         }
         (Method::Post, "/api/skills/github/install") => {
-            let source = body
-                .get("source")
-                .or_else(|| body.get("repo"))
-                .or_else(|| body.get("url"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let Some(source) = source else {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({
-                        "ok": false,
-                        "error": "invalid_source",
-                        "message": "missing 'source' (owner/repo or https://github.com/...)"
-                    }),
-                    crypto_tok,
-                );
+            let Some(source) = body.str_non_empty(&["source", "repo", "url"]) else {
+                let _ = respond_api_json(req, 400, &json!({"ok": false, "error": "invalid_source", "message": "missing 'source' (owner/repo or https://github.com/...)"}), crypto_tok);
                 return;
             };
-            let skill_path = body
-                .get("skill_path")
-                .or_else(|| body.get("skillPath"))
-                .and_then(|v| v.as_str());
-            let git_ref = body
-                .get("ref")
-                .or_else(|| body.get("branch"))
-                .and_then(|v| v.as_str());
-            let name = body.get("name").and_then(|v| v.as_str());
-            let skills_dir = suite.workspace_root.join(".nola/skills");
-            if let Err((code, message)) = nola_modules::resolve_github_skill_install_spec(
-                source,
-                skill_path,
-                git_ref,
-                name,
-                &skills_dir,
-            ) {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({
-                        "ok": false,
-                        "error": code,
-                        "message": message
-                    }),
-                    crypto_tok,
-                );
-                return;
-            }
-            if load_active_config(&store)
-                .network_policy
-                .as_deref()
-                .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
-            {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({
-                        "ok": false,
-                        "error": "network_denied",
-                        "message": "github_skill blocked by network policy"
-                    }),
-                    crypto_tok,
-                );
-                return;
-            }
-            match nola_modules::install_github_skill(&suite, source, skill_path, git_ref, name) {
-                Ok(installed) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "installed": installed
-                        }),
-                        crypto_tok,
-                    );
-                }
+            let skill_path = body.str_any(&["skill_path", "skillPath"]);
+            let git_ref = body.str_any(&["ref", "branch"]);
+            let name = body.str_any(&["name"]);
+            match crate::daemon::github_skills_install(&store, &suite, source, skill_path, git_ref, name) {
+                Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((code, message)) => {
                     let status = match code {
-                        "invalid_source"
-                        | "invalid_path"
-                        | "invalid_ref"
-                        | "invalid_name"
-                        | "invalid_manifest_json"
-                        | "invalid_manifest_files"
-                        | "symlink_rejected" => 400,
+                        "invalid_source" | "invalid_path" | "invalid_ref" | "invalid_name"
+                        | "invalid_manifest_json" | "invalid_manifest_files" | "symlink_rejected" => 400,
+                        "network_denied" => 403,
                         "write_error" => 500,
                         _ => 502,
                     };
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({
-                            "ok": false,
-                            "error": code,
-                            "message": message
-                        }),
-                        crypto_tok,
-                    );
+                    let _ = respond_api_json(req, status, &json!({"ok": false, "error": code, "message": message}), crypto_tok);
                 }
             }
         }
@@ -7448,7 +6318,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/memory") => {
             let ts = now_ms();
-            let op = body.get("operation").and_then(|v| v.as_str());
+            let op = body.str_any(&["operation"]);
             let prev_id = body
                 .get("id")
                 .or_else(|| body.pointer("/draft/id"))
@@ -7457,12 +6327,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(ToString::to_string);
             if op == Some("promote") {
                 let Some(target_id) = prev_id else {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": "missing_memory_id", "message": "promote requires 'id'"}),
-                        crypto_tok,
-                    );
+                    reply_err_msg(req, 400, "missing_memory_id", "promote requires 'id'", crypto_tok);
                     return;
                 };
                 let existing = store
@@ -7534,22 +6399,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             let src = body.get("draft").unwrap_or(&body);
-            let scope = src
-                .get("scope")
-                .and_then(|v| v.as_str())
-                .unwrap_or("global");
-            let kind = src
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("preference");
-            let namespace = src
-                .get("namespace")
-                .and_then(|v| v.as_str())
+            let scope = src.str_or(&["scope"], "global");
+            let kind = src.str_or(&["kind"], "preference");
+            let namespace = src.str_any(&["namespace"])
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("{scope}:{kind}"));
-            let tags = src
-                .get("tags")
-                .and_then(|v| v.as_array())
+            let tags = src.arr_any(&["tags"])
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|x| x.as_str().map(ToString::to_string))
@@ -7561,9 +6416,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 prev_id.clone().unwrap_or_else(new_id)
             };
-            let mut supersedes: Vec<String> = src
-                .get("supersedes")
-                .and_then(|v| v.as_array())
+            let mut supersedes: Vec<String> = src.arr_any(&["supersedes"])
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|x| {
@@ -7590,40 +6443,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_f64())
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.5);
-            let sensitivity = src
-                .get("sensitivity")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let sensitivity = src.str_non_empty(&["sensitivity"])
                 .map(|s| json!(s))
                 .unwrap_or(Value::Null);
-            let expires_at = src
-                .get("expires_at")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let expires_at = src.str_non_empty(&["expires_at"])
                 .map(|s| json!(s))
                 .unwrap_or(Value::Null);
-            let source = src
-                .get("source")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let source = src.str_non_empty(&["source"])
                 .unwrap_or("user");
             let item = MemoryItem {
                 id: new_rec_id.clone(),
                 namespace,
-                title: src
-                    .get("summary")
-                    .or_else(|| src.get("title"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                title: src.str_or(&["summary", "title"], "")
                     .trim()
                     .to_string(),
-                content: src
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                content: src.str_or(&["content"], "")
                     .trim()
                     .to_string(),
                 tags,
@@ -7767,9 +6601,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/goals") => {
             let mut val = body;
-            let id = val
-                .get("id")
-                .and_then(|v| v.as_str())
+            let id = val.str_any(&["id"])
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
             val["id"] = json!(id);
@@ -7804,8 +6636,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .iter()
                 .map(normalize_automation_record)
                 .filter(|rec| {
-                    rec.get("id")
-                        .and_then(|v| v.as_str())
+                    rec.str_any(&["id"])
                         .is_some_and(|id| !id.is_empty() && seen_ids.insert(id.to_string()))
                 })
                 .collect();
@@ -7854,7 +6685,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .list_records::<Value>("automation")
                 .unwrap_or_default()
                 .into_iter()
-                .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(id.as_str()));
+                .find(|v| v.str_any(&["id"]) == Some(id.as_str()));
             let Some(mut existing) = existing_opt else {
                 let _ = respond_api_json(
                     req,
@@ -7864,14 +6695,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 return;
             };
-            let current_rev = existing
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let current_rev = existing.i64_any(&["revision"])
                 .unwrap_or(1);
-            if let Some(expected_rev) = body
-                .get("expectedRevision")
-                .or_else(|| body.get("expected_revision"))
-                .and_then(|v| v.as_i64())
+            if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
             {
                 if expected_rev != current_rev {
                     let _ = respond_api_json(
@@ -7893,19 +6719,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .filter(|v| v.is_object())
                 .unwrap_or(&body);
             let prev_format =
-                canonical_automation_format(existing.get("format").and_then(|v| v.as_str()));
-            let next_format = match patch_src.get("format").and_then(|v| v.as_str()) {
+                canonical_automation_format(existing.str_any(&["format"]));
+            let next_format = match patch_src.str_any(&["format"]) {
                 Some(raw_fmt) => canonical_automation_format(Some(raw_fmt)),
                 None => prev_format.clone(),
             };
-            let prev_freq = existing
-                .get("frequency")
-                .and_then(|v| v.as_str())
-                .unwrap_or("daily")
+            let prev_freq = existing.str_or(&["frequency"], "daily")
                 .to_string();
-            let next_freq = patch_src
-                .get("frequency")
-                .and_then(|v| v.as_str())
+            let next_freq = patch_src.str_any(&["frequency"])
                 .unwrap_or(&prev_freq)
                 .to_string();
             let script_updated = patch_src.get("script").is_some()
@@ -7974,7 +6795,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .contains('/') =>
         {
             let id = percent_decode_path(p.trim_start_matches("/api/scheduled-actions/"));
-            let expected = body.get("expectedRevision").or_else(|| body.get("expected_revision"));
+            let expected = body.val_any(&["expectedRevision", "expected_revision"]);
             let outcome = store.with_write_tx(|tx| {
                 let Some(row) = tx.get_module_record::<Value>("automation", &id)? else {
                     return Ok((404, json!({"error":"not_found"})));
@@ -7996,38 +6817,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/scheduled-actions/")
                     .trim_end_matches("/approve-script"),
             );
-            let confirmed = body
-                .get("confirmSafety")
-                .or_else(|| body.get("confirm_safety"))
-                .and_then(|v| v.as_bool())
+            let confirmed = body.bool_any(&["confirmSafety", "confirm_safety"])
                 == Some(true);
             if !confirmed {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"error": "confirm_safety_required", "message": "confirmSafety must be true"}),
-                    crypto_tok,
-                );
+                reply_err_msg(req, 400, "confirm_safety_required", "confirmSafety must be true", crypto_tok);
                 return;
             }
             let Some(mut existing) = suite
                 .list_records::<Value>("automation")
                 .unwrap_or_default()
                 .into_iter()
-                .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(id.as_str()))
+                .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
             else {
                 let _ =
                     respond_api_json(req, 404, &json!({"error": "action_not_found"}), crypto_tok);
                 return;
             };
-            let current_rev = existing
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let current_rev = existing.i64_any(&["revision"])
                 .unwrap_or(1);
-            if let Some(expected_rev) = body
-                .get("expectedRevision")
-                .or_else(|| body.get("expected_revision"))
-                .and_then(|v| v.as_i64())
+            if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
             {
                 if expected_rev != current_rev {
                     let _ = respond_api_json(
@@ -8065,7 +6873,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .list_records::<Value>("automation")
                 .unwrap_or_default()
                 .into_iter()
-                .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(action_id.as_str()))
+                .find(|v| v.str_any(&["id"]) == Some(action_id.as_str()))
             else {
                 let _ = respond_api_json(
                     req,
@@ -8075,15 +6883,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 return;
             };
-            let rev = action
-                .get("revision")
-                .and_then(|v| v.as_i64())
+            let rev = action.i64_any(&["revision"])
                 .unwrap_or(1)
                 .max(1);
-            if let Some(expected_rev) = body
-                .get("expectedRevision")
-                .or_else(|| body.get("expected_revision"))
-                .and_then(|v| v.as_i64())
+            if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
             {
                 if expected_rev != rev {
                     let _ = respond_api_json(
@@ -8100,13 +6903,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return;
                 }
             }
-            let format = action
-                .get("format")
-                .and_then(|v| v.as_str())
-                .unwrap_or("agent")
+            let format = action.str_or(&["format"], "agent")
                 .to_string();
             if format == "script"
-                && action.get("scriptApproved").and_then(|v| v.as_bool()) != Some(true)
+                && action.bool_any(&["scriptApproved"]) != Some(true)
             {
                 let _ = respond_api_json(
                     req,
@@ -8116,9 +6916,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 return;
             }
-            let name = action
-                .get("name")
-                .and_then(|v| v.as_str())
+            let name = action.str_any(&["name"])
                 .unwrap_or(&action_id)
                 .to_string();
             let exec_spec = action.pointer("/executionSpec/spec");
@@ -8140,10 +6938,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| {
-                    action
-                        .get("userPrompt")
-                        .or_else(|| action.get("prompt"))
-                        .and_then(|v| v.as_str())
+                    action.str_any(&["userPrompt", "prompt"])
                         .filter(|s| !s.trim().is_empty())
                 })
                 .unwrap_or("Run scheduled automation check")
@@ -8152,12 +6947,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(|r| r.schedule)
                 .unwrap_or_else(|| "0 9 * * *".into());
             let run_id = new_id();
-            let occ_id = body
-                .get("occurrenceKey")
-                .or_else(|| body.get("occurrence_key"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let occ_id = body.str_non_empty(&["occurrenceKey", "occurrence_key"])
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("occ-{run_id}"));
             let conv_id = format!("auto-{run_id}");
@@ -8182,14 +6972,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
 
             let exec_result: Result<(String, &'static str), String> = if format == "script" {
-                let parsed_script = action
-                    .get("userPrompt")
-                    .and_then(|v| v.as_str())
+                let parsed_script = action.str_any(&["userPrompt"])
                     .and_then(|s| serde_json::from_str::<Value>(s).ok());
                 let script_body = parsed_script
                     .as_ref()
-                    .and_then(|v| v.get("script").and_then(|s| s.as_str()))
-                    .or_else(|| action.get("script").and_then(|v| v.as_str()))
+                    .and_then(|v| v.str_any(&["script"]))
+                    .or_else(|| action.str_any(&["script"]))
                     .unwrap_or("")
                     .to_string();
                 if script_body.trim().is_empty() {
@@ -8197,8 +6985,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 } else {
                     let script_cwd = parsed_script
                         .as_ref()
-                        .and_then(|v| v.get("cwd").and_then(|s| s.as_str()))
-                        .or_else(|| action.get("scriptCwd").and_then(|v| v.as_str()))
+                        .and_then(|v| v.str_any(&["cwd"]))
+                        .or_else(|| action.str_any(&["scriptCwd"]))
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(PathBuf::from)
@@ -8270,7 +7058,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "resultId": result_id,
                         "sourceId": action_id,
                         "sourceName": name,
-                        "sourceUrl": action.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                        "sourceUrl": action.str_or(&["url"], ""),
                         "sourceFormat": format,
                         "conversationId": conv_id,
                         "runId": run_id,
@@ -8359,11 +7147,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let title_by_id: BTreeMap<String, String> = sources
                 .iter()
                 .filter_map(|s| {
-                    let sid = s.get("id").and_then(|v| v.as_str())?.to_string();
-                    let title = s
-                        .get("title")
-                        .or_else(|| s.get("name"))
-                        .and_then(|v| v.as_str())
+                    let sid = s.str_any(&["id"])?.to_string();
+                    let title = s.str_any(&["title", "name"])
                         .filter(|t| !t.trim().is_empty())
                         .unwrap_or(&sid)
                         .to_string();
@@ -8373,36 +7158,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let usage: Vec<Value> = list_data_source_usage(&store)
                 .into_iter()
                 .map(|r| {
-                    let rec_id = r
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let rec_id = r.str_or(&["id"], "")
                         .to_string();
-                    let source_id = r
-                        .get("source_id")
-                        .or_else(|| r.get("sourceId"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let source_id = r.str_or(&["source_id", "sourceId"], "")
                         .to_string();
-                    let summary = r
-                        .get("summary")
-                        .or_else(|| r.get("purpose"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let summary = r.str_or(&["summary", "purpose"], "")
                         .to_string();
-                    let conv_id = r
-                        .get("conversation_id")
-                        .or_else(|| r.get("conversationId"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    let conv_id = r.str_or(&["conversation_id", "conversationId"], "")
                         .to_string();
-                    let used_at = r
-                        .get("used_at_ms")
-                        .and_then(|v| v.as_i64())
+                    let used_at = r.i64_any(&["used_at_ms"])
                         .map(ms_to_rfc3339)
                         .or_else(|| {
-                            r.get("usedAt")
-                                .and_then(|v| v.as_str())
+                            r.str_any(&["usedAt"])
                                 .map(ToString::to_string)
                         })
                         .unwrap_or_else(|| Utc::now().to_rfc3339());
@@ -8431,8 +7198,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .iter()
                 .map(normalize_data_source_record)
                 .filter(|s| {
-                    s.get("id")
-                        .and_then(|v| v.as_str())
+                    s.str_any(&["id"])
                         .is_some_and(|id| !id.is_empty() && seen_ids.insert(id.to_string()))
                 })
                 .collect();
@@ -8486,7 +7252,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .list_records::<Value>("data_source")
                 .unwrap_or_default()
                 .into_iter()
-                .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(id.as_str()))
+                .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
                 .unwrap_or_else(|| json!({"id": id}));
             if let (Some(dst), Some(src)) = (ds_body.as_object_mut(), body.as_object()) {
                 for (k, v) in src {
@@ -8571,7 +7337,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .list_records::<Value>("data_source")
                     .unwrap_or_default()
                     .into_iter()
-                    .find(|v| v.get("id").and_then(|s| s.as_str()) == Some(id.as_str()))
+                    .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
                     .unwrap_or_else(|| {
                         json!({"id": id, "name": id, "kind": "localFile", "location": "", "accessPolicy": "conversationOptIn"})
                     });
@@ -8604,7 +7370,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Put, "/api/messaging-channels") => {
-            if let Some(arr) = body.get("channels").and_then(|v| v.as_array()) {
+            if let Some(arr) = body.arr_any(&["channels"]) {
                 for ch in arr {
                     let norm = persist_channel_secret_and_normalize(&store, ch);
                     let id = norm["connection_id"]
@@ -8638,7 +7404,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let _ =
                         respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
                 } else {
-                    let _ = respond_api_json(req, 200, &norm, crypto_tok);
+                    reply_ok(req, &norm, crypto_tok);
                 }
             }
         }
@@ -8681,9 +7447,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             };
             let norm = normalize_messaging_channel(&store, &ch);
-            let has_secret = norm
-                .get("has_webhook_secret")
-                .and_then(|v| v.as_bool())
+            let has_secret = norm.bool_any(&["has_webhook_secret"])
                 .unwrap_or(false)
                 || !resolve_channel_webhook_secret(&store, &ch)
                     .trim()
@@ -8780,7 +7544,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             };
             if let Some(ref k_ov) = kind_override {
-                let stored_kind = ch.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                let stored_kind = ch.str_or(&["kind"], "");
                 if !stored_kind.is_empty() && stored_kind != k_ov.as_str() {
                     let _ = respond_json(req, 404, &json!({"error": "channel_kind_mismatch"}));
                     return;
@@ -8795,7 +7559,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let _ = respond_json(req, 401, &json!({"error": "invalid_webhook_token"}));
                 return;
             }
-            let kind = ch.get("kind").and_then(|v| v.as_str()).unwrap_or("webhook");
+            let kind = ch.str_or(&["kind"], "webhook");
             match parse_inbound_webhook_payload(kind, &body) {
                 Ok(parsed) => {
                     let mut updated = normalize_messaging_channel(&store, &ch);
@@ -8852,63 +7616,48 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Some(obj) = val.as_object_mut() {
                 obj.insert("running".into(), json!(running));
             }
-            let _ = respond_api_json(req, 200, &val, crypto_tok);
+            reply_ok(req, &val, crypto_tok);
         }
         (Method::Put, "/api/messaging-channel-worker") => {
             let mut current = load_messaging_worker_snapshot(&store);
-            let has_token = if body
-                .get("clear_access_token")
-                .and_then(|v| v.as_bool())
+            let has_token = if body.bool_any(&["clear_access_token"])
                 .unwrap_or(false)
             {
                 if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
                     let _ = vault.delete_secret("messaging_worker_access_token");
                 }
                 false
-            } else if let Some(tok) = body
-                .get("access_token")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            } else if let Some(tok) = body.str_non_empty(&["access_token"])
             {
                 if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
                     let _ = vault.set_secret("messaging_worker_access_token", tok);
                 }
                 true
             } else {
-                current
-                    .get("has_access_token")
-                    .and_then(|v| v.as_bool())
+                current.bool_any(&["has_access_token"])
                     .unwrap_or(false)
             };
             if let Some(dst) = current.as_object_mut() {
-                if let Some(v) = body.get("enabled").and_then(|v| v.as_bool()) {
+                if let Some(v) = body.bool_any(&["enabled"]) {
                     dst.insert("enabled".into(), json!(v));
                 }
-                if let Some(v) = body.get("backend_url").and_then(|v| v.as_str()) {
+                if let Some(v) = body.str_any(&["backend_url"]) {
                     dst.insert("backend_url".into(), json!(v));
                 }
-                if let Some(v) = body.get("execution_backend").and_then(|v| v.as_str()) {
+                if let Some(v) = body.str_any(&["execution_backend"]) {
                     dst.insert("execution_backend".into(), json!(v));
                 }
-                if let Some(v) = body.get("turn_timeout_seconds").and_then(|v| v.as_i64()) {
+                if let Some(v) = body.i64_any(&["turn_timeout_seconds"]) {
                     dst.insert("turn_timeout_seconds".into(), json!(v.clamp(30, 14400)));
                 }
-                if let Some(v) = body
-                    .get("poll_seconds")
-                    .or_else(|| body.get("poll_interval_secs"))
-                    .and_then(|v| v.as_i64())
+                if let Some(v) = body.i64_any(&["poll_seconds", "poll_interval_secs"])
                 {
                     let clamped = v.clamp(1, 300);
                     dst.insert("poll_seconds".into(), json!(clamped));
                     dst.insert("poll_interval_secs".into(), json!(clamped));
                 }
                 if body.get("project_root").is_some() {
-                    let pr = body
-                        .get("project_root")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    let pr = body.str_non_empty(&["project_root"])
                         .map(|s| json!(s))
                         .unwrap_or(Value::Null);
                     dst.insert("project_root".into(), pr);
@@ -8917,9 +7666,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 dst.remove("access_token");
             }
             let _ = store.set_kv("messaging_channel_worker", &current);
-            let worker_root = current
-                .get("project_root")
-                .and_then(|v| v.as_str())
+            let worker_root = current.str_any(&["project_root"])
                 .map(PathBuf::from)
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
@@ -8927,7 +7674,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Some(dst) = current.as_object_mut() {
                 dst.insert("running".into(), json!(running));
             }
-            let _ = respond_api_json(req, 200, &current, crypto_tok);
+            reply_ok(req, &current, crypto_tok);
         }
 
         // --- Agent Rooms & Expert Prompt Templates ---
@@ -8954,12 +7701,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .get("command")
                 .filter(|v| v.is_object())
                 .unwrap_or(&body);
-            let action = cmd
-                .get("type")
-                .or_else(|| cmd.get("action"))
-                .or_else(|| cmd.get("operation"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let action = cmd.str_or(&["type", "action", "operation"], "");
             let has_explicit_command =
                 body.get("command").is_some_and(|v| v.is_object()) || !action.trim().is_empty();
             let dispatch_res = if has_explicit_command {
@@ -9006,10 +7748,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             "experts": experts,
                             "roleTemplates": role_templates,
                             "item": mutated_item,
-                            "requestType": cmd
-                                .get("type")
-                                .or_else(|| cmd.get("action"))
-                                .or_else(|| cmd.get("operation"))
+                            "requestType": cmd.val_any(&["type", "action", "operation"])
                                 .cloned()
                                 .unwrap_or(Value::Null)
                         }),
@@ -9024,8 +7763,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut templates: Vec<Value> = Vec::new();
             for tpl in built_in_role_templates() {
                 if let (Some(id), Some(name)) = (
-                    tpl.get("id").and_then(|v| v.as_str()),
-                    tpl.get("name").and_then(|v| v.as_str()),
+                    tpl.str_any(&["id"]),
+                    tpl.str_any(&["name"]),
                 ) {
                     if seen.insert(id.to_string()) {
                         templates.push(json!({"id": id, "name": name}));
@@ -9037,8 +7776,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_default()
             {
                 if let (Some(id), Some(name)) = (
-                    item.get("id").and_then(|v| v.as_str()),
-                    item.get("name").and_then(|v| v.as_str()),
+                    item.str_any(&["id"]),
+                    item.str_any(&["name"]),
                 ) {
                     if seen.insert(id.to_string()) {
                         templates.push(json!({"id": id, "name": name}));
@@ -9086,18 +7825,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/agent-rooms/")
                     .trim_end_matches("/messages"),
             );
-            let msg = body
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let msg = body.str_or(&["content"], "")
                 .to_string();
-            let target_recipient = body
-                .get("to")
-                .or_else(|| body.get("recipient"))
-                .or_else(|| body.get("target_recipient"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let target_recipient = body.str_non_empty(&["to", "recipient", "target_recipient"])
                 .map(ToString::to_string);
             let crypto_tok_owned = crypto_tok.map(ToString::to_string);
             let cfg = load_active_config(&store);
@@ -9228,7 +7958,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Some(obj) = st.as_object_mut() {
                 obj.entry("hosts").or_insert_with(|| json!([]));
             }
-            let _ = respond_api_json(req, 200, &st, crypto_tok);
+            reply_ok(req, &st, crypto_tok);
         }
         (Method::Post, "/api/native-browser/command") => {
             let id = native_browser.enqueue(body);
@@ -9242,7 +7972,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/native-browser/host/result") => {
-            if let Some(id) = body.get("command_id").and_then(|v| v.as_str()) {
+            if let Some(id) = body.str_any(&["command_id"]) {
                 native_browser.submit_result(id.to_string(), body);
             }
             let _ = respond_json(req, 200, &json!({"ok": true}));
@@ -9274,9 +8004,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 return;
             }
-            let id = body
-                .get("id")
-                .and_then(|v| v.as_str())
+            let id = body.str_any(&["id"])
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
             match suite.upsert_record(&kind, &id, &body) {
@@ -9312,7 +8040,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Unknown API endpoints never fall through to static assets ---
         (_, p) if p.starts_with("/api/") => {
-            let _ = respond_api_json(req, 404, &json!({"error": "not_found"}), crypto_tok);
+            reply_err(req, 404, "not_found", crypto_tok);
         }
         // --- SPA Convenience Redirect: `/automations` -> `/scheduled-actions` ---
         (Method::Get, "/automations") | (Method::Get, "/ui/automations") => {

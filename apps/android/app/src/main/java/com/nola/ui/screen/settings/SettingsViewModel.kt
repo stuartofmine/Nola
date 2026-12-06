@@ -1,5 +1,6 @@
 package com.nola.ui.screen.settings
 
+import com.nola.core.NolaJson
 import android.app.ActivityManager
 import android.content.Context
 import com.nola.data.local.AndroidApplicationRuntime
@@ -25,7 +26,6 @@ import java.util.Date
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -138,7 +138,7 @@ class SettingsViewModel @Inject constructor(
         try {
             ZipOutputStream(FileOutputStream(exportFile).buffered()).use { zip ->
                 writeConversationDocuments(zip, runtime)
-                val json = Json { prettyPrint = true; encodeDefaults = true }
+                val json = NolaJson.PrettyDefaults
                 addTextEntry(zip, "manifest.json", """{"format":"nola.android.personal-export","version":2,"transcripts":"markdown"}""")
                 val profile = memoryProfileDataStore.getSnapshot()
                 addTextEntry(zip, "profile/memory.json", json.encodeToString(exportableProfile(profile)))

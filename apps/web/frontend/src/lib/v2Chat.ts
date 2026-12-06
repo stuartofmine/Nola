@@ -1057,28 +1057,6 @@ export async function parseV2Attachment(
     return { text, extracted: res.extracted !== false && text.trim().length > 0 };
 }
 
-let cachedExperts: V2Expert[] | null = null;
-let pendingExpertsRequest: Promise<V2Expert[]> | null = null;
-
-export async function listV2Experts(forceRefresh = false, signal?: AbortSignal): Promise<V2Expert[]> {
-    if (!forceRefresh && cachedExperts !== null) {
-        return cachedExperts;
-    }
-    if (!forceRefresh && pendingExpertsRequest) {
-        return pendingExpertsRequest;
-    }
-    const loader = (async () => {
-        return (await fetchV2AgentRoomsDirectory(signal)).experts;
-    })();
-
-    pendingExpertsRequest = loader;
-    try {
-        return await loader;
-    } finally {
-        if (pendingExpertsRequest === loader) pendingExpertsRequest = null;
-    }
-}
-
 export async function cancelV2Turn(conversationId: string): Promise<void> {
     await api(`${conversationUrl(conversationId)}/cancel`, { method: 'POST', body: '{}' });
 }
@@ -1133,13 +1111,6 @@ export async function respondV2UserInput(
     await api(`${conversationUrl(conversationId)}/user-input`, {
         method: 'POST',
         body: JSON.stringify({ request_id: requestId, answer }),
-    });
-}
-
-export async function truncateV2Conversation(conversationId: string, fromSeq: number): Promise<void> {
-    await api(`${conversationUrl(conversationId)}/truncate`, {
-        method: 'POST',
-        body: JSON.stringify({ fromSeq }),
     });
 }
 
@@ -1523,10 +1494,6 @@ function parseRoomItem(raw: unknown): V2AgentRoom | null {
     };
 }
 
-export function invalidateV2ExpertsCache(): void {
-    cachedExperts = null;
-}
-
 export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<V2AgentRoomsDirectory> {
     const res = await api<Record<string, unknown>>('/api/agent-rooms', { signal });
     const hostId = String(res.host_id ?? res.hostId ?? 'local');
@@ -1563,7 +1530,6 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
             };
         })
         .filter(t => t.id);
-    cachedExperts = experts;
     return { hostId, rooms, experts, roleTemplates };
 }
 
@@ -1608,8 +1574,7 @@ export async function upsertV2Expert(
         },
     };
     await api('/api/agent-rooms', { method: 'POST', body: JSON.stringify(payload), signal });
-    invalidateV2ExpertsCache();
-    return fetchV2AgentRoomsDirectory(signal);
+        return fetchV2AgentRoomsDirectory(signal);
 }
 
 export async function deleteV2Expert(expertId: string, signal?: AbortSignal): Promise<V2AgentRoomsDirectory> {
@@ -1628,32 +1593,6 @@ export async function deleteV2Expert(expertId: string, signal?: AbortSignal): Pr
             throw cause;
         }
     }
-    invalidateV2ExpertsCache();
-    return fetchV2AgentRoomsDirectory(signal);
-}
-
-export async function createV2AgentRoom(
-    input: { name: string; participantExpertIds: string[]; sessionId?: string },
-    signal?: AbortSignal,
-): Promise<V2AgentRoomsDirectory> {
-    await api('/api/agent-rooms', {
-        method: 'POST',
-        body: JSON.stringify({
-            command: {
-                type: 'create_room',
-                input: {
-                    name: input.name.trim(),
-                    participant_expert_ids: input.participantExpertIds,
-                    ...(input.sessionId ? { session_id: input.sessionId } : {}),
-                },
-            },
-            name: input.name.trim(),
-            participant_expert_ids: input.participantExpertIds,
-            ...(input.sessionId ? { session_id: input.sessionId } : {}),
-        }),
-        signal,
-    });
-    invalidateV2ExpertsCache();
     return fetchV2AgentRoomsDirectory(signal);
 }
 
@@ -1677,27 +1616,6 @@ export async function updateV2AgentRoom(
         }),
         signal,
     });
-    invalidateV2ExpertsCache();
-    return fetchV2AgentRoomsDirectory(signal);
-}
-
-export async function deleteV2AgentRoom(roomId: string, signal?: AbortSignal): Promise<V2AgentRoomsDirectory> {
-    try {
-        await api(`/api/agent-rooms/${encodeURIComponent(roomId)}`, { method: 'DELETE', signal });
-    } catch (cause) {
-        if (cause instanceof ApiError && (cause.status === 404 || cause.status === 405)) {
-            await api('/api/agent-rooms', {
-                method: 'POST',
-                body: JSON.stringify({
-                    command: { type: 'delete_room', input: { id: roomId, room_id: roomId } },
-                }),
-                signal,
-            });
-        } else {
-            throw cause;
-        }
-    }
-    invalidateV2ExpertsCache();
     return fetchV2AgentRoomsDirectory(signal);
 }
 
@@ -1724,7 +1642,6 @@ export async function attachV2ConversationToRoom(
             }),
             signal,
         });
-        invalidateV2ExpertsCache();
         return null;
     }
     const res = await api<Record<string, unknown>>('/api/agent-rooms', {
@@ -1737,37 +1654,8 @@ export async function attachV2ConversationToRoom(
         }),
         signal,
     });
-    invalidateV2ExpertsCache();
     const result = (res.result && typeof res.result === 'object' ? res.result : res) as Record<string, unknown>;
     return parseRoomItem(result.room ?? res.item);
-}
-
-export async function sendV2RoomMessage(
-    roomId: string,
-    content: string,
-    targetRecipient?: string,
-    signal?: AbortSignal,
-): Promise<V2ExpertReply[]> {
-    const res = await api<{ replies?: unknown[] }>(`/api/agent-rooms/${encodeURIComponent(roomId)}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({
-            content,
-            ...(targetRecipient ? { to: targetRecipient } : {}),
-        }),
-        signal,
-    });
-    const raw = Array.isArray(res.replies) ? res.replies : [];
-    return raw
-        .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
-        .map(item => ({
-            expertId: typeof item.expert_id === 'string' ? item.expert_id : typeof item.expertId === 'string' ? item.expertId : undefined,
-            expertName: String(item.expert_name ?? item.expertName ?? item.name ?? item.speaker ?? 'Expert'),
-            role: typeof item.role === 'string' ? item.role : undefined,
-            content: String(item.content ?? item.reply ?? item.text ?? ''),
-            status: typeof item.status === 'string' ? item.status : 'completed',
-            createdAtMs: typeof item.created_at_ms === 'number' ? item.created_at_ms : Date.now(),
-        }))
-        .filter(r => r.content || r.expertName);
 }
 
 export interface V2WorkspaceDirectoryEntry {

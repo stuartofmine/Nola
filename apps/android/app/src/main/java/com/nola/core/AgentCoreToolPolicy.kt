@@ -7,7 +7,6 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
@@ -267,11 +266,7 @@ internal fun interface AgentCoreToolPolicyResolver {
 }
 
 internal object AgentCoreToolPolicyCodec {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = true
-    }
+    private val json = NolaJson.WireNoNulls
 
     fun encode(input: AgentCoreToolPolicyInput): ByteArray =
         json.encodeToString(input).encodeToByteArray()

@@ -1,15 +1,10 @@
 <script lang="ts">
     import { randomId } from '../lib/randomId';
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspaceElements, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
-    import { workspaceElements } from '../lib/workspacePageLocation';
     const pageElements = workspaceElements();
-    import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
-    import { workspacePageLocation } from '../lib/workspacePageLocation';
     const pageLocation = workspacePageLocation();
     import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
@@ -347,8 +342,7 @@
         switchTab(allTabs[next]);
         pageElements.element(`capability-${allTabs[next]}`)?.focus();
     }
-    function beforeUnload(event: BeforeUnloadEvent) {
-        if (!acceptsWorkspaceUnload(event)) return; if (dirty || busy && original) { event.preventDefault(); event.returnValue = ''; } }
+    const beforeUnload = workspaceBeforeUnload(() => Boolean(dirty || (busy && original)));
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />

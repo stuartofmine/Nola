@@ -1,12 +1,8 @@
 <script lang="ts">
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
-    import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
-    import { workspacePageLocation } from '../lib/workspacePageLocation';
     const pageLocation = workspacePageLocation();
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, errorMessage } from '../lib/api';
@@ -250,8 +246,7 @@
             }
         }
     }
-    function beforeUnload(event: BeforeUnloadEvent) {
-        if (!acceptsWorkspaceUnload(event)) return; if (dirty || operation) { event.preventDefault(); event.returnValue = ''; } }
+    const beforeUnload = workspaceBeforeUnload(() => Boolean(dirty || operation));
 </script>
 
 <svelte:window onresize={resizeSections} onbeforeunload={beforeUnload} onpopstate={restoreSection} />

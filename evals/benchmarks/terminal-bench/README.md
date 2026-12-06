@@ -2,23 +2,23 @@
 
 # Nola Terminal-Bench baseline
 
-This directory vendors 20 complete tasks from the official Terminal-Bench
-4.0.0 release. The tasks retain their original instructions, environments,
+This directory defines and materializes 20 complete tasks from the official Terminal-Bench
+4.1.0 release. The tasks retain their original instructions, environments,
 oracle solutions, tests, reviewer notes, canary strings, and attribution.
 
 ## Provenance
 
 - Repository: `https://github.com/harbor-framework/terminal-bench.git`
-- Release: `v4.0.0`
-- Commit: `452bf305c6daa62fc59061d22133a7cbc7c1572e`
+- Release: `v4.1.0`
+- Commit: `4070d6cef56a7d20cb5dc98d5e10ada88a6b9440`
 - License: Apache-2.0; the unmodified upstream license is in `LICENSE`.
-- Release archive checksum: run `git archive --format=tar v4.0.0 | shasum -a 256`
+- Release archive checksum: run `git archive --format=tar v4.1.0 | shasum -a 256`
   in the upstream checkout and compare it with `upstream.artifact_sha256` in
   `benchmark.json`.
 
 The official Harbor Hub maps `terminal-bench/terminal-bench` to 66 tasks, and
 the official benchmark page identifies recent runs of that dataset as
-Terminal-Bench 4.0.0. The Git tag is the immutable source used here; no content
+Terminal-Bench 4.1.0. The Git tag is the immutable source used here; no content
 was sampled from the floating `main` branch.
 
 ## Selection
@@ -43,9 +43,9 @@ Terminal-Bench is a frontier benchmark, so `low` does not mean an easy task.
 Check out the pinned upstream commit and regenerate the snapshot:
 
 ```sh
-git clone --branch v4.0.0 --depth 1 \
-  https://github.com/harbor-framework/terminal-bench.git /tmp/terminal-bench-v4
-python3 evals/benchmarks/terminal-bench/materialize.py /tmp/terminal-bench-v4
+git clone --branch v4.1.0 --depth 1 \
+  https://github.com/harbor-framework/terminal-bench.git /tmp/terminal-bench-v4.1.0
+python3 evals/benchmarks/terminal-bench/materialize.py /tmp/terminal-bench-v4.1.0
 ```
 
 Each case hash covers every ordinary file in its task directory. The manifest

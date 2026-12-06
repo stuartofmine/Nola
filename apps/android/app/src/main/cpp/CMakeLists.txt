@@ -31,27 +31,45 @@ target_link_libraries(
     ${android_m}
 )
 
-# Pinned official llama.cpp Android runtime. The model is never loaded during
-# library initialization; Kotlin explicitly controls load/unload lifecycle.
-set(LLAMA_SRC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp")
-add_subdirectory("${LLAMA_SRC}" "${CMAKE_CURRENT_BINARY_DIR}/llama" EXCLUDE_FROM_ALL)
+# Pinned official ggml-org/llama.cpp GitHub Release prebuilt runtime (fetched by Gradle).
+set(NOLA_LLAMA_PREBUILT_DIR "" CACHE PATH "Directory populated by fetchLlamaAndroidRelease")
+set(LLAMA_LIB_DIR "${NOLA_LLAMA_PREBUILT_DIR}/jniLibs/${ANDROID_ABI}")
+set(LLAMA_INC_DIR "${NOLA_LLAMA_PREBUILT_DIR}/include")
 
 add_library(ai-chat SHARED llama_binding/ai_chat.cpp)
 target_include_directories(
     ai-chat
     PRIVATE
-    "${LLAMA_SRC}"
-    "${LLAMA_SRC}/common"
-    "${LLAMA_SRC}/include"
-    "${LLAMA_SRC}/ggml/include"
-    "${LLAMA_SRC}/ggml/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/llama_binding"
 )
-target_link_libraries(
-    ai-chat
-    PRIVATE
-    llama
-    llama-common
-    ${android_log}
-    ${android_lib}
-)
+
+if(EXISTS "${LLAMA_LIB_DIR}/libllama.so" AND EXISTS "${LLAMA_INC_DIR}/llama.h")
+    add_library(llama_prebuilt SHARED IMPORTED)
+    set_target_properties(llama_prebuilt PROPERTIES IMPORTED_LOCATION "${LLAMA_LIB_DIR}/libllama.so")
+
+    add_library(ggml_prebuilt SHARED IMPORTED)
+    set_target_properties(ggml_prebuilt PROPERTIES IMPORTED_LOCATION "${LLAMA_LIB_DIR}/libggml.so")
+
+    add_library(ggml_base_prebuilt SHARED IMPORTED)
+    set_target_properties(ggml_base_prebuilt PROPERTIES IMPORTED_LOCATION "${LLAMA_LIB_DIR}/libggml-base.so")
+
+    target_include_directories(ai-chat PRIVATE "${LLAMA_INC_DIR}")
+    target_link_libraries(
+        ai-chat
+        PRIVATE
+        llama_prebuilt
+        ggml_prebuilt
+        ggml_base_prebuilt
+        ${android_log}
+        ${android_lib}
+    )
+else()
+    # Non-arm64 ABIs (e.g. x86_64 emulator) compile cleanly as a stub without building llama.cpp from source.
+    target_compile_definitions(ai-chat PRIVATE NOLA_LLAMA_STUB=1)
+    target_link_libraries(
+        ai-chat
+        PRIVATE
+        ${android_log}
+        ${android_lib}
+    )
+endif()

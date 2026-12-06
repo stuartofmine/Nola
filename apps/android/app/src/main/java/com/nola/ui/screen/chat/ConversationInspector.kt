@@ -59,28 +59,6 @@ internal enum class ConversationInspector(val label: Int) {
 
 internal fun toggleInspector(current: ConversationInspector?, target: ConversationInspector): ConversationInspector? = target.takeUnless { it == current }
 
-@Composable
-internal fun ConversationInspectorButtons(selected: ConversationInspector?, select: (ConversationInspector) -> Unit) {
-    Row {
-        ConversationInspector.entries.forEach { item ->
-            IconButton(
-                onClick = { select(item) },
-                modifier = Modifier.size(48.dp).semantics { this.selected = selected == item },
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = if (selected == item) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent
-                )
-            ) {
-                Icon(when(item) {
-                    ConversationInspector.Progress -> Icons.Filled.Checklist
-                    ConversationInspector.Resources -> Icons.Filled.FolderOpen
-                    ConversationInspector.Settings -> Icons.Filled.Tune
-                }, stringResource(item.label), Modifier.size(20.dp),
-                    tint = if (selected == item) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversationProgressPanel(

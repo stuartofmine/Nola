@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.core
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -104,7 +103,7 @@ data class CanonicalError(
 
 /** Decodes [CanonicalError] wire payloads from HTTP/FFI JSON responses. */
 object CanonicalErrorParser {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = NolaJson.Default
 
     /**
      * Authoritative Rust Core error classification via `nola_core_classify_error_json`.
