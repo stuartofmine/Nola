@@ -601,6 +601,7 @@
     <string name="notifications_source_web">Веб</string>
     <string name="notifications_source_health">Здоровье</string>
     <string name="notifications_source_contact">Контакты</string>
+    <string name="notifications_source_system">Система</string>
     <string name="notifications_message">Сообщение</string>
     <string name="notifications_show_technical">Показать технические сведения</string>
     <string name="notifications_hide_technical">Скрыть технические сведения</string>
@@ -1325,4 +1326,14 @@
     <string name="activity_personal_today">Сегодня</string>
     <string name="activity_personal_tomorrow">Завтра</string>
     <string name="activity_personal_in_days">Через %d дн.</string>
+    <string name="information_hero_total">Всего материалов</string>
+    <string name="information_hero_not_synced">Нет обновлений</string>
+    <string name="information_stat_knowledge">Знания</string>
+    <string name="information_stat_memory">Память</string>
+    <string name="information_stat_sources">Источники</string>
+    <string name="information_hero_attention">Требует внимания</string>
+    <string name="information_hero_attention_sources">Источников, требующих проверки: %d</string>
+    <string name="information_hero_attention_empty">Добавьте файлы или источники, чтобы расширить контекст Nola</string>
+    <string name="information_hero_attention_healthy">Всё готово · Знания и источники актуальны</string>
+    <string name="information_section_entries">Разделы</string>
 </resources>

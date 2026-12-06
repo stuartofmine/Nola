@@ -100,38 +100,67 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
     private func mirrorMarker(_ id: String, revision: Int64) -> URL {
         file(id).appendingPathExtension("\(revision).pending")
     }
-    private func syncDraft(_ value: Envelope) throws {
+    private func syncDraftOutsideLock(_ value: Envelope) throws {
+        guard let draft = value.draft else { return }
+        _ = try store.patchConversationControlState(
+            conversationID: value.conversationID,
+            patch: AppleConversationControlPatch(draftText: draft.text)
+        )
         let marker = mirrorMarker(value.conversationID, revision: value.revision)
-        guard FileManager.default.fileExists(atPath: marker.path), let draft = value.draft else { return }
-        _ = try store.patchConversationControlState(conversationID: value.conversationID,
-            patch: AppleConversationControlPatch(draftText: draft.text))
-        try FileManager.default.removeItem(at: marker)
+        try locked {
+            if FileManager.default.fileExists(atPath: marker.path) {
+                try FileManager.default.removeItem(at: marker)
+            }
+        }
     }
     func load(_ id: String) async throws -> (draft: MacConversationDraftRecord?, mirrorFailed: Bool) {
         try await withCheckedThrowingContinuation { continuation in
             pendingLock.lock()
+            // Detach the coalescing slot so newer saves do not merge ahead of this load,
+            // while any already-enqueued PendingSave still runs on the serial queue and
+            // invokes all of its completions before this load executes.
             pendingSaves.removeValue(forKey: id)
             queue.async { [self] in
                 do {
-                    let record: (MacConversationDraftRecord?, Bool) = try locked {
+                    enum LocalReadResult {
+                        case missing
+                        case present(Envelope, needsMirrorSync: Bool)
+                    }
+                    let localResult: LocalReadResult = try locked {
                         guard let value = try read(id) else {
                             revisions[id] = nil
-                            let snap = try store.conversationRuntimeSnapshot(conversationID: id)
-                            if !snap.control.draftText.isEmpty {
-                                return (MacConversationDraftRecord(
-                                    conversationID: id,
-                                    text: snap.control.draftText,
-                                    attachments: []
-                                ), false)
-                            }
-                            return (nil, false)
+                            return .missing
                         }
                         guard !value.deleted else { throw MacApplicationPortError.invalidResponse }
                         revisions[id] = value.revision
-                        do { try syncDraft(value) } catch { return (value.draft, true) }
-                        return (value.draft, false)
+                        let marker = mirrorMarker(value.conversationID, revision: value.revision)
+                        let needsSync = value.draft != nil && FileManager.default.fileExists(atPath: marker.path)
+                        return .present(value, needsMirrorSync: needsSync)
                     }
-                    continuation.resume(returning: record)
+                    switch localResult {
+                    case .missing:
+                        let snap = try store.conversationRuntimeSnapshot(conversationID: id)
+                        if !snap.control.draftText.isEmpty {
+                            continuation.resume(returning: (MacConversationDraftRecord(
+                                conversationID: id,
+                                text: snap.control.draftText,
+                                attachments: []
+                            ), false))
+                        } else {
+                            continuation.resume(returning: (nil, false))
+                        }
+                    case .present(let value, let needsMirrorSync):
+                        if needsMirrorSync {
+                            do {
+                                try syncDraftOutsideLock(value)
+                                continuation.resume(returning: (value.draft, false))
+                            } catch {
+                                continuation.resume(returning: (value.draft, true))
+                            }
+                        } else {
+                            continuation.resume(returning: (value.draft, false))
+                        }
+                    }
                 } catch { continuation.resume(throwing: error) }
             }
             pendingLock.unlock()
@@ -156,7 +185,7 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
             let succeeded: Bool
             do {
                 try snapshot.validate()
-                try locked {
+                let (savedEnvelope, needsMirrorSync): (Envelope, Bool) = try locked {
                     let old = try read(snapshot.conversationID)
                     guard old?.deleted != true, old?.revision == revisions[snapshot.conversationID],
                           (old?.revision ?? 0) < Int64.max else { throw MacApplicationPortError.invalidResponse }
@@ -164,13 +193,17 @@ nonisolated final class MacConversationDraftRepository: @unchecked Sendable {
                     let value = Envelope(conversationID: snapshot.conversationID, revision: revision, deleted: false, draft: snapshot)
                     let marker = mirrorMarker(snapshot.conversationID, revision: revision)
                     let previousMarker = mirrorMarker(snapshot.conversationID, revision: revision - 1)
-                    if old?.draft?.text != snapshot.text || FileManager.default.fileExists(atPath: previousMarker.path) {
+                    let shouldMirror = old?.draft?.text != snapshot.text || FileManager.default.fileExists(atPath: previousMarker.path)
+                    if shouldMirror {
                         try Data().write(to: marker, options: .atomic)
                     }
                     try write(value)
                     revisions[snapshot.conversationID] = revision
                     if FileManager.default.fileExists(atPath: previousMarker.path) { try FileManager.default.removeItem(at: previousMarker) }
-                    try syncDraft(value)
+                    return (value, shouldMirror)
+                }
+                if needsMirrorSync {
+                    try syncDraftOutsideLock(savedEnvelope)
                 }
                 succeeded = true
             } catch { succeeded = false }

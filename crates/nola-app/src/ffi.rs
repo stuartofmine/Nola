@@ -44,20 +44,21 @@ thread_local! {
     static LAST_OPEN_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
 }
 
+#[derive(Default)]
+struct McpCancelRegistry {
+    active: BTreeMap<String, Arc<AtomicBool>>,
+    pre_cancelled: BTreeSet<String>,
+}
+
 static ACTIVE_APP_STORE: OnceLock<Mutex<Option<Store>>> = OnceLock::new();
-static ACTIVE_MCP_CANCELS: OnceLock<Mutex<BTreeMap<String, Arc<AtomicBool>>>> = OnceLock::new();
-static PRE_CANCELLED_MCP_IDS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+static MCP_CANCEL_REGISTRY: OnceLock<Mutex<McpCancelRegistry>> = OnceLock::new();
 
 fn active_app_store_slot() -> &'static Mutex<Option<Store>> {
     ACTIVE_APP_STORE.get_or_init(|| Mutex::new(None))
 }
 
-fn active_mcp_cancels() -> &'static Mutex<BTreeMap<String, Arc<AtomicBool>>> {
-    ACTIVE_MCP_CANCELS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn pre_cancelled_mcp_ids() -> &'static Mutex<BTreeSet<String>> {
-    PRE_CANCELLED_MCP_IDS.get_or_init(|| Mutex::new(BTreeSet::new()))
+fn mcp_cancel_registry() -> &'static Mutex<McpCancelRegistry> {
+    MCP_CANCEL_REGISTRY.get_or_init(|| Mutex::new(McpCancelRegistry::default()))
 }
 
 fn set_last_open_error(err: Option<String>) {
@@ -427,17 +428,23 @@ pub unsafe extern "C" fn nola_core_application_free(app: *mut NolaCoreApplicatio
     ffi_catch_void(|| {
     if !app.is_null() {
         let boxed = unsafe { Box::from_raw(app) };
-        if Arc::strong_count(&boxed.inner) == 1 {
-            if let Ok(mut slot) = active_app_store_slot().lock() {
-                if slot
-                    .as_ref()
-                    .is_some_and(|active| active.ptr_eq(&boxed.inner.store))
-                {
+        let inner = boxed.inner;
+        let mut slot = active_app_store_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let matches_slot = slot
+            .as_ref()
+            .is_some_and(|active| active.ptr_eq(&inner.store));
+        match Arc::try_unwrap(inner) {
+            Ok(_last_inner) => {
+                if matches_slot {
                     *slot = None;
                 }
             }
+            Err(still_shared) => {
+                drop(still_shared);
+            }
         }
-        drop(boxed);
     }
     })
 }
@@ -2868,73 +2875,42 @@ pub unsafe extern "C" fn nola_core_parse_agent_model_output(
         })
         .unwrap_or_default();
 
-    // Extract <think>...</think> reasoning blocks.
-    let mut clean_content = String::new();
-    let mut rest = raw_content;
-    while let Some(start) = rest.find("<think>") {
-        clean_content.push_str(&rest[..start]);
-        let after_open = &rest[start + 7..];
-        if let Some(end) = after_open.find("</think>") {
-            let block = after_open[..end].trim();
-            if !block.is_empty() {
-                if !reasoning.is_empty() {
-                    reasoning.push('\n');
-                }
-                reasoning.push_str(block);
-            }
-            rest = &after_open[end + 8..];
-        } else {
-            let block = after_open.trim();
-            if !block.is_empty() {
-                if !reasoning.is_empty() {
-                    reasoning.push('\n');
-                }
-                reasoning.push_str(block);
-            }
-            rest = "";
-            break;
+    // Extract inline <think>/<thought>/<reasoning> reasoning blocks.
+    let (mut clean_content, inline_reasoning) = nola_llm::adapter::extract_inline_thinking(raw_content);
+    if let Some(ir) = inline_reasoning {
+        if !reasoning.is_empty() {
+            reasoning.push('\n');
         }
+        reasoning.push_str(&ir);
     }
-    clean_content.push_str(rest);
 
-    // Parse inline <tool_call>...</tool_call> JSON if native_tool_calls is empty.
+    // Parse inline tool-call markup across all model families if native_tool_calls is empty.
     let mut raw_calls = req.arr_any(&["native_tool_calls"])
         .cloned()
         .unwrap_or_default();
     let mut warnings: Vec<String> = Vec::new();
 
-    if raw_calls.is_empty() && clean_content.contains("<tool_call>") {
-        let mut content_without_calls = String::new();
-        let mut cursor = clean_content.as_str();
-        let mut call_idx = 0usize;
-        while let Some(start) = cursor.find("<tool_call>") {
-            content_without_calls.push_str(&cursor[..start]);
-            let after = &cursor[start + 11..];
-            if let Some(end) = after.find("</tool_call>") {
-                let payload = after[..end].trim();
-                match serde_json::from_str::<Value>(payload) {
-                    Ok(v) => {
-                        call_idx += 1;
-                        let name = v.str_or(&["name"], "");
-                        let args = v.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                        let id = v.str_any(&["id"])
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("call_{call_idx}"));
-                        if !name.is_empty() {
-                            raw_calls.push(json!({"id": id, "name": name, "arguments": args}));
-                        }
-                    }
-                    Err(e) => warnings.push(format!("invalid inline tool_call json: {e}")),
+    if raw_calls.is_empty() {
+        let has_inline_marker = clean_content.contains("<tool_call>")
+            || clean_content.contains("<minimax:tool_call>")
+            || clean_content.contains("<function_calls>")
+            || clean_content.contains("<｜tool▁call▁begin｜>")
+            || clean_content.contains("[TOOL_CALLS]");
+        if has_inline_marker {
+            let (cleaned, extracted) = nola_llm::adapter::extract_inline_tool_calls(&clean_content);
+            if !extracted.is_empty() {
+                clean_content = cleaned;
+                for tc in extracted {
+                    raw_calls.push(json!({
+                        "id": tc.call_id,
+                        "name": tc.name,
+                        "arguments": tc.arguments
+                    }));
                 }
-                cursor = &after[end + 12..];
             } else {
-                content_without_calls.push_str(&cursor[start..]);
-                cursor = "";
-                break;
+                warnings.push("invalid inline tool_call payload".to_string());
             }
         }
-        content_without_calls.push_str(cursor);
-        clean_content = content_without_calls;
     }
 
     let mut filtered_calls = Vec::new();
@@ -3940,10 +3916,11 @@ struct McpCancelGuard {
 
 impl Drop for McpCancelGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = active_mcp_cancels().lock() {
-            for k in &self.keys {
-                map.remove(k);
-            }
+        let mut reg = mcp_cancel_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for k in &self.keys {
+            reg.active.remove(k);
         }
     }
 }
@@ -3987,27 +3964,26 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let mut matched = false;
+        let mut reg = mcp_cancel_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(id) = cancel_id {
-            if let Ok(map) = active_mcp_cancels().lock() {
-                if let Some(flag) = map.get(id) {
-                    flag.store(true, Ordering::SeqCst);
-                    matched = true;
+            if let Some(flag) = reg.active.get(id) {
+                flag.store(true, Ordering::SeqCst);
+                matched = true;
+            } else {
+                if reg.pre_cancelled.len() > 256 {
+                    reg.pre_cancelled.clear();
                 }
+                reg.pre_cancelled.insert(id.to_string());
             }
-            if !matched {
-                if let Ok(mut pre) = pre_cancelled_mcp_ids().lock() {
-                    if pre.len() > 256 {
-                        pre.clear();
-                    }
-                    pre.insert(id.to_string());
-                }
-            }
-        } else if let Ok(map) = active_mcp_cancels().lock() {
-            for flag in map.values() {
+        } else {
+            for flag in reg.active.values() {
                 flag.store(true, Ordering::SeqCst);
                 matched = true;
             }
         }
+        drop(reg);
         return to_owned_c_string(
             json!({
                 "ok": true,
@@ -4328,16 +4304,15 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
             }
 
             let cancel_flag = Arc::new(AtomicBool::new(false));
-            if let Ok(mut pre) = pre_cancelled_mcp_ids().lock() {
+            {
+                let mut reg = mcp_cancel_registry()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 for key in &cancel_keys {
-                    if pre.remove(key) {
+                    if reg.pre_cancelled.remove(key) {
                         cancel_flag.store(true, Ordering::SeqCst);
                     }
-                }
-            }
-            if let Ok(mut map) = active_mcp_cancels().lock() {
-                for key in &cancel_keys {
-                    map.insert(key.clone(), Arc::clone(&cancel_flag));
+                    reg.active.insert(key.clone(), Arc::clone(&cancel_flag));
                 }
             }
             let _cancel_guard = McpCancelGuard { keys: cancel_keys };

@@ -463,6 +463,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         )?;
         let tool_calls =
             finalize_partial_tool_calls(acc.stop_reason, partial_calls.into_values())?;
+        acc.flush_text(on_delta);
         Ok(acc.finalize(tool_calls, None))
     }
 }

@@ -26,6 +26,8 @@ internal class ApplicationSubmissionJournal(
     private val path = file.toPath().toAbsolutePath().normalize()
     private val processLock = locks.computeIfAbsent(path.toString()) { ReentrantLock() }
     private lateinit var state: JsonObject
+    @Volatile
+    private var cachedClientId: String? = null
     private var inTransaction = false
     private var storageUncertain = false
 
@@ -49,13 +51,17 @@ internal class ApplicationSubmissionJournal(
                         put("client_id", "android-${UUID.randomUUID()}")
                         put("pending", buildJsonObject {})
                     }.also { persistState(it) }
+                    cachedClientId = state.getValue("client_id").jsonPrimitive.content
                     block()
                 } finally { inTransaction = false }
             }
         }
     }
 
-    val clientId: String get() = transaction { state.getValue("client_id").jsonPrimitive.content }
+    val clientId: String
+        get() = cachedClientId ?: transaction {
+            state.getValue("client_id").jsonPrimitive.content.also { cachedClientId = it }
+        }
     fun pending(): List<JsonObject> = transaction { state.getValue("pending").jsonObject.values.map { it.jsonObject } }
 
     fun prepare(command: JsonObject, version: Int, requestId: String?, expectedRevision: Long?): JsonObject = transaction {

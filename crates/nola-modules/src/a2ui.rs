@@ -2239,8 +2239,9 @@ pub fn apply_a2ui_messages(
 }
 
 pub fn list_conversation_surfaces(store: &Store, conversation_id: &str) -> Vec<UiSnapshot> {
+    let prefix = format!("{conversation_id}::");
     store
-        .list_module_records::<StoredUiSurface>(KIND_UI_SURFACE)
+        .list_module_records_with_prefix::<StoredUiSurface>(KIND_UI_SURFACE, &prefix)
         .unwrap_or_default()
         .into_iter()
         .filter(|s| s.conversation_id == conversation_id)

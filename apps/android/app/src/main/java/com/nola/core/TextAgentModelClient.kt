@@ -194,7 +194,7 @@ class TextAgentModelClient(
                     content = parsed.content,
                     reasoning = parsed.reasoning,
                     toolCalls = parsed.toolCalls,
-                    finishReason = finishReason,
+                    finishReason = if (parsed.toolCalls.isEmpty()) finishReason else parsed.finishReason,
                     usage = usage,
                     providerContinuation = providerContinuation,
                 )

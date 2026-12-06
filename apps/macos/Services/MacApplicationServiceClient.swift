@@ -155,8 +155,26 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
         shuttingDown = true
         let owned = Array(processes.values)
         lock.unlock()
+        // Send SIGTERM to all owned child processes in parallel, then wait once
+        // against a single shared deadline instead of blocking serially per child.
+        for process in owned where process.isRunning {
+            process.terminate()
+        }
+        let deadline = Date().addingTimeInterval(max(0, gracePeriod))
+        while Date() < deadline, owned.contains(where: \.isRunning) {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
         for process in owned {
-            Self.stopProcess(process, gracePeriod: gracePeriod)
+            if process.isRunning {
+                let pid = process.processIdentifier
+                if pid > 0 {
+                    let pgid = Darwin.getpgid(pid)
+                    if pgid > 0, pgid != Darwin.getpgrp() {
+                        _ = Darwin.kill(-pgid, SIGKILL)
+                    }
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
+            }
             process.waitUntilExit()
             unregister(process)
         }
@@ -170,7 +188,14 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.02)
         }
         if process.isRunning {
-            Darwin.kill(process.processIdentifier, SIGKILL)
+            let pid = process.processIdentifier
+            if pid > 0 {
+                let pgid = Darwin.getpgid(pid)
+                if pgid > 0, pgid != Darwin.getpgrp() {
+                    _ = Darwin.kill(-pgid, SIGKILL)
+                }
+                _ = Darwin.kill(pid, SIGKILL)
+            }
         }
     }
 }
@@ -367,13 +392,25 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         case "mcp":
             let operation = (command["command"] as? [String: Any])?["type"] as? String
             isProjectionQuery = ["list", "get"].contains(operation ?? "")
+        case "automation":
+            let nested = command["command"] as? [String: Any]
+            let operation = nested?["type"] as? String
+            let readOnlyOps: Set<String> = ["list", "list_all", "get", "read", "load", "search", "query", "observe", "status"]
+            if operation == "definition" || operation == "run" {
+                let subOperation = (nested?["command"] as? [String: Any])?["type"] as? String
+                isProjectionQuery = readOnlyOps.contains(subOperation ?? "")
+            } else {
+                isProjectionQuery = readOnlyOps.contains(operation ?? "")
+            }
         case "memory":
             let operation = (command["command"] as? [String: Any])?["type"] as? String
             isProjectionQuery = ["list", "get", "get_many", "usage_stats", "recall", "search"].contains(operation ?? "")
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
              "conversation_runtime_snapshot", "conversation_control_get", "get_conversation_system_sources", "get_conversation_access",
              "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting", "get_sync_cursor", "pending_sync_changes", "load_checkpoint",
-             "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile", "query_automation_occurrences", "resolve_chat_model", "admit_host_output",
+             "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile",
+             "query_automation_occurrences", "observe_automation_execution", "list_pending_automation_executions",
+             "resolve_chat_model", "admit_host_output",
              "canonical_run_terminal", "active_run", "current_run", "inspect_run_recovery", "validate_run_recovery_authority", "validate_mobile_run_recovery_authority",
              "encode_host_worker_identity", "inspect_cancellation_process_owners", "validate_cancellation_process_observations",
              "inspect_run_process_owners", "validate_run_process_observations", "inspect_owned_task_recovery", "inspect_unknown_effect_recovery",
@@ -889,7 +926,8 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         }
 
         var response = Data()
-        var buffer = [UInt8](repeating: 0, count: 64 * 1_024)
+        var buffer = Self.readBufferPool.checkout()
+        defer { Self.readBufferPool.checkin(buffer) }
         var reachedFrameEnd = false
         while response.count <= Self.maximumFrameBytes {
             try queryCancellation?.checkCancellation()
@@ -1069,8 +1107,38 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         }
     }
 
+    private static let readBufferPool = MacReadBufferPool(bufferSize: 64 * 1_024, maxCached: 8)
+
     private static func posixMessage() -> String {
         String(cString: strerror(errno))
+    }
+}
+
+nonisolated private final class MacReadBufferPool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var available: [[UInt8]] = []
+    private let bufferSize: Int
+    private let maxCached: Int
+
+    init(bufferSize: Int, maxCached: Int) {
+        self.bufferSize = bufferSize
+        self.maxCached = maxCached
+    }
+
+    func checkout() -> [UInt8] {
+        lock.lock()
+        let reused = available.popLast()
+        lock.unlock()
+        return reused ?? [UInt8](repeating: 0, count: bufferSize)
+    }
+
+    func checkin(_ buffer: [UInt8]) {
+        guard buffer.count == bufferSize else { return }
+        lock.lock()
+        if available.count < maxCached {
+            available.append(buffer)
+        }
+        lock.unlock()
     }
 }
 
@@ -1231,6 +1299,18 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
         verifyExisting: Bool,
         archiveIncompatibleStoreAt archiveURL: URL?
     ) throws -> Bool {
+        if !verifyExisting && archiveURL == nil {
+            lock.lock()
+            let stopping = activeStopOperations > 0
+            let running = ownedProcesses[socketURL.path]?.isRunning == true
+            lock.unlock()
+            if stopping {
+                throw CancellationError()
+            }
+            if running {
+                return false
+            }
+        }
         let gate = lifecycleGate(for: socketURL)
         gate.lock()
         defer { gate.unlock() }

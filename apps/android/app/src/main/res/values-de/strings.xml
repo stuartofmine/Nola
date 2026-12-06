@@ -601,6 +601,7 @@
     <string name="notifications_source_web">Web</string>
     <string name="notifications_source_health">Gesundheit</string>
     <string name="notifications_source_contact">Kontakte</string>
+    <string name="notifications_source_system">System</string>
     <string name="notifications_message">Mitteilung</string>
     <string name="notifications_show_technical">Technische Details anzeigen</string>
     <string name="notifications_hide_technical">Technische Details ausblenden</string>
@@ -1325,4 +1326,14 @@
     <string name="activity_personal_today">Heute</string>
     <string name="activity_personal_tomorrow">Morgen</string>
     <string name="activity_personal_in_days">In %d Tagen</string>
+    <string name="information_hero_total">Einträge gesamt</string>
+    <string name="information_hero_not_synced">Noch nicht aktualisiert</string>
+    <string name="information_stat_knowledge">Wissen</string>
+    <string name="information_stat_memory">Erinnerungen</string>
+    <string name="information_stat_sources">Quellen</string>
+    <string name="information_hero_attention">Wichtig</string>
+    <string name="information_hero_attention_sources">%d Datenquelle(n) müssen geprüft werden</string>
+    <string name="information_hero_attention_empty">Dateien oder Quellen hinzufügen, um Nolas Kontext zu erweitern</string>
+    <string name="information_hero_attention_healthy">Alles aktuell · Wissen und Quellen sind synchronisiert</string>
+    <string name="information_section_entries">Bereiche</string>
 </resources>

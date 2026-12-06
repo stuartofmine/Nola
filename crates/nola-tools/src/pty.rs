@@ -300,80 +300,31 @@ mod unix_pty {
         }
     }
 
-    unsafe fn parse_nonneg_fd(mut ptr: *const u8) -> Option<libc::c_int> {
-        let first = *ptr;
-        if !first.is_ascii_digit() {
-            return None;
-        }
-        let mut val: i64 = 0;
-        loop {
-            let b = *ptr;
-            if b == 0 {
-                break;
-            }
-            if !b.is_ascii_digit() {
-                return None;
-            }
-            val = val.checked_mul(10)?.checked_add((b - b'0') as i64)?;
-            if val > libc::c_int::MAX as i64 {
-                return None;
-            }
-            ptr = ptr.add(1);
-        }
-        Some(val as libc::c_int)
-    }
-
+    /// Close all inherited file descriptors `>= min_fd` in a post-`fork()` child.
+    /// MUST remain strictly async-signal-safe (no heap allocation, no `opendir`/`closedir`).
     unsafe fn close_inherited_fds_from(min_fd: libc::c_int, fallback_max_fd: libc::c_int) {
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd"
-        ))]
-        const FD_DIR: &[u8] = b"/dev/fd\0";
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd"
-        )))]
-        const FD_DIR: &[u8] = b"/proc/self/fd\0";
+        #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            let _ = fallback_max_fd;
+            libc::closefrom(min_fd);
+            return;
+        }
 
-        let mut used_dir = false;
-        for _ in 0..1024 {
-            let dir = libc::opendir(FD_DIR.as_ptr() as *const libc::c_char);
-            if dir.is_null() {
-                break;
-            }
-            used_dir = true;
-            let dir_fd = libc::dirfd(dir);
-            let mut batch = [0 as libc::c_int; 256];
-            let mut count = 0usize;
-            loop {
-                let entry = libc::readdir(dir);
-                if entry.is_null() {
-                    break;
-                }
-                let name_ptr = (*entry).d_name.as_ptr() as *const u8;
-                if let Some(fd) = parse_nonneg_fd(name_ptr) {
-                    if fd >= min_fd && fd != dir_fd {
-                        batch[count] = fd;
-                        count += 1;
-                        if count == batch.len() {
-                            break;
-                        }
-                    }
-                }
-            }
-            libc::closedir(dir);
-            if count == 0 {
+        #[cfg(target_os = "linux")]
+        {
+            if libc::syscall(
+                libc::SYS_close_range,
+                min_fd as libc::c_uint,
+                libc::c_uint::MAX,
+                0 as libc::c_uint,
+            ) == 0
+            {
                 return;
             }
-            for &fd in &batch[..count] {
-                libc::close(fd);
-            }
         }
-        if !used_dir {
+
+        #[cfg(not(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+        {
             for fd in min_fd..fallback_max_fd {
                 libc::close(fd);
             }
@@ -509,7 +460,7 @@ mod unix_pty {
             unsafe {
                 libc::close(slave_fd);
             }
-            let master_read_fd = unsafe { libc::dup(master_fd) };
+            let master_read_fd = unsafe { libc::fcntl(master_fd, libc::F_DUPFD_CLOEXEC, 0) };
             if master_read_fd < 0 {
                 unsafe {
                     libc::close(master_fd);
@@ -517,10 +468,7 @@ mod unix_pty {
                 }
                 let mut st = 0;
                 waitpid_eintr(pid, &mut st);
-                return Err("dup(master_fd) failed".into());
-            }
-            unsafe {
-                libc::fcntl(master_read_fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                return Err("fcntl(master_fd, F_DUPFD_CLOEXEC) failed".into());
             }
 
             let mut reader = unsafe { File::from_raw_fd(master_read_fd) };
@@ -804,7 +752,7 @@ impl ToolHandler for PtyExecTool {
             schema: ToolSchema {
                 name: "pty_exec".into(),
                 description: "Run and interact with persistent VT100 PTY terminal sessions (action: exec|write|read|screenshot|resize|list|close) for interactive CLIs, REPLs, TUIs, and SSH.".into(),
-                parameters: json!({
+                parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "action": { "type": "string", "enum": ["exec", "write", "read", "screenshot", "resize", "list", "close"], "description": "Default 'exec'" },

@@ -203,6 +203,12 @@ pub(crate) fn compact_history_with_flush(
             ..
         } = msg
         {
+            if !matches!(
+                tool_name.as_str(),
+                "write_file" | "edit_file" | "multi_edit_file" | "delete_file" | "read_file"
+            ) {
+                continue;
+            }
             let val = payload.to_model_value();
             let path = val
                 .get("path")
@@ -496,18 +502,13 @@ fn truncate_massive_messages(history: &mut [HistoryMessage], target_tokens: usiz
         if estimate_history_message_tokens(msg) <= per_msg_token_budget {
             continue;
         }
+        let mut maybe_clear_user_media = false;
         match msg {
             HistoryMessage::User { content, media } => {
                 if let Some(truncated) = head_tail_truncate(content, max_chars) {
                     *content = truncated;
                 }
-                if estimate_history_message_tokens(&HistoryMessage::User {
-                    content: content.clone(),
-                    media: media.clone(),
-                }) > per_msg_token_budget
-                {
-                    media.clear();
-                }
+                maybe_clear_user_media = !media.is_empty();
             }
             HistoryMessage::Assistant {
                 content,
@@ -541,6 +542,11 @@ fn truncate_massive_messages(history: &mut [HistoryMessage], target_tokens: usiz
                         summary,
                     );
                 }
+            }
+        }
+        if maybe_clear_user_media && estimate_history_message_tokens(msg) > per_msg_token_budget {
+            if let HistoryMessage::User { media, .. } = msg {
+                media.clear();
             }
         }
     }

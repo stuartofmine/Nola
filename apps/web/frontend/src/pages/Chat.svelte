@@ -169,6 +169,7 @@
         text: string;
         attachments: V2Attachment[];
         experts: V2Expert[];
+        updatedAtMs?: number;
     };
 
     let active = $state<ChatConversation | null>(null);
@@ -508,9 +509,11 @@
     }
 
     const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: (keepalive?: boolean) => void }>();
+    const draftStageTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>();
 
     // Keep only unacknowledged edits in this tab across reloads. Core owns the saved draft.
     const draftWrites = new Map<string, Promise<void>>();
+    const draftWriteControllers = new Map<string, AbortController>();
     function pendingDraft(key: string): string | null {
         try { return sessionStorage.getItem('nola:pending-draft:' + key); }
         catch { return null; }
@@ -522,7 +525,16 @@
         if (raw.startsWith('nola-draft-v2:')) {
             try {
                 const value = JSON.parse(raw.slice('nola-draft-v2:'.length));
-                if (typeof value.text === 'string' && Array.isArray(value.attachments) && Array.isArray(value.experts)) return value;
+                if (typeof value.text === 'string' && Array.isArray(value.attachments) && Array.isArray(value.experts)) {
+                    return {
+                        text: value.text,
+                        attachments: value.attachments,
+                        experts: value.experts,
+                        updatedAtMs: typeof value.updatedAtMs === 'number' && Number.isFinite(value.updatedAtMs)
+                            ? value.updatedAtMs
+                            : undefined,
+                    };
+                }
             } catch { /* Preserve an older plaintext draft with the same prefix. */ }
         }
         return { text: raw, attachments: [], experts: [] };
@@ -537,6 +549,13 @@
         }
     }
 
+    function cancelDraftStageTimer(key: string) {
+        const pending = draftStageTimers.get(key);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        draftStageTimers.delete(key);
+    }
+
     function cancelDraftSyncTimer(key: string) {
         const pending = draftSyncTimers.get(key);
         if (!pending) return;
@@ -544,7 +563,20 @@
         draftSyncTimers.delete(key);
     }
 
+    function cancelDraftWrites(key: string) {
+        cancelDraftSyncTimer(key);
+        cancelDraftStageTimer(key);
+        draftWriteControllers.get(key)?.abort();
+        draftWriteControllers.delete(key);
+        draftWrites.delete(key);
+    }
+
     function flushAllDraftSyncTimers(keepalive = false) {
+        for (const [key, pending] of draftStageTimers.entries()) {
+            clearTimeout(pending.timer);
+            draftStageTimers.delete(key);
+            pending.flush();
+        }
         for (const [key, pending] of draftSyncTimers.entries()) {
             clearTimeout(pending.timer);
             draftSyncTimers.delete(key);
@@ -552,31 +584,84 @@
         }
     }
 
+    function serializeDraftForStorage(
+        text: string,
+        draftAttachments: V2Attachment[],
+        draftExperts: Array<{ id: string; name: string; revision?: number }>,
+        updatedAtMs: number,
+    ): string {
+        // Omit large base64 image dataUrl payloads from keystroke sessionStorage serialization.
+        const lightAttachments = draftAttachments.map(att =>
+            att.dataUrl && att.dataUrl.length > 65536
+                ? { name: att.name, mimeType: att.mimeType, ...(att.text !== undefined ? { text: att.text } : {}) }
+                : att,
+        );
+        return 'nola-draft-v2:' + JSON.stringify({
+            text,
+            attachments: lightAttachments,
+            experts: draftExperts,
+            updatedAtMs,
+        });
+    }
+
     function persistDraftToRuntime(key: string, text: string, immediate = false) {
         if (!key) return;
         cancelDraftSyncTimer(key);
+        cancelDraftStageTimer(key);
         const staged = conversationDrafts.get(key);
         const draft_attachments = [...(staged?.attachments ?? [])];
         const draft_experts = (staged?.experts ?? []).map(({ id, name, revision }) => ({ id, name, revision }));
-        const serialized = 'nola-draft-v2:' + JSON.stringify({ text, attachments: draft_attachments, experts: draft_experts });
-        stageDraft(key, serialized);
+        const updatedAtMs = Date.now();
+        if (staged) staged.updatedAtMs = updatedAtMs;
+        let serialized: string | null = null;
+        const flushStage = () => {
+            if (serialized === null) {
+                serialized = serializeDraftForStorage(text, draft_attachments, draft_experts, updatedAtMs);
+            }
+            stageDraft(key, serialized);
+        };
+        if (immediate) {
+            flushStage();
+        } else {
+            const stageTimer = setTimeout(() => {
+                draftStageTimers.delete(key);
+                flushStage();
+            }, 200);
+            draftStageTimers.set(key, { timer: stageTimer, flush: flushStage });
+        }
         if (key === NEW_DRAFT_KEY) return;
         const push = (keepalive = false) => {
+            let controller = draftWriteControllers.get(key);
+            if (!controller || controller.signal.aborted) {
+                controller = new AbortController();
+                draftWriteControllers.set(key, controller);
+            }
+            const signal = controller.signal;
             const save = async () => {
+                if (signal.aborted) return;
                 try {
-                    const snap = await patchV2ConversationRuntimeState(key, { draft_text: text, draft_attachments, draft_experts }, undefined, keepalive);
+                    const snap = await patchV2ConversationRuntimeState(key, { draft_text: text, draft_attachments, draft_experts }, signal, keepalive);
+                    if (signal.aborted) return;
                     if (active?.conversationId === key) {
                         runtimeSnapshot = snap;
                     }
-                    if (pendingDraft(key) === serialized && draftWrites.get(key) === write) stageDraft(key, null);
+                    if (serialized !== null && pendingDraft(key) === serialized && draftWrites.get(key) === write) {
+                        stageDraft(key, null);
+                    }
                 } catch (cause) {
+                    if (signal.aborted || isAbortError(cause)) return;
                     if (currentDraftKey() === key) error = errorMessage(cause);
                 }
             };
             const write = (draftWrites.get(key) ?? Promise.resolve()).then(save);
             draftWrites.set(key, write);
             void write.finally(() => {
-                if (draftWrites.get(key) === write) draftWrites.delete(key);
+                if (draftWrites.get(key) === write) {
+                    draftWrites.delete(key);
+                    if (draftWriteControllers.get(key) === controller) {
+                        draftWriteControllers.delete(key);
+                    }
+                }
             });
         };
         if (immediate) {
@@ -651,12 +736,22 @@
         }
     }
 
+    let lastComposerHeight = 0;
+    let lastComposerMultiline = false;
     $effect(() => {
-        draft;
+        const value = draft;
         const el = composerEl;
         if (!el) return;
+        const minHeight = composerHeightFor(0);
+        const isShortSingleLine = !value.includes('\n') && value.length < 40;
+        if (isShortSingleLine && !lastComposerMultiline && lastComposerHeight === minHeight) {
+            return;
+        }
         el.style.height = 'auto';
-        el.style.height = `${composerHeightFor(el.scrollHeight)}px`;
+        const nextHeight = composerHeightFor(el.scrollHeight);
+        el.style.height = `${nextHeight}px`;
+        lastComposerHeight = nextHeight;
+        lastComposerMultiline = value.includes('\n') || nextHeight > minHeight;
     });
 
     function handleDraftInput(event: Event & { currentTarget: HTMLTextAreaElement }) {
@@ -927,7 +1022,8 @@
             scrollOnToolAndInteraction = false,
         } = options;
         const updateMessage = (fn: (m: V2Message) => V2Message) => {
-            messages = messages.map(m => (m.id === messageId ? fn(m) : m));
+            const idx = messages.findIndex(m => m.id === messageId);
+            if (idx >= 0) messages[idx] = fn(messages[idx]);
         };
         const seededTarget = dedupeSeeded ? messages.find(m => m.id === messageId) : undefined;
         let seededLiveText = seededTarget?.content ?? '';
@@ -1151,9 +1247,11 @@
             streaming = true;
             setStatusNotice(t($locale, 'chatInspector.reconnecting'));
             const assistantId = `obs-${Date.now()}`;
-            const hasTrailingAssistant =
-                messages.length > 0 && messages[messages.length - 1].role === 'assistant' && !messages[messages.length - 1].seq;
-            const targetId = hasTrailingAssistant ? messages[messages.length - 1].id : assistantId;
+            const trailing = messages.length > 0 ? messages[messages.length - 1] : undefined;
+            const hasTrailingAssistant = Boolean(
+                trailing && trailing.role === 'assistant' && (trailing.streaming || !trailing.seq),
+            );
+            const targetId = hasTrailingAssistant && trailing ? trailing.id : assistantId;
             if (!hasTrailingAssistant) {
                 messages = [
                     ...messages,
@@ -1510,6 +1608,7 @@
     function leaveConversation() {
         ++generation;
         clearTimeout(observeRetry);
+        cancelPendingScroll();
         conversationLoadController?.abort();
         conversationLoadController = null;
         detachStream();
@@ -1630,17 +1729,30 @@
                     pendingQuestions = enqueueByRequestId(pendingQuestions, q);
                 }
                 const pending = readPendingDraft(conv.conversationId);
-                if (pending !== null) {
+                const serverUpdatedAtMs = snap.control.updated_at_ms ?? 0;
+                const pendingIsNewer = pending !== null && (pending.updatedAtMs ?? 0) >= serverUpdatedAtMs;
+                if (pendingIsNewer) {
                     draft = pending.text;
                     attachments = [...pending.attachments];
                     selectedExperts = [...pending.experts];
-                    conversationDrafts.set(conv.conversationId, { text: draft, attachments, experts: selectedExperts });
+                    conversationDrafts.set(conv.conversationId, {
+                        text: draft,
+                        attachments,
+                        experts: selectedExperts,
+                        updatedAtMs: pending.updatedAtMs,
+                    });
                     persistDraftToRuntime(conv.conversationId, pending.text, true);
                 } else {
+                    if (pending !== null) stageDraft(conv.conversationId, null);
                     draft = snap.control.draft_text;
                     attachments = [...snap.control.draft_attachments];
                     selectedExperts = [...(snap.control.draft_experts ?? [])];
-                    conversationDrafts.set(conv.conversationId, { text: draft, attachments, experts: selectedExperts });
+                    conversationDrafts.set(conv.conversationId, {
+                        text: draft,
+                        attachments,
+                        experts: selectedExperts,
+                        updatedAtMs: serverUpdatedAtMs,
+                    });
                 }
                 if (snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
@@ -2710,6 +2822,7 @@
             window.removeEventListener('nola:models-updated', handleModelsUpdated);
             stopColorObserver();
             // Detach SSE reader on unmount WITHOUT killing the Host run!
+            cancelPendingScroll();
             leaveConversation();
             flushAllDraftSyncTimers();
             if (statusNoticeTimer !== undefined) {
@@ -2846,7 +2959,7 @@
                     onselect={conv => void openConversation(conv)}
                     onchange={ev => {
                         if (ev.type === 'deleted') {
-                            cancelDraftSyncTimer(ev.conversationId);
+                            cancelDraftWrites(ev.conversationId);
                             stageDraft(ev.conversationId, null);
                             conversationDrafts.delete(ev.conversationId);
                             if (ev.conversationId === active?.conversationId) {
@@ -3083,8 +3196,8 @@
                                         {msg}
                                         activeError={msgIndex === messages.length - 1 ? error : ''}
                                         isLast={msgIndex === messages.length - 1}
-                                        {streaming}
-                                        {sending}
+                                        streaming={isStreamingMsg}
+                                        sending={sending || streaming}
                                         copied={Boolean(copiedMessageIds[msg.id])}
                                         confirmingEdit={confirmEditIndex === msgIndex}
                                         reasoningOpen={isReasoningOpen(msg.id, isStreamingMsg)}
@@ -3785,8 +3898,6 @@
     }
     .workspace-topbar .icon-btn {
         background: var(--glass-bg);
-        backdrop-filter: blur(22px) saturate(180%);
-        -webkit-backdrop-filter: blur(22px) saturate(180%);
         border: 1px solid var(--glass-rim);
         box-shadow: var(--shadow-float);
         color: var(--content);
@@ -3810,8 +3921,6 @@
         border: 1px solid var(--glass-rim);
         border-radius: 999px;
         background: var(--glass-bg);
-        backdrop-filter: blur(22px) saturate(180%);
-        -webkit-backdrop-filter: blur(22px) saturate(180%);
         color: var(--content);
         font-size: 12.5px;
         font-weight: 500;

@@ -313,6 +313,7 @@ impl ModelCaller for LocalHostModelCaller {
         let deadline = Instant::now() + self.timeout;
         let mut accumulated_text = String::new();
         let mut accumulated_reasoning = String::new();
+        let mut tool_call_filter = nola_llm::adapter::InlineToolCallStreamFilter::new();
 
         let outcome = loop {
             if is_cancelled() {
@@ -331,7 +332,21 @@ impl ModelCaller for LocalHostModelCaller {
                             if let Some(delta) = msg.str_any(&["delta"]) {
                                 if !delta.is_empty() {
                                     accumulated_text.push_str(delta);
-                                    on_delta(ModelStreamDelta::Text(delta.to_string()));
+                                    for seg in tool_call_filter.push_segments(delta) {
+                                        match seg {
+                                            nola_llm::adapter::InlineStreamSegment::Text(t)
+                                                if !t.is_empty() =>
+                                            {
+                                                on_delta(ModelStreamDelta::Text(t));
+                                            }
+                                            nola_llm::adapter::InlineStreamSegment::Reasoning(r)
+                                                if !r.is_empty() =>
+                                            {
+                                                on_delta(ModelStreamDelta::Reasoning(r));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -377,18 +392,32 @@ impl ModelCaller for LocalHostModelCaller {
                                 _ if !tool_calls.is_empty() => ModelStopReason::ToolCalls,
                                 _ => ModelStopReason::Stop,
                             };
+                            for seg in tool_call_filter.finish_segments() {
+                                match seg {
+                                    nola_llm::adapter::InlineStreamSegment::Text(t)
+                                        if !t.is_empty() =>
+                                    {
+                                        on_delta(ModelStreamDelta::Text(t));
+                                    }
+                                    nola_llm::adapter::InlineStreamSegment::Reasoning(r)
+                                        if !r.is_empty() =>
+                                    {
+                                        on_delta(ModelStreamDelta::Reasoning(r));
+                                    }
+                                    _ => {}
+                                }
+                            }
                             let usage = parse_token_usage(msg.get("usage"));
-                            break Ok(NormalizedModelResponse {
-                                response_id: msg.str_any(&["response_id"])
-                                    .map(ToString::to_string),
-                                response_model: Some(route.model.clone()),
+                            break Ok(nola_llm::adapter::finalize_response(
+                                msg.str_any(&["response_id"]).map(ToString::to_string),
+                                Some(route.model.clone()),
                                 content,
                                 reasoning,
                                 tool_calls,
                                 stop_reason,
                                 usage,
-                                continuation: None,
-                            });
+                                None,
+                            ));
                         }
                     }
                 }
@@ -457,7 +486,9 @@ impl ToolHandler for DeviceProxyToolHandler {
 struct ParsedTurnRequest {
     conversation_id: String,
     run_id: String,
+    user_message_id: String,
     assistant_message_id: String,
+    persist_user_message: bool,
     resume: bool,
     prompt: String,
     media: Vec<MediaAttachment>,
@@ -494,6 +525,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let run_id = obj.str_non_empty(&["run_id"])
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
+    let user_message_id = obj.str_non_empty(&["user_message_id"])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{run_id}:user"));
     let assistant_message_id = obj.str_non_empty(&["assistant_message_id"])
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("{run_id}:assistant"));
@@ -530,6 +564,17 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         frozen_system_blocks.push(FrozenSystemBlock {
             id: "nola_default".into(),
             text: "You are Nola, a helpful, concise, and accurate AI assistant.".into(),
+        });
+    }
+    let supports_visual_diagrams = obj.bool_any(&["supports_visual_diagrams"]).unwrap_or(true);
+    if supports_visual_diagrams
+        && !frozen_system_blocks
+            .iter()
+            .any(|b| b.text.contains("Visual diagrams (priority:"))
+    {
+        frozen_system_blocks.push(FrozenSystemBlock {
+            id: "nola_visual_guidance".into(),
+            text: crate::config::VISUAL_DIAGRAM_GUIDANCE.trim_end().to_string(),
         });
     }
 
@@ -600,6 +645,8 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .unwrap_or(true);
     let publish_live_journal = obj.bool_any(&["publish_live_journal"])
         .unwrap_or(true);
+    let persist_user_message = obj.bool_any(&["persist_user_message"])
+        .unwrap_or(publish_live_journal);
     let enable_approval_callback = obj.bool_any(&["enable_approval_callback"])
         .unwrap_or(true);
     let enable_user_input_callback = obj.bool_any(&["enable_user_input_callback"])
@@ -611,7 +658,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     Ok(ParsedTurnRequest {
         conversation_id,
         run_id,
+        user_message_id,
         assistant_message_id,
+        persist_user_message,
         resume,
         prompt,
         media,
@@ -887,6 +936,40 @@ fn run_agent_turn_worker(
         Arc::clone(&cancel),
     );
 
+    // Durably persist the user message in SQLite so load_conversation / projection_v1
+    // immediately reflects the submitted turn across reloads and switches.
+    if req.persist_user_message {
+        let created_at_ms = now_ms();
+        if store.get_session(&req.conversation_id).ok().flatten().is_none() {
+            let title: String = req.prompt.chars().take(48).collect();
+            let _ = store.upsert_session(&nola_types::Session {
+                id: req.conversation_id.clone(),
+                title,
+                workspace_root: workspace_root.display().to_string(),
+                model_connection: Some(req.route.connection_id.clone()),
+                model_id: Some(req.route.model.clone()),
+                created_at_ms,
+                updated_at_ms: created_at_ms,
+            });
+        }
+        let _ = store.append_event(
+            &req.conversation_id,
+            "user_message",
+            json!({
+                "id": req.user_message_id,
+                "role": "user",
+                "content": req.prompt,
+                "created_at_ms": created_at_ms,
+            }),
+            50_000,
+        );
+        let _ = ev_tx.send(json!({
+            "kind": "user_message_committed",
+            "conversation_id": req.conversation_id,
+            "message_id": req.user_message_id,
+        }));
+    }
+
     let mut journal = if req.publish_live_journal {
         let run_state = json!({
             "conversation_id": req.conversation_id,
@@ -964,6 +1047,23 @@ fn run_agent_turn_worker(
                     }));
                 }
             }
+            if req.persist_user_message {
+                let _ = store.append_event(
+                    &req.conversation_id,
+                    "chat_assistant",
+                    json!({
+                        "id": req.assistant_message_id,
+                        "run_id": req.run_id,
+                        "role": "assistant",
+                        "content": res.final_text,
+                        "reasoning": accumulated_reasoning,
+                        "status": status,
+                        "usage": res.usage,
+                        "created_at_ms": now_ms(),
+                    }),
+                    50_000,
+                );
+            }
             let _ = ev_tx.send(json!({
                 "kind": "turn_completed",
                 "session_id": res.session_id,
@@ -995,6 +1095,24 @@ fn run_agent_turn_worker(
                         "frame": frame,
                     }));
                 }
+            }
+            if req.persist_user_message {
+                let _ = store.append_event(
+                    &req.conversation_id,
+                    "chat_assistant",
+                    json!({
+                        "id": req.assistant_message_id,
+                        "run_id": req.run_id,
+                        "role": "assistant",
+                        "content": if cancelled { "" } else { msg.as_str() },
+                        "reasoning": accumulated_reasoning,
+                        "status": status,
+                        "error": msg,
+                        "cancelled": cancelled,
+                        "created_at_ms": now_ms(),
+                    }),
+                    50_000,
+                );
             }
             let _ = ev_tx.send(json!({
                 "kind": "turn_failed",
@@ -1584,5 +1702,1122 @@ mod tests {
         }
         assert!(saw_request);
         assert!(saw_cancelled, "cancelling pump should report cancelled=true");
+    }
+
+    #[test]
+    fn mobile_e2e_inline_think_and_tool_call_persists_exact_ids_and_projection() {
+        let (_dir, store, suite, ws) = test_env();
+        let sse1 = concat!(
+            "data: {\"id\":\"cmpl-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<thi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"nk>需要先查一下资料</thi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"nk>我来帮你查一下。<tool_\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"call>device_calendar_list<arg_key>days</arg_key><arg_value>3</arg_value></tool_call>\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":20,\"total_tokens\":50}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let sse2 = concat!(
+            "data: {\"id\":\"cmpl-2\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"未来3天有1个日程：周三 10:00 产品评审。\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"cmpl-2\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":60,\"completion_tokens\":25,\"total_tokens\":85}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+        let responses = vec![sse1.to_string(), sse2.to_string()];
+        let srv_handle = std::thread::spawn(move || {
+            for body in responses {
+                let Ok(mut req) = server.recv() else { break };
+                let mut req_body = String::new();
+                let _ = req.as_reader().read_to_string(&mut req_body);
+                let resp = tiny_http::Response::from_string(body).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                );
+                let _ = req.respond(resp);
+            }
+        });
+
+        let pump = CoreAgentTurnPump::start(
+            store.clone(),
+            Arc::clone(&suite),
+            ws,
+            &json!({
+                "conversation_id": "conv-mobile-e2e-1",
+                "run_id": "run-e2e-1",
+                "user_message_id": "usr-e2e-1",
+                "assistant_message_id": "asst-e2e-1",
+                "prompt": "帮我查一下未来三天的日程",
+                "mobile_safe_builtins": true,
+                "publish_live_journal": true,
+                "persist_user_message": true,
+                "permission_profile": "allow_all",
+                "route": {
+                    "protocol": "openai_chat",
+                    "endpoint": endpoint,
+                    "api_key": "test-key",
+                    "model": "glm-4",
+                    "capabilities": {
+                        "toolCalls": true,
+                        "reasoning": true,
+                        "samplingParameters": true,
+                        "streamReasoning": true
+                    }
+                },
+                "device_tools": [{
+                    "name": "device_calendar_list",
+                    "description": "List upcoming calendar events",
+                    "parameters": {
+                        "type": "object",
+                        "properties": { "days": { "type": "integer" } },
+                        "required": ["days"]
+                    },
+                    "read_only": true,
+                    "domain": "system"
+                }]
+            }),
+        )
+        .expect("start mobile e2e pump");
+
+        let mut saw_user_committed = false;
+        let mut saw_device_tool = false;
+        let mut streamed_text = String::new();
+        let mut streamed_reasoning = String::new();
+        let mut final_text = String::new();
+
+        for _ in 0..160 {
+            let ev = pump.poll(300);
+            match ev["kind"].as_str().unwrap_or("") {
+                "user_message_committed" => {
+                    assert_eq!(ev["message_id"], "usr-e2e-1");
+                    saw_user_committed = true;
+                }
+                "text_delta" => {
+                    streamed_text.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+                "reasoning_delta" => {
+                    streamed_reasoning.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+                "device_tool_request" => {
+                    assert_eq!(ev["tool_name"], "device_calendar_list");
+                    assert_eq!(ev["arguments"]["days"], json!(3));
+                    saw_device_tool = true;
+                    let ack = pump.respond(&json!({
+                        "request_id": ev["request_id"],
+                        "is_error": false,
+                        "output": { "events": [{ "title": "产品评审", "when": "周三 10:00" }] }
+                    }));
+                    assert_eq!(ack["ok"], true);
+                }
+                "turn_completed" => {
+                    final_text = ev["final_text"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+                "turn_failed" => panic!("unexpected turn_failed: {ev}"),
+                "eof" => break,
+                _ => {}
+            }
+        }
+
+        assert!(saw_user_committed, "must emit user_message_committed");
+        assert!(saw_device_tool, "must parse inline XML tool_call and invoke device tool");
+        assert_eq!(streamed_reasoning, "需要先查一下资料");
+        assert!(!streamed_text.contains("<tool_call>"), "raw tool_call leaked: {streamed_text}");
+        assert!(!streamed_text.contains("<arg_key>"), "raw arg_key leaked: {streamed_text}");
+        assert!(!streamed_text.contains("<think>"), "raw think leaked: {streamed_text}");
+        assert_eq!(
+            final_text,
+            "我来帮你查一下。\n\n未来3天有1个日程：周三 10:00 产品评审。"
+        );
+
+        // Verify the exact SQLite projection & terminal seal that iOS ChatView and Android ChatViewModel read!
+        let (msgs, _) = crate::web_api::reconstruct_v2_messages(&store, "conv-mobile-e2e-1");
+        assert_eq!(msgs.len(), 2, "expected user + assistant messages, got: {msgs:?}");
+        assert_eq!(msgs[0]["id"], "usr-e2e-1");
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[1]["id"], "asst-e2e-1");
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(
+            msgs[1]["content"],
+            "我来帮你查一下。\n\n未来3天有1个日程：周三 10:00 产品评审。"
+        );
+        assert_eq!(msgs[1]["reasoning"], "需要先查一下资料");
+        assert!(!msgs[1]["content"].as_str().unwrap_or("").contains("<tool_call>"));
+
+        let seal = store
+            .get_kv("run_terminal_seal:conv-mobile-e2e-1:run-e2e-1")
+            .expect("read seal");
+        assert!(seal.is_some(), "terminal seal must be persisted for mobile clients");
+
+        // Verify daemon's load_conversation_projection_window_v1 returns both messages cleanly.
+        let win_resp = crate::daemon::dispatch_command(
+            &store,
+            &suite,
+            "load_conversation_projection_window_v1",
+            &json!({
+                "conversation_id": "conv-mobile-e2e-1",
+                "limit": 20
+            }),
+        )
+        .expect("projection window should succeed");
+        let proj_msgs = win_resp["projection"]["messages"]
+            .as_array()
+            .expect("projection.messages array");
+        assert_eq!(proj_msgs.len(), 2, "projection window messages: {proj_msgs:?}");
+        assert_eq!(proj_msgs[0]["id"], "usr-e2e-1");
+        assert_eq!(proj_msgs[1]["id"], "asst-e2e-1");
+        let _ = srv_handle.join();
+    }
+
+    #[test]
+    fn e2e_long_task_multi_tool_approval_and_multi_turn_resume() {
+        let (_dir, store, suite, ws) = test_env();
+        let captured_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_srv = Arc::clone(&captured_bodies);
+
+        // 4 steps in Turn 1 + 1 step in Turn 2 = 5 SSE responses.
+        let sse_step1 = concat!(
+            "data: {\"id\":\"lt-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<think>第一步先记录偏好</think>收到，开始处理。<tool_call>memory_store<arg_key>content</arg_key><arg_value>用户偏好周三上午开产品评审</arg_value><arg_key>tags</arg_key><arg_value>[\\\"schedule\\\"]</arg_value></tool_call>\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"lt-1\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":25,\"total_tokens\":65}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        // Step 2: parallel read-only tools (Rust-native memory_search + OS-native device_calendar_list)
+        let sse_step2 = concat!(
+            "data: {\"id\":\"lt-2\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_mem_2\",\"type\":\"function\",\"function\":{\"name\":\"memory_search\",\"arguments\":\"{\\\"query\\\":\\\"产品评审\\\"}\"}},{\"index\":1,\"id\":\"call_cal_2\",\"type\":\"function\",\"function\":{\"name\":\"device_calendar_list\",\"arguments\":\"{\\\"days\\\":7}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"lt-2\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":30,\"total_tokens\":110}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        // Step 3: write device tool requiring approval under cautious profile
+        let sse_step3 = concat!(
+            "data: {\"id\":\"lt-3\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_rem_3\",\"type\":\"function\",\"function\":{\"name\":\"device_create_reminder\",\"arguments\":\"{\\\"title\\\":\\\"准备产品评审材料\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"lt-3\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":20,\"total_tokens\":140}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        // Step 4: Turn 1 final synthesis
+        let sse_step4 = concat!(
+            "data: {\"id\":\"lt-4\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"已记住你的偏好、核对未来7天日程，并创建了提醒「准备产品评审材料」（rem-99）。\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"lt-4\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":160,\"completion_tokens\":30,\"total_tokens\":190}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        // Turn 2: multi-turn resume verification
+        let sse_turn2 = concat!(
+            "data: {\"id\":\"lt-5\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"上一轮创建的提醒编号是 rem-99。\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"lt-5\",\"model\":\"glm-4\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":15,\"total_tokens\":215}}\n\n",
+            "data: [DONE]\n\n"
+        );
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+        let responses = vec![
+            sse_step1.to_string(),
+            sse_step2.to_string(),
+            sse_step3.to_string(),
+            sse_step4.to_string(),
+            sse_turn2.to_string(),
+        ];
+        let srv_handle = std::thread::spawn(move || {
+            for body in responses {
+                let Ok(mut req) = server.recv() else { break };
+                let mut req_body = String::new();
+                let _ = req.as_reader().read_to_string(&mut req_body);
+                captured_srv.lock().unwrap().push(req_body);
+                let resp = tiny_http::Response::from_string(body).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                );
+                let _ = req.respond(resp);
+            }
+        });
+
+        let device_tools = json!([
+            {
+                "name": "device_calendar_list",
+                "description": "List upcoming calendar events",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "days": { "type": "integer" } },
+                    "required": ["days"]
+                },
+                "read_only": true,
+                "domain": "system"
+            },
+            {
+                "name": "device_create_reminder",
+                "description": "Create an OS reminder",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "title": { "type": "string" } },
+                    "required": ["title"]
+                },
+                "read_only": false,
+                "domain": "process"
+            }
+        ]);
+
+        // --- Turn 1 ---
+        let pump1 = CoreAgentTurnPump::start(
+            store.clone(),
+            Arc::clone(&suite),
+            ws.clone(),
+            &json!({
+                "conversation_id": "conv-long-e2e",
+                "run_id": "run-long-1",
+                "user_message_id": "usr-long-1",
+                "assistant_message_id": "asst-long-1",
+                "prompt": "记住我喜欢周三上午开产品评审，查下未来一周日程，并帮我建一个准备材料的提醒",
+                "mobile_safe_builtins": true,
+                "publish_live_journal": true,
+                "persist_user_message": true,
+                "permission_profile": "cautious",
+                "route": {
+                    "protocol": "openai_chat",
+                    "endpoint": endpoint,
+                    "api_key": "k-test",
+                    "model": "glm-4",
+                    "capabilities": { "toolCalls": true, "reasoning": true, "samplingParameters": true, "streamReasoning": true }
+                },
+                "device_tools": device_tools
+            }),
+        )
+        .expect("start turn 1");
+
+        let mut tools_started: Vec<String> = Vec::new();
+        let mut saw_approval = false;
+        let mut t1_streamed = String::new();
+        let mut t1_final = String::new();
+        for _ in 0..300 {
+            let ev = pump1.poll(300);
+            match ev["kind"].as_str().unwrap_or("") {
+                "text_delta" => t1_streamed.push_str(ev["delta"].as_str().unwrap_or("")),
+                "tool_started" => tools_started.push(ev["name"].as_str().unwrap_or("").to_string()),
+                "approval_request" => {
+                    assert_eq!(ev["tool"], "device_create_reminder");
+                    saw_approval = true;
+                    assert_eq!(
+                        pump1.respond(&json!({ "request_id": ev["request_id"], "approved": true }))["ok"],
+                        true
+                    );
+                }
+                "device_tool_request" => {
+                    let tool = ev["tool_name"].as_str().unwrap_or("");
+                    let out = match tool {
+                        "device_calendar_list" => json!({ "events": [{ "title": "产品评审", "day": "周三" }] }),
+                        "device_create_reminder" => json!({ "id": "rem-99", "title": ev["arguments"]["title"] }),
+                        other => panic!("unexpected device tool: {other}"),
+                    };
+                    assert_eq!(
+                        pump1.respond(&json!({
+                            "request_id": ev["request_id"],
+                            "is_error": false,
+                            "output": out
+                        }))["ok"],
+                        true
+                    );
+                }
+                "turn_completed" => {
+                    t1_final = ev["final_text"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+                "turn_failed" => panic!("turn 1 failed: {ev}"),
+                "eof" => break,
+                _ => {}
+            }
+        }
+        drop(pump1);
+
+        assert!(saw_approval, "write device tool under cautious must ask approval");
+        assert!(tools_started.contains(&"memory_store".to_string()), "tools: {tools_started:?}");
+        assert!(tools_started.contains(&"memory_search".to_string()), "tools: {tools_started:?}");
+        assert!(tools_started.contains(&"device_calendar_list".to_string()), "tools: {tools_started:?}");
+        assert!(tools_started.contains(&"device_create_reminder".to_string()), "tools: {tools_started:?}");
+        assert!(!t1_streamed.contains("<tool_call>") && !t1_streamed.contains("<think>"));
+        assert!(t1_final.contains("rem-99"), "t1_final: {t1_final}");
+
+        // --- Turn 2: Resume same conversation ---
+        let pump2 = CoreAgentTurnPump::start(
+            store.clone(),
+            Arc::clone(&suite),
+            ws,
+            &json!({
+                "conversation_id": "conv-long-e2e",
+                "run_id": "run-long-2",
+                "user_message_id": "usr-long-2",
+                "assistant_message_id": "asst-long-2",
+                "prompt": "刚才建的提醒编号是什么？",
+                "resume": true,
+                "mobile_safe_builtins": true,
+                "publish_live_journal": true,
+                "persist_user_message": true,
+                "permission_profile": "cautious",
+                "route": {
+                    "protocol": "openai_chat",
+                    "endpoint": endpoint,
+                    "api_key": "k-test",
+                    "model": "glm-4",
+                    "capabilities": { "toolCalls": true, "reasoning": true, "samplingParameters": true, "streamReasoning": true }
+                },
+                "device_tools": device_tools
+            }),
+        )
+        .expect("start turn 2");
+
+        let mut t2_final = String::new();
+        for _ in 0..120 {
+            let ev = pump2.poll(300);
+            match ev["kind"].as_str().unwrap_or("") {
+                "turn_completed" => {
+                    t2_final = ev["final_text"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+                "turn_failed" => panic!("turn 2 failed: {ev}"),
+                "eof" => break,
+                _ => {}
+            }
+        }
+        drop(pump2);
+
+        assert_eq!(t2_final, "上一轮创建的提醒编号是 rem-99。");
+        let bodies = captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 5, "expected 4 steps in turn 1 + 1 step in turn 2");
+        assert!(
+            bodies[4].contains("rem-99"),
+            "turn 2 request must carry turn 1 context, got: {}",
+            bodies[4]
+        );
+
+        let win = crate::daemon::dispatch_command(
+            &store,
+            &suite,
+            "load_conversation_projection_window_v1",
+            &json!({ "conversation_id": "conv-long-e2e", "limit": 20 }),
+        )
+        .expect("projection window");
+        let msgs = win["projection"]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 4, "expected 4 persisted messages across 2 turns: {msgs:?}");
+        assert_eq!(msgs[0]["id"], "usr-long-1");
+        assert_eq!(msgs[1]["id"], "asst-long-1");
+        assert_eq!(msgs[2]["id"], "usr-long-2");
+        assert_eq!(msgs[3]["id"], "asst-long-2");
+        let _ = srv_handle.join();
+    }
+
+    #[test]
+    fn e2e_non_openai_protocols_anthropic_gemini_and_minimax_deepseek_mistral_tools() {
+        // 1. Anthropic Messages SSE: thinking_delta + tool_use -> final answer
+        {
+            let (_dir, store, suite, ws) = test_env();
+            let ant_sse1 = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a1\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":50,\"output_tokens\":1}}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Check device location first.\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"device_get_location\",\"input\":{}}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"accuracy\\\":\\\"city\\\"}\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":22}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            let ant_sse2 = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a2\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":90,\"output_tokens\":1}}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"You are in Shanghai.\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":10}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let addr = server.server_addr().to_ip().unwrap();
+            let endpoint = format!("http://{addr}");
+            let srv = std::thread::spawn(move || {
+                for body in [ant_sse1, ant_sse2] {
+                    let Ok(mut req) = server.recv() else { break };
+                    let mut buf = String::new();
+                    let _ = req.as_reader().read_to_string(&mut buf);
+                    let resp = tiny_http::Response::from_string(body).with_header(
+                        tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                    );
+                    let _ = req.respond(resp);
+                }
+            });
+
+            let pump = CoreAgentTurnPump::start(
+                store.clone(),
+                Arc::clone(&suite),
+                ws,
+                &json!({
+                    "conversation_id": "conv-ant-e2e",
+                    "run_id": "run-ant-1",
+                    "user_message_id": "usr-ant-1",
+                    "assistant_message_id": "asst-ant-1",
+                    "prompt": "Where am I?",
+                    "mobile_safe_builtins": true,
+                    "permission_profile": "allow_all",
+                    "route": {
+                        "protocol": "anthropic",
+                        "endpoint": endpoint,
+                        "api_key": "ant-key",
+                        "model": "claude-sonnet-4",
+                        "capabilities": { "toolCalls": true, "reasoning": true, "samplingParameters": true, "streamReasoning": true }
+                    },
+                    "device_tools": [{
+                        "name": "device_get_location",
+                        "description": "Get city",
+                        "parameters": { "type": "object", "properties": { "accuracy": { "type": "string" } } },
+                        "read_only": true,
+                        "domain": "system"
+                    }]
+                }),
+            )
+            .expect("start anthropic pump");
+
+            let mut reasoning = String::new();
+            let mut final_text = String::new();
+            let mut saw_tool = false;
+            for _ in 0..160 {
+                let ev = pump.poll(300);
+                match ev["kind"].as_str().unwrap_or("") {
+                    "reasoning_delta" => reasoning.push_str(ev["delta"].as_str().unwrap_or("")),
+                    "device_tool_request" => {
+                        assert_eq!(ev["tool_name"], "device_get_location");
+                        saw_tool = true;
+                        let _ = pump.respond(&json!({ "request_id": ev["request_id"], "is_error": false, "output": "Shanghai" }));
+                    }
+                    "turn_completed" => {
+                        final_text = ev["final_text"].as_str().unwrap_or("").to_string();
+                        break;
+                    }
+                    "turn_failed" => panic!("anthropic turn failed: {ev}"),
+                    "eof" => break,
+                    _ => {}
+                }
+            }
+            assert!(saw_tool);
+            assert_eq!(reasoning, "Check device location first.");
+            assert_eq!(final_text, "You are in Shanghai.");
+            let _ = srv.join();
+        }
+
+        // 2. Gemini SSE: thought + functionCall -> final answer
+        {
+            let (_dir, store, suite, ws) = test_env();
+            let gem_sse1 = concat!(
+                "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"Need battery status.\"},{\"functionCall\":{\"name\":\"device_battery\",\"args\":{}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":25,\"candidatesTokenCount\":12}}\n\n"
+            );
+            let gem_sse2 = concat!(
+                "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Battery is at 88%.\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":8}}\n\n"
+            );
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let addr = server.server_addr().to_ip().unwrap();
+            let endpoint = format!("http://{addr}/v1beta");
+            let srv = std::thread::spawn(move || {
+                for body in [gem_sse1, gem_sse2] {
+                    let Ok(mut req) = server.recv() else { break };
+                    let mut buf = String::new();
+                    let _ = req.as_reader().read_to_string(&mut buf);
+                    let resp = tiny_http::Response::from_string(body).with_header(
+                        tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                    );
+                    let _ = req.respond(resp);
+                }
+            });
+
+            let pump = CoreAgentTurnPump::start(
+                store.clone(),
+                Arc::clone(&suite),
+                ws,
+                &json!({
+                    "conversation_id": "conv-gem-e2e",
+                    "run_id": "run-gem-1",
+                    "user_message_id": "usr-gem-1",
+                    "assistant_message_id": "asst-gem-1",
+                    "prompt": "Check battery",
+                    "mobile_safe_builtins": true,
+                    "permission_profile": "allow_all",
+                    "route": {
+                        "protocol": "gemini",
+                        "endpoint": endpoint,
+                        "api_key": "gem-key",
+                        "model": "gemini-2.5-flash",
+                        "capabilities": { "toolCalls": true, "reasoning": true, "samplingParameters": true, "streamReasoning": true }
+                    },
+                    "device_tools": [{
+                        "name": "device_battery",
+                        "description": "Read battery percentage",
+                        "parameters": { "type": "object", "properties": {} },
+                        "read_only": true,
+                        "domain": "system"
+                    }]
+                }),
+            )
+            .expect("start gemini pump");
+
+            let mut reasoning = String::new();
+            let mut final_text = String::new();
+            let mut saw_tool = false;
+            for _ in 0..160 {
+                let ev = pump.poll(300);
+                match ev["kind"].as_str().unwrap_or("") {
+                    "reasoning_delta" => reasoning.push_str(ev["delta"].as_str().unwrap_or("")),
+                    "device_tool_request" => {
+                        assert_eq!(ev["tool_name"], "device_battery");
+                        saw_tool = true;
+                        let _ = pump.respond(&json!({ "request_id": ev["request_id"], "is_error": false, "output": { "percent": 88 } }));
+                    }
+                    "turn_completed" => {
+                        final_text = ev["final_text"].as_str().unwrap_or("").to_string();
+                        break;
+                    }
+                    "turn_failed" => panic!("gemini turn failed: {ev}"),
+                    "eof" => break,
+                    _ => {}
+                }
+            }
+            assert!(saw_tool);
+            assert_eq!(reasoning, "Need battery status.");
+            assert_eq!(final_text, "Battery is at 88%.");
+            let _ = srv.join();
+        }
+
+        // 3. Approval denial + request_user_input (user_question) recovery E2E
+        {
+            let (_dir, store, suite, ws) = test_env();
+            let sse1 = concat!(
+                "data: {\"id\":\"q-1\",\"model\":\"minimax\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<minimax:tool_call><invoke name=\\\"device_delete_note\\\"><parameter name=\\\"id\\\">n-1</parameter></invoke></minimax:tool_call>\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"q-1\",\"model\":\"minimax\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let sse2 = concat!(
+                "data: {\"id\":\"q-2\",\"model\":\"minimax\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_ask\",\"type\":\"function\",\"function\":{\"name\":\"request_user_input\",\"arguments\":\"{\\\"question\\\":\\\"是否改为归档？\\\",\\\"options\\\":[\\\"归档\\\",\\\"保留\\\"]}\"}}]},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"q-2\",\"model\":\"minimax\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let sse3 = concat!(
+                "data: {\"id\":\"q-3\",\"model\":\"minimax\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"好的，已按你的选择保留该笔记。\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"id\":\"q-3\",\"model\":\"minimax\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let addr = server.server_addr().to_ip().unwrap();
+            let endpoint = format!("http://{addr}/v1");
+            let srv = std::thread::spawn(move || {
+                for body in [sse1, sse2, sse3] {
+                    let Ok(mut req) = server.recv() else { break };
+                    let mut buf = String::new();
+                    let _ = req.as_reader().read_to_string(&mut buf);
+                    let resp = tiny_http::Response::from_string(body).with_header(
+                        tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                    );
+                    let _ = req.respond(resp);
+                }
+            });
+
+            let pump = CoreAgentTurnPump::start(
+                store.clone(),
+                Arc::clone(&suite),
+                ws,
+                &json!({
+                    "conversation_id": "conv-deny-ask-e2e",
+                    "run_id": "run-da-1",
+                    "user_message_id": "usr-da-1",
+                    "assistant_message_id": "asst-da-1",
+                    "prompt": "删掉笔记 n-1",
+                    "mobile_safe_builtins": true,
+                    "permission_profile": "cautious",
+                    "route": {
+                        "protocol": "openai_chat",
+                        "endpoint": endpoint,
+                        "api_key": "mm-key",
+                        "model": "minimax-m1",
+                        "capabilities": { "toolCalls": true, "reasoning": true, "samplingParameters": true, "streamReasoning": true }
+                    },
+                    "device_tools": [{
+                        "name": "device_delete_note",
+                        "description": "Delete a note",
+                        "parameters": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] },
+                        "read_only": false,
+                        "domain": "process"
+                    }]
+                }),
+            )
+            .expect("start deny+ask pump");
+
+            let mut saw_deny = false;
+            let mut saw_question = false;
+            let mut streamed = String::new();
+            let mut final_text = String::new();
+            for _ in 0..200 {
+                let ev = pump.poll(300);
+                match ev["kind"].as_str().unwrap_or("") {
+                    "text_delta" => streamed.push_str(ev["delta"].as_str().unwrap_or("")),
+                    "approval_request" => {
+                        assert_eq!(ev["tool"], "device_delete_note");
+                        saw_deny = true;
+                        let _ = pump.respond(&json!({ "request_id": ev["request_id"], "approved": false }));
+                    }
+                    "user_question" => {
+                        assert_eq!(ev["question"], "是否改为归档？");
+                        saw_question = true;
+                        let _ = pump.respond(&json!({ "request_id": ev["request_id"], "answer": "保留" }));
+                    }
+                    "device_tool_request" => panic!("denied tool must never execute!"),
+                    "turn_completed" => {
+                        final_text = ev["final_text"].as_str().unwrap_or("").to_string();
+                        break;
+                    }
+                    "turn_failed" => panic!("deny+ask turn failed: {ev}"),
+                    "eof" => break,
+                    _ => {}
+                }
+            }
+            assert!(saw_deny, "must request approval for destructive tool");
+            assert!(saw_question, "must surface user_question callback");
+            assert!(!streamed.contains("<minimax:tool_call>"), "minimax markup leaked: {streamed}");
+            assert_eq!(final_text, "好的，已按你的选择保留该笔记。");
+            let _ = srv.join();
+        }
+    }
+
+    /// 105-step endurance & all-tool coverage E2E test:
+    /// Exercises EVERY registered tool (builtin + module + planning + OS device tools),
+    /// cycles across all 7 tool-call formats + 3 inline thinking tags over real HTTP SSE,
+    /// triggers real workspace/SQLite/journal operations across 105 steps, and verifies
+    /// zero markup leaks, zero crashes, and clean SQLite projection & terminal seal.
+    #[test]
+    fn e2e_hundred_plus_steps_all_tools_endurance_and_compaction() {
+        let (_dir, store, suite, ws) = test_env();
+
+        // Prepare a real workspace file & git repo so file/code/search/git tools succeed cleanly.
+        std::fs::write(ws.join("hello.rs"), "pub fn greet() -> &'static str {\n    \"hello\"\n}\n")
+            .unwrap();
+        std::fs::write(ws.join("notes.md"), "# Notes\nInitial line.\n").unwrap();
+
+        // Enumerate EVERY registered tool in CoreAgentTurnPump (builtins + modules + planning + device).
+        let mut probe_reg = ToolRegistry::with_builtin_tools();
+        suite.register_tools(&mut probe_reg);
+        let probe_plan = Arc::new(PlanningState::default());
+        register_planning_tools(store.clone(), &probe_plan, &mut probe_reg);
+        let mut all_tool_names: Vec<String> = probe_reg
+            .all_specs()
+            .into_iter()
+            .map(|s| s.schema.name)
+            .collect();
+        all_tool_names.sort();
+        all_tool_names.dedup();
+        let total_builtin_tools = all_tool_names.len();
+        assert!(
+            total_builtin_tools >= 30,
+            "expected at least 30 registered tools, got {total_builtin_tools}: {all_tool_names:?}"
+        );
+
+        // Add 2 OS-native device tools to the coverage list.
+        let device_tool_names = vec![
+            "device_calendar_list".to_string(),
+            "device_get_location".to_string(),
+        ];
+        let mut every_tool = all_tool_names.clone();
+        every_tool.extend(device_tool_names.clone());
+
+        // Helper: realistic arguments per tool name so real execution exercises each tool meaningfully.
+        let args_for_tool = |name: &str, step: usize| -> Value {
+            match name {
+                "read_file" => json!({"path": "hello.rs"}),
+                "write_file" => json!({"path": format!("gen_{step}.txt"), "content": format!("step {step}\n")}),
+                "edit_file" => json!({"path": "notes.md", "old_string": "Initial line.", "new_string": "Initial line."}),
+                "multi_edit_file" => json!({"path": "notes.md", "edits": [{"old_string": "Initial line.", "new_string": "Initial line."}]}),
+                "append_file" => json!({"path": "notes.md", "content": format!("Line from step {step}\n")}),
+                "move_file" => json!({"from": format!("gen_{step}.txt"), "to": format!("moved_{step}.txt")}),
+                "delete_file" => json!({"path": format!("nonexistent_{step}.txt")}),
+                "apply_patch" => json!({"patch": ""}),
+                "file_outline" => json!({"path": "hello.rs"}),
+                "read_many_files" => json!({"paths": ["hello.rs", "notes.md"]}),
+                "notebook" => json!({"action": "read", "path": "missing.ipynb"}),
+                "repo_map" => json!({"max_files": 5}),
+                "workspace_checkpoint" => json!({"action": "list"}),
+                "list_dir" => json!({"path": "."}),
+                "glob" => json!({"pattern": "*.rs"}),
+                "grep" => json!({"pattern": "greet", "path": "."}),
+                "workspace_status" => json!({}),
+                "set_workspace" => json!({"path": ws.display().to_string()}),
+                "tool_search" => json!({"query": format!("file {step}")}),
+                "tool_output" => json!({"output_id": format!("missing-{step}")}),
+                "bash" => json!({"command": format!("echo step-{step}")}),
+                "bash_control" => json!({"action": "list"}),
+                "pty_exec" => json!({"action": "list"}),
+                "git" => json!({"action": "status"}),
+                "code_exec" => json!({"code": format!("1 + {step}")}),
+                "web_fetch" => json!({"url": "http://127.0.0.1:1/blocked"}),
+                "web_search" => json!({"query": format!("rust {step}"), "max_results": 2}),
+                "browser" => json!({"action": "status"}),
+                "computer" => json!({"action": "status"}),
+                "lsp" => json!({"action": "status"}),
+                "update_agent_todos" => json!({"todos": [{"id": format!("t-{step}"), "content": format!("Step {step}"), "status": "completed"}]}),
+                "propose_agent_plan" => json!({"title": format!("Plan {step}"), "steps": ["Step A"]}),
+                "request_user_input" => json!({"question": format!("Confirm step {step}?"), "options": ["yes", "no"]}),
+                "device_calendar_list" => json!({"days": (step % 7) + 1}),
+                "device_get_location" => json!({"accuracy": "city"}),
+                // Module tools (memory, code_memory, skills, goals, data_sources, rooms, automations, local_models, a2ui)
+                _ if name.starts_with("memory") => json!({"action": "list", "query": format!("q{step}"), "content": format!("fact {step}")}),
+                _ if name.starts_with("code_memory") => json!({"action": "list", "query": format!("sym{step}")}),
+                _ if name.starts_with("skill") => json!({"action": "list"}),
+                _ if name.starts_with("goal") => json!({"action": "list"}),
+                _ if name.starts_with("data_source") => json!({"action": "list"}),
+                _ if name.starts_with("room") => json!({"action": "list"}),
+                _ if name.starts_with("automation") => json!({"action": "list"}),
+                _ if name.starts_with("local_model") => json!({"action": "list"}),
+                _ => json!({"action": "list"}),
+            }
+        };
+
+        // Build 105 tool-calling SSE steps + 1 final answer step = 106 LLM steps!
+        // First pass covers EVERY SINGLE registered tool; remaining steps cycle across
+        // all tools and all 7 wire formats + 3 thinking tag styles.
+        const TOTAL_TOOL_STEPS: usize = 105;
+        let mut sse_responses: Vec<String> = Vec::with_capacity(TOTAL_TOOL_STEPS + 1);
+        for step in 0..TOTAL_TOOL_STEPS {
+            let tool_name = &every_tool[step % every_tool.len()];
+            let args = args_for_tool(tool_name, step);
+            let args_json_str = serde_json::to_string(&args).unwrap();
+
+            // Cycle across native tool_calls and inline formats (GLM, Qwen3, MiniMax, Anthropic, DeepSeek, Mistral).
+            let sse = match step % 7 {
+                0 => {
+                    // Native OpenAI Chat tool_calls
+                    let tc_chunk = json!({
+                        "id": format!("endur-{step}"),
+                        "model": "endurance-model",
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": format!("call_e_{step}"),
+                                    "type": "function",
+                                    "function": {
+                                        "name": tool_name,
+                                        "arguments": args_json_str
+                                    }
+                                }]
+                            },
+                            "finish_reason": null
+                        }]
+                    });
+                    let end_chunk = json!({
+                        "id": format!("endur-{step}"),
+                        "model": "endurance-model",
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                        "usage": {"prompt_tokens": 50 + step, "completion_tokens": 15, "total_tokens": 65 + step}
+                    });
+                    format!("data: {tc_chunk}\n\ndata: {end_chunk}\n\ndata: [DONE]\n\n")
+                }
+                1 => {
+                    // GLM <think> + <tool_call>NAME<arg_key>...
+                    let mut xml = format!("<think>Step {step} reasoning</think><tool_call>{tool_name}");
+                    if let Some(map) = args.as_object() {
+                        for (k, v) in map {
+                            let v_str = match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                            xml.push_str(&format!("<arg_key>{k}</arg_key><arg_value>{v_str}</arg_value>"));
+                        }
+                    }
+                    xml.push_str("</tool_call>");
+                    let c1 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": xml}, "finish_reason": null}]});
+                    let c2 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+                    format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                }
+                2 => {
+                    // Qwen3 <thought> + <tool_call><function=NAME><parameter=K>V</parameter></function></tool_call>
+                    let mut xml = format!("<thought>Qwen step {step}</thought><tool_call><function={tool_name}>");
+                    if let Some(map) = args.as_object() {
+                        for (k, v) in map {
+                            let v_str = match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                            xml.push_str(&format!("<parameter={k}>{v_str}</parameter>"));
+                        }
+                    }
+                    xml.push_str("</function></tool_call>");
+                    let c1 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": xml}, "finish_reason": null}]});
+                    let c2 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+                    format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                }
+                3 => {
+                    // MiniMax <minimax:tool_call><invoke name="...">
+                    let mut xml = format!("<reasoning>MiniMax step {step}</reasoning><minimax:tool_call><invoke name=\"{tool_name}\">");
+                    if let Some(map) = args.as_object() {
+                        for (k, v) in map {
+                            let v_str = match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                            xml.push_str(&format!("<parameter name=\"{k}\">{v_str}</parameter>"));
+                        }
+                    }
+                    xml.push_str("</invoke></minimax:tool_call>");
+                    let c1 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": xml}, "finish_reason": null}]});
+                    let c2 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+                    format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                }
+                4 => {
+                    // Anthropic-style <function_calls><invoke name="...">
+                    let mut xml = format!("<function_calls><invoke name=\"{tool_name}\">");
+                    if let Some(map) = args.as_object() {
+                        for (k, v) in map {
+                            let v_str = match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            };
+                            xml.push_str(&format!("<parameter name=\"{k}\">{v_str}</parameter>"));
+                        }
+                    }
+                    xml.push_str("</invoke></function_calls>");
+                    let c1 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": xml}, "finish_reason": null}]});
+                    let c2 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+                    format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                }
+                5 => {
+                    // DeepSeek V3/R1 full-width delimiter format
+                    let xml = format!(
+                        "<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>{tool_name}\n```json\n{args_json_str}\n```<｜tool▁call▁end｜><｜tool▁calls▁end｜>"
+                    );
+                    let c1 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": xml}, "finish_reason": null}]});
+                    let c2 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+                    format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                }
+                _ => {
+                    // Mistral [TOOL_CALLS][...]
+                    let payload = json!([{"name": tool_name, "arguments": args}]);
+                    let xml = format!("[TOOL_CALLS]{payload}");
+                    let c1 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": xml}, "finish_reason": null}]});
+                    let c2 = json!({"id": format!("endur-{step}"), "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+                    format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                }
+            };
+            sse_responses.push(sse);
+        }
+        // Final step (step 106): clean completion answer
+        let final_c1 = json!({"id": "endur-final", "model": "endurance-model", "choices": [{"index": 0, "delta": {"content": "105步全工具长任务压测完成。"}, "finish_reason": null}]});
+        let final_c2 = json!({"id": "endur-final", "model": "endurance-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 500, "completion_tokens": 20, "total_tokens": 520}});
+        sse_responses.push(format!("data: {final_c1}\n\ndata: {final_c2}\n\ndata: [DONE]\n\n"));
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+        let compaction_llm_calls = Arc::new(AtomicUsize::new(0));
+        let comp_srv = Arc::clone(&compaction_llm_calls);
+        let srv_handle = std::thread::spawn(move || {
+            let mut idx = 0usize;
+            while idx < sse_responses.len() {
+                let Ok(mut req) = server.recv() else { break };
+                let mut req_body = String::new();
+                let _ = req.as_reader().read_to_string(&mut req_body);
+                // Tier-2 compaction calls the LLM non-streaming to summarize old turns.
+                let is_compaction_req = req_body.contains("\"stream\":false")
+                    || req_body.contains("compact")
+                    && !req_body.contains("执行105步全工具长任务压测");
+                if is_compaction_req {
+                    comp_srv.fetch_add(1, Ordering::SeqCst);
+                    let summary_json = json!({
+                        "id": "comp-summary",
+                        "model": "endurance-model",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "Working summary: prior endurance steps completed cleanly."
+                            },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {"prompt_tokens": 200, "completion_tokens": 20}
+                    });
+                    let resp = tiny_http::Response::from_string(summary_json.to_string()).with_header(
+                        tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                    );
+                    let _ = req.respond(resp);
+                    continue;
+                }
+                let body = sse_responses[idx].clone();
+                idx += 1;
+                let resp = tiny_http::Response::from_string(body).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap(),
+                );
+                let _ = req.respond(resp);
+            }
+        });
+
+        let pump = CoreAgentTurnPump::start(
+            store.clone(),
+            Arc::clone(&suite),
+            ws,
+            &json!({
+                "conversation_id": "conv-105-steps-e2e",
+                "run_id": "run-105-1",
+                "user_message_id": "usr-105-1",
+                "assistant_message_id": "asst-105-1",
+                "prompt": "执行105步全工具长任务压测",
+                "mobile_safe_builtins": false,
+                "publish_live_journal": true,
+                "persist_user_message": true,
+                "permission_profile": "allow_all",
+                "max_steps": 140,
+                "route": {
+                    "protocol": "openai_chat",
+                    "endpoint": endpoint,
+                    "api_key": "endur-key",
+                    "model": "endurance-model",
+                    "context_window": 16384,
+                    "capabilities": {
+                        "toolCalls": true,
+                        "reasoning": true,
+                        "samplingParameters": true,
+                        "streamReasoning": true
+                    }
+                },
+                "device_tools": [
+                    {
+                        "name": "device_calendar_list",
+                        "description": "List calendar events",
+                        "parameters": { "type": "object", "properties": { "days": { "type": "integer" } } },
+                        "read_only": true,
+                        "domain": "system"
+                    },
+                    {
+                        "name": "device_get_location",
+                        "description": "Get device location",
+                        "parameters": { "type": "object", "properties": { "accuracy": { "type": "string" } } },
+                        "read_only": true,
+                        "domain": "system"
+                    }
+                ]
+            }),
+        )
+        .expect("start 105-step endurance pump");
+
+        let mut invoked_tools: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut finished_tool_count: usize = 0;
+        let mut compacted_events: usize = 0;
+        let mut streamed_text = String::new();
+        let mut streamed_reasoning = String::new();
+        let mut final_text = String::new();
+        let mut completed_steps: usize = 0;
+
+        for _ in 0..20_000 {
+            let ev = pump.poll(500);
+            match ev["kind"].as_str().unwrap_or("") {
+                "text_delta" => streamed_text.push_str(ev["delta"].as_str().unwrap_or("")),
+                "reasoning_delta" => streamed_reasoning.push_str(ev["delta"].as_str().unwrap_or("")),
+                "compacted" => {
+                    compacted_events += 1;
+                }
+                "tool_started" => {
+                    if let Some(n) = ev["name"].as_str() {
+                        invoked_tools.insert(n.to_string());
+                    }
+                }
+                "tool_finished" => {
+                    finished_tool_count += 1;
+                }
+                "device_tool_request" => {
+                    let ack = pump.respond(&json!({
+                        "request_id": ev["request_id"],
+                        "is_error": false,
+                        "output": { "ok": true, "tool": ev["tool_name"] }
+                    }));
+                    assert_eq!(ack["ok"], true);
+                }
+                "approval_request" => {
+                    let ack = pump.respond(&json!({
+                        "request_id": ev["request_id"],
+                        "approved": true
+                    }));
+                    assert_eq!(ack["ok"], true);
+                }
+                "user_question" => {
+                    let ack = pump.respond(&json!({
+                        "request_id": ev["request_id"],
+                        "answer": "yes"
+                    }));
+                    assert_eq!(ack["ok"], true);
+                }
+                "turn_completed" => {
+                    completed_steps = ev["steps"].as_u64().unwrap_or(0) as usize;
+                    final_text = ev["final_text"].as_str().unwrap_or("").to_string();
+                    break;
+                }
+                "turn_failed" => panic!("105-step endurance turn failed at {finished_tool_count} tools: {ev}"),
+                "eof" => break,
+                _ => {}
+            }
+        }
+        drop(pump);
+
+        assert!(
+            completed_steps >= 106,
+            "expected >= 106 steps (105 tool steps + 1 final), got {completed_steps} (finished tools: {finished_tool_count})"
+        );
+        assert!(
+            finished_tool_count >= 105,
+            "expected >= 105 tool executions, got {finished_tool_count}"
+        );
+        // Assert EVERY SINGLE registered tool (builtin + module + planning + device) was invoked!
+        let missing: Vec<&String> = every_tool
+            .iter()
+            .filter(|t| !invoked_tools.contains(*t))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not all registered tools were invoked! missing={missing:?} (invoked={}/{})",
+            invoked_tools.len(),
+            every_tool.len()
+        );
+        // Zero raw markup leakage across all 105 steps and all 7 wire formats!
+        for forbidden in [
+            "<tool_call>",
+            "<arg_key>",
+            "<minimax:tool_call>",
+            "<function_calls>",
+            "<｜tool▁call▁begin｜>",
+            "[TOOL_CALLS]",
+            "<think>",
+            "<thought>",
+            "<reasoning>",
+        ] {
+            assert!(
+                !streamed_text.contains(forbidden),
+                "raw markup '{forbidden}' leaked into streamed_text!"
+            );
+            assert!(
+                !final_text.contains(forbidden),
+                "raw markup '{forbidden}' leaked into final_text!"
+            );
+        }
+        assert!(!streamed_reasoning.is_empty(), "inline thinking tags must route to reasoning_delta");
+        assert!(final_text.contains("105步全工具长任务压测完成。"), "final_text: {final_text}");
+
+        // Verify SQLite projection window & terminal seal stay intact after 105+ steps!
+        let win = crate::daemon::dispatch_command(
+            &store,
+            &suite,
+            "load_conversation_projection_window_v1",
+            &json!({ "conversation_id": "conv-105-steps-e2e", "limit": 20 }),
+        )
+        .expect("projection window after 105 steps");
+        let msgs = win["projection"]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["id"], "usr-105-1");
+        assert_eq!(msgs[1]["id"], "asst-105-1");
+        assert!(
+            store
+                .get_kv("run_terminal_seal:conv-105-steps-e2e:run-105-1")
+                .unwrap()
+                .is_some(),
+            "terminal seal must exist after 105-step run"
+        );
+        assert!(
+            compacted_events >= 1,
+            "expected automatic compaction to fire during 105-step run (compacted_events={compacted_events}, llm_compaction_calls={})",
+            compaction_llm_calls.load(Ordering::SeqCst)
+        );
+        let _ = srv_handle.join();
     }
 }

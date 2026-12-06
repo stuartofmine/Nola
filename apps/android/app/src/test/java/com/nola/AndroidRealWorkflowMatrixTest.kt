@@ -921,9 +921,10 @@ class AndroidRealWorkflowMatrixTest {
             assertEquals("m-u-2", earlierWindow.projection.messages[0].messageId)
             assertEquals("m-a-2", earlierWindow.projection.messages[1].messageId)
 
-            // Search via list_activity query filter
+            // Search via list_activity query filter (explicit source="conversation" for idle chats)
             val searchHits = runtime.executeQuery(buildJsonObject {
                 put("type", "list_activity")
+                put("source", "conversation")
                 put("query", "Architecture Review")
                 put("needs_response", false)
             }).jsonObject.getValue("entries").jsonArray.map { it.jsonObject }
@@ -1823,7 +1824,7 @@ class AndroidRealWorkflowMatrixTest {
         }
         setField("databaseFile", dbFile)
         setField("json", Json { ignoreUnknownKeys = true })
-        setField("lock", Any())
+        setField("rwLock", java.util.concurrent.locks.ReentrantReadWriteLock())
         setField("handle", handle)
         setField("submissionJournal", ApplicationSubmissionJournal(File(dbFile.path + ".pending-commands.json")))
         setField("recoveredReceipts", mutableListOf<JsonObject>())

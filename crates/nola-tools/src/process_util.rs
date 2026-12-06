@@ -33,9 +33,9 @@ fn child_exited_without_reap(pid: libc::pid_t) -> bool {
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         )
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let exited_pid = unsafe { info.si_pid() };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let exited_pid = info.si_pid;
     rc == 0 && exited_pid == pid
 }

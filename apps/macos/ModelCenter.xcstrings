@@ -4133,6 +4133,9 @@
         }
       }
     },
+    "Auto (75%)" : {
+
+    },
     "Automatic" : {
       "localizations" : {
         "de" : {
@@ -7241,6 +7244,9 @@
           }
         }
       }
+    },
+    "Compaction threshold" : {
+
     },
     "Complete sign-in in your browser" : {
       "extractionState" : "manual",

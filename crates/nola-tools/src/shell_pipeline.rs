@@ -284,11 +284,10 @@ pub struct ShellExecutionPipeline {
 
 impl Drop for ShellExecutionPipeline {
     fn drop(&mut self) {
-        if let Ok(jobs) = self.jobs.lock() {
-            for job in jobs.values() {
-                let mut ch = job.child.lock().unwrap();
-                kill_shell_group(&mut ch);
-            }
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        for job in jobs.values() {
+            let mut ch = job.child.lock().unwrap_or_else(|e| e.into_inner());
+            kill_shell_group(&mut ch);
         }
     }
 }

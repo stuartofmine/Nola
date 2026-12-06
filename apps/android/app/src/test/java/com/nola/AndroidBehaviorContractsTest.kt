@@ -2644,7 +2644,7 @@ class AndroidBehaviorContractsTest {
         }
         setField("databaseFile", dbFile)
         setField("json", Json { ignoreUnknownKeys = true })
-        setField("lock", Any())
+        setField("rwLock", java.util.concurrent.locks.ReentrantReadWriteLock())
         setField("handle", handle)
         setField("submissionJournal", ApplicationSubmissionJournal(File(dbFile.path + ".pending-commands.json")))
         setField("recoveredReceipts", mutableListOf<JsonObject>())

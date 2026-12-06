@@ -269,6 +269,11 @@ extension ChatManager {
             try await selectedExecution.respondToV2UserQuestion(requestID: requestID, answer: answer)
             return
         }
+        if let continuation = coreAgentUserQuestionContinuations.removeValue(forKey: requestID) {
+            removePendingV2UserQuestion(requestID: requestID)
+            continuation.resume(returning: answer)
+            return
+        }
         let existingIndex = pendingV2UserQuestions.firstIndex(where: { $0.requestID == requestID })
         let existingPrompt = existingIndex.map { pendingV2UserQuestions[$0] }
         let fallbackConversationID = existingPrompt?.conversationID

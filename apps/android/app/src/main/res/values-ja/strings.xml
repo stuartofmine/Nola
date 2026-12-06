@@ -601,6 +601,7 @@
     <string name="notifications_source_web">Web</string>
     <string name="notifications_source_health">ヘルスケア</string>
     <string name="notifications_source_contact">連絡先</string>
+    <string name="notifications_source_system">システム</string>
     <string name="notifications_message">通知内容</string>
     <string name="notifications_show_technical">技術情報を表示</string>
     <string name="notifications_hide_technical">技術情報を隠す</string>
@@ -1327,4 +1328,14 @@
     <string name="activity_personal_today">今日</string>
     <string name="activity_personal_tomorrow">明日</string>
     <string name="activity_personal_in_days">%d 日後</string>
+    <string name="information_hero_total">ライブラリ合計</string>
+    <string name="information_hero_not_synced">未更新</string>
+    <string name="information_stat_knowledge">知識</string>
+    <string name="information_stat_memory">記憶</string>
+    <string name="information_stat_sources">データソース</string>
+    <string name="information_hero_attention">確認が必要</string>
+    <string name="information_hero_attention_sources">%d 件のデータソースで確認または同期が必要です</string>
+    <string name="information_hero_attention_empty">ファイルやデータソースを追加して背景知識を充実させましょう</string>
+    <string name="information_hero_attention_healthy">すべて正常 · 知識とデータソースは最新です</string>
+    <string name="information_section_entries">ライブラリ項目</string>
 </resources>

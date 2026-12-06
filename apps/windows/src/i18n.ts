@@ -46,6 +46,7 @@ export type DesktopStrings = {
     retryUnavailable: string;
     openFolderFailed: string;
     licensesUnavailable: string;
+    dismiss: string;
 };
 
 const english: DesktopStrings = {
@@ -96,6 +97,7 @@ const english: DesktopStrings = {
     retryUnavailable: "Startup retry is unavailable right now.",
     openFolderFailed: "Could not open the folder.",
     licensesUnavailable: "Third-party license files are not available in this installation.",
+    dismiss: "Dismiss",
 };
 
 const simplifiedChinese: DesktopStrings = {
@@ -146,6 +148,7 @@ const simplifiedChinese: DesktopStrings = {
     retryUnavailable: "当前无法重试启动。",
     openFolderFailed: "无法打开该文件夹。",
     licensesUnavailable: "当前安装中未找到第三方许可证文件。",
+    dismiss: "关闭",
 };
 
 const traditionalChinese: DesktopStrings = {
@@ -196,6 +199,7 @@ const traditionalChinese: DesktopStrings = {
     retryUnavailable: "目前無法重試啟動。",
     openFolderFailed: "無法開啟該資料夾。",
     licensesUnavailable: "目前安裝中找不到第三方授權檔案。",
+    dismiss: "關閉",
 };
 
 const japanese: DesktopStrings = {
@@ -246,6 +250,7 @@ const japanese: DesktopStrings = {
     retryUnavailable: "現在は起動の再試行を利用できません。",
     openFolderFailed: "フォルダーを開けませんでした。",
     licensesUnavailable: "このインストールではサードパーティライセンスファイルを利用できません。",
+    dismiss: "閉じる",
 };
 
 const korean: DesktopStrings = {
@@ -296,6 +301,7 @@ const korean: DesktopStrings = {
     retryUnavailable: "지금은 시작을 다시 시도할 수 없습니다.",
     openFolderFailed: "폴더를 열 수 없습니다.",
     licensesUnavailable: "이 설치에서는 서드파티 라이선스 파일을 찾을 수 없습니다.",
+    dismiss: "닫기",
 };
 
 const german: DesktopStrings = {
@@ -346,6 +352,7 @@ const german: DesktopStrings = {
     retryUnavailable: "Ein erneuter Startversuch ist derzeit nicht verfügbar.",
     openFolderFailed: "Der Ordner konnte nicht geöffnet werden.",
     licensesUnavailable: "Drittanbieter-Lizenzdateien sind in dieser Installation nicht verfügbar.",
+    dismiss: "Schließen",
 };
 
 const spanish: DesktopStrings = {
@@ -396,6 +403,7 @@ const spanish: DesktopStrings = {
     retryUnavailable: "No se puede reintentar el inicio en este momento.",
     openFolderFailed: "No se pudo abrir la carpeta.",
     licensesUnavailable: "Los archivos de licencias de terceros no están disponibles en esta instalación.",
+    dismiss: "Cerrar",
 };
 
 const french: DesktopStrings = {
@@ -446,6 +454,7 @@ const french: DesktopStrings = {
     retryUnavailable: "La nouvelle tentative de démarrage est indisponible pour le moment.",
     openFolderFailed: "Impossible d’ouvrir le dossier.",
     licensesUnavailable: "Les fichiers de licences tierces ne sont pas disponibles dans cette installation.",
+    dismiss: "Fermer",
 };
 
 const russian: DesktopStrings = {
@@ -496,6 +505,7 @@ const russian: DesktopStrings = {
     retryUnavailable: "Повторная попытка запуска сейчас недоступна.",
     openFolderFailed: "Не удалось открыть папку.",
     licensesUnavailable: "Файлы сторонних лицензий недоступны в этой установке.",
+    dismiss: "Закрыть",
 };
 
 export function stringsFor(locale: string): DesktopStrings {

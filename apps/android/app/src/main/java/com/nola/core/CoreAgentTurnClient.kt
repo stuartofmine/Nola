@@ -22,6 +22,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Normalized events and interactive host callback requests emitted by the unified
@@ -105,17 +108,23 @@ sealed interface CoreAgentTurnEvent {
  * Safe to cancel from any thread; guaranteed to free native memory on completion or cancellation.
  */
 class CoreAgentTurnSession internal constructor(
-    private val handle: Long,
+    initialHandle: Long,
 ) : AutoCloseable {
+    private val handleLock = ReentrantReadWriteLock()
+    @Volatile
+    private var handle: Long = initialHandle
     private val closed = AtomicBoolean(false)
     private val json = NolaJson.Default
 
     fun respond(payload: JsonObject): Boolean {
-        if (closed.get() || handle == 0L) return false
-        val raw = AgentCoreNative.nativeAgentTurnRespond(
-            handle,
-            payload.toString().toByteArray(Charsets.UTF_8),
-        ) ?: return false
+        val raw = handleLock.read {
+            val h = handle
+            if (closed.get() || h == 0L) return false
+            AgentCoreNative.nativeAgentTurnRespond(
+                h,
+                payload.toString().toByteArray(Charsets.UTF_8),
+            )
+        } ?: return false
         val obj = runCatching {
             json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
         }.getOrNull()
@@ -152,15 +161,28 @@ class CoreAgentTurnSession internal constructor(
     )
 
     fun cancel() {
-        if (!closed.get() && handle != 0L) {
-            AgentCoreNative.nativeAgentTurnCancel(handle)
+        handleLock.read {
+            val h = handle
+            if (!closed.get() && h != 0L) {
+                AgentCoreNative.nativeAgentTurnCancel(h)
+            }
         }
     }
 
     override fun close() {
-        if (closed.compareAndSet(false, true) && handle != 0L) {
-            AgentCoreNative.nativeAgentTurnCancel(handle)
-            AgentCoreNative.nativeAgentTurnFree(handle)
+        if (!closed.compareAndSet(false, true)) return
+        handleLock.read {
+            val h = handle
+            if (h != 0L) {
+                AgentCoreNative.nativeAgentTurnCancel(h)
+            }
+        }
+        handleLock.write {
+            val h = handle
+            handle = 0L
+            if (h != 0L) {
+                AgentCoreNative.nativeAgentTurnFree(h)
+            }
         }
     }
 
@@ -168,7 +190,10 @@ class CoreAgentTurnSession internal constructor(
         try {
             while (!closed.get()) {
                 currentCoroutineContext().ensureActive()
-                val raw = AgentCoreNative.nativeAgentTurnPoll(handle, pollWaitMs) ?: break
+                val raw = handleLock.read {
+                    val h = handle
+                    if (closed.get() || h == 0L) null else AgentCoreNative.nativeAgentTurnPoll(h, pollWaitMs)
+                } ?: break
                 val obj = runCatching {
                     json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
                 }.getOrNull() ?: continue

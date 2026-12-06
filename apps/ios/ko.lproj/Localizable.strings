@@ -2452,3 +2452,13 @@
 "activity.personal.today" = "오늘";
 "activity.personal.tomorrow" = "내일";
 "activity.personal.inDays" = "%d일 후";
+"information.hero.total" = "전체 자료";
+"information.hero.notSynced" = "업데이트 없음";
+"information.stat.knowledge" = "지식";
+"information.stat.memory" = "기억";
+"information.stat.sources" = "데이터 소스";
+"information.hero.attention" = "확인 필요";
+"information.hero.attentionSources" = "%d개의 데이터 소스에 확인 또는 동기화가 필요합니다";
+"information.hero.attentionEmpty" = "파일이나 데이터 소스를 추가해 Nola의 배경 지식을 풍부하게 하세요";
+"information.hero.attentionHealthy" = "모두 정상 · 지식과 데이터 소스가 최신 상태입니다";
+"information.section.entries" = "자료 바로가기";

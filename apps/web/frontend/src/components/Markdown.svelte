@@ -3,7 +3,8 @@
     import { STREAMING_TEXT_SELECTION, captureTextSelection } from '../lib/streamingText';
     import StreamingText from './StreamingText.svelte';
     import MermaidDiagram from './MermaidDiagram.svelte';
-    import { StreamingMarkdownCache, highlightCode, isInlineReferenceLink, renderMathExpression } from '../lib/markdown';
+    import SvgDiagram from './SvgDiagram.svelte';
+    import { StreamingMarkdownCache, highlightCode, isInlineReferenceLink, renderMathExpression, serializeTableToMarkdown } from '../lib/markdown';
     import type { InlineNode, MarkdownBlock } from '../lib/markdown';
     import { locale, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -13,6 +14,8 @@
     let selectionQueued = false;
     function preserveSelection() {
         if (selectionQueued || !container) return;
+        const selection = container.ownerDocument.getSelection();
+        if (!selection || selection.isCollapsed) return;
         const restore = captureTextSelection(container);
         if (!restore) return;
         selectionQueued = true;
@@ -73,8 +76,27 @@
         copyGeneration++; clearTimeout(copyTimer); copyNotice = ''; copiedBlockKey = null;
     });
     onDestroy(() => { copyGeneration++; clearTimeout(copyTimer); });
-    function codeBlockKey(scope: string, index: number, language: string | undefined, text: string): string {
-        return `${scope}:${index}:${language ?? ''}:${text.length}:${text.slice(0, 64)}`;
+    function blockKey(node: MarkdownBlock, scope: string, index: number): string {
+        return snapshot.blockIdOf(node) ?? `${scope}:${index}`;
+    }
+    function codeBlockKey(node: MarkdownBlock, scope: string, index: number, language: string | undefined, text: string): string {
+        return `${blockKey(node, scope, index)}:${language ?? ''}:${text.length}:${text.slice(0, 64)}`;
+    }
+    type TableBlock = Extract<MarkdownBlock, { kind: 'table' }>;
+    let expandedTable = $state<TableBlock | null>(null);
+    let expandedTableKey = $state<string>('');
+    let tableDialog = $state<HTMLDialogElement>();
+    function openTableModal(node: TableBlock, key: string) {
+        expandedTable = node;
+        expandedTableKey = key;
+        void tick().then(() => {
+            if (tableDialog && !tableDialog.open) tableDialog.showModal();
+        });
+    }
+    function closeTableModal() {
+        tableDialog?.close();
+        expandedTable = null;
+        expandedTableKey = '';
     }
     async function copy(text: string, blockKey: string) {
         const generation = ++copyGeneration;
@@ -96,8 +118,8 @@
 
 {#snippet inlines(nodes: InlineNode[], live: boolean)}
     {#each nodes as node}
-        {#if node.kind === 'text'}{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
-        {:else if node.kind === 'code'}<code>{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
+        {#if node.kind === 'text'}{#if live}{@const vp = prefix(node, node.text.length)}{#if vp < node.text.length}<StreamingText text={node.text} streaming={true} visiblePrefix={vp} />{:else}{node.text}{/if}{:else}{node.text}{/if}
+        {:else if node.kind === 'code'}<code>{#if live}{@const vp = prefix(node, node.text.length)}{#if vp < node.text.length}<StreamingText text={node.text} streaming={true} visiblePrefix={vp} />{:else}{node.text}{/if}{:else}{node.text}{/if}</code>
         {:else if node.kind === 'math'}<span class="math-inline">{@html renderMathExpression(node.text)}</span>
         {:else if node.kind === 'strong'}<strong>{@render inlines(node.children, live)}</strong>
         {:else if node.kind === 'em'}<em>{@render inlines(node.children, live)}</em>
@@ -114,19 +136,22 @@
 {/snippet}
 
 {#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean, scope: string)}
-    {#each nodes as node, blockIndex}
+    {#each nodes as node, blockIndex (blockKey(node, scope, blockIndex))}
+        {@const bKey = blockKey(node, scope, blockIndex)}
         {#if node.kind === 'paragraph'}<p>{@render inlines(node.children, live)}</p>
         {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`}>{@render inlines(node.children, live)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
-        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, live, `${scope}.q${blockIndex}`)}</blockquote>
+        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, live, `${bKey}.q`)}</blockquote>
         {:else if node.kind === 'code'}
             {#if node.language?.toLowerCase() === 'mermaid' && !live}
                 <MermaidDiagram source={node.text} />
+            {:else if node.language?.toLowerCase() === 'svg' && !live}
+                <SvgDiagram source={node.text} />
             {:else}
-            {@const key = codeBlockKey(scope, blockIndex, node.language, node.text)}
+            {@const key = codeBlockKey(node, scope, blockIndex, node.language, node.text)}
             <div class="code-block"><div class="code-header"><span>{node.language || t($locale, 'shell.markdown.code')}</span><button type="button" onclick={() => copy(node.text, key)}>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button></div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->
-                <pre tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
+                <pre tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if live}{@const vp = prefix(node, node.text.length)}{#if vp < node.text.length}<StreamingText text={node.text} streaming={true} visiblePrefix={vp} />{:else}{node.text}{/if}{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
             </div>
             {/if}
         {:else if node.kind === 'math'}
@@ -135,20 +160,47 @@
             <svelte:element this={node.ordered ? 'ol' : 'ul'} start={node.ordered ? node.start : undefined}>
                 {#each node.items as item, itemIndex}<li class:task={item.checked !== undefined}>
                     {#if item.checked !== undefined}<input type="checkbox" checked={item.checked} disabled aria-label={t($locale, item.checked ? 'shell.markdown.completed' : 'shell.markdown.incomplete')} />{/if}
-                    <div>{@render renderBlocks(item.children, live, `${scope}.l${blockIndex}.${itemIndex}`)}</div>
+                    <div>{@render renderBlocks(item.children, live, `${bKey}.l${itemIndex}`)}</div>
                 </li>{/each}
             </svelte:element>
         {:else if node.kind === 'table'}
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll wide tables.) -->
-            <div class="table-scroll" tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.table')}><table>
-                <thead><tr>{#each node.header as cell, index}<th scope="col" style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, live)}</th>{/each}</tr></thead>
-                <tbody>{#each node.rows as row}<tr>{#each row as cell, index}<td style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, live)}</td>{/each}</tr>{/each}</tbody>
-            </table></div>
+            {@const tKey = `${bKey}:table:${node.header.length}:${node.rows.length}`}
+            <div class="table-card">
+                <div class="table-header">
+                    <span>{t($locale, 'shell.markdown.table_label')}</span>
+                    <div class="table-actions">
+                        <button type="button" onclick={() => copy(serializeTableToMarkdown(node.header, node.rows, node.align), tKey)}>{t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button>
+                        <button type="button" onclick={() => openTableModal(node, tKey)} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
+                    </div>
+                </div>
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll wide tables.) -->
+                <div class="table-scroll" tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.table')}><table>
+                    <thead><tr>{#each node.header as cell, index}<th scope="col" style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, live)}</th>{/each}</tr></thead>
+                    <tbody>{#each node.rows as row}<tr>{#each row as cell, index}<td style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, live)}</td>{/each}</tr>{/each}</tbody>
+                </table></div>
+            </div>
         {/if}
     {/each}
 {/snippet}
 
 <div class="markdown" bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false, 's')}{#if snapshot.tailBlocks.length}{@render renderBlocks(snapshot.tailBlocks, streaming, 't')}{/if}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+{#if expandedTable}
+    <dialog bind:this={tableDialog} class="table-modal" onclose={closeTableModal} onclick={e => { if (e.target === tableDialog) closeTableModal(); }}>
+        <div class="table-modal-head">
+            <span>{t($locale, 'shell.markdown.table_label')}</span>
+            <div class="table-actions">
+                <button type="button" onclick={() => expandedTable && copy(serializeTableToMarkdown(expandedTable.header, expandedTable.rows, expandedTable.align), expandedTableKey)}>{t($locale, copiedBlockKey === expandedTableKey ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button>
+                <button type="button" onclick={closeTableModal}>{t($locale, 'a2ui.close')}</button>
+            </div>
+        </div>
+        <div class="table-modal-body">
+            <table>
+                <thead><tr>{#each expandedTable.header as cell, index}<th scope="col" style:text-align={expandedTable.align[index] ?? 'left'}>{@render inlines(cell, false)}</th>{/each}</tr></thead>
+                <tbody>{#each expandedTable.rows as row}<tr>{#each row as cell, index}<td style:text-align={expandedTable.align[index] ?? 'left'}>{@render inlines(cell, false)}</td>{/each}</tr>{/each}</tbody>
+            </table>
+        </div>
+    </dialog>
+{/if}
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }
@@ -303,13 +355,46 @@
     .markdown :global(.math-it) { font-style: italic; }
     .markdown :global(.math-bb) { font-weight: 600; letter-spacing: .04em; }
     .markdown :global(.math-cal) { font-style: italic; font-family: Georgia, serif; }
-    .markdown :global(a.inline-reference) { color: var(--muted); font-size: .8125rem; font-weight: 400; text-decoration: none; text-underline-offset: .15em; }
-    .markdown :global(a.inline-reference:hover), .markdown :global(a.inline-reference:focus-visible) { color: var(--content); text-decoration: underline; }
+    .markdown :global(a.inline-reference) {
+        display: inline-flex;
+        align-items: center;
+        min-height: 26px;
+        padding: 2px 8px;
+        margin: 0 2px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--muted) 12%, transparent);
+        color: var(--muted);
+        font-size: .84rem;
+        font-weight: 400;
+        line-height: 1.3;
+        text-decoration: none;
+        vertical-align: baseline;
+        cursor: pointer;
+        transition: background-color 140ms ease, color 140ms ease;
+    }
+    .markdown :global(a.inline-reference:hover), .markdown :global(a.inline-reference:focus-visible) {
+        background: color-mix(in srgb, var(--muted) 22%, transparent);
+        color: var(--content);
+        text-decoration: none;
+    }
     .markdown :global(a.inline-reference strong) { font-weight: 400; }
-    .table-scroll { overflow-x: auto; margin: 1em 0; border: 1px solid var(--border); border-radius: 8px; }
-    table { border-collapse: collapse; min-width: 100%; font-size: .95em; }
-    th, td { padding: 8px 12px; border-bottom: 1px solid var(--border); min-width: 64px; vertical-align: top; }
-    th { background: var(--canvas); font-weight: 600; } td { background: var(--surface); } tbody tr:last-child td { border-bottom: 0; }
+    .table-card { margin: 1em 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+    .table-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 10px 5px 12px; background: var(--canvas); border-bottom: 1px solid var(--border); font-size: .82em; font-weight: 500; color: var(--muted); }
+    .table-actions { display: flex; align-items: center; gap: 6px; }
+    .table-header button, .table-modal-head button { padding: 3px 9px; min-height: 28px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; cursor: pointer; }
+    .table-header button:hover, .table-modal-head button:hover { color: var(--content); border-color: var(--outline); }
+    .table-scroll { overflow-x: auto; }
+    table { border-collapse: collapse; min-width: 100%; font-size: .92em; line-height: 1.55; }
+    th, td { padding: 10px 14px; border-bottom: 1px solid var(--border); min-width: 108px; max-width: 380px; vertical-align: top; overflow-wrap: break-word; }
+    th { background: color-mix(in srgb, var(--canvas) 75%, var(--surface)); font-weight: 600; white-space: nowrap; }
+    td { background: var(--surface); }
+    tbody tr:hover td { background: color-mix(in srgb, var(--canvas) 55%, var(--surface)); }
+    tbody tr:last-child td { border-bottom: 0; }
+    .table-modal { width: min(94vw, 1240px); max-height: 88vh; padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--content); box-shadow: 0 24px 64px rgba(0,0,0,.32); }
+    .table-modal::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(4px); }
+    .table-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); font-size: .88em; font-weight: 600; color: var(--muted); }
+    .table-modal-body { overflow: auto; max-height: calc(88vh - 52px); }
+    .table-modal-body th, .table-modal-body td { max-width: 520px; }
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; }
     .copy-notice { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
     @media (pointer: coarse) { .code-header button { min-height: 44px; } }

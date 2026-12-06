@@ -108,6 +108,22 @@ struct MacConversationModelSettingsView: View {
         let preference: String
     }
 
+    private var promptTemplateOptions: [(UUID?, String)] {
+        var result: [(UUID?, String)] = [(nil, String(localized: "None"))]
+        for template in promptTemplates.templates {
+            result.append((template.id, template.name))
+        }
+        return result
+    }
+
+    private var wireProtocolOptions: [(MacModelWireProtocol?, String)] {
+        var result: [(MacModelWireProtocol?, String)] = [(nil, String(localized: "Use model defaults"))]
+        for proto in MacModelWireProtocol.allCases {
+            result.append((proto, proto.title))
+        }
+        return result
+    }
+
     private var reasoningValidationInput: ReasoningValidationInput {
         ReasoningValidationInput(
             isRemoteHost: model.executionHost == .remote,
@@ -137,6 +153,39 @@ struct MacConversationModelSettingsView: View {
         }.value
     }
 
+    private func saveSettings() {
+        guard !isSaving, invalidNumericFields.isEmpty else { return }
+        let resolved = draft.applying(to: inheritedParameters)
+        let isLocalModel = model.selectedModelOption?.isLocal == true
+        let contextRange = isLocalModel
+            ? ModelParameterLimits.localContextTokens
+            : ModelParameterLimits.remoteContextTokens
+        let seedText = resolved.seed.map(String.init) ?? ""
+        if let error = MacModelParameterValidation.message(
+            parameters: resolved,
+            seedText: seedText,
+            isLocal: isLocalModel,
+            contextRange: contextRange
+        ) {
+            validationError = error
+            return
+        }
+        let validationInput = reasoningValidationInput
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            if let error = await evaluateReasoningValidationError(validationInput) {
+                reasoningValidationError = error
+                validationError = error
+                return
+            }
+            if model.executionHost == .remote { draft.wireProtocol = nil }
+            model.conversationModelOverride = draft
+            if promptTemplateID != initialPromptTemplateID { model.selectPromptTemplate(promptTemplateID) }
+            dismiss()
+        }
+    }
+
     private func refreshReasoningValidation(_ input: ReasoningValidationInput) async {
         reasoningValidationGeneration &+= 1
         let generation = reasoningValidationGeneration
@@ -161,8 +210,7 @@ struct MacConversationModelSettingsView: View {
                     title: String(localized: "Prompt"),
                     identifier: "mac-model-prompt-template",
                     selection: $promptTemplateID,
-                    options: [(UUID?.none, String(localized: "None"))]
-                        + promptTemplates.templates.map { (Optional($0.id), $0.name) }
+                    options: promptTemplateOptions
                 )
                 Button(String(localized: "Open Prompt Library")) { openWindow(id: "prompt-library") }
 
@@ -170,8 +218,7 @@ struct MacConversationModelSettingsView: View {
                     MacSelectionDropdownBar(
                         title: String(localized: "API protocol"),
                         selection: $draft.wireProtocol,
-                        options: [(MacModelWireProtocol?.none, String(localized: "Use model defaults"))]
-                            + MacModelWireProtocol.allCases.map { (Optional($0), $0.title) }
+                        options: wireProtocolOptions
                     )
                     if !draftReasoning.options.isEmpty || draft.reasoningPreference != nil || reasoningValidationError != nil {
                         MacSelectionDropdownBar(
@@ -264,34 +311,8 @@ struct MacConversationModelSettingsView: View {
                     if hasUnsavedChanges { showsDiscardConfirmation = true }
                     else { dismiss() }
                 }.keyboardShortcut(.cancelAction)
-                Button(String(localized: "Save")) {
-                    guard !isSaving, invalidNumericFields.isEmpty else { return }
-                    let resolved = draft.applying(to: inheritedParameters)
-                    let isLocalModel = model.selectedModelOption?.isLocal == true
-                    if let error = MacModelParameterValidation.message(
-                        parameters: resolved,
-                        seedText: resolved.seed.map(String.init) ?? "",
-                        isLocal: isLocalModel,
-                        contextRange: isLocalModel ? ModelParameterLimits.localContextTokens : ModelParameterLimits.remoteContextTokens
-                    ) {
-                        validationError = error
-                        return
-                    }
-                    let validationInput = reasoningValidationInput
-                    isSaving = true
-                    Task { @MainActor in
-                        defer { isSaving = false }
-                        if let error = await evaluateReasoningValidationError(validationInput) {
-                            reasoningValidationError = error
-                            validationError = error
-                            return
-                        }
-                        if model.executionHost == .remote { draft.wireProtocol = nil }
-                        model.conversationModelOverride = draft
-                        if promptTemplateID != initialPromptTemplateID { model.selectPromptTemplate(promptTemplateID) }
-                        dismiss()
-                    }
-                }.keyboardShortcut(.return, modifiers: .command)
+                Button(String(localized: "Save"), action: saveSettings)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!invalidNumericFields.isEmpty || isSaving)
             }
         }.padding(24).frame(minWidth: 440, idealWidth: 520, maxWidth: 680)

@@ -436,8 +436,8 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         let mut acc = SseResponseAccumulator::new();
-        // index -> (kind, id_or_sig, name, buffer)
-        let mut blocks: BTreeMap<usize, (String, String, String, String)> = BTreeMap::new();
+        // index -> (kind, id_or_sig, name, buffer, saw_input_delta)
+        let mut blocks: BTreeMap<usize, (String, String, String, String, bool)> = BTreeMap::new();
 
         for_each_sse_frame(reader, cancel, |frame| {
             let SseFrame::Json { event, payload } = frame else {
@@ -498,6 +498,17 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                                 }
                             }
                             "tool_use" if !name.is_empty() => {
+                                if let Some(input_val) = cb.get("input") {
+                                    let is_non_empty = match input_val {
+                                        Value::Object(map) => !map.is_empty(),
+                                        Value::Null => false,
+                                        Value::String(s) => !s.is_empty(),
+                                        _ => true,
+                                    };
+                                    if is_non_empty {
+                                        init_buf = input_val.to_string();
+                                    }
+                                }
                                 on_delta(ModelStreamDelta::ToolCallStart {
                                     call_id: id_or_sig.clone(),
                                     name: name.clone(),
@@ -505,7 +516,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                             }
                             _ => {}
                         }
-                        blocks.insert(idx, (btype, id_or_sig, name, init_buf));
+                        blocks.insert(idx, (btype, id_or_sig, name, init_buf, false));
                     }
                 }
                 "content_block_delta" => {
@@ -538,6 +549,10 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                             "input_json_delta" => {
                                 if let Some(j) = str_field(delta, "partial_json") {
                                     if let Some(b) = blocks.get_mut(&idx) {
+                                        if !b.4 {
+                                            b.3.clear();
+                                            b.4 = true;
+                                        }
                                         b.3.push_str(j);
                                         on_delta(ModelStreamDelta::ToolCallArgsDelta {
                                             call_id: b.1.clone(),
@@ -579,11 +594,12 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         })?;
 
         acc.require_terminal("anthropic SSE stream ended prematurely without message_stop")?;
+        acc.flush_text(on_delta);
 
         let mut tool_calls = Vec::new();
         let mut cont_blocks = Vec::new();
         let allow_tools = allows_tool_calls(acc.stop_reason);
-        for (_, (btype, id_or_sig, name, buf)) in blocks {
+        for (_, (btype, id_or_sig, name, buf, _)) in blocks {
             match btype.as_str() {
                 "text" if !buf.is_empty() => cont_blocks.push(json!({"type": "text", "text": buf})),
                 "thinking" if !id_or_sig.trim().is_empty() => cont_blocks.push(json!({
@@ -595,7 +611,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     "type": "redacted_thinking",
                     "data": buf
                 })),
-                "tool_use" if allow_tools => {
+                "tool_use" if allow_tools && !name.is_empty() => {
                     let parsed = parse_tool_arguments(&buf)?;
                     cont_blocks.push(json!({
                         "type": "tool_use",
@@ -675,5 +691,46 @@ mod tests {
                 other => panic!("expected LlmError::Status({expected_status}), got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn anthropic_sse_preserves_initial_tool_input_and_flushes_trailing_text() {
+        let adapter = AnthropicMessagesAdapter;
+        let route = ModelRouteConfig {
+            connection_id: "test".into(),
+            endpoint: "https://api.anthropic.com".into(),
+            protocol: ModelProtocol::AnthropicMessages,
+            model: "claude-sonnet-4-5".into(),
+            api_key: "test-key".into(),
+            context_window: 200_000,
+            compact_threshold_tokens: None,
+            max_output_tokens: Some(8_192),
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            capabilities: nola_types::ModelCapabilities::default(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+        };
+        let sse = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":10}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"2 < 3 and x <\"}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"README.md\"}}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":20}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        let mut cursor = Cursor::new(sse.as_bytes());
+        let mut streamed_text = String::new();
+        let resp = adapter
+            .parse_sse_stream_cancellable(&route, &mut cursor, None, &mut |delta| {
+                if let ModelStreamDelta::Text(t) = delta {
+                    streamed_text.push_str(&t);
+                }
+            })
+            .unwrap();
+        assert_eq!(streamed_text, "2 < 3 and x <");
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].name, "read_file");
+        assert_eq!(resp.tool_calls[0].arguments["path"], "README.md");
     }
 }

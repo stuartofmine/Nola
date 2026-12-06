@@ -1,7 +1,6 @@
 <script lang="ts">
     import { onMount } from 'svelte';
     import { loadV2Messages } from '../lib/v2Chat';
-    import { markdownPlainText } from '../lib/markdown';
 
     let { conversationId, version }: { conversationId: string; version: string } = $props();
     let element: HTMLSpanElement;
@@ -9,6 +8,20 @@
     let preview = $state('');
     let completed = '';
     const identity = $derived(JSON.stringify([conversationId, version]));
+
+    function stripMarkdownPreview(raw: string): string {
+        return raw
+            .slice(0, 640)
+            .replace(/```[\w-]*\n?/g, ' ')
+            .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+            .replace(/`([^`]+)`/g, '$1')
+            .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
+            .replace(/[*_~]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 240);
+    }
 
     onMount(() => {
         const observer = new IntersectionObserver(entries => {
@@ -30,25 +43,25 @@
         if (!visible || completed === key) return;
         const controller = new AbortController();
         const current = () => !controller.signal.aborted && identity === key && conversationId === id;
-        void loadV2Messages(id, controller.signal)
+        void loadV2Messages(id, controller.signal, 1)
             .then(messages => {
                 if (!current()) return;
                 let latest = '';
                 for (let i = messages.length - 1; i >= 0; i--) {
                     const m = messages[i];
                     if (m.role === 'system' || !m.content) continue;
-                    const text = (m.role === 'assistant' ? markdownPlainText(m.content) : m.content).trim();
+                    const text = m.role === 'assistant'
+                        ? stripMarkdownPreview(m.content)
+                        : m.content.replace(/\s+/g, ' ').trim().slice(0, 240);
                     if (text) {
                         latest = text;
                         break;
                     }
                 }
-                preview = latest ? latest.replace(/\s+/g, ' ').slice(0, 240) : '';
+                preview = latest;
+                completed = key;
             })
-            .catch(() => {})
-            .finally(() => {
-                if (current()) completed = key;
-            });
+            .catch(() => {});
         return () => controller.abort();
     });
 </script>

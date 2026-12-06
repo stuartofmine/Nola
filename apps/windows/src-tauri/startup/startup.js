@@ -44,13 +44,26 @@ async function update() {
     if (state.page) {
         // Both templates come from compiled localization resources. Runtime errors are plain text.
         const doc = new DOMParser().parseFromString(state.page, "text/html");
-        document.head.querySelector("style")?.remove();
-        document.head.append(doc.querySelector("style"));
-        document.querySelector("main").replaceWith(doc.querySelector("main"));
-        document.documentElement.lang = state.language;
-        document.title = doc.title;
+        const nextStyle = doc.querySelector("style");
+        if (nextStyle && document.head) {
+            document.head.querySelector("style")?.remove();
+            document.head.append(nextStyle);
+        }
+        const currentMain = document.querySelector("main");
+        const nextMain = doc.querySelector("main");
+        if (currentMain && nextMain) {
+            currentMain.replaceWith(nextMain);
+        } else if (nextMain && document.body) {
+            document.body.append(nextMain);
+        }
+        if (typeof state.language === "string" && state.language) {
+            document.documentElement.lang = state.language;
+        }
+        if (doc.title) {
+            document.title = doc.title;
+        }
         const detail = document.querySelector(".detail");
-        if (detail) detail.textContent = state.failure;
+        if (detail) detail.textContent = state.failure ?? "";
         function bindAction(id, command) {
             const button = document.getElementById(id);
             if (!button) return;
@@ -60,11 +73,13 @@ async function update() {
                 const hadFocus = document.activeElement === button;
                 button.disabled = true;
                 button.setAttribute("aria-busy", "true");
-                feedback.textContent = "";
+                if (feedback) feedback.textContent = "";
                 try {
                     await invoke(command);
                 } catch (error) {
-                    feedback.textContent = error instanceof Error ? error.message : String(error);
+                    if (feedback) {
+                        feedback.textContent = error instanceof Error ? error.message : String(error);
+                    }
                 } finally {
                     button.disabled = false;
                     button.removeAttribute("aria-busy");

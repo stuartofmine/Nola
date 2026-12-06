@@ -2452,3 +2452,13 @@
 "activity.personal.today" = "今天";
 "activity.personal.tomorrow" = "明天";
 "activity.personal.inDays" = "%d 天後";
+"information.hero.total" = "資料總數";
+"information.hero.notSynced" = "尚未更新";
+"information.stat.knowledge" = "知識點";
+"information.stat.memory" = "長期記憶";
+"information.stat.sources" = "資料來源";
+"information.hero.attention" = "需要關注";
+"information.hero.attentionSources" = "%d 項資料來源待驗證或同步，點擊查看";
+"information.hero.attentionEmpty" = "新增文件或資料來源，讓 Nola 更懂你的背景與資料";
+"information.hero.attentionHealthy" = "一切就緒 · 所有資料與資料來源均保持同步";
+"information.section.entries" = "資料入口";

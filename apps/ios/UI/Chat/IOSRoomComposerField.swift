@@ -56,6 +56,7 @@ struct IOSRoomComposerField: UIViewRepresentable {
             if parent.hasMarkedText != marked {
                 parent.hasMarkedText = marked
             }
+            guard !marked else { return }
             let updated = textView.text ?? ""
             guard parent.text != updated else { return }
             parent.text = updated

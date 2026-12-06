@@ -112,19 +112,61 @@ nonisolated struct IOSConversationListPreview: Sendable {
         do {
             let window = try runtime.loadConversationProjectionWindowV1(id: entry.canonicalID,
                 beforeOrdinal: nil, limit: 2, contentByteLimit: 4096)
-            let text = await MainActor.run {
-                IOSConversationProjectionPresenter.messages(from: window.projection)
-                    .last { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.content ?? ""
-            }
-            result.message = text.components(separatedBy: .newlines).map { line in
-                (try? AttributedString(markdown: line)).map { String($0.characters) } ?? line
-            }.joined(separator: " ")
+            let text = Self.extractLastPreviewText(from: window.projection)
+            result.message = Self.flattenMarkdownPreview(text)
             result.hasCurrentMessage = true
         } catch {
             result.message = previous?.message ?? ""
             result.error = error.localizedDescription
         }
         return result
+    }
+
+    private static func extractLastPreviewText(from projection: IOSConversationProjectionV1) -> String {
+        let byID = Dictionary(uniqueKeysWithValues: projection.messages.map { ($0.messageID, $0) })
+        var seen = Set<String>()
+        let orderedIDs = (
+            projection.surface.committedMessageIDs
+                + [projection.surface.liveMessageID].compactMap { $0 }
+                + projection.messages.map(\.messageID)
+        ).filter { seen.insert($0).inserted }
+
+        for id in orderedIDs.reversed() {
+            guard let message = byID[id], message.role != .system else { continue }
+            let joined = message.parts.compactMap { part -> String? in
+                if case .text(let value) = part, value.isDisclosed {
+                    return value.markdown
+                }
+                return nil
+            }.joined(separator: "\n")
+            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return joined
+            }
+        }
+        return ""
+    }
+
+    private static func flattenMarkdownPreview(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let slice = trimmed.count > 320 ? String(trimmed.prefix(320)) : trimmed
+        var out = String()
+        out.reserveCapacity(slice.count)
+        var lastWasSpace = false
+        for ch in slice {
+            if ch.isNewline || ch == "\t" || ch == " " {
+                if !lastWasSpace {
+                    out.append(" ")
+                    lastWasSpace = true
+                }
+            } else if ch == "*" || ch == "`" || ch == "#" || ch == "_" || ch == "~" {
+                continue
+            } else {
+                out.append(ch)
+                lastWasSpace = false
+            }
+        }
+        return out.trimmingCharacters(in: .whitespaces)
     }
 }
 

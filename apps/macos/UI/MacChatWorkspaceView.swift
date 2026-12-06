@@ -1128,7 +1128,7 @@ struct MacChatWorkspaceView: View {
                         isSidebarDividerHovered = false
                     }
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
                                 let start = sidebarDragStartWidth
                                     ?? sidebarWidth(availableWidth: availableWidth)
@@ -1149,6 +1149,7 @@ struct MacChatWorkspaceView: View {
                                 )
                                 liveSidebarDragWidth = nil
                                 sidebarDragStartWidth = nil
+                                isSidebarDividerHovered = false
                             }
                     )
             }
@@ -1176,6 +1177,7 @@ struct MacChatWorkspaceView: View {
                 return .handled
             }
             .focusable()
+            .focusEffectDisabled(true)
             .help(String(localized: "Drag to resize the sidebar"))
     }
 
@@ -1202,7 +1204,7 @@ struct MacChatWorkspaceView: View {
                         isInspectorDividerHovered = false
                     }
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
                                 let start = inspectorDragStartWidth
                                     ?? inspectorWidth(availableWidth: availableWidth)
@@ -1220,6 +1222,7 @@ struct MacChatWorkspaceView: View {
                                 )
                                 liveInspectorDragWidth = nil
                                 inspectorDragStartWidth = nil
+                                isInspectorDividerHovered = false
                             }
                     )
             }
@@ -1239,6 +1242,7 @@ struct MacChatWorkspaceView: View {
                 return .handled
             }
             .focusable()
+            .focusEffectDisabled(true)
             .help(String(localized: "Drag to resize the inspector"))
     }
 

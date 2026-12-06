@@ -388,8 +388,7 @@ pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
     let reasoning_effort = meta.str_or(&["reasoningEffort"], "automatic");
     let knowledge = load_conversation_knowledge(store, &s.id);
     let token_usage = session_usage_json(store, &s.id);
-    let (reconstructed_msgs, _) = reconstruct_v2_messages(store, &s.id);
-    let msg_count = reconstructed_msgs.len();
+    let msg_count = reconstruct_v2_messages_inner(store, &s.id, false, false).0.len();
 
     json!({
         "conversationId": s.id,
@@ -455,24 +454,37 @@ impl<'a> TurnToolHistory<'a> {
 
 /// Reconstruct clean v2 conversation messages from persisted `session_events` for history reload.
 pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Value>, Vec<Value>) {
+    reconstruct_v2_messages_inner(store, conversation_id, true, true)
+}
+
+/// Reconstruct clean v2 conversation messages without serializing unused `raw_events`.
+pub fn reconstruct_v2_messages_only(store: &Store, conversation_id: &str) -> Vec<Value> {
+    reconstruct_v2_messages_inner(store, conversation_id, false, true).0
+}
+
+fn reconstruct_v2_messages_inner(
+    store: &Store,
+    conversation_id: &str,
+    include_raw_events: bool,
+    hydrate_surfaces: bool,
+) -> (Vec<Value>, Vec<Value>) {
     let events = match store.events_after(conversation_id, 0, i64::MAX as usize) {
         Ok(EventPage::Events(ev)) => ev,
         _ => Vec::new(),
     };
-    let live_surfaces: std::collections::HashMap<(String, u64), Value> =
-        nola_modules::a2ui::list_conversation_surfaces(store, conversation_id)
-            .into_iter()
-            .filter_map(|snap| {
-                let key = (snap.identity.surface_id.clone(), snap.identity.generation);
-                serde_json::to_value(snap).ok().map(|v| (key, v))
-            })
-            .collect();
+    let mut live_surfaces_cache: Option<std::collections::HashMap<(String, u64), Value>> = None;
     let mut messages: Vec<Value> = Vec::new();
-    let mut raw_events: Vec<Value> = Vec::new();
+    let mut raw_events: Vec<Value> = if include_raw_events {
+        Vec::with_capacity(events.len())
+    } else {
+        Vec::new()
+    };
     let mut last_was_turn_completed = false;
     let mut turn_tools = TurnToolHistory::default();
     for ev in &events {
-        raw_events.push(serde_json::to_value(ev).unwrap_or(json!({})));
+        if include_raw_events {
+            raw_events.push(serde_json::to_value(ev).unwrap_or(json!({})));
+        }
         match ev.kind.as_str() {
             "tool_started" | "tool_finished" => turn_tools.record(ev),
             "user_message" | "chat_user" => {
@@ -536,30 +548,48 @@ pub fn reconstruct_v2_messages(store: &Store, conversation_id: &str) -> (Vec<Val
                     .cloned()
                     .unwrap_or(Value::Array(recorded));
                 let ui_surfaces = match ev.payload.arr_any(&["uiSurfaces"]) {
-                    Some(arr) if !arr.is_empty() && !live_surfaces.is_empty() => {
-                        let hydrated: Vec<Value> = arr
-                            .iter()
-                            .map(|surf| {
-                                let conv = surf
-                                    .pointer("/identity/owner/conversation_id")
-                                    .and_then(Value::as_str);
-                                let sid = surf
-                                    .pointer("/identity/surface_id")
-                                    .and_then(Value::as_str);
-                                let gen = surf
-                                    .pointer("/identity/generation")
-                                    .and_then(Value::as_u64);
-                                if let (Some(c), Some(s), Some(g)) = (conv, sid, gen) {
-                                    if c == conversation_id {
-                                        if let Some(live) = live_surfaces.get(&(s.to_string(), g)) {
-                                            return live.clone();
+                    Some(arr) if !arr.is_empty() && hydrate_surfaces => {
+                        let live_surfaces = live_surfaces_cache.get_or_insert_with(|| {
+                            nola_modules::a2ui::list_conversation_surfaces(store, conversation_id)
+                                .into_iter()
+                                .filter_map(|snap| {
+                                    let key = (
+                                        snap.identity.surface_id.clone(),
+                                        snap.identity.generation,
+                                    );
+                                    serde_json::to_value(snap).ok().map(|v| (key, v))
+                                })
+                                .collect()
+                        });
+                        if live_surfaces.is_empty() {
+                            Value::Array(arr.clone())
+                        } else {
+                            let hydrated: Vec<Value> = arr
+                                .iter()
+                                .map(|surf| {
+                                    let conv = surf
+                                        .pointer("/identity/owner/conversation_id")
+                                        .and_then(Value::as_str);
+                                    let sid = surf
+                                        .pointer("/identity/surface_id")
+                                        .and_then(Value::as_str);
+                                    let gen = surf
+                                        .pointer("/identity/generation")
+                                        .and_then(Value::as_u64);
+                                    if let (Some(c), Some(s), Some(g)) = (conv, sid, gen) {
+                                        if c == conversation_id {
+                                            if let Some(live) =
+                                                live_surfaces.get(&(s.to_string(), g))
+                                            {
+                                                return live.clone();
+                                            }
                                         }
                                     }
-                                }
-                                surf.clone()
-                            })
-                            .collect();
-                        Value::Array(hydrated)
+                                    surf.clone()
+                                })
+                                .collect();
+                            Value::Array(hydrated)
+                        }
                     }
                     Some(arr) => Value::Array(arr.clone()),
                     None => json!([]),

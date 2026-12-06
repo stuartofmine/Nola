@@ -69,7 +69,10 @@ if (window.top === window && location.protocol === "http:" && location.hostname 
         text.textContent = message;
         const close = document.createElement("button");
         close.type = "button";
-        close.setAttribute("aria-label", "Dismiss");
+        const dismissLabel = payload && typeof payload.dismissLabel === "string" && payload.dismissLabel.trim()
+            ? payload.dismissLabel.trim()
+            : "Dismiss";
+        close.setAttribute("aria-label", dismissLabel);
         close.textContent = "×";
         close.style.cssText = [
             "flex:none",

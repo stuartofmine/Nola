@@ -418,7 +418,12 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var localModelCatalogCache: (revision: Int, catalog: MacChatModelCatalog?, defaultJSON: String?, failed: Bool)?
     @ObservationIgnored private var localModelResolutionCache: (revision: Int, intent: MacChatModelIntent, resolution: MacChatModelResolution)?
     @ObservationIgnored private var remoteDisplayConfigurationCache: (revision: Int, profileID: String, configuration: MacAppleChatConfiguration?)?
+    @ObservationIgnored private var remoteDisplayConfigLoadKey: (revision: Int, profileID: String)?
     @ObservationIgnored private var localModelParametersCache: [String: (revision: Int, parameters: ModelParameters)] = [:]
+    @ObservationIgnored private var localModelParametersLoadKeys: Set<String> = []
+    private var displayModelMetadataRevision = 0
+    @ObservationIgnored private var planModePersistSequenceByConversation: [String: UInt64] = [:]
+    @ObservationIgnored private var planModePersistTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingDraftSaveTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var v2DeltaFlushTask: Task<Void, Never>?
     @ObservationIgnored private var v2PendingTextDelta: String = ""
@@ -702,8 +707,28 @@ final class MacWorkspaceModel {
     private var userInputWaitLoadErrors: [String: String] = [:]
     private(set) var userInputWaitErrors: [String: String] = [:]
     var resolvingUserInputWaitIDs: Set<String> = []
-    var isResolvingPermission = false
-    @ObservationIgnored private var permissionResolutionToken: UUID?
+    private struct PermissionResolutionKey: Hashable {
+        let conversationID: String
+        let requestID: String
+    }
+
+    private var resolvingPermissionKeys: Set<PermissionResolutionKey> = []
+    @ObservationIgnored private var permissionResolutionTokens: [PermissionResolutionKey: UUID] = [:]
+    var isResolvingPermission: Bool {
+        guard let conversationID = pendingRemoteConversationID,
+              let requestID = pendingRemotePermission?.id else {
+            return false
+        }
+        return resolvingPermissionKeys.contains(
+            PermissionResolutionKey(conversationID: conversationID, requestID: requestID)
+        )
+    }
+
+    func isResolvingPermission(conversationID: String, requestID: String) -> Bool {
+        resolvingPermissionKeys.contains(
+            PermissionResolutionKey(conversationID: conversationID, requestID: requestID)
+        )
+    }
     private(set) var permissionResolutionErrors: [String: String] = [:]
     var selectedPermissionResolutionError: String? {
         selectedConversationID.flatMap { permissionResolutionErrors[$0] }
@@ -1998,6 +2023,7 @@ final class MacWorkspaceModel {
 
     var selectedRemoteConfiguration: MacAppleChatConfiguration? {
         _ = modelConfigurationRevision
+        _ = displayModelMetadataRevision
         guard executionHost != .remote, let option = selectedModelOption, !option.isLocal else { return nil }
         let profileID = option.configurationID ?? option.modelID
         // This is presentation only. Launch admission still resolves and
@@ -2006,9 +2032,27 @@ final class MacWorkspaceModel {
            cached.revision == modelConfigurationRevision, cached.profileID == profileID {
             return cached.configuration
         }
-        let configuration = MacAppleChatConfigurationStore(applicationPort: modelApplication).load(model: profileID)
-        remoteDisplayConfigurationCache = (modelConfigurationRevision, profileID, configuration)
-        return configuration
+        let revision = modelConfigurationRevision
+        if remoteDisplayConfigLoadKey?.revision != revision || remoteDisplayConfigLoadKey?.profileID != profileID {
+            remoteDisplayConfigLoadKey = (revision, profileID)
+            let port = modelApplication
+            Task { @MainActor [weak self] in
+                let configuration = await Task.detached(priority: .userInitiated) {
+                    MacAppleChatConfigurationStore(applicationPort: port).load(model: profileID)
+                }.value
+                guard let self, self.modelConfigurationRevision == revision else { return }
+                self.remoteDisplayConfigurationCache = (revision, profileID, configuration)
+                if self.remoteDisplayConfigLoadKey?.revision == revision,
+                   self.remoteDisplayConfigLoadKey?.profileID == profileID {
+                    self.remoteDisplayConfigLoadKey = nil
+                }
+                self.displayModelMetadataRevision &+= 1
+            }
+        }
+        if let stale = remoteDisplayConfigurationCache, stale.profileID == profileID {
+            return stale.configuration
+        }
+        return nil
     }
 
     var selectedModelCapabilityStatus: MacModelExecutionCapabilityStatus? {
@@ -2027,19 +2071,41 @@ final class MacWorkspaceModel {
     }
 
     var defaultModelParameters: ModelParameters {
+        _ = displayModelMetadataRevision
         // Connected-host defaults are resolved by that host at admission.
         // This neutral editor placeholder is never sent as a remote override.
         if executionHost == .remote { return .webAlignedCloudDefaults }
         if let modelID = selectedModelOption?.modelID,
            selectedModelOption?.isLocal == true,
            let profile = MacLocalModelProfile.resolve(modelID) {
+            let revision = modelConfigurationRevision
             if let cached = localModelParametersCache[profile.id],
-               cached.revision == modelConfigurationRevision {
+               cached.revision == revision {
                 return cached.parameters
             }
-            let resolved = MacLocalModelConfigurationStore(applicationPort: modelApplication).parameters(for: profile)
-            localModelParametersCache[profile.id] = (revision: modelConfigurationRevision, parameters: resolved)
-            return resolved
+            let loadKey = "\(revision):\(profile.id)"
+            if localModelParametersLoadKeys.insert(loadKey).inserted {
+                let port = modelApplication
+                Task { @MainActor [weak self] in
+                    let resolved: ModelParameters = await Task.detached(priority: .userInitiated) {
+                        if let stored = try? port.modelProfile(profile.id),
+                           let data = stored.parametersJSON.data(using: .utf8),
+                           let parameters = try? JSONDecoder().decode(ModelParameters.self, from: data) {
+                            return parameters
+                        }
+                        return profile.defaultParameters
+                    }.value
+                    guard let self else { return }
+                    self.localModelParametersLoadKeys.remove(loadKey)
+                    guard self.modelConfigurationRevision == revision else { return }
+                    self.localModelParametersCache[profile.id] = (revision: revision, parameters: resolved)
+                    self.displayModelMetadataRevision &+= 1
+                }
+            }
+            if let stale = localModelParametersCache[profile.id] {
+                return stale.parameters
+            }
+            return ModelParametersStore.shared.loadParameters(for: profile.id, isLocal: true)
         }
         return selectedRemoteConfiguration?.parameters
             ?? ModelParametersStore.shared.loadParameters(for: selectedModelOption?.modelID ?? "", isLocal: selectedModelOption?.isLocal == true)
@@ -2629,31 +2695,54 @@ final class MacWorkspaceModel {
         }
         set {
             guard let owner = selectedConversationID else { return }
+            let previousValue = planModeByConversation[owner] ?? false
             planModeByConversation[owner] = newValue
-            persistPlanModeControlState(newValue, conversationID: owner)
+            persistPlanModeControlState(newValue, previousValue: previousValue, conversationID: owner)
         }
     }
 
-    private func persistPlanModeControlState(_ enabled: Bool, conversationID: String) {
+    private func persistPlanModeControlState(_ enabled: Bool, previousValue: Bool, conversationID: String) {
         guard !conversationID.isEmpty else { return }
         let isRemote = conversations.first(where: { $0.id == conversationID })
             .flatMap { $0.executionHostRawValue.flatMap(MacExecutionHost.init(rawValue:)) } == .remote
             || (selectedConversationID == conversationID && executionHost == .remote)
         let patch = AppleConversationControlPatch(planMode: enabled)
-        if isRemote {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                _ = try? await self.remoteHost.patchConversationControlState(
-                    conversationID: conversationID,
-                    patch: patch
-                )
+        let nextSequence = (planModePersistSequenceByConversation[conversationID] ?? 0) &+ 1
+        planModePersistSequenceByConversation[conversationID] = nextSequence
+        planModePersistTasks[conversationID]?.cancel()
+        let port = modelApplication
+        planModePersistTasks[conversationID] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.planModePersistSequenceByConversation[conversationID] == nextSequence {
+                    self.planModePersistTasks.removeValue(forKey: conversationID)
+                }
             }
-        } else {
-            let port = modelApplication
-            Task.detached(priority: .utility) {
-                _ = try? port.patchConversationControlState(
-                    conversationID: conversationID,
-                    patch: patch
+            do {
+                if isRemote {
+                    _ = try await self.remoteHost.patchConversationControlState(
+                        conversationID: conversationID,
+                        patch: patch
+                    )
+                } else {
+                    _ = try await Task.detached(priority: .utility) {
+                        try port.patchConversationControlState(
+                            conversationID: conversationID,
+                            patch: patch
+                        )
+                    }.value
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.planModePersistSequenceByConversation[conversationID] == nextSequence else {
+                    return
+                }
+                self.planModeByConversation[conversationID] = previousValue
+                self.updateActivity(
+                    title: String(localized: "Plan mode"),
+                    detail: error.localizedDescription,
+                    state: .failed
                 )
             }
         }
@@ -3212,8 +3301,9 @@ final class MacWorkspaceModel {
     @discardableResult
     func selectComposerPlanMode(_ enabled: Bool, conversationID: String) -> Bool {
         guard !conversationID.isEmpty, selectedConversationID == conversationID else { return false }
+        let previousValue = planModeByConversation[conversationID] ?? false
         planModeByConversation[conversationID] = enabled
-        persistPlanModeControlState(enabled, conversationID: conversationID)
+        persistPlanModeControlState(enabled, previousValue: previousValue, conversationID: conversationID)
         return true
     }
 
@@ -5912,8 +6002,9 @@ final class MacWorkspaceModel {
               let generationID = pendingRemoteGenerationID,
               (generationID == activeGenerationID
                   || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
-              cancellationRequestedGenerationID != generationID,
-              !isResolvingPermission else { return }
+              cancellationRequestedGenerationID != generationID else { return }
+        let resolutionKey = PermissionResolutionKey(conversationID: conversationID, requestID: request.id)
+        guard !resolvingPermissionKeys.contains(resolutionKey) else { return }
         // Workspace persistence belongs to the OS bookmark registry. A second
         // durable Core tool grant could silently reacquire a revoked root.
         let scope = MacWorkspacePermissionPromptPolicy.coreGrantScope(
@@ -5960,42 +6051,43 @@ final class MacWorkspaceModel {
         }
         permissionResolutionErrors[conversationID] = nil
         let resolutionToken = UUID()
-        permissionResolutionToken = resolutionToken
-        isResolvingPermission = true
+        permissionResolutionTokens[resolutionKey] = resolutionToken
+        resolvingPermissionKeys.insert(resolutionKey)
         if usesLocalRuntime {
-            Task {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 defer {
-                    if permissionResolutionToken == resolutionToken {
-                        permissionResolutionToken = nil
-                        isResolvingPermission = false
+                    if self.permissionResolutionTokens[resolutionKey] == resolutionToken {
+                        self.permissionResolutionTokens.removeValue(forKey: resolutionKey)
+                        self.resolvingPermissionKeys.remove(resolutionKey)
                     }
                 }
                 let resolvedAllow = allow
                 do {
-                    guard (generationID == activeGenerationID
-                              || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
-                          pendingRemoteConversationID == conversationID,
-                          pendingRemotePermission == request,
-                          permissionRequestIsValid(request, conversationID: conversationID,
-                                                   usesLocalRuntime: true) else { return }
+                    guard (generationID == self.activeGenerationID
+                              || (request.isDelegatedSubagentRequest && conversationID == self.selectedConversationID)),
+                          self.pendingRemoteConversationID == conversationID,
+                          self.pendingRemotePermission == request,
+                          self.permissionRequestIsValid(request, conversationID: conversationID,
+                                                        usesLocalRuntime: true) else { return }
                     if resolvedAllow, scope == .conversation {
-                        try persistConversationPermissionGrant(
+                        try self.persistConversationPermissionGrant(
                             request: request,
                             conversationID: conversationID
                         )
                     }
-                    try await localAgentRuntime.resolvePermission(
+                    try await self.localAgentRuntime.resolvePermission(
                         conversationID: conversationID,
                         request: request,
                         allow: resolvedAllow,
                         scope: scope
                     )
-                    guard (generationID == activeGenerationID
-                              || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
-                          pendingRemoteConversationID == conversationID,
-                          pendingRemotePermission == request else { return }
-                    advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: true)
-                    updateAssistantPermissionTool(
+                    guard (generationID == self.activeGenerationID
+                              || (request.isDelegatedSubagentRequest && conversationID == self.selectedConversationID)),
+                          self.pendingRemoteConversationID == conversationID,
+                          self.pendingRemotePermission == request else { return }
+                    self.advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: true)
+                    self.updateAssistantPermissionTool(
                         request,
                         allow: resolvedAllow,
                         scope: scope,
@@ -6003,15 +6095,15 @@ final class MacWorkspaceModel {
                         messageID: assistantMessageID
                     )
                 } catch {
-                    guard (generationID == activeGenerationID
-                              || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
-                          pendingRemoteConversationID == conversationID,
-                          pendingRemotePermission == request else { return }
+                    guard (generationID == self.activeGenerationID
+                              || (request.isDelegatedSubagentRequest && conversationID == self.selectedConversationID)),
+                          self.pendingRemoteConversationID == conversationID,
+                          self.pendingRemotePermission == request else { return }
                     if Self.isTerminalPermissionResolutionError(error) {
-                        advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: true)
+                        self.advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: true)
                     }
-                    permissionResolutionErrors[conversationID] = error.localizedDescription
-                    updateActivity(
+                    self.permissionResolutionErrors[conversationID] = error.localizedDescription
+                    self.updateActivity(
                         title: request.toolName,
                         detail: error.localizedDescription,
                         state: .failed
@@ -6020,26 +6112,27 @@ final class MacWorkspaceModel {
             }
             return
         }
-        Task {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             defer {
-                if permissionResolutionToken == resolutionToken {
-                    permissionResolutionToken = nil
-                    isResolvingPermission = false
+                if self.permissionResolutionTokens[resolutionKey] == resolutionToken {
+                    self.permissionResolutionTokens.removeValue(forKey: resolutionKey)
+                    self.resolvingPermissionKeys.remove(resolutionKey)
                 }
             }
             let resolvedAllow = allow
             do {
-                try await remoteHost.resolvePermission(
+                try await self.remoteHost.resolvePermission(
                     request: request,
                     allow: resolvedAllow,
                     scope: scope
                 )
-                guard (generationID == activeGenerationID
-                          || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
-                          pendingRemoteConversationID == conversationID,
-                          pendingRemotePermission == request else { return }
-                advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: false)
-                updateAssistantPermissionTool(
+                guard (generationID == self.activeGenerationID
+                          || (request.isDelegatedSubagentRequest && conversationID == self.selectedConversationID)),
+                          self.pendingRemoteConversationID == conversationID,
+                          self.pendingRemotePermission == request else { return }
+                self.advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: false)
+                self.updateAssistantPermissionTool(
                     request,
                     allow: resolvedAllow,
                     scope: scope,
@@ -6047,14 +6140,14 @@ final class MacWorkspaceModel {
                     messageID: assistantMessageID
                 )
             } catch {
-                guard (generationID == activeGenerationID
-                          || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
-                      pendingRemotePermission == request else { return }
+                guard (generationID == self.activeGenerationID
+                          || (request.isDelegatedSubagentRequest && conversationID == self.selectedConversationID)),
+                      self.pendingRemotePermission == request else { return }
                 if Self.isTerminalPermissionResolutionError(error) {
-                    advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: false)
+                    self.advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: false)
                 }
-                permissionResolutionErrors[conversationID] = error.localizedDescription
-                updateActivity(
+                self.permissionResolutionErrors[conversationID] = error.localizedDescription
+                self.updateActivity(
                     title: request.toolName,
                     detail: error.localizedDescription,
                     state: .failed
@@ -6107,13 +6200,17 @@ final class MacWorkspaceModel {
         // Validate before locking controls. Core remains the final budget owner.
         _ = try request.instructionDecision(instruction)
         let usesLocalRuntime = pendingPermissionUsesLocalRuntime
+        let resolutionKey = PermissionResolutionKey(conversationID: conversationID, requestID: request.id)
+        guard !resolvingPermissionKeys.contains(resolutionKey) else {
+            throw MacPermissionInstructionError.noPendingRequest
+        }
         let resolutionToken = UUID()
-        permissionResolutionToken = resolutionToken
-        isResolvingPermission = true
+        permissionResolutionTokens[resolutionKey] = resolutionToken
+        resolvingPermissionKeys.insert(resolutionKey)
         defer {
-            if permissionResolutionToken == resolutionToken {
-                permissionResolutionToken = nil
-                isResolvingPermission = false
+            if permissionResolutionTokens[resolutionKey] == resolutionToken {
+                permissionResolutionTokens.removeValue(forKey: resolutionKey)
+                resolvingPermissionKeys.remove(resolutionKey)
             }
         }
         do {
@@ -6231,8 +6328,6 @@ final class MacWorkspaceModel {
         pendingRemoteAttachmentURLs = []
         pendingPermissionUsesLocalRuntime = false
         pendingPermissionCreatedAt = nil
-        permissionResolutionToken = nil
-        isResolvingPermission = false
     }
 
     @discardableResult
@@ -6293,6 +6388,8 @@ final class MacWorkspaceModel {
 
     private func prunePendingPermissions(for conversationID: String) {
         permissionResolutionErrors[conversationID] = nil
+        resolvingPermissionKeys = resolvingPermissionKeys.filter { $0.conversationID != conversationID }
+        permissionResolutionTokens = permissionResolutionTokens.filter { $0.key.conversationID != conversationID }
         pendingPermissionQueue.removeAll { $0.conversationID == conversationID }
         if pendingRemoteConversationID == conversationID {
             clearActivePendingPermissionSlot()
@@ -6311,8 +6408,6 @@ final class MacWorkspaceModel {
         pendingRemotePermissionTrace = entry.trace
         pendingPermissionUsesLocalRuntime = entry.usesLocalRuntime
         pendingPermissionCreatedAt = entry.createdAt
-        permissionResolutionToken = nil
-        isResolvingPermission = false
     }
 
     private func enqueueOrActivatePermission(_ entry: PendingPermissionQueueEntry) {

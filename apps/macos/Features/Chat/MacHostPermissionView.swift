@@ -267,7 +267,6 @@ struct MacHostPermissionCard: View {
         }
     }
 
-    @ViewBuilder
     private var alwaysAllowTitle: String {
         if let prefix = request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines),
            !prefix.isEmpty {
@@ -276,6 +275,7 @@ struct MacHostPermissionCard: View {
         return String(localized: "Always Allow", table: "Permissions")
     }
 
+    @ViewBuilder
     private var permissionActions: some View {
         if isResolving {
             HStack(spacing: 8) {

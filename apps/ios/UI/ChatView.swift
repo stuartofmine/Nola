@@ -356,9 +356,15 @@ private struct ChatStatusBannersView: View {
                 bannersContent
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { geometry in
-                        ceil(geometry.size.height)
-                    } action: { height in
-                        contentHeight = height
+                        min(ceil(geometry.size.height), maxAllowed)
+                    } action: { clampedHeight in
+                        if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                            DispatchQueue.main.async {
+                                if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                                    contentHeight = clampedHeight
+                                }
+                            }
+                        }
                     }
             }
             .scrollBounceBehavior(.basedOnSize)

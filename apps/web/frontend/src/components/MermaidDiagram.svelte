@@ -1,34 +1,98 @@
 <script lang="ts">
     import library from '../../../app/static/vendor/mermaid/mermaid.min.js?url';
     import { darkAppearance } from '../lib/appearance';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { diagramDocument } from '../lib/diagramDocument';
     import { locale, t } from '../lib/i18n';
     let { source }: { source: string } = $props();
     let frame = $state<HTMLIFrameElement>();
+    let modalFrame = $state<HTMLIFrameElement>();
+    let dialog = $state<HTMLDialogElement>();
     let height = $state(240);
+    let zoom = $state(1);
+    let showSource = $state(false);
+    let copied = $state(false);
     let status = $state<'loading' | 'ready' | 'failed'>('loading');
     const document = $derived(typeof location === 'undefined' ? '' : diagramDocument(source, new URL(library, location.href).href, $darkAppearance));
     $effect(() => { document; height = 240; status = 'loading'; });
     function receive(event: MessageEvent) {
-        if (event.source !== frame?.contentWindow || event.data?.type !== 'nola-diagram') return;
+        if ((event.source !== frame?.contentWindow && event.source !== modalFrame?.contentWindow) || event.data?.type !== 'nola-diagram') return;
         if (event.data.status === 'failed') status = 'failed';
         if (event.data.status === 'ready' && Number.isFinite(event.data.height)) {
-            height = Math.min(640, Math.max(180, event.data.height));
+            height = Math.min(680, Math.max(200, event.data.height));
             status = 'ready';
         }
+    }
+    async function copySource() {
+        if (await copyTextToClipboard(source)) {
+            copied = true;
+            setTimeout(() => { copied = false; }, 1500);
+        }
+    }
+    function openModal() {
+        dialog?.showModal();
+    }
+    function closeModal() {
+        dialog?.close();
     }
 </script>
 <svelte:window onmessage={receive} />
 <section class="diagram" aria-label={t($locale, 'a2ui.diagram')} aria-busy={status === 'loading'}>
-    {#if status !== 'failed'}<iframe bind:this={frame} title={t($locale, 'a2ui.diagram')} loading="lazy" sandbox="allow-scripts" srcdoc={document} style:height={`${height}px`}></iframe>{/if}
-    {#if status === 'loading'}<p role="status">{t($locale, 'a2ui.diagramLoading')}</p>{/if}
-    {#if status === 'failed'}<p role="status">{t($locale, 'a2ui.diagramFailed')}</p>{/if}
-    <details open={status === 'failed'}><summary>{t($locale, 'a2ui.diagramSource')}</summary><pre><code>{source}</code></pre></details>
+    <header class="diagram-bar">
+        <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
+        <div class="diagram-actions">
+            {#if status === 'ready'}
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); }} aria-label="Zoom out">−</button>
+                <button type="button" class="diag-btn diag-zoom" onclick={() => { zoom = 1; }}>{Math.round(zoom * 100)}%</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2, +(zoom + 0.15).toFixed(2)); }} aria-label="Zoom in">+</button>
+                <button type="button" class="diag-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
+            {/if}
+            <button type="button" class="diag-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
+            <button type="button" class="diag-btn" onclick={() => { showSource = !showSource; }}>{t($locale, 'a2ui.diagramSource')}</button>
+        </div>
+    </header>
+    {#if status !== 'failed'}
+        <div class="diagram-stage">
+            <iframe
+                bind:this={frame}
+                title={t($locale, 'a2ui.diagram')}
+                loading="lazy"
+                sandbox="allow-scripts"
+                srcdoc={document}
+                style:height={`${Math.round(height * zoom)}px`}
+                style:transform={zoom === 1 ? undefined : `scale(${zoom})`}
+                style:transform-origin="top left"
+                style:width={zoom === 1 ? '100%' : `${100 / zoom}%`}
+            ></iframe>
+        </div>
+    {/if}
+    {#if status === 'loading'}<p class="diag-status" role="status">{t($locale, 'a2ui.diagramLoading')}</p>{/if}
+    {#if status === 'failed'}<p class="diag-status" role="status">{t($locale, 'a2ui.diagramFailed')}</p>{/if}
+    {#if showSource || status === 'failed'}<pre class="diag-code"><code>{source}</code></pre>{/if}
 </section>
+<dialog bind:this={dialog} class="diagram-modal" onclick={e => { if (e.target === dialog) closeModal(); }}>
+    <div class="diagram-modal-head">
+        <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
+        <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
+    </div>
+    <div class="diagram-modal-body">
+        <iframe bind:this={modalFrame} title={t($locale, 'a2ui.diagram')} sandbox="allow-scripts" srcdoc={document} style:height={`${Math.max(480, height)}px`}></iframe>
+    </div>
+</dialog>
 <style>
-    .diagram { min-width: 0; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); overflow: hidden; }
-    iframe { display: block; width: 100%; border: 0; background: var(--surface); }
-    summary { min-height: var(--control-hit-size, 44px); padding: 10px 12px; cursor: pointer; }
-    p { margin: 0; padding: 10px 12px; color: var(--muted); }
-    pre { max-height: 480px; margin: 0; padding: 12px; overflow: auto; white-space: pre; }
+    .diagram { min-width: 0; margin: 1em 0; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); }
+    .diagram-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--canvas); }
+    .diagram-badge { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+    .diagram-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .diag-btn { padding: 3px 8px; min-height: 28px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; cursor: pointer; }
+    .diag-btn:hover { color: var(--content); border-color: var(--outline); }
+    .diag-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
+    .diagram-stage { overflow: auto; max-height: 680px; }
+    iframe { display: block; width: 100%; border: 0; background: transparent; }
+    .diag-status { margin: 0; padding: 10px 12px; color: var(--muted); font-size: 13px; }
+    .diag-code { max-height: 360px; margin: 0; padding: 12px; overflow: auto; white-space: pre; border-top: 1px solid var(--border); font-size: 12.5px; }
+    .diagram-modal { width: min(92vw, 1120px); max-height: 88vh; padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--content); box-shadow: 0 24px 64px rgba(0,0,0,.32); }
+    .diagram-modal::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(4px); }
+    .diagram-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); }
+    .diagram-modal-body { overflow: auto; max-height: calc(88vh - 52px); }
 </style>

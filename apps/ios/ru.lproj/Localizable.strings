@@ -2680,3 +2680,13 @@
 "activity.personal.today" = "Сегодня";
 "activity.personal.tomorrow" = "Завтра";
 "activity.personal.inDays" = "Через %d дн.";
+"information.hero.total" = "Всего материалов";
+"information.hero.notSynced" = "Нет обновлений";
+"information.stat.knowledge" = "Знания";
+"information.stat.memory" = "Память";
+"information.stat.sources" = "Источники";
+"information.hero.attention" = "Требует внимания";
+"information.hero.attentionSources" = "Источников, требующих проверки: %d";
+"information.hero.attentionEmpty" = "Добавьте файлы или источники, чтобы расширить контекст Nola";
+"information.hero.attentionHealthy" = "Всё готово · Знания и источники актуальны";
+"information.section.entries" = "Разделы";

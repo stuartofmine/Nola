@@ -330,6 +330,7 @@ impl TrayActionError {
             "action": self.action,
             "message": self.message,
             "detail": self.detail,
+            "dismissLabel": label("dismiss"),
         })
     }
 }

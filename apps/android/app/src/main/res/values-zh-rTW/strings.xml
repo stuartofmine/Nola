@@ -644,6 +644,7 @@
     <string name="notifications_source_web">網頁</string>
     <string name="notifications_source_health">健康</string>
     <string name="notifications_source_contact">聯絡人</string>
+    <string name="notifications_source_system">系統</string>
     <string name="notifications_message">通知內容</string>
     <string name="notifications_show_technical">顯示技術詳細資訊</string>
     <string name="notifications_hide_technical">隱藏技術詳細資訊</string>
@@ -1316,4 +1317,14 @@
     <string name="activity_personal_today">今天</string>
     <string name="activity_personal_tomorrow">明天</string>
     <string name="activity_personal_in_days">%d 天後</string>
+    <string name="information_hero_total">資料總數</string>
+    <string name="information_hero_not_synced">尚未更新</string>
+    <string name="information_stat_knowledge">知識點</string>
+    <string name="information_stat_memory">長期記憶</string>
+    <string name="information_stat_sources">資料來源</string>
+    <string name="information_hero_attention">需要關注</string>
+    <string name="information_hero_attention_sources">%d 項資料來源待驗證或同步，點擊查看</string>
+    <string name="information_hero_attention_empty">新增文件或資料來源，讓 Nola 更懂你的背景與資料</string>
+    <string name="information_hero_attention_healthy">一切就緒 · 所有資料與資料來源均保持同步</string>
+    <string name="information_section_entries">資料入口</string>
 </resources>

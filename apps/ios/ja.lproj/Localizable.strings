@@ -2666,3 +2666,13 @@
 "activity.personal.today" = "今日";
 "activity.personal.tomorrow" = "明日";
 "activity.personal.inDays" = "%d 日後";
+"information.hero.total" = "ライブラリ合計";
+"information.hero.notSynced" = "未更新";
+"information.stat.knowledge" = "知識";
+"information.stat.memory" = "記憶";
+"information.stat.sources" = "データソース";
+"information.hero.attention" = "確認が必要";
+"information.hero.attentionSources" = "%d 件のデータソースで確認または同期が必要です";
+"information.hero.attentionEmpty" = "ファイルやデータソースを追加して背景知識を充実させましょう";
+"information.hero.attentionHealthy" = "すべて正常 · 知識とデータソースは最新です";
+"information.section.entries" = "ライブラリ項目";
