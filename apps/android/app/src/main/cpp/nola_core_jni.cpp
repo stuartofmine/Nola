@@ -326,12 +326,12 @@ Java_com_nola_core_AgentCoreNative_nativeChildPumpStart(JNIEnv* env, jobject, jl
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_nola_core_AgentCoreNative_nativeChildPumpPoll(JNIEnv* env, jobject, jlong handle, jint wait_ms) {
+    auto* pump = reinterpret_cast<NolaCoreChildPump*>(static_cast<std::intptr_t>(handle));
+    if (pump == nullptr) return nullptr;
+    const uint32_t clamped = wait_ms > 0 ? static_cast<uint32_t>(wait_ms) : 0u;
     return consume_json(
         env,
-        nola_core_child_pump_poll(
-            reinterpret_cast<NolaCoreChildPump*>(static_cast<std::intptr_t>(handle)),
-            static_cast<uint32_t>(wait_ms)
-        )
+        nola_core_child_pump_poll(pump, clamped)
     );
 }
 
@@ -424,6 +424,9 @@ Java_com_nola_core_AgentCoreNative_nativeLlmStreamStart(JNIEnv* env, jobject, jb
     NolaCoreLlmStream* stream = nola_core_llm_stream_start(bytes, static_cast<size_t>(length), &error);
     release_bytes(env, input, pinned);
     if (error != nullptr) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, error);
+        }
         nola_core_free_c_string(error);
     }
     return static_cast<jlong>(reinterpret_cast<std::intptr_t>(stream));
@@ -573,6 +576,9 @@ Java_com_nola_core_AgentCoreNative_nativeAgentTurnStart(
     NolaCoreAgentTurn* turn = nola_core_agent_turn_start(app, bytes, static_cast<size_t>(length), &error);
     release_bytes(env, input, pinned);
     if (error != nullptr) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, error);
+        }
         nola_core_free_c_string(error);
     }
     return static_cast<jlong>(reinterpret_cast<std::intptr_t>(turn));
@@ -636,6 +642,9 @@ Java_com_nola_core_AgentCoreNative_nativeRemoteHostStreamStart(JNIEnv* env, jobj
     NolaCoreRemoteHostStream* stream = nola_core_remote_host_stream_start(bytes, static_cast<size_t>(length), &error);
     release_bytes(env, input, pinned);
     if (error != nullptr) {
+        if (jclass cls = env->FindClass("java/lang/IllegalStateException")) {
+            env->ThrowNew(cls, error);
+        }
         nola_core_free_c_string(error);
     }
     return static_cast<jlong>(reinterpret_cast<std::intptr_t>(stream));

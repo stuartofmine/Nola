@@ -1729,6 +1729,7 @@ impl AgentEngine {
                         if last_checkpoint.is_some() {
                             on_event(AgentEvent::StreamReset);
                         }
+                        checkpoint(&mut history, "", "")?;
                         step_streamed_text = false;
                         step_streamed_trailing_newlines = 0;
                         retried_sampling_fallback = true;

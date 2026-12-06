@@ -379,7 +379,7 @@ public final class TextAgentModelClient: AgentModelCancellationClient, AgentInde
                             content: parsed.content,
                             reasoning: parsed.reasoning.isEmpty ? reasoning : parsed.reasoning,
                             toolCalls: parsed.toolCalls,
-                            finishReason: finishReason,
+                            finishReason: parsed.toolCalls.isEmpty ? finishReason : parsed.finishReason,
                             usage: usage,
                             providerContinuation: providerContinuation
                         )))

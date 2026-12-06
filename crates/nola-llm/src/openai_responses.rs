@@ -491,6 +491,8 @@ pub(crate) fn parse_responses_sse(
         Ok(())
     })?;
 
+    acc.flush_text(on_delta);
+
     if let Some(resp) = final_response_obj {
         let status = str_field(&resp, "status").unwrap_or("completed");
         let has_output = resp

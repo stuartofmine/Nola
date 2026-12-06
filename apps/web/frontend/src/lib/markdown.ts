@@ -51,6 +51,7 @@ export type StreamingMarkdownSnapshot = {
     readonly tailText: string;
     readonly blockMetrics: readonly MarkdownBlockMetric[];
     offsetOf(node: object): number;
+    blockIdOf(block: MarkdownBlock): string | undefined;
 };
 
 const MARKED_OPTIONS = { gfm: true, breaks: false } as const;
@@ -196,6 +197,107 @@ export function markdownImageHref(value: string): string | undefined {
     } catch { return; }
 }
 
+const SAFE_INLINE_HTML_RE = /<(b|strong|i|em|code|s|del)>([\s\S]*?)<\/\1>/gi;
+
+function normalizeSafeInlineHtml(source: string): string {
+    if (!source.includes('<')) return source;
+    // Protect inline code spans from HTML tag replacement.
+    const parts = source.split(/(`+[^`]*`+)/g);
+    for (let i = 0; i < parts.length; i += 2) {
+        parts[i] = parts[i].replace(SAFE_INLINE_HTML_RE, (_m, tag: string, inner: string) => {
+            const lower = tag.toLowerCase();
+            if (lower === 'b' || lower === 'strong') return `**${inner}**`;
+            if (lower === 'i' || lower === 'em') return `*${inner}*`;
+            if (lower === 'code') return `\`${inner.replace(/`/g, '')}\``;
+            if (lower === 's' || lower === 'del') return `~~${inner}~~`;
+            return inner;
+        });
+    }
+    return parts.join('');
+}
+
+function repairCjkStrong(nodes: InlineNode[]): InlineNode[] {
+    return nodes.flatMap((node): InlineNode[] => {
+        if (node.kind === 'strong' || node.kind === 'em' || node.kind === 'del') {
+            return [{ ...node, children: repairCjkStrong(node.children) }];
+        }
+        if (node.kind === 'link') {
+            return [{ ...node, children: repairCjkStrong(node.children) }];
+        }
+        if (node.kind !== 'text' || !node.text.includes('**')) return [node];
+        const out: InlineNode[] = [];
+        const re = /\*\*(\S(?:[^\n]*?\S)?)\*\*/g;
+        let last = 0;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(node.text)) !== null) {
+            if (match.index > last) {
+                out.push({ kind: 'text', text: node.text.slice(last, match.index) });
+            }
+            out.push({ kind: 'strong', children: [{ kind: 'text', text: match[1] }] });
+            last = re.lastIndex;
+        }
+        if (last === 0) return [node];
+        if (last < node.text.length) {
+            out.push({ kind: 'text', text: node.text.slice(last) });
+        }
+        return out;
+    });
+}
+
+function tableCellInlines(cell: Tokens.TableCell): InlineNode[] {
+    const rawText = cell.text ?? '';
+    if (/<(b|strong|i|em|code|s|del)>/i.test(rawText)) {
+        const normalized = normalizeSafeInlineHtml(rawText);
+        try {
+            const reparsed = markdownParser.lexer(normalized);
+            const first = reparsed[0];
+            if (first && 'tokens' in first && Array.isArray((first as Tokens.Paragraph).tokens)) {
+                return repairCjkStrong(inline((first as Tokens.Paragraph).tokens));
+            }
+        } catch {
+            // Fall through to original tokens.
+        }
+    }
+    return repairCjkStrong(inline(cell.tokens));
+}
+
+function inlineNodesToMarkdown(nodes: readonly InlineNode[]): string {
+    return nodes.map((node): string => {
+        switch (node.kind) {
+            case 'text': return node.text;
+            case 'code': return `\`${node.text}\``;
+            case 'math': return `$${node.text}$`;
+            case 'strong': return `**${inlineNodesToMarkdown(node.children)}**`;
+            case 'em': return `*${inlineNodesToMarkdown(node.children)}*`;
+            case 'del': return `~~${inlineNodesToMarkdown(node.children)}~~`;
+            case 'br': return '<br>';
+            case 'link': {
+                const label = inlineNodesToMarkdown(node.children);
+                return node.href ? `[${label}](${node.href})` : label;
+            }
+            case 'image': return node.href ? `![${node.text}](${node.href})` : node.text;
+        }
+    }).join('');
+}
+
+export function serializeTableToMarkdown(
+    header: readonly (readonly InlineNode[])[],
+    rows: readonly (readonly (readonly InlineNode[])[])[],
+    align: readonly ('left' | 'center' | 'right' | null)[],
+): string {
+    const escapeCell = (cells: readonly InlineNode[]) =>
+        inlineNodesToMarkdown(cells).replace(/\r?\n/g, '<br>').replace(/\|/g, '\\|').trim();
+    const headLine = `| ${header.map(escapeCell).join(' | ')} |`;
+    const sepLine = `| ${header.map((_, idx) => {
+        const a = align[idx];
+        if (a === 'center') return ':---:';
+        if (a === 'right') return '---:';
+        return '---';
+    }).join(' | ')} |`;
+    const bodyLines = rows.map(row => `| ${header.map((_, idx) => escapeCell(row[idx] ?? [])).join(' | ')} |`);
+    return [headLine, sepLine, ...bodyLines].join('\n');
+}
+
 function inline(tokens: Token[], depth = 0): InlineNode[] {
     return tokens.flatMap((token): InlineNode[] => {
         if (depth > 48) return [{ kind: 'text', text: token.raw }];
@@ -254,8 +356,8 @@ function blocks(tokens: Token[], depth = 0): MarkdownBlock[] {
             }
             case 'table': {
                 const table = token as Tokens.Table;
-                return [{ kind: 'table', header: table.header.map(cell => inline(cell.tokens)),
-                    rows: table.rows.map(row => row.map(cell => inline(cell.tokens))), align: table.align }];
+                return [{ kind: 'table', header: table.header.map(cell => tableCellInlines(cell)),
+                    rows: table.rows.map(row => row.map(cell => tableCellInlines(cell))), align: table.align }];
             }
             default: return [{ kind: 'paragraph', children: [{ kind: 'text', text: token.raw }] }];
         }
@@ -403,6 +505,8 @@ export class StreamingMarkdownCache {
     private stableLinkCount = 0;
     private stableMayHaveBracket = false;
     private nodeOffsets = new WeakMap<object, number>();
+    private blockIds = new WeakMap<MarkdownBlock, string>();
+    private blockEpoch = 0;
     private tailBlockMetrics: MarkdownBlockMetric[] = [];
     private lastSnapshot: StreamingMarkdownSnapshot | null = null;
 
@@ -444,6 +548,8 @@ export class StreamingMarkdownCache {
         this.stableLinkCount = 0;
         this.stableMayHaveBracket = false;
         this.nodeOffsets = new WeakMap<object, number>();
+        this.blockIds = new WeakMap<MarkdownBlock, string>();
+        this.blockEpoch++;
         this.tailBlockMetrics = [];
         this.cachedSearchStableCount = 0;
         this.cachedStableMatches = [];
@@ -478,6 +584,7 @@ export class StreamingMarkdownCache {
             this.resetStableState();
             this.lastParsedLength = 0;
             const offsets = this.nodeOffsets;
+            const ids = this.blockIds;
             this.lastSnapshot = {
                 blocks: [],
                 stableBlocks: [],
@@ -490,6 +597,7 @@ export class StreamingMarkdownCache {
                 tailText: '',
                 blockMetrics: [],
                 offsetOf: (node: object) => offsets.get(node) ?? 0,
+                blockIdOf: (block: MarkdownBlock) => ids.get(block),
             };
             return this.lastSnapshot;
         }
@@ -508,8 +616,10 @@ export class StreamingMarkdownCache {
             this.resetStableState();
             const fallbackBlocks: MarkdownBlock[] = [{ kind: 'paragraph', children: [{ kind: 'text', text: source }] }];
             const metric = indexSingleBlock(fallbackBlocks[0], 0, this.nodeOffsets);
+            this.blockIds.set(fallbackBlocks[0], `${this.blockEpoch}:0`);
             this.tailBlockMetrics = [metric];
             const offsets = this.nodeOffsets;
+            const ids = this.blockIds;
             this.lastSnapshot = {
                 blocks: fallbackBlocks,
                 stableBlocks: [],
@@ -522,6 +632,7 @@ export class StreamingMarkdownCache {
                 tailText: metric.text,
                 blockMetrics: [metric],
                 offsetOf: (node: object) => offsets.get(node) ?? 0,
+                blockIdOf: (block: MarkdownBlock) => ids.get(block),
             };
             return this.lastSnapshot;
         }
@@ -567,6 +678,8 @@ export class StreamingMarkdownCache {
                     const frozenChunkSource = mutableInput.slice(0, cutOffset);
                     const newlyFrozenBlocks = blocks(tailTokens.slice(0, cutSpaceIndex + 1));
                     for (const block of newlyFrozenBlocks) {
+                        const stableIndex = this.stableBlocks.length;
+                        this.blockIds.set(block, `${this.blockEpoch}:${stableIndex}`);
                         const metric = indexSingleBlock(block, this.stableTextLength, this.nodeOffsets);
                         this.stableBlocks.push(block);
                         this.stableBlockMetrics.push(metric);
@@ -595,7 +708,10 @@ export class StreamingMarkdownCache {
         const tailMetrics: MarkdownBlockMetric[] = [];
         let tailText = '';
         let cursor = this.stableTextLength;
-        for (const block of tailBlocks) {
+        const stableBase = this.stableBlocks.length;
+        for (let idx = 0; idx < tailBlocks.length; idx++) {
+            const block = tailBlocks[idx];
+            this.blockIds.set(block, `${this.blockEpoch}:${stableBase + idx}`);
             const metric = indexSingleBlock(block, cursor, this.nodeOffsets);
             tailMetrics.push(metric);
             tailText += metric.text;
@@ -608,6 +724,7 @@ export class StreamingMarkdownCache {
         const stableTextSnap = this.stableText;
         const stableTextLen = this.stableTextLength;
         const offsets = this.nodeOffsets;
+        const ids = this.blockIds;
         let cachedBlocks: MarkdownBlock[] | null = null;
         let cachedMetrics: readonly MarkdownBlockMetric[] | null = null;
         let cachedText: string | null = null;
@@ -642,6 +759,7 @@ export class StreamingMarkdownCache {
                 return cachedMetrics;
             },
             offsetOf: (node: object) => offsets.get(node) ?? 0,
+            blockIdOf: (block: MarkdownBlock) => ids.get(block),
         };
         return this.lastSnapshot;
     }
@@ -712,14 +830,48 @@ export function markdownPlainText(source: string): string {
     return blockText(parseMarkdown(source));
 }
 
+const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    '\'': '&#39;',
+};
+
 function escapeHtml(text: string): string {
-    return text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+    if (!/[&<>"']/.test(text)) return text;
+    return text.replace(/[&<>"']/g, ch => HTML_ESCAPE_MAP[ch]);
 }
+
+class BoundedLruCache<V> {
+    private readonly map = new Map<string, V>();
+    private readonly maxSize: number;
+
+    constructor(maxSize: number) {
+        this.maxSize = maxSize;
+    }
+
+    get(key: string): V | undefined {
+        const value = this.map.get(key);
+        if (value === undefined) return undefined;
+        this.map.delete(key);
+        this.map.set(key, value);
+        return value;
+    }
+
+    set(key: string, value: V): void {
+        if (this.map.has(key)) {
+            this.map.delete(key);
+        } else if (this.map.size >= this.maxSize) {
+            const oldest = this.map.keys().next().value;
+            if (oldest !== undefined) this.map.delete(oldest);
+        }
+        this.map.set(key, value);
+    }
+}
+
+const HIGHLIGHT_CACHE = new BoundedLruCache<string>(256);
+const MATH_CACHE = new BoundedLruCache<string>(256);
 
 function tok(cls: string, raw: string): string {
     return `<span class="tok-${cls}">${escapeHtml(raw)}</span>`;
@@ -1001,6 +1153,17 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
     const out: string[] = [];
     let i = 0;
     const len = code.length;
+    let plainStart = -1;
+    const flushPlain = (end: number) => {
+        if (plainStart !== -1) {
+            out.push(escapeHtml(code.slice(plainStart, end)));
+            plainStart = -1;
+        }
+    };
+    const emit = (html: string) => {
+        flushPlain(i);
+        out.push(html);
+    };
 
     while (i < len) {
         const ch = code[i];
@@ -1009,7 +1172,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         if (spec.lineComment && code.startsWith(spec.lineComment, i)) {
             let end = code.indexOf('\n', i);
             if (end === -1) end = len;
-            out.push(tok('cmt', code.slice(i, end)));
+            emit(tok('cmt', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1029,7 +1192,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
                     end++;
                 }
             }
-            out.push(tok('cmt', code.slice(i, end)));
+            emit(tok('cmt', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1047,7 +1210,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
                 }
                 end++;
             }
-            out.push(tok('meta', code.slice(i, end)));
+            emit(tok('meta', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1056,7 +1219,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         if (spec.hashDirectives && ch === '#' && i + 1 < len && isIdentStart(code[i + 1])) {
             let end = i + 2;
             while (end < len && isIdentPart(code[end])) end++;
-            out.push(tok('meta', code.slice(i, end)));
+            emit(tok('meta', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1065,7 +1228,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         if (spec.atDecorators && ch === '@' && i + 1 < len && isIdentStart(code[i + 1])) {
             let end = i + 2;
             while (end < len && (isIdentPart(code[end]) || code[end] === '.')) end++;
-            out.push(tok('meta', code.slice(i, end)));
+            emit(tok('meta', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1083,7 +1246,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
                 const closeSeq = '"' + '#'.repeat(hashes);
                 const closeIdx = code.indexOf(closeSeq, p + 1);
                 const end = closeIdx === -1 ? len : closeIdx + closeSeq.length;
-                out.push(tok('str', code.slice(i, end)));
+                emit(tok('str', code.slice(i, end)));
                 i = end;
                 continue;
             }
@@ -1102,12 +1265,12 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
                         if (code.startsWith(quote.repeat(3), end)) { end += 3; break; }
                         end++;
                     }
-                    out.push(tok('str', code.slice(i, end)));
+                    emit(tok('str', code.slice(i, end)));
                     i = end;
                     continue;
                 }
                 const end = scanQuotedString(code, p, quote);
-                out.push(tok('str', code.slice(i, end)));
+                emit(tok('str', code.slice(i, end)));
                 i = end;
                 continue;
             }
@@ -1123,7 +1286,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
                 if (code.startsWith(delim, end)) { end += 3; break; }
                 end++;
             }
-            out.push(tok('str', code.slice(i, end)));
+            emit(tok('str', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1131,7 +1294,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         // Double-quoted strings
         if (ch === '"') {
             const end = scanQuotedString(code, i, '"');
-            out.push(tok('str', code.slice(i, end)));
+            emit(tok('str', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1144,7 +1307,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
                 if (code[end] === '`') { end++; break; }
                 end++;
             }
-            out.push(tok('str', code.slice(i, end)));
+            emit(tok('str', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1154,18 +1317,18 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
             if (code[i + 1] === '\\') {
                 const close = code.indexOf('\'', i + 2);
                 if (close !== -1 && close - i <= 12) {
-                    out.push(tok('str', code.slice(i, close + 1)));
+                    emit(tok('str', code.slice(i, close + 1)));
                     i = close + 1;
                     continue;
                 }
             } else if (i + 2 < len && code[i + 2] === '\'' && code[i + 1] !== '\n') {
-                out.push(tok('str', code.slice(i, i + 3)));
+                emit(tok('str', code.slice(i, i + 3)));
                 i += 3;
                 continue;
             } else if (i + 1 < len && isIdentStart(code[i + 1])) {
                 let end = i + 2;
                 while (end < len && isIdentPart(code[end])) end++;
-                out.push(tok('meta', code.slice(i, end)));
+                emit(tok('meta', code.slice(i, end)));
                 i = end;
                 continue;
             }
@@ -1174,7 +1337,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         // Single-quoted strings
         if (spec.singleQuoteStrings && ch === '\'') {
             const end = scanQuotedString(code, i, '\'');
-            out.push(tok('str', code.slice(i, end)));
+            emit(tok('str', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1182,7 +1345,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         // Numbers
         if (isDigit(ch) && (i === 0 || !isIdentPart(code[i - 1]))) {
             const end = scanNumber(code, i);
-            out.push(tok('num', code.slice(i, end)));
+            emit(tok('num', code.slice(i, end)));
             i = end;
             continue;
         }
@@ -1193,27 +1356,28 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
             while (end < len && isIdentPart(code[end])) end++;
             const word = code.slice(i, end);
             if (spec.rustMacros && code[end] === '!' && code[end + 1] !== '=') {
-                out.push(tok('meta', word + '!'));
+                emit(tok('meta', word + '!'));
                 i = end + 1;
                 continue;
             }
             const lookup = spec.caseInsensitive ? word.toLowerCase() : word;
             if (spec.keywords.has(lookup)) {
-                out.push(tok('kw', word));
+                emit(tok('kw', word));
             } else if (spec.types.has(lookup) || (spec.pascalTypes && isPascalType(word))) {
-                out.push(tok('type', word));
+                emit(tok('type', word));
             } else {
-                out.push(escapeHtml(word));
+                if (plainStart === -1) plainStart = i;
             }
             i = end;
             continue;
         }
 
-        // Plain character
-        out.push(escapeHtml(ch));
+        // Plain character (batched into a single escapeHtml call)
+        if (plainStart === -1) plainStart = i;
         i++;
     }
 
+    flushPlain(len);
     return out.join('');
 }
 
@@ -1592,22 +1756,31 @@ const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
 export function highlightCode(code: string, lang?: string): string {
     if (!code) return '';
     const normalized = LANGUAGE_ALIASES[(lang ?? '').trim().toLowerCase()] ?? '';
-    switch (normalized) {
-        case 'rust': return highlightCodeSpec(code, RUST_SPEC);
-        case 'ts': return highlightCodeSpec(code, TS_JS_SPEC);
-        case 'python': return highlightCodeSpec(code, PYTHON_SPEC);
-        case 'swift': return highlightCodeSpec(code, SWIFT_SPEC);
-        case 'kotlin': return highlightCodeSpec(code, KOTLIN_SPEC);
-        case 'go': return highlightCodeSpec(code, GO_SPEC);
-        case 'sql': return highlightCodeSpec(code, SQL_SPEC);
-        case 'json': return highlightJson(code);
-        case 'yaml': return highlightYaml(code);
-        case 'bash': return highlightBash(code);
-        case 'html': return highlightHtml(code);
-        case 'css': return highlightCss(code);
-        case 'diff': return highlightDiff(code);
-        default: return escapeHtml(code);
+    const cacheable = code.length <= 32768;
+    const cacheKey = cacheable ? `${normalized}\0${code}` : '';
+    if (cacheable) {
+        const hit = HIGHLIGHT_CACHE.get(cacheKey);
+        if (hit !== undefined) return hit;
     }
+    let result: string;
+    switch (normalized) {
+        case 'rust': result = highlightCodeSpec(code, RUST_SPEC); break;
+        case 'ts': result = highlightCodeSpec(code, TS_JS_SPEC); break;
+        case 'python': result = highlightCodeSpec(code, PYTHON_SPEC); break;
+        case 'swift': result = highlightCodeSpec(code, SWIFT_SPEC); break;
+        case 'kotlin': result = highlightCodeSpec(code, KOTLIN_SPEC); break;
+        case 'go': result = highlightCodeSpec(code, GO_SPEC); break;
+        case 'sql': result = highlightCodeSpec(code, SQL_SPEC); break;
+        case 'json': result = highlightJson(code); break;
+        case 'yaml': result = highlightYaml(code); break;
+        case 'bash': result = highlightBash(code); break;
+        case 'html': result = highlightHtml(code); break;
+        case 'css': result = highlightCss(code); break;
+        case 'diff': result = highlightDiff(code); break;
+        default: result = escapeHtml(code); break;
+    }
+    if (cacheable) HIGHLIGHT_CACHE.set(cacheKey, result);
+    return result;
 }
 
 const MATH_GREEK: Readonly<Record<string, string>> = {
@@ -1868,7 +2041,14 @@ function formatMathRange(src: string, start: number, end: number, depth: number)
  */
 export function renderMathExpression(tex: string): string {
     if (!tex) return '';
-    return formatMathRange(tex, 0, tex.length, 0);
+    const cacheable = tex.length <= 8192;
+    if (cacheable) {
+        const hit = MATH_CACHE.get(tex);
+        if (hit !== undefined) return hit;
+    }
+    const result = formatMathRange(tex, 0, tex.length, 0);
+    if (cacheable) MATH_CACHE.set(tex, result);
+    return result;
 }
 
 function inlineNodesPlainText(nodes: InlineNode[]): string {

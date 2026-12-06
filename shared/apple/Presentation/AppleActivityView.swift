@@ -21,10 +21,139 @@ nonisolated struct ApplePersonalAttentionItem: Identifiable, Hashable, Sendable 
 }
 
 nonisolated enum ApplePersonalAttentionReader {
-    static func loadUpcoming() async -> [ApplePersonalAttentionItem] {
+    private static let sharedEventStore = EKEventStore()
+    private static let ioQueue = DispatchQueue(label: "ai.nola.apple.personal-attention", qos: .utility)
+    private static let cacheLock = NSLock()
+    private static var cached: (items: [ApplePersonalAttentionItem], expiresAt: Date)?
+    private static let cacheTTL: TimeInterval = 60
+
+    private final class ReminderFetchState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resumed = false
+        private var token: Any?
+        private var cancelled = false
+
+        func setToken(_ token: Any?, on store: EKEventStore) {
+            let shouldCancel: Bool
+            lock.lock()
+            self.token = token
+            shouldCancel = cancelled
+            lock.unlock()
+            if shouldCancel, let token {
+                store.cancelFetchRequest(token)
+            }
+        }
+
+        func cancel(on store: EKEventStore) -> Bool {
+            let tokenToCancel: Any?
+            let shouldResume: Bool
+            lock.lock()
+            cancelled = true
+            tokenToCancel = token
+            if !resumed {
+                resumed = true
+                shouldResume = true
+            } else {
+                shouldResume = false
+            }
+            lock.unlock()
+            if let tokenToCancel {
+                store.cancelFetchRequest(tokenToCancel)
+            }
+            return shouldResume
+        }
+
+        func claimResume() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !resumed else { return false }
+            resumed = true
+            return true
+        }
+    }
+
+    static func loadUpcoming(forceRefresh: Bool = false) async -> [ApplePersonalAttentionItem] {
+        let now = Date()
+        if !forceRefresh {
+            cacheLock.lock()
+            let hit = cached.flatMap { $0.expiresAt > now ? $0.items : nil }
+            cacheLock.unlock()
+            if let hit { return hit }
+        }
+        guard !Task.isCancelled else { return [] }
+
+        let syncItems: [ApplePersonalAttentionItem] = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: loadContactsAndCalendarSync(now: now))
+            }
+        }
+        guard !Task.isCancelled else { return [] }
+
+        var items = syncItems
+        let calendar = Calendar.current
+        let startOfToday = calendar.startOfDay(for: now)
+
+        // 3. Reminders / important notes (incomplete, due within +7 days or overdue, only if already authorized)
+        let reminderStatus = EKEventStore.authorizationStatus(for: .reminder)
+        let reminderAuthorized: Bool
+        if #available(iOS 17.0, macOS 14.0, *) {
+            reminderAuthorized = reminderStatus == .fullAccess || reminderStatus == .authorized
+        } else {
+            reminderAuthorized = reminderStatus == .authorized
+        }
+        if reminderAuthorized, let endRange = calendar.date(byAdding: .day, value: 7, to: startOfToday) {
+            let store = sharedEventStore
+            let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: endRange, calendars: nil)
+            let state = ReminderFetchState()
+            let fetched: [EKReminder] = await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    let token = store.fetchReminders(matching: predicate) { list in
+                        guard state.claimResume() else { return }
+                        cont.resume(returning: list ?? [])
+                    }
+                    state.setToken(token, on: store)
+                    if Task.isCancelled, state.cancel(on: store) {
+                        cont.resume(returning: [])
+                    }
+                }
+            } onCancel: {
+                _ = state.cancel(on: store)
+            }
+            guard !Task.isCancelled else { return [] }
+            let kindLabel = String(localized: "activity.personal.reminder")
+            let remItems: [ApplePersonalAttentionItem] = fetched.compactMap { rem in
+                let title = rem.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !title.isEmpty else { return nil }
+                let dueDate = rem.dueDateComponents.flatMap { calendar.date(from: $0) } ?? now
+                let isUrgent = dueDate <= calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? now
+                let notes = rem.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let sub = notes.isEmpty ? kindLabel : notes
+                return ApplePersonalAttentionItem(
+                    id: "rem:\(rem.calendarItemIdentifier)",
+                    category: .reminder,
+                    title: title,
+                    subtitle: sub,
+                    date: dueDate,
+                    isUrgent: isUrgent
+                )
+            }
+            .sorted { $0.date < $1.date }
+            items.append(contentsOf: remItems.prefix(6))
+        }
+
+        let sorted = items.sorted {
+            if $0.isUrgent != $1.isUrgent { return $0.isUrgent }
+            return $0.date < $1.date
+        }
+        cacheLock.lock()
+        cached = (sorted, Date().addingTimeInterval(cacheTTL))
+        cacheLock.unlock()
+        return sorted
+    }
+
+    private static func loadContactsAndCalendarSync(now: Date) -> [ApplePersonalAttentionItem] {
         var items: [ApplePersonalAttentionItem] = []
         let calendar = Calendar.current
-        let now = Date()
         let startOfToday = calendar.startOfDay(for: now)
 
         // 1. Contacts birthdays (only if already authorized; never prompt unsolicited)
@@ -98,7 +227,7 @@ nonisolated enum ApplePersonalAttentionReader {
             eventAuthorized = eventStatus == .authorized
         }
         if eventAuthorized, let endRange = calendar.date(byAdding: .day, value: 7, to: startOfToday) {
-            let store = EKEventStore()
+            let store = sharedEventStore
             let predicate = store.predicateForEvents(withStart: startOfToday, end: endRange, calendars: nil)
             let events = store.events(matching: predicate)
                 .filter { $0.endDate >= now }
@@ -125,48 +254,7 @@ nonisolated enum ApplePersonalAttentionReader {
                 ))
             }
         }
-
-        // 3. Reminders / important notes (incomplete, due within +7 days or overdue, only if already authorized)
-        let reminderStatus = EKEventStore.authorizationStatus(for: .reminder)
-        let reminderAuthorized: Bool
-        if #available(iOS 17.0, macOS 14.0, *) {
-            reminderAuthorized = reminderStatus == .fullAccess || reminderStatus == .authorized
-        } else {
-            reminderAuthorized = reminderStatus == .authorized
-        }
-        if reminderAuthorized, let endRange = calendar.date(byAdding: .day, value: 7, to: startOfToday) {
-            let store = EKEventStore()
-            let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: endRange, calendars: nil)
-            let fetched: [EKReminder] = await withCheckedContinuation { cont in
-                store.fetchReminders(matching: predicate) { list in
-                    cont.resume(returning: list ?? [])
-                }
-            }
-            let kindLabel = String(localized: "activity.personal.reminder")
-            let remItems: [ApplePersonalAttentionItem] = fetched.compactMap { rem in
-                let title = rem.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !title.isEmpty else { return nil }
-                let dueDate = rem.dueDateComponents.flatMap { calendar.date(from: $0) } ?? now
-                let isUrgent = dueDate <= calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? now
-                let notes = rem.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let sub = notes.isEmpty ? kindLabel : notes
-                return ApplePersonalAttentionItem(
-                    id: "rem:\(rem.calendarItemIdentifier)",
-                    category: .reminder,
-                    title: title,
-                    subtitle: sub,
-                    date: dueDate,
-                    isUrgent: isUrgent
-                )
-            }
-            .sorted { $0.date < $1.date }
-            items.append(contentsOf: remItems.prefix(6))
-        }
-
-        return items.sorted {
-            if $0.isUrgent != $1.isUrgent { return $0.isUrgent }
-            return $0.date < $1.date
-        }
+        return items
     }
 }
 
@@ -319,6 +407,26 @@ private extension View {
     ) -> some View {
         modifier(AppleActivityLiquidGlassModifier(shape: shape, accentBorder: accentBorder, showShadow: showShadow, interactive: interactive))
     }
+
+    func activityCardSurface(accentBorder: Color?, colorScheme: ColorScheme) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return self
+            .background {
+                #if os(macOS)
+                shape.fill(MacDesignColor.panel)
+                #else
+                shape.fill(DesignTokens.surfaceColor)
+                #endif
+            }
+            .overlay {
+                shape.strokeBorder(
+                    accentBorder?.opacity(colorScheme == .dark ? 0.44 : 0.36)
+                        ?? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
+            }
+    }
 }
 
 struct AppleActivityView: View {
@@ -395,39 +503,51 @@ struct AppleActivityView: View {
         self._selectedTab = State(initialValue: mapped)
     }
 
-    private var attentionEntries: [AppleActivityEntry] {
-        displayEntries.filter { $0.resolvedSection == "attention" }
+    private struct PartitionedEntries {
+        var attention: [AppleActivityEntry] = []
+        var running: [AppleActivityEntry] = []
+        var outcomes: [AppleActivityEntry] = []
     }
 
-    private var visiblePersonalItems: [ApplePersonalAttentionItem] {
-        guard selectedTab != .background else { return [] }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = personalItems.filter { item in
-            let tabMatch = selectedTab == .all || item.isUrgent
-            let qMatch = q.isEmpty || item.title.lowercased().contains(q) || item.subtitle.lowercased().contains(q)
-            return tabMatch && qMatch
+    private func partitionDisplayEntries(_ source: [AppleActivityEntry]) -> PartitionedEntries {
+        var result = PartitionedEntries()
+        for entry in source {
+            switch entry.resolvedSection {
+            case "attention": result.attention.append(entry)
+            case "running": result.running.append(entry)
+            case "outcome": result.outcomes.append(entry)
+            default: break
+            }
         }
-        return filtered
+        return result
     }
 
-    private var urgentPersonalCount: Int {
-        personalItems.filter(\.isUrgent).count
-    }
-
-    private var runningEntries: [AppleActivityEntry] {
-        displayEntries.filter { $0.resolvedSection == "running" }
-    }
-
-    private var outcomeEntries: [AppleActivityEntry] {
-        displayEntries.filter { $0.resolvedSection == "outcome" }
+    private func partitionPersonalItems() -> [ApplePersonalAttentionItem] {
+        // 日程 / 事项 / 生日 / 节日属于提醒信息，不归入“待我处理”，仅在“全部”视图下展示。
+        guard selectedTab == .all else { return [] }
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var visible: [ApplePersonalAttentionItem] = []
+        for item in personalItems {
+            if trimmedQuery.isEmpty
+                || item.title.lowercased().contains(trimmedQuery)
+                || item.subtitle.lowercased().contains(trimmedQuery) {
+                visible.append(item)
+            }
+        }
+        return visible
     }
 
     var body: some View {
+        let currentEntries = displayEntries
+        let partitioned = partitionDisplayEntries(currentEntries)
+        let visiblePersonal = partitionPersonalItems()
+        let attentionBadgeCount = partitioned.attention.count
+
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 4) {
                     tabButton(.all, titleKey: "activity.all", badgeCount: 0)
-                    tabButton(.attention, titleKey: "activity.tab.attention", badgeCount: attentionEntries.count + urgentPersonalCount)
+                    tabButton(.attention, titleKey: "activity.tab.attention", badgeCount: attentionBadgeCount)
                     tabButton(.background, titleKey: "activity.tab.background", badgeCount: 0)
                 }
                 .padding(3)
@@ -500,32 +620,38 @@ struct AppleActivityView: View {
             }
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if displayEntries.isEmpty && visiblePersonalItems.isEmpty && !busy && !waitingForCurrentQuery && errorForCurrentQuery == nil {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if currentEntries.isEmpty && visiblePersonal.isEmpty && !busy && !waitingForCurrentQuery && errorForCurrentQuery == nil {
                         emptyStateCard
                     } else {
-                        if !attentionEntries.isEmpty {
-                            activitySection(
+                        if !partitioned.attention.isEmpty {
+                            activitySectionContent(
                                 titleKey: "activity.section.attention",
                                 dotColor: Color("NolaWarning"),
-                                entries: attentionEntries
+                                entries: partitioned.attention,
+                                topSpacing: 0
                             )
                         }
-                        if !visiblePersonalItems.isEmpty {
-                            personalAttentionSection(visiblePersonalItems)
+                        if !visiblePersonal.isEmpty {
+                            personalAttentionSectionContent(
+                                visiblePersonal,
+                                topSpacing: partitioned.attention.isEmpty ? 0 : 8
+                            )
                         }
-                        if !runningEntries.isEmpty {
-                            activitySection(
+                        if !partitioned.running.isEmpty {
+                            activitySectionContent(
                                 titleKey: "activity.section.running",
                                 dotColor: Color("AccentColor"),
-                                entries: runningEntries
+                                entries: partitioned.running,
+                                topSpacing: (partitioned.attention.isEmpty && visiblePersonal.isEmpty) ? 0 : 8
                             )
                         }
-                        if !outcomeEntries.isEmpty {
-                            activitySection(
+                        if !partitioned.outcomes.isEmpty {
+                            activitySectionContent(
                                 titleKey: "activity.section.outcomes",
                                 dotColor: Color("NolaSuccess"),
-                                entries: outcomeEntries
+                                entries: partitioned.outcomes,
+                                topSpacing: (partitioned.attention.isEmpty && visiblePersonal.isEmpty && partitioned.running.isEmpty) ? 0 : 8
                             )
                         }
                         if cursor != nil && !waitingForCurrentQuery && errorForCurrentQuery == nil {
@@ -539,6 +665,7 @@ struct AppleActivityView: View {
                             .buttonStyle(.plain)
                             .activityLiquidGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), showShadow: false)
                             .disabled(busy)
+                            .padding(.top, 8)
                             .accessibilityIdentifier("activity.loadMore")
                         }
                     }
@@ -563,7 +690,7 @@ struct AppleActivityView: View {
         .background(DesignTokens.backgroundColor)
         #endif
         .task {
-            personalItems = await Task.detached { await ApplePersonalAttentionReader.loadUpcoming() }.value
+            personalItems = await ApplePersonalAttentionReader.loadUpcoming()
         }
         .task(id: requestKey) {
             guard loadedRequestKey != requestKey || loadedAt.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
@@ -595,23 +722,24 @@ struct AppleActivityView: View {
         }
     }
 
-    private func personalAttentionSection(_ items: [ApplePersonalAttentionItem]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(Color.pink)
-                    .frame(width: 8, height: 8)
-                Text("activity.section.personal")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 2)
+    @ViewBuilder
+    private func personalAttentionSectionContent(
+        _ items: [ApplePersonalAttentionItem],
+        topSpacing: CGFloat
+    ) -> some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(Color.pink)
+                .frame(width: 8, height: 8)
+            Text("activity.section.personal")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 2)
+        .padding(.top, topSpacing)
 
-            VStack(spacing: 10) {
-                ForEach(items) { item in
-                    personalAttentionCard(item)
-                }
-            }
+        ForEach(items) { item in
+            personalAttentionCard(item)
         }
     }
 
@@ -653,31 +781,33 @@ struct AppleActivityView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
-        .activityLiquidGlass(
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+        .activityCardSurface(
             accentBorder: item.isUrgent ? tint : nil,
-            showShadow: true
+            colorScheme: colorScheme
         )
         .accessibilityIdentifier("activity.personal.\(item.id)")
     }
 
-    private func activitySection(titleKey: LocalizedStringKey, dotColor: Color, entries: [AppleActivityEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 8, height: 8)
-                Text(titleKey)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 2)
+    @ViewBuilder
+    private func activitySectionContent(
+        titleKey: LocalizedStringKey,
+        dotColor: Color,
+        entries: [AppleActivityEntry],
+        topSpacing: CGFloat
+    ) -> some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 8, height: 8)
+            Text(titleKey)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 2)
+        .padding(.top, topSpacing)
 
-            VStack(spacing: 10) {
-                ForEach(entries) { entry in
-                    activityCard(entry)
-                }
-            }
+        ForEach(entries) { entry in
+            activityCard(entry)
         }
     }
 
@@ -731,16 +861,23 @@ struct AppleActivityView: View {
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if sec == "attention" && canJump {
+                if sec == "attention" {
                     Button {
-                        openSource(entry.conversation_id)
+                        if canJump {
+                            openSource(entry.conversation_id)
+                        } else if let openDetail {
+                            openDetail(entry)
+                        } else {
+                            selected = entry
+                        }
                     } label: {
                         Text(LocalizedStringKey(isFailed ? "common.retry" : "activity.reviewSource"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Color.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(Color("AccentColor"), in: Capsule())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(isFailed ? Color("NolaDanger") : Color("AccentColor"), in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 } else if sec == "running" && canJump {
@@ -771,10 +908,9 @@ struct AppleActivityView: View {
             }
         }
         .padding(14)
-        .activityLiquidGlass(
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+        .activityCardSurface(
             accentBorder: accentBorder,
-            showShadow: true
+            colorScheme: colorScheme
         )
         .accessibilityIdentifier("activity.run.\(entry.run_id)")
     }

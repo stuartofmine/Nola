@@ -37,7 +37,8 @@ internal object ApplicationCommandEffect {
         "load_user_input_wait", "load_conversation_permission_projection_v1",
         "query_claimable_memory_jobs", "build_memory_worker_plan", "load_task_guidance_receipt",
         "step_compaction_summary", "evaluate_compaction_maintenance",
-        "load_auxiliary_source_slot", "load_auxiliary_operation", "list_conversation_auxiliary_sources"
+        "load_auxiliary_source_slot", "load_auxiliary_operation", "list_conversation_auxiliary_sources",
+        "observe_automation_execution", "observe_automation_worker"
     )
     private val nestedObservations = mapOf(
         "conversation_plan" to setOf("get", "history", "diff"),
@@ -51,6 +52,12 @@ internal object ApplicationCommandEffect {
         "data_source" to setOf("get", "list", "resolve_for_conversation", "resolve_sources", "get_conversation_override", "list_usage"),
         "context" to setOf("count_checkpoints", "load_checkpoint", "prepare_compaction", "prepare_maintenance")
     )
+    private val deepNestedObservations = mapOf(
+        "automation" to mapOf(
+            "definition" to setOf("list", "get"),
+            "run" to setOf("list", "get", "load"),
+        ),
+    )
 
     fun isObservation(command: JsonObject): Boolean {
         val type = (command["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
@@ -58,6 +65,9 @@ internal object ApplicationCommandEffect {
         if (type == "conversation_plan" && command.containsKey("plan")) return false
         val nested = command["command"] as? JsonObject ?: return false
         val nestedType = (nested["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
-        return nestedType in nestedObservations[type].orEmpty()
+        if (nestedType in nestedObservations[type].orEmpty()) return true
+        val deepNested = nested["command"] as? JsonObject ?: return false
+        val deepNestedType = (deepNested["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+        return deepNestedType in deepNestedObservations[type]?.get(nestedType).orEmpty()
     }
 }

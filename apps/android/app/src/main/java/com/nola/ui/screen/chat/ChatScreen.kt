@@ -310,15 +310,23 @@ internal fun ChatScreen(
     }
     var uiSurfaceFailure by remember(state.conversationId, state.executionHostBinding) { mutableStateOf<String?>(null) }
     var uiReadSequence by remember(state.conversationId, state.executionHostBinding) { mutableIntStateOf(0) }
-    val hasForeignExpertMessage = expertReplies.values.flatten().any { reply ->
-        reply.message?.conversationId?.let { it != reply.participant.contextConversationId } == true
+    val hasForeignExpertMessage = remember(expertReplies) {
+        expertReplies.values.flatten().any { reply ->
+            reply.message?.conversationId?.let { it != reply.participant.contextConversationId } == true
+        }
     }
-    val surfaceMessages = state.messages + expertReplies.values.flatten().mapNotNull { reply ->
-        reply.message?.takeIf { it.conversationId == reply.participant.contextConversationId }
+    val surfaceMessages = remember(state.messages, expertReplies) {
+        state.messages + expertReplies.values.flatten().mapNotNull { reply ->
+            reply.message?.takeIf { it.conversationId == reply.participant.contextConversationId }
+        }
     }
-    val uiBoundary = surfaceMessages.flatMap { message -> message.canonicalParts
-        .filterIsInstance<com.nola.domain.projection.ConversationProjectionV1.Part.UiSurface>()
-        .map { Triple(it.partId, it.revision, it.surface) } }
+    val uiBoundary = remember(surfaceMessages) {
+        surfaceMessages.flatMap { message ->
+            message.canonicalParts
+                .filterIsInstance<com.nola.domain.projection.ConversationProjectionV1.Part.UiSurface>()
+                .map { Triple(it.partId, it.revision, it.surface) }
+        }
+    }
     LaunchedEffect(state.conversationId, state.executionHostBinding, uiBoundary) {
         val conversationId = state.conversationId ?: return@LaunchedEffect
         // The ViewModel resolves the persisted conversation Host for remote surfaces.

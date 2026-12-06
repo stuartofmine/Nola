@@ -42,13 +42,19 @@ impl ModelProtocol {
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "chat_completions" | "openai_chat" | "open_ai_chat" | "openai-compatible" | "openai" => {
-                Some(Self::OpenAiChat)
+            "chat_completions" | "chat-completions" | "openai_chat" | "openai-chat"
+            | "open_ai_chat" | "openai-compatible" | "openai" => Some(Self::OpenAiChat),
+            "responses" | "openai_responses" | "openai-responses" | "open_ai_responses" => {
+                Some(Self::OpenAiResponses)
             }
-            "responses" | "openai_responses" | "open_ai_responses" => Some(Self::OpenAiResponses),
-            "anthropic" | "anthropic_messages" => Some(Self::AnthropicMessages),
-            "siwc_responses" | "siwc" | "chatgpt" => Some(Self::SiwcResponses),
-            "gemini" | "google_gemini" | "google" => Some(Self::Gemini),
+            "anthropic" | "anthropic_messages" | "anthropic-messages" | "claude" => {
+                Some(Self::AnthropicMessages)
+            }
+            "siwc_responses" | "siwc-responses" | "siwc" | "chatgpt" => {
+                Some(Self::SiwcResponses)
+            }
+            "gemini" | "google_gemini" | "google-gemini" | "gemini_api" | "gemini-api"
+            | "google" => Some(Self::Gemini),
             _ => None,
         }
     }

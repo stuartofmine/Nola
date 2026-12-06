@@ -1290,6 +1290,12 @@ pub(crate) fn frozen_system_blocks_for_run(
     frozen_system_blocks_with_options(workspace_root, cfg, tools_enabled, true)
 }
 
+pub(crate) const VISUAL_DIAGRAM_GUIDANCE: &str =
+    "- Visual diagrams (priority: A2UI > Mermaid > SVG): Nola natively renders `mermaid` (v11 Neo) and fenced `svg` blocks across web, macOS, iOS, and Android.\n\
+      1) Interactive controls, forms, checklists, or comparisons -> use `render_ui_surface` (A2UI).\n\
+      2) Flowcharts, architecture diagrams, sequence/state/ER/Gantt diagrams -> prefer a fenced `mermaid` block. Keep node IDs concise and consistent, and DO NOT add `classDef` or `style` lines with hardcoded fill/stroke/color values — Nola's built-in Mermaid v11 Neo theme styles nodes automatically for both light and dark modes.\n\
+      3) Custom vector illustrations, icons, or compact conceptual graphics (<=6 elements) or when the user explicitly requests SVG -> use a fenced `svg` block with an explicit `viewBox`, generous padding, and pure static SVG only (no `<script>`, `<foreignObject>`, `on*` handlers, or external URLs).\n";
+
 pub(crate) fn frozen_system_blocks_with_options(
     workspace_root: &Path,
     cfg: &AppliedConfig,
@@ -1297,9 +1303,11 @@ pub(crate) fn frozen_system_blocks_with_options(
     supports_a2ui: bool,
 ) -> Vec<FrozenSystemBlock> {
     let ui_guidance = if supports_a2ui {
-        "- Interactive UI (A2UI): You can render native interactive UI cards directly inside the conversation with `render_ui_surface` (auto-allowed, no confirmation prompt). Proactively call `render_ui_surface` instead of plain-text questionnaires or static bullet lists whenever interactive controls make the reply faster and clearer — e.g. multi-field forms, trip/schedule/budget planners, preference or parameter configurators (sliders, choice pickers, checkboxes, date/time pickers), tabbed side-by-side comparisons when comparing 2+ options/tools/plans for the user to pick, interactive checklists, quizzes, or actionable decision cards. Once rendered, do NOT duplicate the form or option table in markdown text — write only a concise 1-2 sentence intro. Use plain text for simple Q&A or explanations.\n"
+        format!(
+            "- Interactive UI (A2UI): You can render native interactive UI cards directly inside the conversation with `render_ui_surface` (auto-allowed, no confirmation prompt). Proactively call `render_ui_surface` instead of plain-text questionnaires or static bullet lists whenever interactive controls make the reply faster and clearer — e.g. multi-field forms, trip/schedule/budget planners, preference or parameter configurators (sliders, choice pickers, checkboxes, date/time pickers), tabbed side-by-side comparisons when comparing 2+ options/tools/plans for the user to pick, interactive checklists, quizzes, or actionable decision cards. Once rendered, do NOT duplicate the form or option table in markdown text — write only a concise 1-2 sentence intro. Use plain text for simple Q&A or explanations.\n{VISUAL_DIAGRAM_GUIDANCE}"
+        )
     } else {
-        "- Terminal interaction: This terminal client does NOT render graphical UI cards. When asking the user to choose among options or answer a clarifying question, use `request_user_input` (interactive terminal selector) or concise numbered text options.\n"
+        "- Terminal interaction: This terminal client does NOT render graphical UI cards. When asking the user to choose among options or answer a clarifying question, use `request_user_input` (interactive terminal selector) or concise numbered text options.\n".to_string()
     };
     let text = if tools_enabled {
         format!(

@@ -8,7 +8,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -23,10 +23,14 @@ const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_millis(2500);
 static PORT_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct Host {
-    child: Child,
+    pid: u32,
     stdin: Option<ChildStdin>,
+    exited: Arc<AtomicBool>,
+    exit_notify: Arc<(Mutex<bool>, Condvar)>,
+    exit_rx: Option<mpsc::Receiver<()>>,
+    wait_handle: Option<thread::JoinHandle<()>>,
     #[cfg(windows)]
-    _job: std::os::windows::io::OwnedHandle,
+    job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl Drop for Host {
@@ -291,13 +295,93 @@ fn log_indicates_port_bind_error(log_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn force_kill_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+    }
+}
+
 impl Host {
-    pub fn exited(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
+    fn from_running(
+        mut child: Child,
+        stdin: Option<ChildStdin>,
+        #[cfg(windows)] job: std::os::windows::io::OwnedHandle,
+    ) -> Self {
+        let pid = child.id();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exit_notify = Arc::new((Mutex::new(false), Condvar::new()));
+        let (exit_tx, exit_rx) = mpsc::sync_channel(1);
+        let exited_bg = Arc::clone(&exited);
+        let notify_bg = Arc::clone(&exit_notify);
+        let wait_handle = thread::spawn(move || {
+            let _ = child.wait();
+            exited_bg.store(true, Ordering::Release);
+            let (lock, cvar) = &*notify_bg;
+            if let Ok(mut done) = lock.lock() {
+                *done = true;
+            }
+            cvar.notify_all();
+            let _ = exit_tx.send(());
+        });
+        Self {
+            pid,
+            stdin,
+            exited,
+            exit_notify,
+            exit_rx: Some(exit_rx),
+            wait_handle: Some(wait_handle),
+            #[cfg(windows)]
+            job: Some(job),
+        }
+    }
+
+    pub fn take_exit_rx(&mut self) -> Option<mpsc::Receiver<()>> {
+        self.exit_rx.take()
     }
 
     pub fn stop(&mut self) {
-        stop_child_gracefully(&mut self.child, &mut self.stdin, GRACEFUL_STOP_TIMEOUT);
+        let had_stdin = self.stdin.take().is_some();
+        if !self.exited.load(Ordering::Acquire) {
+            let signaled = signal_graceful_shutdown(self.pid);
+            let wait_budget = if signaled {
+                GRACEFUL_STOP_TIMEOUT
+            } else if had_stdin {
+                GRACEFUL_STOP_TIMEOUT.min(Duration::from_millis(300))
+            } else {
+                Duration::ZERO
+            };
+            if !wait_budget.is_zero() {
+                let (lock, cvar) = &*self.exit_notify;
+                if let Ok(guard) = lock.lock() {
+                    let _ = cvar.wait_timeout_while(guard, wait_budget, |done| !*done);
+                }
+            }
+            if !self.exited.load(Ordering::Acquire) {
+                #[cfg(windows)]
+                {
+                    // Dropping the Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) terminates the tree.
+                    let _ = self.job.take();
+                }
+                force_kill_pid(self.pid);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = self.job.take();
+        }
+        if let Some(handle) = self.wait_handle.take() {
+            let _ = handle.join();
+        }
     }
 
     pub fn start(
@@ -337,8 +421,11 @@ impl Host {
         };
         let bound_port = origin.port().unwrap();
         if bound_port != saved_port || read_port(&port_file).ok() != Some(bound_port) {
-            write_port_atomic(&port_file, bound_port)
-                .map_err(|_| crate::native::label("hostStartFailed").to_string())?;
+            if let Err(err) = write_port_atomic(&port_file, bound_port) {
+                eprintln!(
+                    "[nola-desktop] warning: could not persist host port {bound_port}: {err}"
+                );
+            }
         }
         Ok(Some((host, origin)))
     }
@@ -440,15 +527,9 @@ impl Host {
                 port_bind_error: false,
             }
         })?;
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
-        let mut host = Host {
-            child,
-            stdin,
-            #[cfg(windows)]
-            _job: job,
-        };
         let (tx, rx) = mpsc::sync_channel(1);
         // The first line contains a credential. Parse it only in native memory and drain the pipe.
         thread::spawn(move || {
@@ -474,12 +555,13 @@ impl Host {
         let origin = loop {
             if is_cancelled() {
                 startup_complete.store(true, Ordering::Release);
-                host.stop();
+                stop_child_gracefully(&mut child, &mut stdin, GRACEFUL_STOP_TIMEOUT);
                 return Ok(None);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 startup_complete.store(true, Ordering::Release);
+                stop_child_gracefully(&mut child, &mut stdin, GRACEFUL_STOP_TIMEOUT);
                 record_startup_outcome(
                     &log_path,
                     "Startup failed: timed out waiting for Host startup handshake",
@@ -498,7 +580,7 @@ impl Host {
                     // Give the stderr reader a brief moment to record final bind diagnostics before closing.
                     thread::sleep(Duration::from_millis(50));
                     startup_complete.store(true, Ordering::Release);
-                    let outcome = match host.child.try_wait() {
+                    let outcome = match child.try_wait() {
                         Ok(Some(status)) => match status.code() {
                             Some(code) => {
                                 format!(
@@ -512,6 +594,7 @@ impl Host {
                                 .to_string()
                         }
                     };
+                    stop_child_gracefully(&mut child, &mut stdin, GRACEFUL_STOP_TIMEOUT);
                     record_startup_outcome(&log_path, &outcome);
                     let is_port_err = port_bind_seen.load(Ordering::Acquire)
                         || log_indicates_port_bind_error(&log_path);
@@ -523,6 +606,12 @@ impl Host {
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
             }
         };
+        let host = Host::from_running(
+            child,
+            stdin,
+            #[cfg(windows)]
+            job,
+        );
         Ok(Some((host, origin)))
     }
 }

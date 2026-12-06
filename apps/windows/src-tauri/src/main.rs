@@ -10,7 +10,6 @@ use std::{
         Mutex, MutexGuard,
     },
     thread,
-    time::Duration,
 };
 use tauri::{
     webview::{DownloadEvent, NewWindowResponse},
@@ -337,7 +336,7 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
     let data = native::desktop_data_dir(app)?;
     let workspace = native::desktop_workspace_dir(app)?;
     let state = app.state::<Desktop>();
-    let origin = {
+    let (origin, exit_rx) = {
         let _guard = lock_unpoisoned(&state.lifecycle);
         if state.generation.load(Ordering::SeqCst) != generation {
             return Ok(());
@@ -357,7 +356,7 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
         }
         let capability_result = app
             .add_capability(
-                tauri::ipc::CapabilityBuilder::new("desktop-settings")
+                tauri::ipc::CapabilityBuilder::new(format!("desktop-settings-{generation}"))
                     .window("main")
                     .local(false)
                     .remote(format!("{}*", origin.as_str()))
@@ -373,9 +372,10 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
             child.stop();
             return Err(err);
         }
+        let exit_rx = child.take_exit_rx();
         *lock_unpoisoned(&state.host) = Some(child);
         *lock_unpoisoned(&state.origin) = Some(origin.origin());
-        origin
+        (origin, exit_rx)
     };
     if let Err(err) = origin
         .join("/chat")
@@ -383,30 +383,24 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
         .and_then(|chat| window.navigate(chat).map_err(|e| e.to_string()))
     {
         if state.generation.load(Ordering::SeqCst) == generation {
-            stop_host(app);
+            // Stop the child without bumping `generation` so `record_startup_failure` records this error.
+            let host = lock_unpoisoned(&state.host).take();
+            if let Some(mut host) = host {
+                host.stop();
+            }
             *lock_unpoisoned(&state.origin) = None;
         }
         return Err(err);
     }
     native::set_tray_tooltip(app, native::label("appName"));
-    loop {
-        if state.generation.load(Ordering::SeqCst) != generation {
-            return Ok(());
-        }
-        if app.get_webview_window("main").is_none() {
-            stop_host(app);
-            return Ok(());
-        }
-        let exited = match lock_unpoisoned(&state.host).as_mut() {
-            Some(host) => host.exited(),
-            None => return Ok(()),
-        };
-        if exited {
-            break;
-        }
-        thread::sleep(Duration::from_millis(200));
+    if let Some(exit_rx) = exit_rx {
+        let _ = exit_rx.recv();
     }
     if state.generation.load(Ordering::SeqCst) != generation {
+        return Ok(());
+    }
+    if app.get_webview_window("main").is_none() {
+        stop_host(app);
         return Ok(());
     }
     let _ = lock_unpoisoned(&state.host).take();
@@ -606,6 +600,9 @@ fn main() {
                     if follow_system {
                         native::apply_theme_background(&event_window, Some(*theme));
                     }
+                }
+                tauri::WindowEvent::Destroyed => {
+                    stop_host(event_window.app_handle());
                 }
                 _ => {}
             });

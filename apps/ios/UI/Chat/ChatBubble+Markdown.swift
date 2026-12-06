@@ -327,7 +327,11 @@ struct ChatMarkdownView: View {
             }
             .padding(.vertical, 2)
         case .code(let language, let text):
-            ChatMarkdownCodeBlock(language: language, text: text)
+            if language?.lowercased() == "svg" {
+                AppleSafeSvgDiagramView(source: text)
+            } else {
+                ChatMarkdownCodeBlock(language: language, text: text)
+            }
         case .math(let text):
             ChatMarkdownMathBlock(text: text)
         case .mermaid(let text):
@@ -694,7 +698,9 @@ private struct ChatMarkdownMermaidBlock: View {
 
     var body: some View {
         Group {
-            if parseError == nil {
+            if AppleMermaidV11Support.isAvailable {
+                AppleMermaidV11DiagramView(source: source)
+            } else if parseError == nil {
                 ScrollView(.horizontal, showsIndicators: true) {
                     MermaidDiagramView(
                         source: source,
@@ -729,7 +735,21 @@ private struct ChatMarkdownMermaidBlock: View {
     }
 
     private var mermaidTheme: DiagramTheme {
-        let theme = colorScheme == .dark ? DiagramTheme.zincDark : DiagramTheme.zincLight
+        let theme = colorScheme == .dark
+            ? DiagramTheme(
+                background: BMColor(hex: "#0b0f17"),
+                foreground: BMColor(hex: "#f1f5f9"),
+                line: BMColor(hex: "#38bdf8"),
+                accent: BMColor(hex: "#38bdf8"),
+                muted: BMColor(hex: "#64748b")
+            )
+            : DiagramTheme(
+                background: BMColor(hex: "#fafcff"),
+                foreground: BMColor(hex: "#0f172a"),
+                line: BMColor(hex: "#0284c7"),
+                accent: BMColor(hex: "#0284c7"),
+                muted: BMColor(hex: "#64748b")
+            )
         return theme.withTransparent(true)
     }
 

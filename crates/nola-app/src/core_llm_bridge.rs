@@ -713,6 +713,27 @@ fn run_stream_worker(
                         "value": c,
                     }));
                 }
+                // For inline tool calls extracted at finalization (e.g. GLM/Qwen/MiniMax/DeepSeek/Mistral
+                // XML/markup tool calls that were suppressed during text streaming), emit synthetic
+                // `tool_call_delta` events before `completed` so native Apple/Android stream clients
+                // receive and execute them identically to native provider tool calls.
+                for tc in &resp.tool_calls {
+                    if !call_index_by_id.contains_key(&tc.call_id) {
+                        let idx = next_call_idx;
+                        next_call_idx += 1;
+                        call_index_by_id.insert(tc.call_id.clone(), idx);
+                        call_name_by_id.insert(tc.call_id.clone(), tc.name.clone());
+                        let args_str = serde_json::to_string(&tc.arguments)
+                            .unwrap_or_else(|_| "{}".to_string());
+                        let _ = tx.send(json!({
+                            "kind": "tool_call_delta",
+                            "index": idx,
+                            "call_id": tc.call_id,
+                            "name": tc.name,
+                            "arguments_delta": args_str,
+                        }));
+                    }
+                }
                 let tool_calls_json: Vec<Value> = resp
                     .tool_calls
                     .iter()

@@ -78,9 +78,11 @@ nonisolated final class MacLocalAgentProcessSession: @unchecked Sendable {
         }
         lock.withLock {
             launched = true
-            registry.register(process)
             launchInProgress = false
         }
+        // Register outside `lock`: during app shutdown `register` synchronously
+        // stops and waits for the process, whose `terminationHandler` needs `lock`.
+        registry.register(process)
         try? childInput.close()
         try? childOutput.close()
         try? childError.close()
@@ -115,12 +117,31 @@ nonisolated final class MacLocalAgentProcessSession: @unchecked Sendable {
 
     func shutdownAndDrain(gracePeriod: Duration = .milliseconds(250)) async {
         guard lock.withLock({ launched }) else { _ = releaseResources(); return }
-        if process.isRunning { process.terminate() }
+        try? input.close()
+        if process.isRunning {
+            let pid = process.processIdentifier
+            if pid > 0 {
+                let pgid = Darwin.getpgid(pid)
+                if pgid > 0, pgid != Darwin.getpgrp() {
+                    _ = Darwin.kill(-pgid, SIGTERM)
+                }
+            }
+            process.terminate()
+        }
         // This task owns the Process instance; it never discovers arbitrary
         // PIDs or performs global cleanup. Do not block the runtime actor.
         let escalation = Task { [self] in
             do { try await Task.sleep(for: gracePeriod) } catch { return }
-            if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
+            if process.isRunning {
+                let pid = process.processIdentifier
+                if pid > 0 {
+                    let pgid = Darwin.getpgid(pid)
+                    if pgid > 0, pgid != Darwin.getpgrp() {
+                        _ = Darwin.kill(-pgid, SIGKILL)
+                    }
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
+            }
         }
         _ = await waitForExit()
         escalation.cancel()

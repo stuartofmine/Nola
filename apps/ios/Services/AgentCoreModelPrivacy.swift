@@ -153,7 +153,11 @@ nonisolated enum CoreRemoteLlmStreamClient {
                             let msg = ev["message"] as? String ?? "Core remote LLM stream error"
                             let status = (ev["status_code"] as? NSNumber)?.intValue
                             if let status {
-                                throw NolaError.llm(.serverError(statusCode: status, message: msg))
+                                throw NolaError.llm(.providerFailure(
+                                    code: "HTTP_\(status)",
+                                    message: msg,
+                                    retryable: status == 429 || status >= 500
+                                ))
                             }
                             throw NolaError.llm(.invalidResponse(reason: msg))
                         default:

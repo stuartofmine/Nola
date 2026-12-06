@@ -2058,9 +2058,13 @@ fn reduce_host_response(
             // Extract any text from non-reasoning assistant message items
             if let Some(items) = payload.arr_any(&["items"]) {
                 let mut text_parts = Vec::new();
+                let mut saw_message_item = false;
                 for item in items {
                     if item.str_any(&["type"]) == Some("reasoning") {
                         continue;
+                    }
+                    if item.str_any(&["type"]) == Some("message") {
+                        saw_message_item = true;
                     }
                     if let Some(t) = item.str_any(&["text", "content"])
                     {
@@ -2071,6 +2075,8 @@ fn reduce_host_response(
                 }
                 if !text_parts.is_empty() {
                     run["assistant_text"] = json!(text_parts.join("\n"));
+                } else if saw_message_item {
+                    run["assistant_text"] = json!("");
                 }
             }
             let tool_calls = payload.arr_any(&["tool_calls"])

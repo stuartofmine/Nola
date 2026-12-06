@@ -3,6 +3,7 @@ package com.nola.ui.screen.chat
 import com.nola.core.AgentCoreSnapshot
 import com.nola.core.AgentCoreTaskProjectionReducer
 import com.nola.core.AgentCoreTaskUpdate
+import com.nola.core.AndroidAgentTurnHandle
 import com.nola.core.DeviceAgentCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -24,6 +25,7 @@ internal class ChatTurnRuntime {
     fun owns(conversationId: String?): Boolean = conversationId != null && conversationOwner == conversationId
     private var generationJob: Job? = null
     private var deviceCoordinator: DeviceAgentCoordinator? = null
+    private var agentTurnHandle: AndroidAgentTurnHandle? = null
 
     fun hasActiveGeneration(): Boolean = generationJob?.isActive == true
     fun hasOutstandingGeneration(): Boolean = generationJob?.isCompleted == false
@@ -58,6 +60,16 @@ internal class ChatTurnRuntime {
     }
 
     fun deviceCoordinator(): DeviceAgentCoordinator? = deviceCoordinator
+
+    fun bindAgentTurnHandle(handle: AndroidAgentTurnHandle) {
+        agentTurnHandle = handle
+    }
+
+    fun clearAgentTurnHandle(handle: AndroidAgentTurnHandle) {
+        if (agentTurnHandle === handle) agentTurnHandle = null
+    }
+
+    fun agentTurnHandle(): AndroidAgentTurnHandle? = agentTurnHandle
 
     fun reduceTask(state: ChatUiState, event: AgentCoreTaskUpdate): ChatUiState? {
         val coreSessionId = state.agentCoreSnapshot?.sessionId ?: state.coreTaskProjection.sessionId

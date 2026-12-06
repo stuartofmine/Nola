@@ -665,6 +665,29 @@ pub fn run_web_server(
             stop.store(true, Ordering::Relaxed);
         }
     }
+    let active_conv_ids: Vec<String> = {
+        let map = state
+            .active_cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for flag in map.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        map.keys().cloned().collect()
+    };
+    let mut cancel_convs: std::collections::BTreeSet<String> = active_conv_ids.into_iter().collect();
+    for pending in state.pending_interactions.runtime.interactions().all_pending() {
+        cancel_convs.insert(pending.conversation_id().to_string());
+    }
+    for conv_id in cancel_convs {
+        state.pending_interactions.runtime.request_cancel(&conv_id);
+        state
+            .pending_interactions
+            .runtime
+            .interactions()
+            .cancel_conversation(&conv_id, true);
+    }
+    state.pty_manager.close_all();
     tailcat_leases.shutdown_all();
     Ok(0)
 }

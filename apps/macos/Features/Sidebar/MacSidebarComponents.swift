@@ -158,10 +158,17 @@ struct MacConversationRow: View {
         .accessibilityValue([conversation.preview, participantNames.joined(separator: ", "),
                              conversation.updatedAt.formatted(date: .abbreviated, time: .shortened)]
             .filter { !$0.isEmpty }.joined(separator: ", "))
-        .task(id: conversation.updatedAt) {
+        .task(id: conversation.id) {
             // Lazy rows read canonical membership only; this never creates a room or starts a run.
+            if let cached = MacSidebarParticipantCache.shared.cachedNames(for: conversation.id) {
+                participantNames = cached
+                return
+            }
             do {
-                let names = try await loadParticipantNames(conversation.id)
+                let names = try await MacSidebarParticipantCache.shared.load(
+                    conversationID: conversation.id,
+                    fetcher: loadParticipantNames
+                )
                 guard !Task.isCancelled else { return }
                 participantNames = names
             } catch {
@@ -169,5 +176,50 @@ struct MacConversationRow: View {
                 participantNames = []
             }
         }
+    }
+}
+
+@MainActor
+private final class MacSidebarParticipantCache {
+    static let shared = MacSidebarParticipantCache()
+
+    private struct Entry {
+        let names: [String]
+        let expiresAt: Date
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var inFlight: [String: Task<[String], Error>] = [:]
+    private let ttl: TimeInterval = 60
+
+    func cachedNames(for conversationID: String, now: Date = Date()) -> [String]? {
+        guard let entry = entries[conversationID], entry.expiresAt > now else {
+            return nil
+        }
+        return entry.names
+    }
+
+    func load(
+        conversationID: String,
+        fetcher: @escaping (String) async throws -> [String]
+    ) async throws -> [String] {
+        if let cached = cachedNames(for: conversationID) {
+            return cached
+        }
+        if let existing = inFlight[conversationID] {
+            return try await existing.value
+        }
+        let task = Task<[String], Error> {
+            try await fetcher(conversationID)
+        }
+        inFlight[conversationID] = task
+        defer { inFlight.removeValue(forKey: conversationID) }
+        let names = try await task.value
+        if entries.count > 256 {
+            let now = Date()
+            entries = entries.filter { $0.value.expiresAt > now }
+        }
+        entries[conversationID] = Entry(names: names, expiresAt: Date().addingTimeInterval(ttl))
+        return names
     }
 }

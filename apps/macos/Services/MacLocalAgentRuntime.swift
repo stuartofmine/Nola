@@ -1035,14 +1035,14 @@ protocol MacLocalAgentRuntime: Actor {
         request: MacRemotePermissionRequest,
         allow: Bool,
         scope: MacPermissionGrantScope
-    ) throws
+    ) async throws
     func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async
-    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) throws
+    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws
     func respondUserInput(
         conversationID: String,
         requestID: String,
         answer: String?
-    ) throws
+    ) async throws
     func activePermissionRequest(
         conversationID: String,
         requestID: String
@@ -1072,7 +1072,7 @@ extension MacLocalAgentRuntime {
         AsyncThrowingStream { $0.finish(throwing: MacLocalAgentResumeError.snapshotUnavailable) }
     }
     func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async {}
-    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) throws {
+    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws {
         throw MacPermissionInstructionError.unsupported
     }
 
@@ -1080,7 +1080,7 @@ extension MacLocalAgentRuntime {
         conversationID: String,
         requestID: String,
         answer: String?
-    ) throws {
+    ) async throws {
         throw MacLocalAgentRuntimeError.protocolViolation("Local runtime does not support user input responses.")
     }
 
@@ -1317,7 +1317,12 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     private var pendingPermissionRequests: [String: [String: MacRemotePermissionRequest]] = [:]
     private var admittedCoreSessions: [String: (runID: String, sessionID: String, controlSessionID: String)] = [:]
     private var cancellationRequestedConversationIDs: Set<String> = []
+    private var cancellationEscalationTasks: [String: Task<Void, Never>] = [:]
     private var pendingStartupCancellationConversationIDs: Set<String> = []
+    private static let controlWriteQueue = DispatchQueue(
+        label: "ai.nola.macos.agent-control-writer",
+        qos: .userInitiated
+    )
     private var continuations: [
         String: AsyncThrowingStream<MacLocalAgentEvent, Error>.Continuation
     ] = [:]
@@ -1427,16 +1432,53 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         pendingStartupCancellationConversationIDs.remove(conversationID)
         if process.isRunning,
            cancellationRequestedConversationIDs.insert(conversationID).inserted {
+            if let input = controlInputs.removeValue(forKey: conversationID) {
+                let cancelPayload: [String: Any] = [
+                    "type": "cancel",
+                    "conversation_id": conversationID,
+                ]
+                let framedCancel: Data? = (try? JSONSerialization.data(withJSONObject: cancelPayload, options: [.sortedKeys])).map {
+                    var data = $0
+                    data.append(0x0A)
+                    return data
+                }
+                Self.controlWriteQueue.async {
+                    if let framedCancel {
+                        try? input.write(contentsOf: framedCancel)
+                    }
+                    try? input.close()
+                }
+            }
+            let pid = process.processIdentifier
+            if pid > 0 {
+                let pgid = Darwin.getpgid(pid)
+                if pgid > 0, pgid != Darwin.getpgrp() {
+                    _ = Darwin.kill(-pgid, SIGINT)
+                }
+            }
             process.interrupt()
             // Keep stdout and the continuation alive until Core publishes its
             // canonical TurnCancelled event. A local synthetic terminal races
             // the final journal commit and leaves persisted and visible state
             // disagreeing after reload.
-            Task {
-                try? await Task.sleep(for: .seconds(5))
-                guard self.processes[conversationID] === process,
+            cancellationEscalationTasks[conversationID]?.cancel()
+            cancellationEscalationTasks[conversationID] = Task {
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled,
+                      self.processes[conversationID] === process,
                       process.isRunning else { return }
-                Darwin.kill(process.processIdentifier, SIGKILL)
+                let escalatedPID = process.processIdentifier
+                if escalatedPID > 0 {
+                    let pgid = Darwin.getpgid(escalatedPID)
+                    if pgid > 0, pgid != Darwin.getpgrp() {
+                        _ = Darwin.kill(-pgid, SIGKILL)
+                    }
+                    _ = Darwin.kill(escalatedPID, SIGKILL)
+                }
             }
         }
     }
@@ -1461,7 +1503,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
     }
 
 
-    func sendGoalControl(conversationID: String, control: AppleGoalControl) throws -> Bool {
+    func sendGoalControl(conversationID: String, control: AppleGoalControl) async throws -> Bool {
         try control.validate()
         guard let process = processes[conversationID], process.isRunning,
               let input = controlInputs[conversationID] else { return false }
@@ -1470,15 +1512,28 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             "type": "goal_control", "session_id": conversationID, "control": value,
         ], options: [.sortedKeys])
         frame.append(0x0A)
-        try input.write(contentsOf: frame)
+        try await Self.writeControlDataOffActor(frame, to: input)
         return true
     }
 
 
-    private func writeControlFrame(_ payload: [String: Any], to input: FileHandle) throws {
+    private func writeControlFrame(_ payload: [String: Any], to input: FileHandle) async throws {
         var data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         data.append(0x0A)
-        try input.write(contentsOf: data)
+        try await Self.writeControlDataOffActor(data, to: input)
+    }
+
+    private static func writeControlDataOffActor(_ data: Data, to input: FileHandle) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            controlWriteQueue.async {
+                do {
+                    try input.write(contentsOf: data)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     private func isAdmittedPermissionSession(
@@ -1518,7 +1573,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         conversationID: String,
         requestID: String,
         answer: String?
-    ) throws {
+    ) async throws {
         guard let process = processes[conversationID], process.isRunning,
               let input = controlInputs[conversationID] else {
             throw NSError(
@@ -1539,7 +1594,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         } else {
             payload["cancelled"] = true
         }
-        try writeControlFrame(payload, to: input)
+        try await writeControlFrame(payload, to: input)
     }
 
     func resolvePermission(
@@ -1547,8 +1602,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         request: MacRemotePermissionRequest,
         allow: Bool,
         scope: MacPermissionGrantScope = .once
-    ) throws {
-        try sendPermissionDecision(conversationID: conversationID, request: request, decision: request.decision(allow: allow, scope: scope))
+    ) async throws {
+        try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.decision(allow: allow, scope: scope))
     }
 
     func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async {
@@ -1561,14 +1616,14 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             "conversation_id": conversationID,
             "permission_profile": mode.permissionProfile,
         ]
-        try? writeControlFrame(payload, to: input)
+        try? await writeControlFrame(payload, to: input)
     }
 
-    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) throws {
-        try sendPermissionDecision(conversationID: conversationID, request: request, decision: request.instructionDecision(instruction))
+    func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) async throws {
+        try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.instructionDecision(instruction))
     }
 
-    private func sendPermissionDecision(conversationID: String, request: MacRemotePermissionRequest, decision: MacRemotePermissionDecision) throws {
+    private func sendPermissionDecision(conversationID: String, request: MacRemotePermissionRequest, decision: MacRemotePermissionDecision) async throws {
         if request.nonce.hasPrefix("v2-") {
             guard request.sessionID == conversationID else {
                 throw NSError(
@@ -1628,7 +1683,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             case .provideInstruction:
                 throw MacPermissionInstructionError.unsupported
             }
-            try writeControlFrame(v2Payload, to: input)
+            try await writeControlFrame(v2Payload, to: input)
             pendingPermissionRequests[conversationID]?.removeValue(forKey: request.id)
             if pendingPermissionRequests[conversationID]?.isEmpty == true {
                 pendingPermissionRequests.removeValue(forKey: conversationID)
@@ -1726,7 +1781,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             }
         }
         let payload = decision.payload
-        try writeControlFrame(payload, to: input)
+        try await writeControlFrame(payload, to: input)
         pendingPermissionRequests[conversationID]?.removeValue(forKey: request.id)
         if pendingPermissionRequests[conversationID]?.isEmpty == true {
             pendingPermissionRequests.removeValue(forKey: conversationID)
@@ -2425,6 +2480,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         pendingPermissionRequests.removeValue(forKey: conversationID)
         admittedCoreSessions.removeValue(forKey: conversationID)
         cancellationRequestedConversationIDs.remove(conversationID)
+        cancellationEscalationTasks.removeValue(forKey: conversationID)?.cancel()
         continuations.removeValue(forKey: conversationID)
     }
 

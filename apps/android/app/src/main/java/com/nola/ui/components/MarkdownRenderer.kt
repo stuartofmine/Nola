@@ -159,6 +159,9 @@ fun MarkdownRenderer(
                 is MarkdownSegment.Mermaid -> {
                     MermaidDiagramView(source = segment.source, modifier = Modifier.fillMaxWidth())
                 }
+                is MarkdownSegment.Svg -> {
+                    SafeSvgDiagramView(source = segment.source, modifier = Modifier.fillMaxWidth())
+                }
             }
             if (index < segments.lastIndex) {
                 Spacer(Modifier.height(8.dp))
@@ -214,14 +217,15 @@ private fun MarkdownTextSegments(
 private sealed class MarkdownSegment {
     data class Markdown(val text: String) : MarkdownSegment()
     data class Mermaid(val source: String) : MarkdownSegment()
+    data class Svg(val source: String) : MarkdownSegment()
 }
 
 private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
     val lines = markdown.split('\n')
     val segments = mutableListOf<MarkdownSegment>()
     val markdownBuffer = mutableListOf<String>()
-    val mermaidBuffer = mutableListOf<String>()
-    var inMermaidFence = false
+    val diagramBuffer = mutableListOf<String>()
+    var activeFenceKind: String? = null // "mermaid" or "svg"
     var fenceMarker = ""
     var fenceOpeningLine = ""
 
@@ -231,21 +235,25 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
         markdownBuffer.clear()
     }
 
-    fun flushMermaid() {
-        segments.add(MarkdownSegment.Mermaid(mermaidBuffer.joinToString("\n").trim('\n')))
-        mermaidBuffer.clear()
+    fun flushDiagram() {
+        val content = diagramBuffer.joinToString("\n").trim('\n')
+        when (activeFenceKind) {
+            "mermaid" -> segments.add(MarkdownSegment.Mermaid(content))
+            "svg" -> segments.add(MarkdownSegment.Svg(content))
+        }
+        diagramBuffer.clear()
     }
 
     for (line in lines) {
         val trimmed = line.trim()
-        if (inMermaidFence) {
+        if (activeFenceKind != null) {
             if (trimmed.startsWith(fenceMarker)) {
-                flushMermaid()
-                inMermaidFence = false
+                flushDiagram()
+                activeFenceKind = null
                 fenceMarker = ""
                 fenceOpeningLine = ""
             } else {
-                mermaidBuffer.add(line)
+                diagramBuffer.add(line)
             }
             continue
         }
@@ -260,19 +268,19 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
         } else {
             ""
         }
-        if (marker.isNotEmpty() && language.equals("mermaid", ignoreCase = true)) {
+        if (marker.isNotEmpty() && (language.equals("mermaid", ignoreCase = true) || language.equals("svg", ignoreCase = true))) {
             flushMarkdown()
-            inMermaidFence = true
+            activeFenceKind = language.lowercase()
             fenceMarker = marker
             fenceOpeningLine = line
-            mermaidBuffer.clear()
+            diagramBuffer.clear()
         } else {
             markdownBuffer.add(line)
         }
     }
 
-    if (inMermaidFence) {
-        segments.add(MarkdownSegment.Markdown((listOf(fenceOpeningLine) + mermaidBuffer).joinToString("\n")))
+    if (activeFenceKind != null) {
+        segments.add(MarkdownSegment.Markdown((listOf(fenceOpeningLine) + diagramBuffer).joinToString("\n")))
     }
     flushMarkdown()
     return segments.ifEmpty { listOf(MarkdownSegment.Markdown(markdown)) }
@@ -375,9 +383,30 @@ private class MermaidHeightBridge(
     }
 }
 
+private fun stripMermaidHardcodedStyles(source: String): String =
+    source.lines()
+        .filterNot { Regex("""^\s*(classDef|style|linkStyle|class)\s+""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        .joinToString("\n")
+        .trim()
+
 private fun mermaidHtml(source: String, theme: String, textColor: String): String {
-    val escaped = escapeHtml(source)
-    val jsSource = jsString(source)
+    val dark = theme == "dark"
+    val cleanedSource = stripMermaidHardcodedStyles(source)
+    val escaped = escapeHtml(cleanedSource)
+    val jsSource = jsString(cleanedSource)
+    val bg = if (dark) "#0b0f17" else "#fafcff"
+    val dot = if (dark) "rgba(148,163,184,0.14)" else "rgba(15,23,42,0.08)"
+    val fg = if (dark) "#f1f5f9" else "#0f172a"
+    val nodeShadow = if (dark) {
+        "drop-shadow(0 4px 12px rgba(2,6,23,0.55)) drop-shadow(0 0 1px rgba(56,189,248,0.28))"
+    } else {
+        "drop-shadow(0 3px 10px rgba(15,23,42,0.08))"
+    }
+    val themeVars = if (dark) {
+        """{"darkMode":true,"background":"transparent","fontFamily":"-apple-system,Roboto,sans-serif","fontSize":"13.5px","primaryColor":"#151c2c","primaryTextColor":"#f1f5f9","primaryBorderColor":"#38bdf8","secondaryColor":"#131926","secondaryTextColor":"#e2e8f0","secondaryBorderColor":"#6366f1","tertiaryColor":"#111622","tertiaryTextColor":"#cbd5e1","tertiaryBorderColor":"#334155","lineColor":"#38bdf8","textColor":"#e2e8f0","mainBkg":"#151c2c","nodeBorder":"#38bdf8","clusterBkg":"#0f1420","clusterBorder":"#334155","edgeLabelBackground":"#0d111a","actorBkg":"#151c2c","actorBorder":"#38bdf8","actorTextColor":"#f1f5f9","signalColor":"#7dd3fc","signalTextColor":"#e2e8f0"}"""
+    } else {
+        """{"darkMode":false,"background":"transparent","fontFamily":"-apple-system,Roboto,sans-serif","fontSize":"13.5px","primaryColor":"#f0f7ff","primaryTextColor":"#0f172a","primaryBorderColor":"#0284c7","secondaryColor":"#f5f3ff","secondaryTextColor":"#1e1b4b","secondaryBorderColor":"#6366f1","tertiaryColor":"#f8fafc","tertiaryTextColor":"#334155","tertiaryBorderColor":"#cbd5e1","lineColor":"#0284c7","textColor":"#0f172a","mainBkg":"#f0f7ff","nodeBorder":"#0284c7","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","edgeLabelBackground":"#ffffff","actorBkg":"#f0f7ff","actorBorder":"#0284c7","actorTextColor":"#0f172a","signalColor":"#0369a1","signalTextColor":"#0f172a"}"""
+    }
     return """
         <!doctype html>
         <html>
@@ -385,11 +414,15 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
-        html, body { margin: 0; padding: 0; background: transparent; color: $textColor; font-family: sans-serif; }
-        .wrap { box-sizing: border-box; min-width: 100%; padding: 12px; overflow: auto; }
+        html, body { margin: 0; padding: 0; background-color: $bg; background-image: radial-gradient($dot 1px, transparent 1px); background-size: 18px 18px; color: $fg; font-family: Roboto, sans-serif; }
+        .wrap { box-sizing: border-box; min-width: 100%; padding: 16px; overflow: auto; }
         .mermaid { min-width: max-content; }
         .fallback { white-space: pre; font-family: monospace; font-size: 13px; color: $textColor; }
-        svg { max-width: none; height: auto; }
+        svg { max-width: none; height: auto; overflow: visible; }
+        .node rect, .node polygon, .node path { rx: 10px; ry: 10px; stroke-width: 1.45px; filter: $nodeShadow; }
+        .cluster rect { rx: 14px; ry: 14px; stroke-width: 1.15px; stroke-dasharray: 5 4; }
+        .edgePath path.path, .flowchart-link { stroke-width: 1.65px; stroke-linecap: round; }
+        .edgeLabel { font-size: 12px; font-weight: 500; }
         </style>
         <script src="mermaid.min.js"></script>
         </head>
@@ -413,7 +446,15 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
             if (!diagram) {
               showFallback();
             } else {
-              mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: '$theme' });
+              mermaid.initialize({
+                startOnLoad: false,
+                securityLevel: 'strict',
+                look: 'neo',
+                theme: 'base',
+                themeVariables: $themeVars,
+                flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 44, rankSpacing: 52, padding: 14, useMaxWidth: false },
+                sequence: { useMaxWidth: false, actorMargin: 48, boxMargin: 10, mirrorActors: false }
+              });
               Promise.resolve(mermaid.run({ nodes: [diagram] })).then(postHeight).catch(showFallback);
             }
           } catch (error) {
@@ -428,6 +469,164 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
         </body>
         </html>
     """.trimIndent()
+}
+
+internal data class SanitizedSvg(val svg: String, val width: Int, val height: Int)
+
+private val SVG_FORBIDDEN_ELEMENTS = Regex(
+    """<\s*(script|foreignobject|iframe|object|embed|applet|audio|video|meta|link|base|form|input|button|textarea|select)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>|<\s*(script|foreignobject|iframe|object|embed|applet|audio|video|meta|link|base|form|input|button|textarea|select)\b[^>]*/?>""",
+    setOf(RegexOption.IGNORE_CASE)
+)
+private val SVG_EVENT_HANDLERS = Regex("""\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE)
+private val SVG_DANGEROUS_HREF = Regex("""\s+(?:xlink:)?(?:href|src|action|formaction)\s*=\s*(?:"\s*(?:javascript:|vbscript:|data:|https?:|//)[^"]*"|'\s*(?:javascript:|vbscript:|data:|https?:|//)[^']*'|[^\s>]*?(?:javascript:|vbscript:|data:|https?:|//)[^\s>]*)""", RegexOption.IGNORE_CASE)
+private val SVG_EXTERNAL_CSS_URL = Regex("""url\(\s*['"]?\s*(?!#)[^)]+\)""", RegexOption.IGNORE_CASE)
+private val SVG_CSS_IMPORT = Regex("""@import\b[^;]*;?""", RegexOption.IGNORE_CASE)
+private val SVG_VIEWBOX = Regex("""\bviewBox\s*=\s*["']\s*([+-]?[\d.]+)[,\s]+([+-]?[\d.]+)[,\s]+([+-]?[\d.]+)[,\s]+([+-]?[\d.]+)\s*["']""", RegexOption.IGNORE_CASE)
+private val SVG_WIDTH_ATTR = Regex("""\bwidth\s*=\s*["']\s*([\d.]+)""", RegexOption.IGNORE_CASE)
+private val SVG_HEIGHT_ATTR = Regex("""\bheight\s*=\s*["']\s*([\d.]+)""", RegexOption.IGNORE_CASE)
+
+internal fun sanitizeInlineSvg(raw: String): SanitizedSvg? {
+    if (raw.isEmpty() || raw.length > 512_000) return null
+    val cleaned0 = raw
+        .replace(Regex("""<\?xml[\s\S]*?\?>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<!DOCTYPE[\s\S]*?>""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""<!--[\s\S]*?-->"""), "")
+        .trim()
+    val startMatch = Regex("""<svg\b""", RegexOption.IGNORE_CASE).find(cleaned0) ?: return null
+    val endMatch = Regex("""</svg\s*>""", RegexOption.IGNORE_CASE).find(cleaned0, startMatch.range.first) ?: return null
+    var svg = cleaned0.substring(startMatch.range.first, endMatch.range.last + 1)
+
+    repeat(4) {
+        val next = SVG_FORBIDDEN_ELEMENTS.replace(svg, "")
+        if (next == svg) return@repeat
+        svg = next
+    }
+    svg = SVG_EVENT_HANDLERS.replace(svg, "")
+    svg = SVG_DANGEROUS_HREF.replace(svg, "")
+    svg = SVG_CSS_IMPORT.replace(svg, "")
+    svg = SVG_EXTERNAL_CSS_URL.replace(svg, "none")
+
+    val openEnd = svg.indexOf('>')
+    if (openEnd > 0 && !svg.substring(0, openEnd).contains("xmlns", ignoreCase = true)) {
+        svg = svg.replaceFirst(Regex("""<svg\b""", RegexOption.IGNORE_CASE), """<svg xmlns="http://www.w3.org/2000/svg"""")
+    }
+
+    val openTag = if (openEnd > 0) svg.substring(0, svg.indexOf('>') + 1) else svg
+    val vb = SVG_VIEWBOX.find(openTag)
+    val width = (vb?.groupValues?.getOrNull(3)?.toDoubleOrNull()
+        ?: SVG_WIDTH_ATTR.find(openTag)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        ?: 720.0).toInt().coerceIn(240, 2400)
+    val height = (vb?.groupValues?.getOrNull(4)?.toDoubleOrNull()
+        ?: SVG_HEIGHT_ATTR.find(openTag)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        ?: 420.0).toInt().coerceIn(160, 1800)
+
+    return SanitizedSvg(svg = svg, width = width, height = height)
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun SafeSvgDiagramView(
+    source: String,
+    modifier: Modifier = Modifier
+) {
+    val sanitized = remember(source) { sanitizeInlineSvg(source) }
+    if (sanitized == null) {
+        MarkdownCodeBlock(MarkdownBlock.CodeBlock(language = "svg", code = source))
+        return
+    }
+    val systemDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    var backdropOverride by remember(source) { mutableStateOf<Boolean?>(null) }
+    val dark = backdropOverride ?: systemDark
+    val bg = if (dark) "#0b0f17" else "#fafcff"
+    val dot = if (dark) "rgba(148,163,184,0.14)" else "rgba(15,23,42,0.08)"
+    val fg = if (dark) "#f1f5f9" else "#0f172a"
+    val html = remember(sanitized.svg, dark) {
+        """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+        <style>
+        html, body { margin: 0; padding: 0; width: 100%; min-height: 100%; background-color: $bg; background-image: radial-gradient($dot 1px, transparent 1px); background-size: 18px 18px; color: $fg; display: flex; align-items: center; justify-content: center; }
+        .stage { padding: 14px; box-sizing: border-box; width: 100%; display: flex; align-items: center; justify-content: center; }
+        svg { max-width: 100%; height: auto; display: block; }
+        a { pointer-events: none; }
+        </style></head><body><div class="stage">${sanitized.svg}</div></body></html>
+        """.trimIndent()
+    }
+    val boundedHeight = sanitized.height.coerceIn(180, 520).dp
+    val shape = RoundedCornerShape(NolaRadius.md)
+    val loadKey = "$dark\n${sanitized.svg}"
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.03f))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), shape)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "SVG",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { backdropOverride = !dark }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (dark) "☀" else "☾",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        AndroidView(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(boundedHeight),
+            factory = { context ->
+                WebView(context).apply {
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean = true
+
+                        @Deprecated("Deprecated in Java")
+                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+                    }
+                    settings.javaScriptEnabled = false
+                    settings.domStorageEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.allowFileAccessFromFileURLs = false
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                }
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.destroy()
+            },
+            update = { webView ->
+                if (webView.tag == loadKey) return@AndroidView
+                webView.tag = loadKey
+                webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        )
+    }
 }
 
 private fun escapeHtml(value: String): String =
@@ -969,6 +1168,17 @@ private val CURRENCY_BODY_REGEX =
     Regex("""^\d[\d,]*(?:\.\d+)?(?:/[A-Za-z]+|\s*(?:USD|EUR|GBP|CNY|JPY|CAD|AUD|k|K|M|B|m|b)\b)?[,;:/-]$""")
 
 private val HTML_LINE_BREAK_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+private val MARKDOWN_HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)")
+private val MARKDOWN_HR_REGEX = Regex("^[-*_]{3,}\\s*$")
+private val MARKDOWN_UNORDERED_LIST_REGEX = Regex("^\\s*[-*]\\s+.+")
+private val MARKDOWN_UNORDERED_LIST_PREFIX_REGEX = Regex("^\\s*[-*]\\s+")
+private val MARKDOWN_ORDERED_LIST_REGEX = Regex("^\\s*\\d+\\.\\s+.+")
+private val MARKDOWN_ORDERED_LIST_PREFIX_REGEX = Regex("^\\s*\\d+\\.\\s+")
+private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
+private val INLINE_BOLD_REGEX = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__")
+private val INLINE_ITALIC_REGEX = Regex("(?<!\\*)\\*(?!\\*)(.+?)(?<!\\*)\\*(?!\\*)|(?<!_)_(?!_)(.+?)(?<!_)_(?!_)")
+private val INLINE_STRIKETHROUGH_REGEX = Regex("~~(.+?)~~")
+private val INLINE_LINK_REGEX = Regex("\\[(.+?)\\]\\((.+?)\\)")
 
 internal fun normalizeHtmlLineBreaks(text: String): String {
     if (!text.contains('<')) return text
@@ -1425,7 +1635,7 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
         }
 
         // Heading
-        val headingMatch = Regex("^(#{1,6})\\s+(.+)").find(line)
+        val headingMatch = MARKDOWN_HEADING_REGEX.find(line)
         if (headingMatch != null) {
             blocks.add(MarkdownBlock.Heading(
                 level = headingMatch.groupValues[1].length,
@@ -1435,7 +1645,7 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
         }
 
         // Horizontal rule
-        if (line.matches(Regex("^[-*_]{3,}\\s*$"))) {
+        if (line.matches(MARKDOWN_HR_REGEX)) {
             blocks.add(MarkdownBlock.HorizontalRule)
             i++; continue
         }
@@ -1464,10 +1674,10 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
         }
 
         // Unordered list
-        if (line.matches(Regex("^\\s*[-*]\\s+.+"))) {
+        if (line.matches(MARKDOWN_UNORDERED_LIST_REGEX)) {
             val items = mutableListOf<List<MarkdownInline>>()
-            while (i < lines.size && lines[i].matches(Regex("^\\s*[-*]\\s+.+"))) {
-                items.add(parseInline(lines[i].replaceFirst(Regex("^\\s*[-*]\\s+"), "")))
+            while (i < lines.size && lines[i].matches(MARKDOWN_UNORDERED_LIST_REGEX)) {
+                items.add(parseInline(lines[i].replaceFirst(MARKDOWN_UNORDERED_LIST_PREFIX_REGEX, "")))
                 i++
             }
             blocks.add(MarkdownBlock.UnorderedList(items))
@@ -1475,10 +1685,10 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
         }
 
         // Ordered list
-        if (line.matches(Regex("^\\s*\\d+\\.\\s+.+"))) {
+        if (line.matches(MARKDOWN_ORDERED_LIST_REGEX)) {
             val items = mutableListOf<List<MarkdownInline>>()
-            while (i < lines.size && lines[i].matches(Regex("^\\s*\\d+\\.\\s+.+"))) {
-                items.add(parseInline(lines[i].replaceFirst(Regex("^\\s*\\d+\\.\\s+"), "")))
+            while (i < lines.size && lines[i].matches(MARKDOWN_ORDERED_LIST_REGEX)) {
+                items.add(parseInline(lines[i].replaceFirst(MARKDOWN_ORDERED_LIST_PREFIX_REGEX, "")))
                 i++
             }
             blocks.add(MarkdownBlock.OrderedList(items))
@@ -1493,8 +1703,8 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                !lines[i].startsWith("```") &&
                !lines[i].startsWith("> ") &&
                !lines[i].startsWith("|") &&
-               !lines[i].matches(Regex("^\\s*[-*]\\s+.+")) &&
-               !lines[i].matches(Regex("^\\s*\\d+\\.\\s+.+"))
+               !lines[i].matches(MARKDOWN_UNORDERED_LIST_REGEX) &&
+               !lines[i].matches(MARKDOWN_ORDERED_LIST_REGEX)
         ) {
             paraLines.add(lines[i].trimEnd())
             i++
@@ -1526,15 +1736,15 @@ private fun parseInlineLine(text: String): List<MarkdownInline> {
 
     while (remaining.isNotEmpty()) {
         // Inline code: `text`
-        val codeMatch = Regex("`([^`]+)`").find(remaining)
+        val codeMatch = INLINE_CODE_REGEX.find(remaining)
         // Bold: **text** or __text__
-        val boldMatch = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__").find(remaining)
+        val boldMatch = INLINE_BOLD_REGEX.find(remaining)
         // Italic: *text* or _text_ (but not **)
-        val italicMatch = Regex("(?<!\\*)\\*(?!\\*)(.+?)(?<!\\*)\\*(?!\\*)|(?<!_)_(?!_)(.+?)(?<!_)_(?!_)").find(remaining)
+        val italicMatch = INLINE_ITALIC_REGEX.find(remaining)
         // Strikethrough: ~~text~~
-        val strikethroughMatch = Regex("~~(.+?)~~").find(remaining)
+        val strikethroughMatch = INLINE_STRIKETHROUGH_REGEX.find(remaining)
         // Link: [text](url)
-        val linkMatch = Regex("\\[(.+?)\\]\\((.+?)\\)").find(remaining)
+        val linkMatch = INLINE_LINK_REGEX.find(remaining)
 
         val matches = listOfNotNull(
             codeMatch?.let { it.range.first to it },

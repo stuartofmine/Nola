@@ -1005,10 +1005,9 @@ class ChatViewModel @Inject constructor(
         userPrompt: String = "",
     ): JsonObject = withContext(Dispatchers.IO) {
         check(resolveConversationProgressHost(owner) == null) { "Goal belongs to a paired Host" }
-        val plan = withContext(Dispatchers.Main) { localToolPlan(owner,
-            runRegistry.find(composerDrafts.ownerKey(owner))?.state?.value ?: _uiState.value) }
         val action = control?.get("action")?.jsonPrimitive?.content
         val state = withContext(Dispatchers.Main) { runRegistry.find(composerDrafts.ownerKey(owner))?.state?.value ?: _uiState.value }
+        val plan = localToolPlan(owner, state)
         val needsModel = action in setOf("start", "resume") || userPrompt.isNotBlank()
         val admission = if (needsModel) {
             val resolvedModel = state.currentModel
@@ -2036,12 +2035,13 @@ class ChatViewModel @Inject constructor(
                     markConversationUnavailable()
                     return@launch
                 }
+                val sourceOwner = withContext(Dispatchers.IO) {
+                    applicationRuntime.conversationSourceOwner(convId)
+                }
                 val remoteBacked = conv.selectedModelInfo?.source == ModelInfo.ModelSource.WebHost ||
-                    (conv.executionHostBinding != null && withContext(Dispatchers.IO) {
-                        applicationRuntime.conversationSourceOwner(convId) is com.nola.data.local.ConversationSourceOwner.Remote
-                    })
+                    (conv.executionHostBinding != null && sourceOwner is com.nola.data.local.ConversationSourceOwner.Remote)
                 val localTasks = withContext(Dispatchers.IO) {
-                    if (applicationRuntime.conversationSourceOwner(convId) != com.nola.data.local.ConversationSourceOwner.Local) null
+                    if (sourceOwner != com.nola.data.local.ConversationSourceOwner.Local) null
                     else {
                         val consumer = "android-task-view:${java.util.UUID.randomUUID()}"
                         try {
@@ -2063,11 +2063,12 @@ class ChatViewModel @Inject constructor(
                         }.getOrNull()
                     }
                 }
-                val window = withContext(Dispatchers.IO) {
-                    conversationRepo.getProjectionWindow(convId, beforeOrdinal = null)
+                val (window, messages) = withContext(Dispatchers.IO) {
+                    val loadedWindow = conversationRepo.getProjectionWindow(convId, beforeOrdinal = null)
+                    loadedWindow to CanonicalConversationProjector.project(loadedWindow.projection)
                 }
                 val privatePending = withContext(Dispatchers.IO) { runCatching {
-                    if (applicationRuntime.conversationSourceOwner(convId) == com.nola.data.local.ConversationSourceOwner.Local)
+                    if (sourceOwner == com.nola.data.local.ConversationSourceOwner.Local)
                         applicationRuntime.expertHostFactory.pendingAdmission(convId) else null
                 } }
                 val remotePending = conv.executionHostBinding?.let { binding -> withContext(Dispatchers.IO) { readRemoteExpertRetry(resolveBoundHost(binding), convId) } }
@@ -2083,7 +2084,6 @@ class ChatViewModel @Inject constructor(
                 }
                 val nativePending = privatePending.getOrNull()
                 nativePending?.let { pendingExpertAdmissionByDraft.restore(composerDrafts.ownerKey(convId), it.input) }
-                val messages = CanonicalConversationProjector.project(window.projection)
                 val expertParent = conv.agentRoomOwner?.let { owner -> withContext(Dispatchers.IO) {
                     val remoteKey = "remote_expert_context_source/v1/$convId"
                     val key = if (conv.executionHostBinding != null) remoteKey else "agent_chat_room_conversation/${owner.roomId}"
@@ -5468,6 +5468,7 @@ class ChatViewModel @Inject constructor(
         )
         val coordinator = turn.coordinator
         turnRuntime.bindDeviceCoordinator(coordinator)
+        turnRuntime.bindAgentTurnHandle(turn)
         var localJournalProjection: ConversationProjectionV1? = null
         var localJournalAdmissions: List<ConversationMessage> = emptyList()
         var responseFinalized = false
@@ -5503,26 +5504,33 @@ class ChatViewModel @Inject constructor(
                                 "Local journal belongs to another conversation or Run"
                             }
                             val messageId = identity.getValue("assistant_message_id").jsonPrimitive.content
-                            if (localJournalProjection?.messages?.none { it.messageId == messageId } != false) {
-                                localJournalProjection = withContext(Dispatchers.IO) {
-                                    conversationRepo.getProjectionWindow(convId, null).projection
+                            val (updated, decodedThinking, decodedTools) = withContext(Dispatchers.IO) {
+                                if (localJournalProjection?.messages?.none { it.messageId == messageId } != false) {
+                                    val loaded = conversationRepo.getProjectionWindow(convId, null).projection
+                                    localJournalProjection = loaded
+                                    localJournalAdmissions = CanonicalConversationProjector.project(loaded)
                                 }
-                                localJournalAdmissions = CanonicalConversationProjector.project(checkNotNull(localJournalProjection))
+                                val projection = checkNotNull(localJournalProjection)
+                                val source = checkNotNull(projection.messages.find { it.messageId == messageId }) {
+                                    "Local journal message has no visible canonical admission"
+                                }
+                                val parts = assistantJournal.displayParts(cursor, source.revision)
+                                val projected = CanonicalConversationProjector.project(
+                                    projection.copy(messages = listOf(source.copy(parts = parts)))
+                                ).single()
+                                Triple(
+                                    projected,
+                                    if (messageId == canonicalTurn.assistantMessageId) decodeAgentThinkingFromMeta(projected.meta) else "",
+                                    if (messageId == canonicalTurn.assistantMessageId) decodeHostToolEventsFromMeta(projected.meta) else emptyList(),
+                                )
                             }
-                            val projection = checkNotNull(localJournalProjection)
-                            val source = checkNotNull(projection.messages.find { it.messageId == messageId }) {
-                                "Local journal message has no visible canonical admission"
-                            }
-                            val parts = withContext(Dispatchers.IO) { assistantJournal.displayParts(cursor, source.revision) }
-                            val updated = CanonicalConversationProjector.project(
-                                projection.copy(messages = listOf(source.copy(parts = parts)))).single()
                             _uiState.update { state ->
                                 if (state.conversationId != convId || turnRuntime.deviceCoordinator() !== coordinator) state
                                 else {
                                     val messages = CanonicalConversationProjector.mergeJournalMessage(state.messages, localJournalAdmissions, updated)
                                     if (messageId != canonicalTurn.assistantMessageId) state.copy(messages = messages)
                                     else state.copy(messages = messages, journalResponse = updated, currentResponse = updated.text,
-                                        thinking = decodeAgentThinkingFromMeta(updated.meta), toolEvents = decodeHostToolEventsFromMeta(updated.meta))
+                                        thinking = decodedThinking, toolEvents = decodedTools)
                                 }
                             }
                         }
@@ -5568,9 +5576,11 @@ class ChatViewModel @Inject constructor(
                         }
                     }
                     is DeviceAgentCoordinatorEvent.Completed -> {
+                        val terminalKind = (event.seal.result["value"] as? JsonObject)
+                            ?.get("kind")?.jsonPrimitive?.contentOrNull
+                            ?: event.seal.result["kind"]?.jsonPrimitive?.contentOrNull
                         mayContinue = canonicalTurn.automationLease == null && canonicalTurn.automationSpec == null &&
-                            event.seal.result.getValue("value").jsonObject.getValue("kind").jsonPrimitive.content in
-                                setOf("answered", "action_completed")
+                            terminalKind in setOf("answered", "action_completed")
                         require(event.seal.conversationId == convId && event.seal.runId == canonicalTurn.submissionId &&
                             event.seal.assistantMessageId == canonicalTurn.assistantMessageId &&
                             event.seal.coreSessionId == turn.coreSessionId) {
@@ -5595,6 +5605,7 @@ class ChatViewModel @Inject constructor(
                 error("Local Agent stream ended without an exact committed terminal seal")
             }
         } finally {
+            turnRuntime.clearAgentTurnHandle(turn)
             turnRuntime.clearDeviceCoordinator(coordinator)
         }
         return mayContinue && responseFinalized
@@ -6265,40 +6276,43 @@ class ChatViewModel @Inject constructor(
                 rationale = request.reason,
                 scope = deviceRequest.args.entries.joinToString(limit = 6) { "${it.key}=${it.value}" }
             )
-            val conversationId = _uiState.value.conversationId
-            val bridgePlan = conversationId?.let { localToolPlan(it, _uiState.value) }
-            if (bridgePlan == null || !agentPermissionBroker.bindPermissionRequest(
-                    platformRequest,
-                    bridgePlan,
-                )
-            ) {
-                completeBridgeDevicePermission(
-                    AndroidAgentPermissionDecision(
-                        platformRequest.requestId,
-                        com.nola.core.AndroidAgentPermissionUserDecision.Deny
+            val stateSnapshot = _uiState.value
+            val conversationId = stateSnapshot.conversationId
+            executionScope.launch {
+                val bridgePlan = conversationId?.let { localToolPlan(it, stateSnapshot) }
+                if (bridgePlan == null || !agentPermissionBroker.bindPermissionRequest(
+                        platformRequest,
+                        bridgePlan,
                     )
-                )
-                return
-            }
-            when (val action = agentPermissionBroker.actionFor(platformRequest, userApproved = true)) {
-                is AndroidAgentPermissionAction.Immediate -> completeBridgeDevicePermission(
-                    AndroidAgentPermissionDecision(
-                        requestId = action.requestId,
-                        decision = if (action.allow) {
-                            com.nola.core.AndroidAgentPermissionUserDecision.AllowOnce
-                        } else {
+                ) {
+                    completeBridgeDevicePermission(
+                        AndroidAgentPermissionDecision(
+                            platformRequest.requestId,
                             com.nola.core.AndroidAgentPermissionUserDecision.Deny
-                        }
+                        )
                     )
-                )
-                is AndroidAgentPermissionAction.Unavailable -> completeBridgeDevicePermission(
-                    AndroidAgentPermissionDecision(
-                        action.requestId,
-                        com.nola.core.AndroidAgentPermissionUserDecision.Deny
+                    return@launch
+                }
+                when (val action = agentPermissionBroker.actionFor(platformRequest, userApproved = true)) {
+                    is AndroidAgentPermissionAction.Immediate -> completeBridgeDevicePermission(
+                        AndroidAgentPermissionDecision(
+                            requestId = action.requestId,
+                            decision = if (action.allow) {
+                                com.nola.core.AndroidAgentPermissionUserDecision.AllowOnce
+                            } else {
+                                com.nola.core.AndroidAgentPermissionUserDecision.Deny
+                            }
+                        )
                     )
-                )
-                else -> _uiState.update {
-                    it.copy(agentPermissionRequest = platformRequest, agentPermissionAction = action)
+                    is AndroidAgentPermissionAction.Unavailable -> completeBridgeDevicePermission(
+                        AndroidAgentPermissionDecision(
+                            action.requestId,
+                            com.nola.core.AndroidAgentPermissionUserDecision.Deny
+                        )
+                    )
+                    else -> _uiState.update {
+                        it.copy(agentPermissionRequest = platformRequest, agentPermissionAction = action)
+                    }
                 }
             }
             return
@@ -6686,9 +6700,12 @@ class ChatViewModel @Inject constructor(
         val usedWebHost = state.currentModel?.source == ModelInfo.ModelSource.WebHost
         val cancelIdentity = remoteAdmissionReceipt?.identity ?: pending?.takeIf {
             it.phase == com.nola.data.remote.api.RemoteSubmissionPhase.Admitted }?.identity
+        val localTurnHandle = turnRuntime.agentTurnHandle()
         val localCoordinator = turnRuntime.deviceCoordinator()
         executionSession.v2DeltaCoalescer.reset()
-        if (localCoordinator == null && (!usedWebHost || cancelIdentity == null)) turnRuntime.cancelGeneration()
+        if (localTurnHandle == null && localCoordinator == null && (!usedWebHost || cancelIdentity == null)) {
+            turnRuntime.cancelGeneration()
+        }
         state.agentPermissionRequest?.requestId?.let(launchedAgentPermissionTracker::clearIf)
         permissionSession.clear()
         _uiState.update {
@@ -6699,6 +6716,10 @@ class ChatViewModel @Inject constructor(
             )
         }
         executionScope.launch {
+            if (localTurnHandle != null) {
+                localTurnHandle.requestCancellation("user_requested")
+                return@launch
+            }
             if (localCoordinator != null) {
                 localCoordinator.requestCancellation("user_requested")
                 return@launch
@@ -7351,9 +7372,13 @@ class ChatViewModel @Inject constructor(
         _uiState.update { it.copy(agentPermissionAction = null) }
         permissionSession.clearLocalGrantPreference()
         executionScope.launch {
+            val turnHandle = turnRuntime.agentTurnHandle()
             val coordinator = turnRuntime.deviceCoordinator()
-            if (coordinator != null) {
-                runCatching { coordinator.resolvePermission(decision) }
+            if (turnHandle != null || coordinator != null) {
+                runCatching {
+                    if (turnHandle != null) turnHandle.resolvePermission(decision)
+                    else checkNotNull(coordinator).resolvePermission(decision)
+                }
                     .onSuccess {
                         permissionSession.finishInstruction(decision.requestId)
                         _uiState.update {
@@ -7563,12 +7588,14 @@ class ChatViewModel @Inject constructor(
         contextPreparer.recordDataSourceUsage(prepared, conversationId, route)
     }
 
-    private fun localToolPlan(convId: String, state: ChatUiState): AgentCoreAndroidToolPlan =
-        agentTurnService.toolPlan(
-            sessionId = convId,
-            resultEgressAuthorized = state.agentMode,
-            permissionMode = state.permissionMode,
-        )
+    private suspend fun localToolPlan(convId: String, state: ChatUiState): AgentCoreAndroidToolPlan =
+        withContext(Dispatchers.IO) {
+            agentTurnService.toolPlan(
+                sessionId = convId,
+                resultEgressAuthorized = state.agentMode,
+                permissionMode = state.permissionMode,
+            )
+        }
 
     private suspend fun loadLastConversation() {
         if (composerDrafts.shouldRestorePending()) return

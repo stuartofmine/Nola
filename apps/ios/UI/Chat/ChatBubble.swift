@@ -290,53 +290,59 @@ struct ChatBubble: View {
             .foregroundStyle(DesignTokens.secondaryContentColor)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ForEach(Array(unique.prefix(showsAllSources ? unique.count : 6).enumerated()), id: \.element.id) { index, reference in
-                        HStack(spacing: 4) {
+                        HStack(spacing: 2) {
                             Button {
                                 if let fileURL = reference.fileURL { openAttachmentPreview(fileURL) }
                                 else if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
                                 else { sourceDetails = reference }
                             } label: {
-                                HStack(spacing: 4) {
+                                HStack(spacing: 6) {
                                     Text(verbatim: "\(index + 1)")
-                                        .font(.caption2.weight(.semibold))
+                                        .font(.caption.weight(.semibold))
                                         .monospacedDigit()
                                         .foregroundStyle(DesignTokens.secondaryContentColor)
                                     Text(reference.displayTitle)
-                                        .font(.caption)
+                                        .font(.footnote.weight(.medium))
                                         .foregroundStyle(DesignTokens.contentColor)
                                         .lineLimit(1)
                                 }
+                                .padding(.leading, 12)
+                                .padding(.trailing, 6)
+                                .frame(minHeight: 38)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             Button { sourceDetails = reference } label: {
                                 Image(systemName: "info.circle")
-                                    .font(.caption2)
+                                    .font(.footnote)
                                     .foregroundStyle(DesignTokens.secondaryContentColor)
+                                    .frame(minWidth: 32, minHeight: 38)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text("chat.request.diagnostic_details"))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.trailing, 4)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
                         )
                         .overlay(
                             Capsule(style: .continuous)
-                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), lineWidth: 0.5)
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.75)
                         )
                     }
                     if unique.count > 6 {
                         Button { showsAllSources.toggle() } label: {
                             (showsAllSources ? Text("chat.sources.fewer") : Text("chat.sources.all"))
-                                .font(.caption.weight(.medium))
+                                .font(.footnote.weight(.medium))
                                 .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Capsule(style: .continuous).fill(colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 38)
+                                .contentShape(Capsule())
+                                .background(Capsule(style: .continuous).fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)))
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("chat.sources.toggle")
@@ -1216,7 +1222,6 @@ struct ChatBubble: View {
                             }
                         } label: {
                             HStack(spacing: 5) {
-                                Image(systemName: "link")
                                 Text(basis.map(answerSourceLabel).joined(separator: " · "))
                                     .lineLimit(1)
                                 Image(systemName: showAnswerContextDetails ? "chevron.up" : "chevron.down")

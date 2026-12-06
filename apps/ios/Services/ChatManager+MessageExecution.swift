@@ -549,6 +549,9 @@ extension ChatManager {
                 hostToolEvents = updated
             }
 
+            var lastStreamProgress: Double = -1
+            var sawThinkingTagInStream = false
+
             func consumeStreamChunk(_ chunk: String) throws {
                 if myGeneration != activeGenerationId {
                     logger.log(.info, "ChatManager", "Aborting stale stream (generation superseded)", metadata: [
@@ -560,66 +563,80 @@ extension ChatManager {
                 chunkIdx += 1
                 if chunkIdx == 1 {
                     // first token arrived — retrieval (if any) completed
-                    self.retrievalInProgress = false
-                }
-                accumulated += chunk
-
-                // Per-chunk debug log to help trace exactly what the client receives
-                logger.log(.debug, "ChatManager", "Received chunk", metadata: [
-                    "idx": String(chunkIdx),
-                    "preview": String(chunk.prefix(80)),
-                    "bytes": String(chunk.count)
-                ])
-
-                if chunkIdx == 1 {
-                    let chunkPreview = String(chunk.prefix(80))
+                    if self.retrievalInProgress {
+                        self.retrievalInProgress = false
+                    }
                     logger.log(.debug, "ChatManager", "Stream first chunk", metadata: [
-                        "preview": chunkPreview,
+                        "preview": String(chunk.prefix(80)),
                         "bytes": String(chunk.count)
                     ])
                 }
+                accumulated += chunk
 
-                if chunkIdx % 10 == 1 {
-                    logger.log(.debug, "ChatManager", ">>> Stream progress", metadata: [
-                        "chunks": String(chunkIdx),
-                        "totalBytes": String(accumulated.count)
-                    ])
+                if !sawThinkingTagInStream && (chunk.contains("<think") || chunk.contains("</think") || accumulated.contains("<think")) {
+                    sawThinkingTagInStream = true
                 }
 
-                let parsed = ChatThinkingParser.splitThinkingBlocks(from: accumulated)
-                if thinkingEnabled {
-                    let thinkingDelta = try appendOnlyParsedDelta(
-                        parsed.thinking,
-                        emittedCharacterCount: &emittedThinkingCharacterCount,
-                        channel: "thinking"
-                    )
-                    if !thinkingDelta.isEmpty {
-                        thinking += thinkingDelta
+                if sawThinkingTagInStream {
+                    let parsed = ChatThinkingParser.splitThinkingBlocks(from: accumulated)
+                    if thinkingEnabled {
+                        let thinkingDelta = try appendOnlyParsedDelta(
+                            parsed.thinking,
+                            emittedCharacterCount: &emittedThinkingCharacterCount,
+                            channel: "thinking"
+                        )
+                        if !thinkingDelta.isEmpty {
+                            thinking += thinkingDelta
+                        }
                     }
-                }
-                if streamOutputEnabled {
-                    let cleanedLeading = ChatTextPolicy.trimmingLeadingNewlines(from: parsed.response)
-                    let responseDelta = try appendOnlyParsedDelta(
-                        cleanedLeading,
-                        emittedCharacterCount: &emittedResponseCharacterCount,
-                        channel: "assistant"
-                    )
+                    if streamOutputEnabled {
+                        let cleanedLeading = ChatTextPolicy.trimmingLeadingNewlines(from: parsed.response)
+                        let responseDelta = try appendOnlyParsedDelta(
+                            cleanedLeading,
+                            emittedCharacterCount: &emittedResponseCharacterCount,
+                            channel: "assistant"
+                        )
+                        if !responseDelta.isEmpty {
+                            if !self.thinkingFinished { self.thinkingFinished = true }
+                            currentResponse += responseDelta
+                        }
+                        if !firstResponseLogged, !cleanedLeading.isEmpty {
+                            firstResponseLogged = true
+                            logger.log(.info, "ChatManager", "First streamed response", metadata: [
+                                "preview": String(cleanedLeading.prefix(20)),
+                                "bytes": String(cleanedLeading.count)
+                            ])
+                        }
+                    }
+                } else if streamOutputEnabled {
+                    let responseDelta: String
+                    if emittedResponseCharacterCount == 0 {
+                        let cleaned = ChatTextPolicy.trimmingLeadingNewlines(from: accumulated)
+                        responseDelta = cleaned
+                        emittedResponseCharacterCount = cleaned.count
+                    } else {
+                        responseDelta = chunk
+                        emittedResponseCharacterCount += chunk.count
+                    }
                     if !responseDelta.isEmpty {
-                        self.thinkingFinished = true
+                        if !self.thinkingFinished { self.thinkingFinished = true }
                         currentResponse += responseDelta
-                    }
-                    if !firstResponseLogged, !cleanedLeading.isEmpty {
-                        firstResponseLogged = true
-                        logger.log(.info, "ChatManager", "First streamed response", metadata: [
-                            "preview": String(cleanedLeading.prefix(20)),
-                            "bytes": String(cleanedLeading.count)
-                        ])
+                        if !firstResponseLogged {
+                            firstResponseLogged = true
+                            logger.log(.info, "ChatManager", "First streamed response", metadata: [
+                                "preview": String(responseDelta.prefix(20)),
+                                "bytes": String(responseDelta.count)
+                            ])
+                        }
                     }
                 }
 
-                // Heuristic progress update (best-effort, not exact)
+                // Heuristic progress update (coalesced to avoid per-token objectWillChange churn)
                 let prog = min(0.99, Double(chunkIdx) * 0.04)
-                self.processingState = .streaming(progress: prog)
+                if chunkIdx == 1 || (prog - lastStreamProgress) >= 0.02 {
+                    lastStreamProgress = prog
+                    self.processingState = .streaming(progress: prog)
+                }
             }
 
             if model.isWebBackend {
@@ -1261,6 +1278,324 @@ extension ChatManager {
             content: try JSONDecoder().decode(AgentCoreJSONValue.self, from: JSONEncoder().encode(selection)), source: nil)]
     }
 
+    /// Execute a standard interactive turn directly through Rust Core's unified `AgentEngine`
+    /// (`nola_core_agent_turn_*`), eliminating Swift-side HTTP/SSE/tool-loop duplication.
+    func runCoreAgentTurn(
+        sessionId: String?,
+        input: String,
+        conversationId: UUID?,
+        preparedModel: IOSPreparedRunModel,
+        turnIdentity: IOSCanonicalAgentTurnIdentity?,
+        promptComposition: AgentCorePromptComposition?,
+        owningGeneration: UInt64
+    ) async throws -> String {
+        let applicationStore = container.applicationRuntime
+        let canonicalIdentity = turnIdentity ?? IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
+        let canonicalConversationID = conversationId?.uuidString ?? sessionId ?? UUID().uuidString
+        let enabledSkills = enabledLocalSkillSnapshots()
+        await agentCoreHostExecutor.acquireAgentSession(sessionId: canonicalConversationID)
+        await agentCoreHostExecutor.installSkillSnapshot(enabledSkills, sessionId: canonicalConversationID)
+        defer {
+            Task { await agentCoreHostExecutor.releaseAgentSession(sessionId: canonicalConversationID) }
+        }
+
+        let permissionMode = conversationId.flatMap {
+            try? container.conversationStore?.getConversation(conversationId: $0)?.permissionMode
+        } ?? .workspaceAuto
+        let profileWire = permissionMode == .allowAll ? "allow_all" : "cautious"
+
+        let systemPrompt = promptComposition?.rendered ?? PromptTemplates.agentIdentity
+        let route = IOSCoreAgentTurnRunner.buildRoutePayload(
+            preparedModel: preparedModel,
+            enableThinking: self.showThinking
+        )
+        let deviceTools = IOSCoreAgentTurnRunner.buildDeviceToolSchemas()
+
+        self.currentResponse = ""
+        self.thinking = ""
+        self.thinkingFinished = false
+        self.hostToolEvents = []
+        self.processingState = .streaming(progress: 0.05)
+        self.observeCommittedAssistant(
+            conversationID: canonicalConversationID,
+            assistantMessageID: canonicalIdentity.assistantMessageID,
+            generation: owningGeneration
+        )
+
+        var pendingTextDelta = ""
+        var pendingReasoningDelta = ""
+        var lastCoalescedProgress: Double = 0.05
+        var streamFlushTask: Task<Void, Never>?
+
+        @MainActor
+        func flushPendingStreamDeltas() {
+            streamFlushTask?.cancel()
+            streamFlushTask = nil
+            guard self.activeGenerationId == owningGeneration else {
+                pendingTextDelta.removeAll(keepingCapacity: false)
+                pendingReasoningDelta.removeAll(keepingCapacity: false)
+                return
+            }
+            if !pendingReasoningDelta.isEmpty {
+                if self.retrievalInProgress { self.retrievalInProgress = false }
+                self.thinking += pendingReasoningDelta
+                pendingReasoningDelta.removeAll(keepingCapacity: true)
+                if self.thinkingFinished { self.thinkingFinished = false }
+            }
+            if !pendingTextDelta.isEmpty {
+                if !self.thinking.isEmpty && !self.thinkingFinished {
+                    self.thinkingFinished = true
+                }
+                if self.retrievalInProgress { self.retrievalInProgress = false }
+                self.currentResponse += pendingTextDelta
+                pendingTextDelta.removeAll(keepingCapacity: true)
+                let nextProg = min(0.98, Double(self.currentResponse.count) / 4_000.0)
+                if nextProg - lastCoalescedProgress >= 0.02 {
+                    lastCoalescedProgress = nextProg
+                    self.processingState = .streaming(progress: nextProg)
+                }
+            }
+        }
+
+        @MainActor
+        func scheduleStreamFlush() {
+            guard streamFlushTask == nil else { return }
+            streamFlushTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(24))
+                guard !Task.isCancelled else { return }
+                flushPendingStreamDeltas()
+            }
+        }
+
+        defer {
+            streamFlushTask?.cancel()
+            streamFlushTask = nil
+            self.activeCoreAgentTurnTask = nil
+            self.activeCoreAgentTurnPump = nil
+            self.cancelCoreAgentInteractions()
+        }
+
+        let localClient: LLMClient? = {
+            if case .native = preparedModel.executionSource { return preparedModel.client }
+            return nil
+        }()
+
+        let callbacks = IOSCoreAgentTurnCallbacks(
+            onUserMessageCommitted: { [weak self] in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                self.submissionCommitted?()
+                self.refreshCommittedAssistant()
+            },
+            onTextDelta: { [weak self] delta in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                pendingTextDelta += delta
+                scheduleStreamFlush()
+            },
+            onReasoningDelta: { [weak self] delta in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                pendingReasoningDelta += delta
+                scheduleStreamFlush()
+            },
+            onStreamReset: { [weak self] in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                streamFlushTask?.cancel()
+                streamFlushTask = nil
+                pendingTextDelta.removeAll(keepingCapacity: false)
+                pendingReasoningDelta.removeAll(keepingCapacity: false)
+                if !self.currentResponse.isEmpty { self.currentResponse = "" }
+                if !self.thinking.isEmpty { self.thinking = "" }
+                if self.thinkingFinished { self.thinkingFinished = false }
+            },
+            onToolStarted: { [weak self] callId, name, argsPreview in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                flushPendingStreamDeltas()
+                if !self.thinking.isEmpty && !self.thinkingFinished {
+                    self.thinkingFinished = true
+                }
+                let event = HostAgentToolEvent(
+                    id: callId,
+                    name: name,
+                    argsPreview: argsPreview,
+                    status: .running,
+                    display: name
+                )
+                if let idx = self.hostToolEvents.firstIndex(where: { $0.id == callId }) {
+                    self.hostToolEvents[idx] = event
+                } else {
+                    self.hostToolEvents.append(event)
+                }
+                let nextProg = min(0.95, Double(self.hostToolEvents.count) * 0.12)
+                if nextProg - lastCoalescedProgress >= 0.02 {
+                    lastCoalescedProgress = nextProg
+                    self.processingState = .streaming(progress: nextProg)
+                }
+            },
+            onToolFinished: { [weak self] callId, name, isError, summary in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                flushPendingStreamDeltas()
+                let status: HostAgentToolEvent.Status = isError ? .failed : .succeeded
+                if let idx = self.hostToolEvents.firstIndex(where: { $0.id == callId }) {
+                    let prev = self.hostToolEvents[idx]
+                    self.hostToolEvents[idx] = HostAgentToolEvent(
+                        id: prev.id,
+                        name: prev.name,
+                        argsPreview: prev.argsPreview,
+                        status: status,
+                        display: prev.display,
+                        text: summary
+                    )
+                } else {
+                    self.hostToolEvents.append(HostAgentToolEvent(
+                        id: callId,
+                        name: name,
+                        status: status,
+                        display: name,
+                        text: summary
+                    ))
+                }
+            },
+            onJournalCommitted: { [weak self] in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                flushPendingStreamDeltas()
+                self.refreshCommittedAssistant()
+            },
+            onApprovalRequest: { [weak self] reqId, tool, argumentsJSON, reason in
+                guard let self, self.activeGenerationId == owningGeneration else { return false }
+                flushPendingStreamDeltas()
+                if permissionMode == .allowAll || self.draftPermissionMode == .allowAll {
+                    return true
+                }
+                let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rationale: String
+                if trimmedReason.isEmpty {
+                    rationale = argumentsJSON
+                } else if argumentsJSON.isEmpty || argumentsJSON == "{}" {
+                    rationale = trimmedReason
+                } else {
+                    rationale = "\(trimmedReason)\n\(argumentsJSON)"
+                }
+                let request = IOSAgentPermissionRequest(
+                    coreRequestID: reqId,
+                    callID: reqId,
+                    capabilityID: tool,
+                    allowConversation: false,
+                    rationale: rationale,
+                    scope: nil,
+                    instructions: [],
+                    childOwner: nil
+                )
+                return await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        if Task.isCancelled || self.activeGenerationId != owningGeneration {
+                            continuation.resume(returning: false)
+                            return
+                        }
+                        self.coreAgentApprovalContinuations[request.presentationID] = continuation
+                        self.enqueueLocalAgentPermission(request)
+                    }
+                } onCancel: {
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let cont = self.coreAgentApprovalContinuations.removeValue(forKey: request.presentationID) {
+                            self.removeLocalAgentPermission(requestId: request.presentationID)
+                            cont.resume(returning: false)
+                        }
+                    }
+                }
+            },
+            onUserQuestion: { [weak self] reqId, question, options in
+                guard let self, self.activeGenerationId == owningGeneration else { return nil }
+                flushPendingStreamDeltas()
+                let prompt = V2UserQuestionPrompt(
+                    requestID: reqId,
+                    conversationID: canonicalConversationID,
+                    question: question,
+                    options: options
+                )
+                return await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        if Task.isCancelled || self.activeGenerationId != owningGeneration {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        self.coreAgentUserQuestionContinuations[reqId] = continuation
+                        self.enqueuePendingV2UserQuestion(prompt)
+                    }
+                } onCancel: {
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let cont = self.coreAgentUserQuestionContinuations.removeValue(forKey: reqId) {
+                            self.removePendingV2UserQuestion(requestID: reqId)
+                            cont.resume(returning: nil)
+                        }
+                    }
+                }
+            }
+        )
+
+        let turnTask = Task {
+            try await IOSCoreAgentTurnRunner.run(
+                runtime: applicationStore,
+                conversationID: canonicalConversationID,
+                runID: canonicalIdentity.submissionID,
+                userMessageID: canonicalIdentity.userMessageID,
+                assistantMessageID: canonicalIdentity.assistantMessageID,
+                prompt: input,
+                systemPrompt: systemPrompt,
+                route: route,
+                deviceTools: deviceTools,
+                permissionProfile: profileWire,
+                localModelClient: localClient,
+                hostExecutor: agentCoreHostExecutor,
+                onPumpCreated: { [weak self] pump in
+                    guard let self else {
+                        pump.cancel()
+                        return
+                    }
+                    if self.activeGenerationId != owningGeneration || Task.isCancelled {
+                        pump.cancel()
+                        return
+                    }
+                    self.activeCoreAgentTurnPump = pump
+                },
+                callbacks: callbacks
+            )
+        }
+        self.activeCoreAgentTurnTask = turnTask
+
+        let result = try await withTaskCancellationHandler {
+            try await turnTask.value
+        } onCancel: {
+            turnTask.cancel()
+        }
+        flushPendingStreamDeltas()
+
+        guard owningGeneration == activeGenerationId, !Task.isCancelled else {
+            throw CancellationError()
+        }
+
+        let finalText = result.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if currentConversationId == conversationId {
+            if !finalText.isEmpty {
+                currentResponse = finalText
+            }
+            thinkingFinished = !thinking.isEmpty
+        }
+        processingState = .completed
+        refreshCommittedAssistant()
+        try? await refreshTerminalJournalWindow(
+            conversationID: canonicalConversationID,
+            generation: owningGeneration
+        )
+        if let conversationId {
+            refreshPermissionOwnerProjection(conversationID: conversationId)
+            Task { @MainActor [weak self] in
+                await self?.autoNameConversationIfNeeded(conversationId: conversationId)
+            }
+        }
+        return finalText.isEmpty ? currentResponse : finalText
+    }
+
     func runDeviceAgentTurn(
         sessionId: String?,
         input: String,
@@ -1282,6 +1617,22 @@ extension ChatManager {
         freshResendTarget: String? = nil
     ) async throws -> String {
         let owningGeneration = activeGenerationId
+        // Unified Rust Core AgentEngine turn path (single source of truth for all cloud & local models).
+        if AppleCoreAgentTurnPump.isAvailable,
+           recovering == nil,
+           automationLease == nil,
+           automationSpec == nil,
+           freshResendTarget == nil {
+            return try await runCoreAgentTurn(
+                sessionId: sessionId,
+                input: input,
+                conversationId: conversationId,
+                preparedModel: preparedModel,
+                turnIdentity: turnIdentity,
+                promptComposition: promptComposition,
+                owningGeneration: owningGeneration
+            )
+        }
         let automationAdmissionSource = if automationLease != nil, let conversationId {
             try container.applicationRuntime.loadConversation(id: conversationId.uuidString)
         } else { nil as IOSCanonicalConversation? }

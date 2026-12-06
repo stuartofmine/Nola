@@ -2697,3 +2697,13 @@
 "activity.personal.today" = "Aujourd'hui";
 "activity.personal.tomorrow" = "Demain";
 "activity.personal.inDays" = "Dans %d jours";
+"information.hero.total" = "Éléments totaux";
+"information.hero.notSynced" = "Pas encore mis à jour";
+"information.stat.knowledge" = "Savoir";
+"information.stat.memory" = "Mémoire";
+"information.stat.sources" = "Sources";
+"information.hero.attention" = "À surveiller";
+"information.hero.attentionSources" = "%d source(s) nécessitent une vérification";
+"information.hero.attentionEmpty" = "Ajoutez des fichiers ou sources pour enrichir le contexte de Nola";
+"information.hero.attentionHealthy" = "Tout est à jour · Vos savoirs et sources sont synchronisés";
+"information.section.entries" = "Accès rapides";

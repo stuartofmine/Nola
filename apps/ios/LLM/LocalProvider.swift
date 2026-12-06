@@ -266,13 +266,24 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
 
         Logger.shared.log("LocalProvider.chat using model: \(selectedModel.name)", level: .debug)
 
-        // Delegate to MLXService to generate a complete response honoring systemPrompt and thinking flag
+        // Delegate to MLXService to generate a complete response honoring systemPrompt, thinking flag, and timeout
         do {
-            let resp = try await generateComplete(
-                prompt: message,
-                systemPrompt: system,
-                enableThinking: enableThinking
-            )
+            let resp: String
+            if let timeout {
+                resp = try await withTimeout(timeout) {
+                    try await self.generateComplete(
+                        prompt: message,
+                        systemPrompt: system,
+                        enableThinking: enableThinking
+                    )
+                }
+            } else {
+                resp = try await generateComplete(
+                    prompt: message,
+                    systemPrompt: system,
+                    enableThinking: enableThinking
+                )
+            }
             return enableThinking ? resp : ChatThinkingParser.splitThinkingBlocks(from: resp).response
         } catch {
             Logger.shared.log("LocalProvider.chat failed: \(error)", level: .error)

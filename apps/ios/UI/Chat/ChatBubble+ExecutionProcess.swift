@@ -571,18 +571,34 @@ private struct ChatActiveReasoningScrollView: View {
                         } action: { bottomY in
                             let viewportHeight = min(contentHeight ?? cap, cap)
                             let distanceFromBottom = max(0, bottomY - viewportHeight)
+                            let nextFollowsBottom: Bool?
                             if isUserScrolling {
-                                followsBottom = distanceFromBottom <= 24
+                                nextFollowsBottom = distanceFromBottom <= 24
                             } else if distanceFromBottom <= 24 {
-                                followsBottom = true
+                                nextFollowsBottom = true
+                            } else {
+                                nextFollowsBottom = nil
+                            }
+                            if let nextFollowsBottom, followsBottom != nextFollowsBottom {
+                                DispatchQueue.main.async {
+                                    if followsBottom != nextFollowsBottom {
+                                        followsBottom = nextFollowsBottom
+                                    }
+                                }
                             }
                         }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { geometry in
-                    ceil(geometry.size.height)
-                } action: { height in
-                    contentHeight = height
+                    min(ceil(geometry.size.height), cap)
+                } action: { clampedHeight in
+                    if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                        DispatchQueue.main.async {
+                            if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                                contentHeight = clampedHeight
+                            }
+                        }
+                    }
                 }
             }
             .coordinateSpace(name: "ios-live-thinking-scroll")
@@ -653,9 +669,15 @@ private struct ChatBoundedReasoningScrollView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { geometry in
-                    ceil(geometry.size.height)
-                } action: { height in
-                    contentHeight = height
+                    min(ceil(geometry.size.height), maxHeight)
+                } action: { clampedHeight in
+                    if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                        DispatchQueue.main.async {
+                            if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                                contentHeight = clampedHeight
+                            }
+                        }
+                    }
                 }
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -712,7 +734,7 @@ struct ChatThinkingProcessView: View {
                 .padding(.top, 6)
             } else {
                 ScrollView(.vertical) {
-                    Text(text)
+                    Text(verbatim: text)
                         .font(.footnote)
                         .foregroundColor(.secondary)
                         .textSelection(.enabled)
@@ -720,9 +742,15 @@ struct ChatThinkingProcessView: View {
                         .padding(.top, 6)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { geometry in
-                            ceil(geometry.size.height)
-                        } action: { height in
-                            contentHeight = height
+                            min(ceil(geometry.size.height), 240)
+                        } action: { clampedHeight in
+                            if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                                DispatchQueue.main.async {
+                                    if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
+                                        contentHeight = clampedHeight
+                                    }
+                                }
+                            }
                         }
                         .transaction { transaction in
                             // Streaming reasoning should grow in place. It must not

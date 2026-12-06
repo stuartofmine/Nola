@@ -93,6 +93,7 @@
 
 <article
     class="message"
+    class:settled={!isStreamingMessage && !confirmingEdit}
     class:user={msg.role === 'user'}
     class:editing={confirmingEdit}
     class:assistant={msg.role === 'assistant'}
@@ -341,6 +342,10 @@
         gap: 10px;
         min-width: 0;
     }
+    .message.settled {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 180px;
+    }
     .message.user {
         align-self: flex-end;
         max-width: min(84%, 640px);
@@ -359,10 +364,10 @@
     }
     .message.assistant {
         width: 100%;
-        padding: 16px 18px;
-        border: 1px solid var(--hairline);
-        border-radius: var(--radius-message, 22px);
-        background: var(--surface);
+        padding: 6px 2px;
+        border: none;
+        border-radius: 0;
+        background: transparent;
     }
     .message.expert-styled {
         padding: 16px 18px;
@@ -440,8 +445,6 @@
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
         background: var(--glass-bg);
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
         color: var(--content);
         box-shadow: var(--shadow-float);
         opacity: 0;
@@ -453,7 +456,11 @@
         transition: opacity 130ms ease;
     }
     .message.user:hover .user-floating-actions,
-    .message.user:focus-within .user-floating-actions,
+    .message.user:focus-within .user-floating-actions {
+        opacity: 1;
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+    }
     .message.assistant:hover .assistant-hover-actions,
     .message.assistant:focus-within .assistant-hover-actions {
         opacity: 1;
@@ -711,7 +718,7 @@
     .reply-references a:hover,
     .reply-references a:focus-visible {
         color: var(--content);
-        text-decoration: underline;
+        text-decoration: none;
     }
     .reply-references-toggle {
         margin-top: 2px;
@@ -727,7 +734,7 @@
     .reply-references-toggle:hover,
     .reply-references-toggle:focus-visible {
         color: var(--content);
-        text-decoration: underline;
+        text-decoration: none;
     }
     @media (pointer: coarse) {
         .reply-references li,

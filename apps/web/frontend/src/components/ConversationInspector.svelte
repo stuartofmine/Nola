@@ -18,6 +18,7 @@
         redoV2Workspace,
         setV2ConversationDataSource,
         saveV2ConversationGoal,
+        sleepWithAbort,
         stopV2ConversationTask,
         subscribeV2ConversationTasks,
         undoV2Workspace,
@@ -135,7 +136,11 @@
         previewCopied = false;
     }
 
+    let previewCopyTimer: ReturnType<typeof setTimeout> | undefined;
+
     async function closeInlinePreview() {
+        clearTimeout(previewCopyTimer);
+        previewCopyTimer = undefined;
         localPreview = null;
         previewCopied = false;
         onclearpreview?.();
@@ -147,13 +152,17 @@
         const value = item.text ?? item.path ?? item.pdfUrl ?? item.title;
         const ok = await copyTextToClipboard(value);
         if (!ok) {
+            clearTimeout(previewCopyTimer);
+            previewCopyTimer = undefined;
             previewCopied = false;
             pushToast(t($locale, 'chatPage.copyFailed'), 'error');
             return;
         }
         previewCopied = true;
-        setTimeout(() => {
-            previewCopied = false;
+        clearTimeout(previewCopyTimer);
+        previewCopyTimer = setTimeout(() => {
+            previewCopyTimer = undefined;
+            if (!disposed) previewCopied = false;
         }, 1600);
     }
 
@@ -359,6 +368,8 @@
 
     onDestroy(() => {
         disposed = true;
+        clearTimeout(previewCopyTimer);
+        previewCopyTimer = undefined;
         tabController?.abort();
         tabController = null;
         tasksSseController?.abort();
@@ -480,35 +491,56 @@
 
     function connectTasksEvents(convId: string) {
         tasksSseController?.abort();
-        tasksSseController = new AbortController();
-        const signal = tasksSseController.signal;
+        const controller = new AbortController();
+        tasksSseController = controller;
+        const signal = controller.signal;
         subagentTasks = [];
         selectedFocusTaskId = null;
         taskError = '';
-        void subscribeV2ConversationTasks(
-            convId,
-            {
-                onTasks: items => {
-                    if (!disposed && !signal.aborted && conversationId === convId) {
-                        subagentTasks = items;
-                    }
-                },
-                onTaskUpdate: item => {
-                    if (disposed || signal.aborted || conversationId !== convId) return;
-                    const idx = subagentTasks.findIndex(t => t.id === item.id);
-                    if (idx >= 0) {
-                        subagentTasks = subagentTasks.map((t, i) => (i === idx ? item : t));
-                    } else {
-                        subagentTasks = [item, ...subagentTasks];
-                    }
-                },
-            },
-            signal,
-        ).catch(cause => {
-            if (!disposed && !signal.aborted && !isAbortError(cause)) {
-                // Graceful fallback to transcript-derived tasks without noisy error banners
+        const MAX_RECONNECT_ATTEMPTS = 8;
+        void (async () => {
+            let attempt = 0;
+            while (!disposed && !signal.aborted && conversationId === convId) {
+                let receivedEvent = false;
+                try {
+                    await subscribeV2ConversationTasks(
+                        convId,
+                        {
+                            onTasks: items => {
+                                receivedEvent = true;
+                                attempt = 0;
+                                if (!disposed && !signal.aborted && conversationId === convId) {
+                                    subagentTasks = items;
+                                }
+                            },
+                            onTaskUpdate: item => {
+                                receivedEvent = true;
+                                attempt = 0;
+                                if (disposed || signal.aborted || conversationId !== convId) return;
+                                const idx = subagentTasks.findIndex(t => t.id === item.id);
+                                if (idx >= 0) {
+                                    subagentTasks = subagentTasks.map((t, i) => (i === idx ? item : t));
+                                } else {
+                                    subagentTasks = [item, ...subagentTasks];
+                                }
+                            },
+                        },
+                        signal,
+                    );
+                } catch (cause) {
+                    if (disposed || signal.aborted || isAbortError(cause)) return;
+                }
+                if (disposed || signal.aborted || conversationId !== convId) return;
+                if (!receivedEvent) attempt++;
+                if (attempt > MAX_RECONNECT_ATTEMPTS) return;
+                const delayMs = Math.min(15000, 1000 * Math.pow(2, Math.max(0, attempt - 1)));
+                try {
+                    await sleepWithAbort(delayMs, signal);
+                } catch {
+                    return;
+                }
             }
-        });
+        })();
     }
 
     async function handleStopTask(task: V2SubagentTask) {

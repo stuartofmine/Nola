@@ -68,11 +68,16 @@ rm -rf "$EXTRACT_TMP"
 mkdir -p "$EXTRACT_TMP"
 trap 'rm -rf "$EXTRACT_TMP"' EXIT
 
+TAR_WILDCARDS=()
+if tar --version 2>/dev/null | grep -qi gnu; then
+    TAR_WILDCARDS=(--wildcards)
+fi
 tar -xzf "$TARBALL_CACHE" -C "$EXTRACT_TMP" \
+    "${TAR_WILDCARDS[@]}" \
     "llama-${LLAMA_TAG}/libllama.so" \
     "llama-${LLAMA_TAG}/libggml.so" \
     "llama-${LLAMA_TAG}/libggml-base.so" \
-    --wildcards "llama-${LLAMA_TAG}/libggml-cpu-android_*.so"
+    "llama-${LLAMA_TAG}/libggml-cpu-android_*.so"
 
 rm -f "${JNILIBS_ARM64}"/libllama.so "${JNILIBS_ARM64}"/libggml*.so
 cp "${EXTRACT_TMP}/llama-${LLAMA_TAG}"/lib*.so "${JNILIBS_ARM64}/"

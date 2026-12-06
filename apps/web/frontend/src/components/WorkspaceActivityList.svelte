@@ -5,21 +5,38 @@
     import { resultStatus } from '../lib/results';
     import { activityQueryKey, sameActivityOwner } from '../lib/activityRequest';
     import { activityErrorKey } from '../lib/activityErrors';
-    import { activityPath, activitySourcePath, type ActivityCursor, type ActivityEntry, type ActivityPage, type ActivityDetail, type ActivityOwner } from '../lib/activity';
+    import {
+        activityPath,
+        activitySourcePath,
+        resolveActivitySection,
+        activitySummaryText,
+        type ActivityCursor,
+        type ActivityEntry,
+        type ActivityPage,
+        type ActivityDetail,
+        type ActivityOwner
+    } from '../lib/activity';
     import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
     const ownDialog = workspaceDialog();
     let {onopen, full = false, requestedOwner}: {onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner} = $props();
     let entries = $state<ActivityEntry[]>([]), cursor = $state<ActivityCursor | null>(null);
-    let error = $state(''), loading = $state(false), query = $state(''), source = $state(''), needsResponse = $state(false);
+    let error = $state(''), loading = $state(false), query = $state('');
+    let activeTab = $state<'all' | 'attention' | 'background'>('all');
+    const source = $derived(activeTab === 'background' ? 'background' : '');
+    const needsResponse = $derived(activeTab === 'attention');
     let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false);
     let retryMore = $state(false);
     let searchInput: HTMLInputElement;
-    const filtered = $derived(Boolean(source || needsResponse || query.trim()));
+    const filtered = $derived(Boolean(activeTab !== 'all' || query.trim()));
+    const attentionEntries = $derived(entries.filter(e => resolveActivitySection(e) === 'attention'));
+    const runningEntries = $derived(entries.filter(e => resolveActivitySection(e) === 'running'));
+    const outcomeEntries = $derived(entries.filter(e => resolveActivitySection(e) === 'outcome'));
+    let attentionCount = $state(0);
     function clearFilters() {
-        source = ''; needsResponse = false; query = '';
-        searchInput.focus();
+        activeTab = 'all'; query = '';
+        searchInput?.focus();
     }
     let selected = $state<ActivityOwner | null>(null);
     let dialog = $state<HTMLDialogElement>();
@@ -29,11 +46,9 @@
     let snapshotQuery: string | undefined;
     let requestedQuery: string | undefined;
     const queryKey = () => activityQueryKey(source, needsResponse, query);
-    const time = (ms: number) => new Date(ms).toLocaleString($locale);
+    const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     async function load(more = false) {
         const key = queryKey();
-        // A click during the search debounce must never submit an old cursor
-        // with a new filter or cancel the pending replacement refresh.
         if (more && (snapshotQuery !== key || loading)) return;
         clearTimeout(pendingRefresh);
         requestedQuery = key;
@@ -44,7 +59,11 @@
             const response = await api<ActivityPage>('/api/activity', {method: 'POST', signal: request.signal,
                 body: JSON.stringify({source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40})});
             if (!disposed && !request.signal.aborted && queryKey() === key) {
-                entries = more ? Array.from(new Map([...entries, ...response.entries].map(entry => [entry.run_id, entry])).values()) : response.entries;
+                const nextEntries = more ? Array.from(new Map([...entries, ...response.entries].map(entry => [entry.run_id, entry])).values()) : response.entries;
+                entries = nextEntries;
+                if ((activeTab === 'all' || activeTab === 'attention') && !query.trim()) {
+                    attentionCount = nextEntries.filter(e => resolveActivitySection(e) === 'attention').length;
+                }
                 cursor = response.next_cursor; snapshotQuery = key;
             }
         } catch (cause) { if (!disposed && !request.signal.aborted && queryKey() === key) { error = activityErrorKey(cause); retryMore = more; if (snapshotQuery !== key) entries = []; } }
@@ -52,8 +71,6 @@
     }
     $effect(() => {
         const key = activityQueryKey(source, needsResponse, query);
-        // Keep previous entries visible during search debounce (with aria-busy)
-        // while clearing stale pagination cursor for a different query.
         untrack(() => {
             if (snapshotQuery !== key) { cursor = null; }
             error = ''; loading = true;
@@ -84,6 +101,14 @@
         if (!target) return;
         close(); onopen(target);
     }
+    function quickOpen(entry: ActivityEntry, event: MouseEvent) {
+        event.stopPropagation();
+        if (entry.conversation_id) {
+            onopen(`/chat?${new URLSearchParams({ conversation: entry.conversation_id })}`);
+        } else {
+            void showDetail(entry);
+        }
+    }
     let lastRequestedOwner: ActivityOwner | undefined;
     $effect(() => {
         const owner = requestedOwner;
@@ -100,35 +125,83 @@
     });
 </script>
 <div class="activity-list" class:full class:is-refreshing={loading && entries.length > 0} aria-busy={loading}>
-    <p class="muted scope">{t($locale, 'activity.localScope')}</p>
-    <div class="filters">
-        <label>{t($locale, 'activity.source')}<select bind:value={source}>
-            <option value="">{t($locale, 'activity.all')}</option><option value="conversation">{t($locale, 'activity.conversation')}</option><option value="agent">{t($locale, 'activity.agent')}</option><option value="automation">{t($locale, 'activity.plan')}</option>
-        </select></label>
-        <label class="attention"><input type="checkbox" bind:checked={needsResponse} />{t($locale, 'chatInspector.needsResponse')}</label>
-    <label class="search">{t($locale, 'activity.search')}<input type="search" bind:this={searchInput} bind:value={query} maxlength="512" placeholder={t($locale, 'activity.canonicalSearch')} /></label>
-    <button type="button" onclick={() => load()} disabled={loading}>{t($locale, 'activity.refresh')}</button>
+    <div class="act-toolbar">
+        <div class="act-tabs" role="tablist" aria-label={t($locale, 'activity.source')}>
+            <button type="button" role="tab" aria-selected={activeTab === 'all'} class:selected={activeTab === 'all'} onclick={() => { activeTab = 'all'; }}>{t($locale, 'activity.all')}</button>
+            <button type="button" role="tab" aria-selected={activeTab === 'attention'} class:selected={activeTab === 'attention'} onclick={() => { activeTab = 'attention'; }}>
+                {t($locale, 'activity.tab.attention')}
+                {#if attentionCount > 0}<span class="act-badge">{attentionCount}</span>{/if}
+            </button>
+            <button type="button" role="tab" aria-selected={activeTab === 'background'} class:selected={activeTab === 'background'} onclick={() => { activeTab = 'background'; }}>{t($locale, 'activity.tab.background')}</button>
+        </div>
+        <div class="act-search-wrap">
+            <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512" aria-label={t($locale, 'activity.search')} placeholder={t($locale, 'activity.canonicalSearch')} />
+            <button type="button" class="act-refresh" onclick={() => load()} disabled={loading}>{t($locale, 'activity.refresh')}</button>
+        </div>
     </div>
-    {#if loading}<p role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
-    {#if error}<p role="alert" class="error">{t($locale, error)}</p><div><button type="button" onclick={() => load(retryMore)}>{t($locale, 'activity.retry')}</button></div>{/if}
-    {#each entries as entry (entry.run_id)}
-        <button type="button" class="activity-row" onclick={() => showDetail(entry)}>
-            <div class="row-top">
-                <strong>{entry.title || t($locale, 'chatConversations.untitled')}</strong>
-                <div class="row-pills">
-                    {#if entry.needs_response}<span class="status-pill attention-pill">{t($locale, 'chatInspector.needsResponse')}</span>{/if}
-                    <span class="status-pill" data-status={entry.status}>{resultStatus(entry.status, $locale)}</span>
+    {#if loading && !entries.length}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
+    {#if error}<div class="act-glass-card is-failed" role="alert"><p class="error">{t($locale, error)}</p><button type="button" onclick={() => load(retryMore)}>{t($locale, 'activity.retry')}</button></div>{/if}
+
+    {#snippet sectionGroup(titleKey: string, dotClass: string, list: ActivityEntry[])}
+        {#if list.length > 0}
+            <section class="act-section">
+                <h2 class="act-section-head"><span class="act-dot {dotClass}"></span>{t($locale, titleKey)}</h2>
+                <div class="act-cards">
+                    {#each list as entry (entry.run_id)}
+                        {@const sec = resolveActivitySection(entry)}
+                        {@const isFailed = entry.status === 'failed' || entry.status === 'error'}
+                        {@const summary = activitySummaryText(entry)}
+                        <article class="act-glass-card" class:is-attention={sec === 'attention' && !isFailed} class:is-failed={isFailed}>
+                            <button type="button" class="act-card-main" onclick={() => showDetail(entry)}>
+                                <div class="act-card-top">
+                                    <span class="act-dot {isFailed ? 'is-danger' : dotClass}"></span>
+                                    <strong class="act-card-title">{entry.title || t($locale, 'chatConversations.untitled')}</strong>
+                                    <span class="act-card-time">{time(entry.created_at_ms)}</span>
+                                </div>
+                                {#if summary}
+                                    <p class="act-card-summary">{summary}</p>
+                                {/if}
+                                {#if sec === 'running'}
+                                    <div class="act-progress"><div class="act-progress-bar"></div></div>
+                                {/if}
+                            </button>
+                            <div class="act-card-actions">
+                                <button
+                                    type="button"
+                                    class="act-pill-btn"
+                                    class:is-primary={sec === 'attention'}
+                                    onclick={(e) => quickOpen(entry, e)}
+                                >
+                                    {#if isFailed}
+                                        {t($locale, 'activity.retry')}
+                                    {:else if sec === 'attention'}
+                                        {t($locale, 'activity.openSource')}
+                                    {:else if sec === 'running'}
+                                        {t($locale, 'activity.action.viewProgress')}
+                                    {:else}
+                                        {t($locale, 'activity.action.open')}
+                                    {/if}
+                                </button>
+                            </div>
+                        </article>
+                    {/each}
                 </div>
-            </div>
-            <small>{t($locale, entry.source === 'automation' ? 'activity.plan' : entry.source === 'agent' ? 'activity.agent' : 'activity.conversation')} · {time(entry.created_at_ms)}</small>
-        </button>
-    {/each}
+            </section>
+        {/if}
+    {/snippet}
+
+    {@render sectionGroup('activity.section.attention', 'is-warn', attentionEntries)}
+    {@render sectionGroup('activity.section.running', 'is-info', runningEntries)}
+    {@render sectionGroup('activity.section.outcomes', 'is-success', outcomeEntries)}
+
     {#if !loading && !error && !entries.length}
-        <p class="muted" role="status">{t($locale, filtered ? 'activity.no_matches' : 'chatInspector.noActivity')}</p>
-        {#if filtered}<div><button type="button" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button></div>{/if}
+        <div class="act-glass-card act-empty" role="status">
+            <p class="muted">{t($locale, filtered ? 'activity.no_matches' : 'chatInspector.noActivity')}</p>
+            {#if filtered}<button type="button" class="act-pill-btn" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>{/if}
+        </div>
     {/if}
-    {#if cursor && !error}<button type="button" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
-    {#if !full}<button type="button" onclick={() => onopen('/activity')}>{t($locale, 'chatInspector.list.activity')}</button>{/if}
+    {#if cursor && !error}<button type="button" class="act-pill-btn" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
+    {#if !full}<button type="button" class="act-pill-btn" onclick={() => onopen('/activity')}>{t($locale, 'chatInspector.list.activity')}</button>{/if}
 </div>
 {#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={() => close()} oncancel={event => {event.preventDefault(); close();}} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
@@ -154,41 +227,66 @@
                     </dl>
                 </div>
             </details>
-            {#if detail.source_conversation_id}<button type="button" onclick={openSource}>{t($locale, 'activity.openSource')}</button>{:else}<p>{t($locale, 'activity.sourceUnavailable')}</p>{/if}
+            {#if detail.source_conversation_id}<button type="button" class="act-pill-btn is-primary" onclick={openSource}>{t($locale, 'activity.openSource')}</button>{:else}<p>{t($locale, 'activity.sourceUnavailable')}</p>{/if}
         {/if}
     </div>
 </dialog>{/if}
 <style>
+    .activity-list { display: grid; gap: 18px; min-width: 0; }
+    .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
+    .full { width: 100%; }
+    .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .act-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--glass-bg); border: 1px solid var(--glass-rim); backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%); box-shadow: var(--shadow-float); }
+    .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
+    .act-tabs button.selected { background: var(--surface); color: var(--content); font-weight: 600; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+    .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
+    .act-search-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); justify-content: flex-end; }
+    .act-search { flex: 1; max-width: 280px; min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); color: var(--content); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
+    .act-refresh { min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); white-space: nowrap; }
+    .act-section { display: grid; gap: 10px; }
+    .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+    .act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+    .act-dot.is-warn { background: var(--warning); }
+    .act-dot.is-danger { background: var(--danger); }
+    .act-dot.is-info { background: var(--info, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info, var(--accent)) 22%, transparent); }
+    .act-dot.is-success { background: var(--success); }
+    .act-cards { display: grid; gap: 10px; }
+    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--glass-bg); border: 1px solid var(--glass-rim); box-shadow: var(--shadow-float); transition: border-color var(--motion-fast) ease; }
+    .act-glass-card:hover { border-color: var(--outline); }
+    .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
+    .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
+    .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; background: transparent; padding: 0; box-shadow: none; }
+    .act-card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .act-card-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .act-card-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: 13.5px; line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .act-progress { margin-inline-start: 16px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--info, var(--accent)); animation: act-indeterminate 1.4s ease-in-out infinite; }
+    @keyframes act-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+    .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+    .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 550; white-space: nowrap; }
+    .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary); }
+    .act-empty { flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
     .execution-facts { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
-    .activity-list { display: grid; gap: 14px; min-width: 0; }
-    .activity-list.is-refreshing .activity-row { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
-    .full { width: 100%; }
-    .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
-    label { display: grid; gap: 6px; }
-    .search { flex: 1; min-width: min(220px, 100%); }
-    .filters > button { flex: none; }
-    .attention { align-self: center; }
-    .attention { display: flex; align-items: center; gap: 8px; }
-    .attention input { width: auto; }
-    .activity-row { display: grid; gap: 6px; text-align: start; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; padding: 12px 8px; }
-    .activity-row:hover { background: var(--panel); }
-    .row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0; }
-    .row-pills, .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; }
+    .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     .status-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500; background: var(--panel); color: var(--muted); white-space: nowrap; }
     .status-pill[data-status="completed"], .status-pill[data-status="answered"], .status-pill[data-status="succeeded"] { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .status-pill[data-status="failed"], .status-pill[data-status="error"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
     .status-pill[data-status="running"], .status-pill[data-status="pending"] { color: var(--accent); background: var(--accent-subtle); }
     .attention-pill { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); font-weight: 600; }
     .execution-details { display: grid; gap: 12px; padding-top: 10px; }
-    .activity-row strong, .activity-row span, .activity-row small { min-width: 0; overflow-wrap: anywhere; }
-    .activity-row strong { flex: 1; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .activity-row small, .scope { color: var(--muted); font-size: 13px; margin: 0; }
+    .scope { color: var(--muted); font-size: 13px; margin: 0; }
     .detail { display: grid; gap: 16px; }
     .detail-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
     .detail-heading h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
     .detail-heading > button { flex: none; white-space: nowrap; }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
+    @media (max-width: 700px) {
+        .act-glass-card { flex-direction: column; align-items: stretch; }
+        .act-card-actions { justify-content: flex-end; }
+        .act-search { max-width: none; }
+    }
 </style>

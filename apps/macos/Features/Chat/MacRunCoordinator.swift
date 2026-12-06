@@ -27,8 +27,17 @@ final class MacRunCoordinator {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var finishingGenerationID: UInt64?
     @ObservationIgnored private var finalizedGenerationID: UInt64?
-    @ObservationIgnored private var finishWaiters: [UInt64: [CheckedContinuation<Bool, Never>]] = [:]
+    @ObservationIgnored nonisolated(unsafe) private var finishWaiters: [UInt64: [CheckedContinuation<Bool, Never>]] = [:]
     private var stateBeforeCancellation: State = .running
+
+    deinit {
+        for waiters in finishWaiters.values {
+            for waiter in waiters {
+                waiter.resume(returning: false)
+            }
+        }
+        finishWaiters.removeAll()
+    }
 
     var canResume: Bool {
         identity?.runID != nil && (state == .awaitingInput || state == .awaitingRecovery || state == .interrupted)

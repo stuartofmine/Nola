@@ -372,6 +372,12 @@ extension ChatManager {
 
     public func resolveLocalAgentPermission(requestId: String, _ decision: AgentCorePermissionDecision) {
         if !isConversationExecution { selectedExecution?.resolveLocalAgentPermission(requestId: requestId, decision); return }
+        if let continuation = coreAgentApprovalContinuations.removeValue(forKey: requestId) {
+            if pendingHostPermissionRequest == nil { hostPermissionSubmissionError = nil }
+            removeLocalAgentPermission(requestId: requestId)
+            continuation.resume(returning: decision != .deny)
+            return
+        }
         guard let request = localAgentPermissionRequest, request.presentationID == requestId,
               let coordinator = permissionCoordinator(for: request) else { return }
         localAgentPermissionDecisions[request.presentationID] = decision

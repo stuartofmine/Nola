@@ -2,9 +2,12 @@
 //! DNS-pinned SSRF-safe `web_fetch` tool using `reqwest` + `scraper`.
 //! Always preserves full HTTP error body/status in `ToolModelPayload::Structured`.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::time::Duration;
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use scraper::{Html, Node};
@@ -117,6 +120,160 @@ pub fn resolve_and_validate_public_url(raw_url: &str) -> Result<(Url, String, Ve
     Ok((url, host, addrs))
 }
 
+/// Bounded cache of DNS-pinned `reqwest::blocking::Client` instances keyed by `(host, addrs)`
+/// so repeated fetches and same-host redirect hops reuse TLS/connection pools without
+/// sacrificing per-hop SSRF DNS pinning.
+fn pinned_web_fetch_client(
+    host: &str,
+    addrs: &[SocketAddr],
+) -> Result<reqwest::blocking::Client, String> {
+    const MAX_CACHED_CLIENTS: usize = 16;
+    const CLIENT_TTL: Duration = Duration::from_secs(60);
+    type CacheEntry = (String, Vec<SocketAddr>, Instant, reqwest::blocking::Client);
+    static CACHE: OnceLock<Mutex<VecDeque<CacheEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_CACHED_CLIENTS)));
+    let now = Instant::now();
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(_, _, created_at, _)| now.saturating_duration_since(*created_at) < CLIENT_TTL);
+        if let Some(pos) = guard
+            .iter()
+            .position(|(h, a, _, _)| h == host && a.as_slice() == addrs)
+        {
+            if let Some(entry) = guard.remove(pos) {
+                let client = entry.3.clone();
+                guard.push_back(entry);
+                return Ok(client);
+            }
+        }
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, addrs)
+        .build()
+        .map_err(|e| e.to_string())?;
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.len() >= MAX_CACHED_CLIENTS {
+            guard.pop_front();
+        }
+        guard.push_back((host.to_string(), addrs.to_vec(), now, client.clone()));
+    }
+    Ok(client)
+}
+
+enum FetchOutcome {
+    Redirect(String),
+    Body {
+        status: u16,
+        content_type: String,
+        bytes: Vec<u8>,
+    },
+    Error {
+        code: &'static str,
+        message: String,
+    },
+}
+
+fn send_and_read_hop(
+    client: &reqwest::blocking::Client,
+    url: &Url,
+    cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> FetchOutcome {
+    let execute = |client: reqwest::blocking::Client,
+                   url: Url,
+                   cancel: Option<Arc<std::sync::atomic::AtomicBool>>|
+     -> FetchOutcome {
+        let resp = match client.get(url.clone()).send() {
+            Ok(r) => r,
+            Err(e) => {
+                return FetchOutcome::Error {
+                    code: "fetch_error",
+                    message: format!("HTTP request failed: {e}"),
+                };
+            }
+        };
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
+                return FetchOutcome::Redirect(loc.to_string());
+            }
+        }
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let mut buf = Vec::new();
+        let mut reader = resp.take(MAX_FETCH_BODY_BYTES);
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return FetchOutcome::Error {
+                    code: "cancelled",
+                    message: "web_fetch cancelled by user".into(),
+                };
+            }
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => {
+                    return FetchOutcome::Error {
+                        code: "fetch_read_error",
+                        message: format!("failed to read HTTP body: {e}"),
+                    };
+                }
+            }
+        }
+        FetchOutcome::Body {
+            status,
+            content_type,
+            bytes: buf,
+        }
+    };
+
+    let Some(cancel_flag) = cancel else {
+        return execute(client.clone(), url.clone(), None);
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return FetchOutcome::Error {
+            code: "cancelled",
+            message: "web_fetch cancelled by user".into(),
+        };
+    }
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    let client_owned = client.clone();
+    let url_owned = url.clone();
+    let cancel_worker = Arc::clone(cancel_flag);
+    std::thread::spawn(move || {
+        let outcome = execute(client_owned, url_owned, Some(cancel_worker));
+        let _ = tx.send(outcome);
+    });
+
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(outcome) => return outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return FetchOutcome::Error {
+                        code: "cancelled",
+                        message: "web_fetch cancelled by user".into(),
+                    };
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return FetchOutcome::Error {
+                    code: "fetch_error",
+                    message: "HTTP fetch worker terminated unexpectedly".into(),
+                };
+            }
+        }
+    }
+}
+
 pub struct WebFetchTool;
 
 impl ToolHandler for WebFetchTool {
@@ -181,15 +338,16 @@ impl ToolHandler for WebFetchTool {
             .unwrap_or(20_000)
             .clamp(256, 200_000) as usize;
 
-        // Safely follow up to 5 HTTP redirects by re-validating & DNS-pinning EVERY hop!
+        // Safely follow up to 5 HTTP redirects by re-validating & DNS-pinning EVERY hop
+        // while reusing cached DNS-pinned HTTP clients per `(host, addrs)`.
         const MAX_REDIRECTS: usize = 5;
         let mut current_url_str = raw_url.to_string();
-        let mut resp_opt = None;
+        let mut fetched: Option<(u16, String, Vec<u8>)> = None;
         for hop in 0..=MAX_REDIRECTS {
             if ctx
                 .cancel
                 .as_ref()
-                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                .is_some_and(|c| c.load(Ordering::Relaxed))
             {
                 return ToolExecutionResult::err_structured(
                     "cancelled",
@@ -201,77 +359,54 @@ impl ToolHandler for WebFetchTool {
                 Ok(v) => v,
                 Err(e) => return ToolExecutionResult::err_structured("ssrf_blocked", e, None),
             };
-            let client = match reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .redirect(reqwest::redirect::Policy::none())
-                .resolve_to_addrs(&host, &addrs)
-                .build()
-            {
+            let client = match pinned_web_fetch_client(&host, &addrs) {
                 Ok(c) => c,
                 Err(e) => {
-                    return ToolExecutionResult::err_structured(
-                        "http_client_error",
-                        e.to_string(),
-                        None,
-                    )
+                    return ToolExecutionResult::err_structured("http_client_error", e, None);
                 }
             };
-            let resp = match client.get(url.clone()).send() {
-                Ok(r) => r,
-                Err(e) => {
-                    return ToolExecutionResult::err_structured(
-                        "fetch_error",
-                        format!("HTTP request failed: {e}"),
-                        Some(json!({"url": current_url_str})),
-                    )
-                }
-            };
-            let status_code = resp.status().as_u16();
-            if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
-                if hop == MAX_REDIRECTS {
-                    return ToolExecutionResult::err_structured(
-                        "too_many_redirects",
-                        format!("exceeded {MAX_REDIRECTS} redirects fetching {raw_url}"),
-                        None,
-                    );
-                }
-                let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
-                    resp_opt = Some(resp);
-                    break;
-                };
-                match url.join(loc) {
-                    Ok(next) => {
-                        current_url_str = next.to_string();
-                        continue;
-                    }
-                    Err(e) => {
+            match send_and_read_hop(&client, &url, ctx.cancel.as_ref()) {
+                FetchOutcome::Redirect(loc) => {
+                    if hop == MAX_REDIRECTS {
                         return ToolExecutionResult::err_structured(
-                            "invalid_redirect",
-                            format!("invalid redirect Location '{loc}': {e}"),
+                            "too_many_redirects",
+                            format!("exceeded {MAX_REDIRECTS} redirects fetching {raw_url}"),
                             None,
                         );
                     }
+                    match url.join(&loc) {
+                        Ok(next) => {
+                            current_url_str = next.to_string();
+                            continue;
+                        }
+                        Err(e) => {
+                            return ToolExecutionResult::err_structured(
+                                "invalid_redirect",
+                                format!("invalid redirect Location '{loc}': {e}"),
+                                None,
+                            );
+                        }
+                    }
+                }
+                FetchOutcome::Body {
+                    status,
+                    content_type,
+                    bytes,
+                } => {
+                    fetched = Some((status, content_type, bytes));
+                    break;
+                }
+                FetchOutcome::Error { code, message } => {
+                    let details = if matches!(code, "cancelled" | "fetch_error") {
+                        Some(json!({"url": current_url_str}))
+                    } else {
+                        None
+                    };
+                    return ToolExecutionResult::err_structured(code, message, details);
                 }
             }
-            resp_opt = Some(resp);
-            break;
         }
-        let resp = resp_opt.unwrap();
-        let status = resp.status().as_u16();
-        let content_type = resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let mut buf = Vec::new();
-        if let Err(e) = resp.take(MAX_FETCH_BODY_BYTES).read_to_end(&mut buf) {
-            return ToolExecutionResult::err_structured(
-                "fetch_read_error",
-                format!("failed to read HTTP body: {e}"),
-                None,
-            );
-        }
+        let (status, content_type, buf) = fetched.unwrap();
         let body = String::from_utf8_lossy(&buf).into_owned();
         if status >= 400 {
             let preview: String = body.chars().take(2_000).collect();

@@ -2810,3 +2810,13 @@
 "activity.personal.today" = "今天";
 "activity.personal.tomorrow" = "明天";
 "activity.personal.inDays" = "%d 天后";
+"information.hero.total" = "资料总数";
+"information.hero.notSynced" = "尚未更新";
+"information.stat.knowledge" = "知识点";
+"information.stat.memory" = "长期记忆";
+"information.stat.sources" = "数据源";
+"information.hero.attention" = "需要关注";
+"information.hero.attentionSources" = "%d 项数据源待验证或同步，点击查看";
+"information.hero.attentionEmpty" = "添加文档或数据源，让 Nola 更懂你的背景与资料";
+"information.hero.attentionHealthy" = "一切就绪 · 所有资料与数据源均保持同步";
+"information.section.entries" = "资料入口";

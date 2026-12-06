@@ -761,9 +761,10 @@ export function parseV2ExpertReplies(raw: unknown): V2ExpertReply[] {
 export async function loadV2MessagesWithUsage(
     id: string,
     signal?: AbortSignal,
+    limit = 200,
 ): Promise<{ messages: V2Message[]; usage: V2TokenUsage }> {
     const res = await api<{ messages?: unknown[]; events?: unknown[]; usage?: unknown }>(
-        `${conversationUrl(id)}/messages?limit=200`,
+        `${conversationUrl(id)}/messages?limit=${Math.max(1, Math.trunc(limit))}`,
         { signal },
     );
     const messages = Array.isArray(res.messages)
@@ -814,8 +815,8 @@ export async function loadV2MessagesWithUsage(
     return { messages, usage };
 }
 
-export async function loadV2Messages(id: string, signal?: AbortSignal): Promise<V2Message[]> {
-    const loaded = await loadV2MessagesWithUsage(id, signal);
+export async function loadV2Messages(id: string, signal?: AbortSignal, limit = 200): Promise<V2Message[]> {
+    const loaded = await loadV2MessagesWithUsage(id, signal, limit);
     return loaded.messages;
 }
 
@@ -1352,6 +1353,24 @@ export function dispatchV2StreamFrame(
     }
 }
 
+function findSseFrameSeparator(buf: string, from: number): { index: number; length: number } | null {
+    let i = from;
+    while (i < buf.length) {
+        const nl = buf.indexOf('\n', i);
+        if (nl === -1) return null;
+        if (nl + 1 < buf.length && buf.charCodeAt(nl + 1) === 10) {
+            const start = nl > 0 && buf.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+            return { index: start, length: nl + 2 - start };
+        }
+        if (nl + 2 < buf.length && buf.charCodeAt(nl + 1) === 13 && buf.charCodeAt(nl + 2) === 10) {
+            const start = nl > 0 && buf.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+            return { index: start, length: nl + 3 - start };
+        }
+        i = nl + 1;
+    }
+    return null;
+}
+
 /** A Host may keep a socket alive after its SSE terminator. The marker closes the stream,
  * while the turn result still requires an explicit turn_completed or error event. */
 async function readTurnFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
@@ -1359,20 +1378,43 @@ async function readTurnFrames(response: Response, handleFrame: (frame: string) =
     if (!reader) return;
     const decoder = new TextDecoder();
     let buffer = '';
+    let scanFrom = 0;
     try {
         while (true) {
             const { value, done } = await reader.read();
-            buffer += decoder.decode(value, { stream: !done });
-            const frames = buffer.split(/\r?\n\r?\n/);
-            buffer = done ? '' : frames.pop() ?? '';
-            for (const frame of frames) {
+            if (value) {
+                buffer += decoder.decode(value, { stream: !done });
+            } else if (done) {
+                buffer += decoder.decode();
+            }
+            let frameStart = 0;
+            let pos = scanFrom;
+            while (true) {
+                const sep = findSseFrameSeparator(buffer, pos);
+                if (!sep) break;
+                const frame = buffer.slice(frameStart, sep.index);
+                frameStart = sep.index + sep.length;
+                pos = frameStart;
                 if (/^data:\s*\[DONE\]\s*$/m.test(frame)) {
-                    await reader.cancel();
+                    await reader.cancel().catch(() => {});
                     return;
                 }
                 if (frame.trim()) handleFrame(frame);
             }
-            if (done) return;
+            if (frameStart > 0) {
+                buffer = buffer.slice(frameStart);
+            }
+            scanFrom = Math.max(0, buffer.length - 3);
+            if (done) {
+                if (buffer.trim()) {
+                    if (/^data:\s*\[DONE\]\s*$/m.test(buffer)) {
+                        await reader.cancel().catch(() => {});
+                        return;
+                    }
+                    handleFrame(buffer);
+                }
+                return;
+            }
         }
     } finally {
         reader.releaseLock();
@@ -2384,6 +2426,7 @@ export async function subscribeV2ConversationTasks(
         }
     };
 
+    let scanFrom = 0;
     try {
         while (true) {
             const { value, done } = await reader.read();
@@ -2392,9 +2435,20 @@ export async function subscribeV2ConversationTasks(
                 break;
             }
             buffer += decoder.decode(value, { stream: true });
-            const parts = buffer.split(/\r?\n\r?\n/);
-            buffer = parts.pop() ?? '';
-            for (const part of parts) handleFrame(part);
+            let frameStart = 0;
+            let pos = scanFrom;
+            while (true) {
+                const sep = findSseFrameSeparator(buffer, pos);
+                if (!sep) break;
+                const part = buffer.slice(frameStart, sep.index);
+                frameStart = sep.index + sep.length;
+                pos = frameStart;
+                handleFrame(part);
+            }
+            if (frameStart > 0) {
+                buffer = buffer.slice(frameStart);
+            }
+            scanFrom = Math.max(0, buffer.length - 3);
         }
         if (buffer.trim()) handleFrame(buffer);
     } finally {

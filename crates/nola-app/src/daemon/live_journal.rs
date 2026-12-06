@@ -54,7 +54,8 @@ impl LiveJournalPublisher {
         starting_ordinal: u64,
         workspace: Option<PathBuf>,
     ) -> Self {
-        let past = Instant::now() - Duration::from_secs(1);
+        let now = Instant::now();
+        let past = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
         Self {
             run_state,
             source_host_id,

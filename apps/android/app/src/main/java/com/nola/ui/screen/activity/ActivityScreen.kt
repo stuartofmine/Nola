@@ -98,17 +98,15 @@ internal fun ActivityScreen(
         personalItems = ActivityPersonalAttentionReader.loadUpcoming(context)
     }
     val visiblePersonalItems = remember(personalItems, selectedTab, search) {
-        if (selectedTab == "background") emptyList()
+        // 日程 / 事项 / 生日 / 节日属于提醒信息，不归入“待我处理”，仅在“全部”视图下展示。
+        if (selectedTab != "all") emptyList()
         else {
             val q = search.trim().lowercase()
             personalItems.filter { item ->
-                val tabOk = selectedTab == "all" || item.isUrgent
-                val qOk = q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
-                tabOk && qOk
+                q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
             }
         }
     }
-    val urgentPersonalCount = remember(personalItems) { personalItems.count { it.isUrgent } }
     val attentionEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "attention" } }
     val runningEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "running" } }
     val outcomeEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "outcome" } }
@@ -203,7 +201,7 @@ internal fun ActivityScreen(
                 ) {
                     val tabs = listOf(
                         Triple("all", R.string.activity_all, 0),
-                        Triple("attention", R.string.activity_tab_attention, attentionEntries.size + urgentPersonalCount),
+                        Triple("attention", R.string.activity_tab_attention, attentionEntries.size),
                         Triple("background", R.string.activity_tab_background, 0),
                     )
                     tabs.forEach { (tabId, labelRes, badgeCount) ->
@@ -393,8 +391,11 @@ internal fun ActivityScreen(
                             NolaBadge(text = stringResource(activityStatus(value.entry.status)), tint = activityStatusTint(value.entry.status))
                             NolaBadge(text = stringResource(activitySource(value.entry.source)), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        val detailDateFormat = remember(java.util.Locale.getDefault()) {
+                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                        }
                         Text(
-                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(value.entry.created_at_ms)),
+                            detailDateFormat.format(Date(value.entry.created_at_ms)),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -538,8 +539,11 @@ private fun ActivityPersonalGlassCard(
                     ),
                     modifier = Modifier.weight(1f),
                 )
+                val itemDateFormat = remember(java.util.Locale.getDefault()) {
+                    DateFormat.getDateInstance(DateFormat.SHORT)
+                }
                 Text(
-                    text = DateFormat.getDateInstance(DateFormat.SHORT).format(Date(item.timestampMs)),
+                    text = itemDateFormat.format(Date(item.timestampMs)),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -648,9 +652,11 @@ private fun ActivityGlassCard(
                 ),
                 modifier = Modifier.weight(1f),
             )
+            val entryDateFormat = remember(java.util.Locale.getDefault()) {
+                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+            }
             Text(
-                text = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                    .format(Date(entry.created_at_ms)),
+                text = entryDateFormat.format(Date(entry.created_at_ms)),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -679,7 +685,7 @@ private fun ActivityGlassCard(
                 trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
             )
         }
-        if (hasConversation) {
+        if (hasConversation || sec == "attention") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -692,21 +698,25 @@ private fun ActivityGlassCard(
                     else -> stringResource(R.string.activity_action_open)
                 }
                 val bgColor = if (isPrimaryAction) {
-                    MaterialTheme.colorScheme.primary
+                    if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.10f else 0.06f)
                 }
                 val fgColor = if (isPrimaryAction) {
-                    MaterialTheme.colorScheme.onPrimary
+                    if (isFailed) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 34.dp)
                         .clip(CircleShape)
                         .background(bgColor, CircleShape)
-                        .clickable { onOpenConversation(entry.conversation_id) }
-                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                        .clickable {
+                            if (hasConversation) onOpenConversation(entry.conversation_id)
+                            else onOpenDetail()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

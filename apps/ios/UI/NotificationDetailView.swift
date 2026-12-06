@@ -505,9 +505,9 @@ struct NotificationDetailView: View {
                     .font(.subheadline)
                     .fontWeight(.semibold)
 
-                detailRow(NSLocalizedString("notification.detail.field.status", value: "状态", comment: "Notification detail status"), entity.status.rawValue)
+                detailRow(NSLocalizedString("notification.detail.field.status", value: "状态", comment: "Notification detail status"), Self.localizedNotificationStatus(entity.status.rawValue))
                 detailRow(NSLocalizedString("notification.detail.field.read", value: "已读", comment: "Notification detail read"), entity.isRead ? NSLocalizedString("common.yes.zh", value: "是", comment: "Yes in Chinese") : NSLocalizedString("common.no.zh", value: "否", comment: "No in Chinese"))
-                detailRow(NSLocalizedString("notification.detail.field.source", value: "来源", comment: "Notification detail source"), entity.source ?? "-")
+                detailRow(NSLocalizedString("notification.detail.field.source", value: "来源", comment: "Notification detail source"), Self.localizedNotificationSource(entity.source))
                 detailRow(NSLocalizedString("notification.detail.field.created_at", value: "创建时间", comment: "Notification detail created at"), Self.formatMetaDate(entity.createdAt))
 
                 if let sentAt = entity.sentAt {
@@ -549,7 +549,7 @@ struct NotificationDetailView: View {
                     .font(.subheadline)
                     .fontWeight(.semibold)
 
-                detailRow(NSLocalizedString("notification.detail.run.field.result", value: "结果", comment: "Run result field"), run.status.rawValue)
+                detailRow(NSLocalizedString("notification.detail.run.field.result", value: "结果", comment: "Run result field"), Self.localizedNotificationStatus(run.status.rawValue))
                 if let actionName = run.actionName, !actionName.isEmpty {
                     detailRow(NSLocalizedString("notification.detail.run.field.action", value: "动作", comment: "Run action field"), actionName)
                 }
@@ -890,6 +890,49 @@ struct NotificationDetailView: View {
             }
         } catch {
             container.logger.log(.error, "NotificationDetailView", "Failed to load canonical createdAt", metadata: ["error": error.localizedDescription])
+        }
+    }
+
+    private static func localizedNotificationStatus(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "delivered", "sent":
+            return NSLocalizedString("activity.status.completed", value: "Completed", comment: "Notification delivered")
+        case "pending", "queued", "scheduled":
+            return NSLocalizedString("activity.status.queued", value: "Queued", comment: "Notification queued")
+        case "running":
+            return NSLocalizedString("activity.status.running", value: "Running", comment: "Running")
+        case "failed", "error":
+            return NSLocalizedString("activity.status.failed", value: "Failed", comment: "Failed")
+        case "cancelled", "canceled":
+            return NSLocalizedString("activity.status.cancelled", value: "Cancelled", comment: "Cancelled")
+        default:
+            return NSLocalizedString(raw, value: raw, comment: "Status")
+        }
+    }
+
+    private static func localizedNotificationSource(_ raw: String?) -> String {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "calendar":
+            return NSLocalizedString("notifications.source.calendar", value: "Calendar", comment: "Calendar")
+        case "reminder":
+            return NSLocalizedString("notifications.source.reminder", value: "Reminder", comment: "Reminder")
+        case "url", "web":
+            return NSLocalizedString("notifications.source.web", value: "Web", comment: "Web")
+        case "health":
+            return NSLocalizedString("notifications.source.health", value: "Health", comment: "Health")
+        case "contact":
+            return NSLocalizedString("notifications.source.contact", value: "Contacts", comment: "Contacts")
+        case "agent", "assistant":
+            return NSLocalizedString("activity.agent", value: "Agent", comment: "Agent")
+        case "automation", "scheduled", "plan":
+            return NSLocalizedString("activity.plan", value: "Scheduled", comment: "Scheduled")
+        case "chat", "conversation":
+            return NSLocalizedString("tab.chat", value: "Chat", comment: "Chat")
+        case "system", "", nil:
+            return NSLocalizedString("notifications.source.system", value: "System", comment: "System")
+        default:
+            let s = raw ?? "-"
+            return NSLocalizedString(s, value: s, comment: "Source")
         }
     }
 

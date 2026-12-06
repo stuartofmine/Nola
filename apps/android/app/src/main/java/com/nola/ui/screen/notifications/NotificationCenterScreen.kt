@@ -497,11 +497,15 @@ internal fun notificationSourceTint(source: String): Color = when (source.lowerc
 }
 
 @Composable
-private fun notificationSourceLabel(source: String): String = when (source.lowercase(Locale.ROOT)) {
+private fun notificationSourceLabel(source: String): String = when (source.trim().lowercase(Locale.ROOT)) {
     "calendar" -> stringResource(R.string.notifications_source_calendar)
     "reminder" -> stringResource(R.string.notifications_source_reminder)
     "url", "web" -> stringResource(R.string.notifications_source_web)
     "health" -> stringResource(R.string.notifications_source_health)
     "contact" -> stringResource(R.string.notifications_source_contact)
+    "agent", "assistant" -> stringResource(R.string.activity_agent)
+    "automation", "scheduled", "plan" -> stringResource(R.string.activity_plan)
+    "chat", "conversation" -> stringResource(R.string.tab_chat)
+    "system", "" -> stringResource(R.string.notifications_source_system)
     else -> source
 }

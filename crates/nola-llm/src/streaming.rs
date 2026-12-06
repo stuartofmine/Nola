@@ -186,6 +186,7 @@ pub(crate) struct SseResponseAccumulator {
     pub usage: TokenUsage,
     pub saw_terminal: bool,
     reasoning_guard: ReasoningProgressGuard,
+    tool_call_filter: crate::adapter::InlineToolCallStreamFilter,
 }
 
 impl SseResponseAccumulator {
@@ -199,6 +200,7 @@ impl SseResponseAccumulator {
             usage: TokenUsage::default(),
             saw_terminal: false,
             reasoning_guard: ReasoningProgressGuard::new(),
+            tool_call_filter: crate::adapter::InlineToolCallStreamFilter::new(),
         }
     }
 
@@ -221,7 +223,17 @@ impl SseResponseAccumulator {
     ) {
         if !text.is_empty() {
             self.content.push_str(text);
-            on_delta(ModelStreamDelta::Text(text.to_string()));
+            for seg in self.tool_call_filter.push_segments(text) {
+                match seg {
+                    crate::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => {
+                        on_delta(ModelStreamDelta::Text(t));
+                    }
+                    crate::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => {
+                        on_delta(ModelStreamDelta::Reasoning(r));
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -243,6 +255,20 @@ impl SseResponseAccumulator {
             return Err(LlmError::Wire(err_msg.into()));
         }
         Ok(())
+    }
+
+    pub(crate) fn flush_text(&mut self, on_delta: &mut dyn FnMut(ModelStreamDelta)) {
+        for seg in self.tool_call_filter.finish_segments() {
+            match seg {
+                crate::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => {
+                    on_delta(ModelStreamDelta::Text(t));
+                }
+                crate::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => {
+                    on_delta(ModelStreamDelta::Reasoning(r));
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(crate) fn finalize(

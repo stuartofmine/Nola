@@ -420,16 +420,18 @@ struct MacMessageView: View {
                             || !(message.presentation?.traceItems.isEmpty ?? true)
                             || !(message.presentation?.renderedTaskHandles.isEmpty ?? true)
                     ), alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 16)
+                    .padding(.horizontal, assistantBubbleFill == nil ? 2 : 18)
+                    .padding(.vertical, assistantBubbleFill == nil ? 4 : 16)
                     .background {
-                        let cardShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.message, style: .continuous)
-                        cardShape
-                            .fill(assistantBubbleFill ?? MacDesignColor.panel)
-                            .overlay {
-                                cardShape
-                                    .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
-                            }
+                        if let assistantBubbleFill {
+                            let cardShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.message, style: .continuous)
+                            cardShape
+                                .fill(assistantBubbleFill)
+                                .overlay {
+                                    cardShape
+                                        .strokeBorder(MacDesignColor.hairline, lineWidth: 1)
+                                }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)
@@ -1456,10 +1458,13 @@ private struct MacAssistantSourcesView: View {
                         Spacer(minLength: 0)
                         if source.destination != nil {
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 32, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(MacActionButtonStyle())

@@ -370,6 +370,8 @@ final class MacManagedNolaServer {
     }
     private var process: Process?
     private var stdinPipe: Pipe?
+    private var stdoutReadHandle: FileHandle?
+    private var stderrReadHandle: FileHandle?
     private var stdoutTask: Task<Void, Never>?
     private var stderrTask: Task<Void, Never>?
     private var launchRevision = 0
@@ -458,6 +460,8 @@ final class MacManagedNolaServer {
             MacOwnedChildProcessRegistry.shared.register(process)
             self.process = process
             self.stdinPipe = input
+            self.stdoutReadHandle = output.fileHandleForReading
+            self.stderrReadHandle = errors.fileHandleForReading
             stderrTask = Task.detached {
                 do {
                     for try await line in errors.fileHandleForReading.bytes.lines {
@@ -550,6 +554,10 @@ final class MacManagedNolaServer {
     private func stopProcess() {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
+        try? stdoutReadHandle?.close()
+        stdoutReadHandle = nil
+        try? stderrReadHandle?.close()
+        stderrReadHandle = nil
         stdoutTask?.cancel()
         stdoutTask = nil
         stderrTask?.cancel()
@@ -573,6 +581,10 @@ final class MacManagedNolaServer {
         process = nil
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
+        try? stdoutReadHandle?.close()
+        stdoutReadHandle = nil
+        try? stderrReadHandle?.close()
+        stderrReadHandle = nil
         stdoutTask?.cancel()
         stdoutTask = nil
         stderrTask?.cancel()
@@ -583,38 +595,80 @@ final class MacManagedNolaServer {
         )
     }
 
+    nonisolated private final class StartupReadCancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+    }
+
     nonisolated private static func readStartupLine(from handle: FileHandle) async throws -> String {
         let fd = handle.fileDescriptor
-        return try await Task.detached(priority: .userInitiated) {
-            var lineBytes: [UInt8] = []
-            var byte: UInt8 = 0
-            while !Task.isCancelled {
-                let n = Darwin.read(fd, &byte, 1)
-                if n == 0 {
-                    if !lineBytes.isEmpty,
-                       let text = String(bytes: lineBytes, encoding: .utf8)?
-                           .trimmingCharacters(in: .whitespacesAndNewlines),
-                       text.hasPrefix("{") {
-                        return text
+        let cancelFlag = StartupReadCancelFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var lineBytes: [UInt8] = []
+                    var byte: UInt8 = 0
+                    while !cancelFlag.isCancelled {
+                        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                        let pollResult = Darwin.poll(&pfd, 1, 50)
+                        if pollResult == 0 {
+                            continue
+                        }
+                        if pollResult < 0 {
+                            if errno == EINTR { continue }
+                            continuation.resume(throwing: MacManagedNolaServerError.invalidHandshake)
+                            return
+                        }
+                        if (pfd.revents & Int16(POLLNVAL)) != 0 {
+                            continuation.resume(throwing: cancelFlag.isCancelled ? CancellationError() : MacManagedNolaServerError.invalidHandshake)
+                            return
+                        }
+                        let n = Darwin.read(fd, &byte, 1)
+                        if n == 0 {
+                            if !lineBytes.isEmpty,
+                               let text = String(bytes: lineBytes, encoding: .utf8)?
+                                   .trimmingCharacters(in: .whitespacesAndNewlines),
+                               text.hasPrefix("{") {
+                                continuation.resume(returning: text)
+                                return
+                            }
+                            continuation.resume(throwing: MacManagedNolaServerError.invalidHandshake)
+                            return
+                        }
+                        if n < 0 {
+                            if errno == EINTR { continue }
+                            continuation.resume(throwing: cancelFlag.isCancelled ? CancellationError() : MacManagedNolaServerError.invalidHandshake)
+                            return
+                        }
+                        if byte == 0x0A {
+                            if let text = String(bytes: lineBytes, encoding: .utf8)?
+                                .trimmingCharacters(in: .whitespacesAndNewlines),
+                               text.hasPrefix("{") {
+                                continuation.resume(returning: text)
+                                return
+                            }
+                            lineBytes.removeAll(keepingCapacity: true)
+                        } else {
+                            lineBytes.append(byte)
+                        }
                     }
-                    throw MacManagedNolaServerError.invalidHandshake
-                }
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    throw MacManagedNolaServerError.invalidHandshake
-                }
-                if byte == 0x0A {
-                    if let text = String(bytes: lineBytes, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines),
-                       text.hasPrefix("{") {
-                        return text
-                    }
-                    lineBytes.removeAll(keepingCapacity: true)
-                } else {
-                    lineBytes.append(byte)
+                    continuation.resume(throwing: CancellationError())
                 }
             }
-            throw CancellationError()
-        }.value
+        } onCancel: {
+            cancelFlag.cancel()
+        }
     }
 }
