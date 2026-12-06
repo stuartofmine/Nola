@@ -327,6 +327,7 @@ public final class ChatManager: ObservableObject {
     @Published internal(set) var permissionConfigurationOwner: IOSPermissionConfigurationOwner = .unknown
     var permissionOwnerProjectionRunID: String?
     var permissionCommittedModes: [UUID: IOSPermissionMode] = [:]
+    public var draftPermissionMode: IOSPermissionMode = .cautious
     var permissionObservedIdentity: IOSRemoteSubmissionIdentity?
     var permissionObservedRecovery: String?
     var permissionHydration: [UUID: IOSPermissionHydrationState] = [:]

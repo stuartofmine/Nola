@@ -38,6 +38,26 @@ extension ChatManager {
             } else { conv = try store.createConversation(title: title, language: language) }
             newlyCreatedConversationID = conv.id
             defer { newlyCreatedConversationID = nil }
+            let pendingDraftMode = draftPermissionMode
+            if pendingDraftMode != .cautious {
+                if let expectedRevision = conv.configurationRevision,
+                   let permissionStore = store as? any ConversationPermissionStore {
+                    try? permissionStore.setConversationPermission(.init(
+                        conversationID: conv.id.uuidString,
+                        expectedRevision: expectedRevision,
+                        expectedRunID: nil,
+                        expectedSourceHostID: nil,
+                        profile: pendingDraftMode.rawValue,
+                        updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+                    ))
+                } else {
+                    _ = try? container.applicationRuntime.patchConversationControlState(
+                        conversationID: conv.id.uuidString,
+                        patch: AppleConversationControlPatch(permissionProfile: pendingDraftMode.rawValue)
+                    )
+                }
+                permissionCommittedModes[conv.id] = pendingDraftMode
+            }
             if selectOnCreate {
                 self.currentConversationId = conv.id
                 self.currentExecutionBackend = conv.executionBackend
@@ -49,6 +69,9 @@ extension ChatManager {
                 session.currentExecutionBackend = conv.executionBackend
                 session.knownUnsubmittedConversationID = conv.id
                 session.currentConversationId = conv.id
+                if pendingDraftMode != .cautious {
+                    session.permissionCommittedModes[conv.id] = pendingDraftMode
+                }
                 conversationExecutions[conv.id] = session
             }
             Task.detached { [weak self] in

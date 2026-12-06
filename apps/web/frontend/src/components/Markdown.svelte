@@ -7,6 +7,7 @@
     import type { InlineNode, MarkdownBlock } from '../lib/markdown';
     import { locale, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
+    import { pushToast } from '../lib/toast';
     let { source, streaming = false, initialText = '' }: { source: string; streaming?: boolean; initialText?: string } = $props();
     let container: HTMLDivElement;
     let selectionQueued = false;
@@ -63,28 +64,32 @@
         return Math.max(0, Math.min(length, visiblePrefix - snapshot.offsetOf(node)));
     }
     let copyNotice = $state('');
-    let copiedBlock = $state<MarkdownBlock | null>(null);
+    let copiedBlockKey = $state<string | null>(null);
     let copyGeneration = 0;
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
     $effect.pre(() => {
         source;
         if (untrack(() => streaming)) return;
-        copyGeneration++; clearTimeout(copyTimer); copyNotice = ''; copiedBlock = null;
+        copyGeneration++; clearTimeout(copyTimer); copyNotice = ''; copiedBlockKey = null;
     });
     onDestroy(() => { copyGeneration++; clearTimeout(copyTimer); });
-    async function copy(text: string, block: MarkdownBlock) {
+    function codeBlockKey(scope: string, index: number, language: string | undefined, text: string): string {
+        return `${scope}:${index}:${language ?? ''}:${text.length}:${text.slice(0, 64)}`;
+    }
+    async function copy(text: string, blockKey: string) {
         const generation = ++copyGeneration;
-        clearTimeout(copyTimer); copyNotice = ''; copiedBlock = null;
+        clearTimeout(copyTimer); copyNotice = ''; copiedBlockKey = null;
         const current = () => generation === copyGeneration;
         const ok = await copyTextToClipboard(text);
         if (!current()) return;
         if (ok) {
-            copiedBlock = block;
+            copiedBlockKey = blockKey;
             copyNotice = 'shell.markdown.copied';
-            copyTimer = setTimeout(() => { if (current()) { copyNotice = ''; copiedBlock = null; } }, 1800);
+            copyTimer = setTimeout(() => { if (current()) { copyNotice = ''; copiedBlockKey = null; } }, 1800);
         } else {
             copyNotice = 'shell.markdown.copy_failed';
-            copiedBlock = null;
+            copiedBlockKey = null;
+            pushToast(t($locale, 'shell.markdown.copy_failed'), 'error');
         }
     }
 </script>
@@ -108,17 +113,18 @@
     {/each}
 {/snippet}
 
-{#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean)}
-    {#each nodes as node}
+{#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean, scope: string)}
+    {#each nodes as node, blockIndex}
         {#if node.kind === 'paragraph'}<p>{@render inlines(node.children, live)}</p>
         {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`}>{@render inlines(node.children, live)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
-        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, live)}</blockquote>
+        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, live, `${scope}.q${blockIndex}`)}</blockquote>
         {:else if node.kind === 'code'}
             {#if node.language?.toLowerCase() === 'mermaid' && !live}
                 <MermaidDiagram source={node.text} />
             {:else}
-            <div class="code-block"><div class="code-header"><span>{node.language || t($locale, 'shell.markdown.code')}</span><button type="button" onclick={() => copy(node.text, node)}>{t($locale, copiedBlock === node ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button></div>
+            {@const key = codeBlockKey(scope, blockIndex, node.language, node.text)}
+            <div class="code-block"><div class="code-header"><span>{node.language || t($locale, 'shell.markdown.code')}</span><button type="button" onclick={() => copy(node.text, key)}>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button></div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->
                 <pre tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
             </div>
@@ -127,9 +133,9 @@
             <div class="math-block" role="math" aria-label={node.text}>{@html renderMathExpression(node.text)}</div>
         {:else if node.kind === 'list'}
             <svelte:element this={node.ordered ? 'ol' : 'ul'} start={node.ordered ? node.start : undefined}>
-                {#each node.items as item}<li class:task={item.checked !== undefined}>
+                {#each node.items as item, itemIndex}<li class:task={item.checked !== undefined}>
                     {#if item.checked !== undefined}<input type="checkbox" checked={item.checked} disabled aria-label={t($locale, item.checked ? 'shell.markdown.completed' : 'shell.markdown.incomplete')} />{/if}
-                    <div>{@render renderBlocks(item.children, live)}</div>
+                    <div>{@render renderBlocks(item.children, live, `${scope}.l${blockIndex}.${itemIndex}`)}</div>
                 </li>{/each}
             </svelte:element>
         {:else if node.kind === 'table'}
@@ -142,7 +148,7 @@
     {/each}
 {/snippet}
 
-<div class="markdown" bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false)}{#if snapshot.tailBlocks.length}{@render renderBlocks(snapshot.tailBlocks, streaming)}{/if}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+<div class="markdown" bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false, 's')}{#if snapshot.tailBlocks.length}{@render renderBlocks(snapshot.tailBlocks, streaming, 't')}{/if}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }

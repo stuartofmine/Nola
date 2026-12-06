@@ -374,6 +374,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">Salida máxima</string>
     <string name="models_max_context">Contexto máximo</string>
+    <string name="models_compact_threshold">Umbral de compactación</string>
+    <string name="models_compact_threshold_hint">Opcional (1.024–4.000.000 tokens; vacío = Automático 75 %)</string>
+    <string name="models_compact_threshold_placeholder">Automático (75 %)</string>
     <string name="models_show_thinking">Mostrar razonamiento</string>
     <string name="models_show_thinking_desc">Mostrar los resúmenes de razonamiento disponibles. No cambia el esfuerzo de razonamiento.</string>
     <string name="models_custom_system_prompt">Prompt de sistema personalizado</string>

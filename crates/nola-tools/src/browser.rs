@@ -1544,7 +1544,11 @@ fn browser_child_exited_without_reap(pid: libc::pid_t) -> bool {
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         )
     };
-    rc == 0 && info.si_pid == pid
+    #[cfg(target_os = "linux")]
+    let exited_pid = unsafe { info.si_pid() };
+    #[cfg(not(target_os = "linux"))]
+    let exited_pid = info.si_pid;
+    rc == 0 && exited_pid == pid
 }
 
 fn terminate_browser_child(ch: &mut Child) {

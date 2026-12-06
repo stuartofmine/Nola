@@ -374,6 +374,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">Макс. вывод</string>
     <string name="models_max_context">Макс. контекст</string>
+    <string name="models_compact_threshold">Порог сжатия контекста</string>
+    <string name="models_compact_threshold_hint">Необязательно (1 024–4 000 000 токенов; пусто = Авто 75 %)</string>
+    <string name="models_compact_threshold_placeholder">Авто (75 %)</string>
     <string name="models_show_thinking">Показывать рассуждение</string>
     <string name="models_show_thinking_desc">Показывать доступные сводки рассуждений. Это не меняет уровень рассуждения.</string>
     <string name="models_custom_system_prompt">Пользовательский системный prompt</string>

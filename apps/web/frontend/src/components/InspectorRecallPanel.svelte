@@ -121,7 +121,7 @@
             block: 'center',
         });
         target.animate?.(
-            [{ backgroundColor: 'var(--accent-subtle)' }, { backgroundColor: 'transparent' }],
+            [{ boxShadow: '0 0 0 3px var(--info)' }, { boxShadow: '0 0 0 0 transparent' }],
             { duration: 1500, easing: 'ease-out' },
         );
         onjump?.();

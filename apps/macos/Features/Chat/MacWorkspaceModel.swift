@@ -1640,10 +1640,7 @@ final class MacWorkspaceModel {
         guard let profile = selectedRemoteModelProfile else {
             throw MacRemoteHostError.http(400, "Select a model from the connected Host's model catalog before sending.")
         }
-        var overrides = conversationModelOverride
-        if overrides.maxContextLength == nil, let limit = selectedConversation?.contextLimitOverride {
-            overrides.maxContextLength = limit
-        }
+        let overrides = conversationModelOverride
         return try MacRemoteModelIntent(profile: profile, tier: tier.rawValue, overrides: overrides,
             expectedDefault: inheritsDefaultModel
                 ? MacRemoteDefaultModelExpectation(revision: remoteDefaultModelRevision, profileID: profile.profileID) : nil)
@@ -2049,11 +2046,7 @@ final class MacWorkspaceModel {
     }
 
     var effectiveModelParameters: ModelParameters {
-        var resolved = conversationModelOverride.applying(to: defaultModelParameters)
-        if conversationModelOverride.maxContextLength == nil, let limit = selectedConversation?.contextLimitOverride {
-            resolved.maxContextLength = limit
-        }
-        return resolved
+        conversationModelOverride.applying(to: defaultModelParameters)
     }
 
     var reasoningConfiguration: MacReasoningConfiguration {
@@ -2087,7 +2080,11 @@ final class MacWorkspaceModel {
     }
 
     var contextLimit: Int {
-        get { selectedConversation?.contextLimitOverride ?? MacAssistantPreferences.contextLimit }
+        get {
+            appleCoreResolveContextWindow(
+                selectedRemoteConfiguration?.contextWindowTokens ?? defaultModelParameters.maxContextLength
+            )
+        }
         set {
             guard let selectedConversationID,
                   let index = conversations.firstIndex(where: { $0.id == selectedConversationID }) else { return }
@@ -2261,7 +2258,19 @@ final class MacWorkspaceModel {
                 }
                 return
             }
-            guard let repository = canonicalRepository, let revision = conversation.configurationRevision else { return }
+            guard let repository = canonicalRepository else { return }
+            guard let revision = conversation.configurationRevision else {
+                permissionConfigurationErrors[owner] = NSError(
+                    domain: "NolaMac.PermissionMode",
+                    code: 1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: String(
+                            localized: "Conversation state is still syncing. Please retry changing permission mode."
+                        )
+                    ]
+                )
+                return
+            }
             let policyOwner: PermissionConfigurationOwner
             do { policyOwner = try permissionConfigurationOwner(conversationID: owner) }
             catch {
@@ -2313,14 +2322,35 @@ final class MacWorkspaceModel {
                 }
                 return
             }
+            if case .local = policyOwner {
+                let runtime = self.localAgentRuntime
+                Task {
+                    await runtime.updatePermissionMode(conversationID: owner, mode: newValue)
+                }
+            }
             if executionHost == .remote {
                 let remoteHost = self.remoteHost
-                Task {
-                    _ = try? await remoteHost.patchConversationControlState(
-                        conversationID: owner,
-                        patch: AppleConversationControlPatch(permissionProfile: newValue.rawValue)
-                    )
+                Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        _ = try await remoteHost.patchConversationControlState(
+                            conversationID: owner,
+                            patch: AppleConversationControlPatch(permissionProfile: newValue.rawValue)
+                        )
+                        repository.enqueuePermissionConfiguration(
+                            conversationID: owner,
+                            expectedRevision: revision,
+                            expectedRunID: policyRunID,
+                            expectedSourceHostID: nil,
+                            mode: newValue
+                        ) { [weak self] result in
+                            self?.finishPermissionConfiguration(result, conversationID: owner, runID: policyRunID)
+                        }
+                    } catch {
+                        self.finishPermissionConfiguration(.failure(error), conversationID: owner, runID: policyRunID)
+                    }
                 }
+                return
             }
             repository.enqueuePermissionConfiguration(conversationID: owner, expectedRevision: revision,
                 expectedRunID: policyRunID, expectedSourceHostID: nil, mode: newValue) { [weak self] result in
@@ -2919,11 +2949,13 @@ final class MacWorkspaceModel {
     private func estimatedContextWindowTokens(for conversation: MacConversation) -> Int {
         guard let selection = MacChatModelOption.parse(conversation.modelSelectionID),
               selection.source == .local else {
-            return conversation.contextLimitOverride ?? MacAssistantPreferences.contextLimit
+            return appleCoreResolveContextWindow(
+                selectedRemoteConfiguration?.contextWindowTokens ?? defaultModelParameters.maxContextLength
+            )
         }
         let modelID = selection.modelID
         guard let profile = MacLocalModelProfile.resolve(modelID) else {
-            return conversation.contextLimitOverride ?? MacAssistantPreferences.contextLimit
+            return appleCoreResolveContextWindow(nil)
         }
         let parameters = MacLocalModelConfigurationStore(applicationPort: modelApplication).parameters(for: profile)
         return min(
@@ -5961,9 +5993,7 @@ final class MacWorkspaceModel {
                     guard (generationID == activeGenerationID
                               || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
                           pendingRemoteConversationID == conversationID,
-                          pendingRemotePermission == request,
-                          permissionRequestIsValid(request, conversationID: conversationID,
-                                                   usesLocalRuntime: true) else { return }
+                          pendingRemotePermission == request else { return }
                     advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: true)
                     updateAssistantPermissionTool(
                         request,
@@ -5976,9 +6006,10 @@ final class MacWorkspaceModel {
                     guard (generationID == activeGenerationID
                               || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
                           pendingRemoteConversationID == conversationID,
-                          pendingRemotePermission == request,
-                          permissionRequestIsValid(request, conversationID: conversationID,
-                                                   usesLocalRuntime: true) else { return }
+                          pendingRemotePermission == request else { return }
+                    if Self.isTerminalPermissionResolutionError(error) {
+                        advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: true)
+                    }
                     permissionResolutionErrors[conversationID] = error.localizedDescription
                     updateActivity(
                         title: request.toolName,
@@ -6019,6 +6050,9 @@ final class MacWorkspaceModel {
                 guard (generationID == activeGenerationID
                           || (request.isDelegatedSubagentRequest && conversationID == selectedConversationID)),
                       pendingRemotePermission == request else { return }
+                if Self.isTerminalPermissionResolutionError(error) {
+                    advancePendingPermission(afterResolving: request, conversationID: conversationID, usesLocalRuntime: false)
+                }
                 permissionResolutionErrors[conversationID] = error.localizedDescription
                 updateActivity(
                     title: request.toolName,
@@ -6027,6 +6061,29 @@ final class MacWorkspaceModel {
                 )
             }
         }
+    }
+
+    private static func isTerminalPermissionResolutionError(_ error: Error) -> Bool {
+        if case MacRemoteHostError.http(let status, _) = error,
+           status == 404 || status == 409 || status == 410 {
+            return true
+        }
+        if let instructionError = error as? MacPermissionInstructionError,
+           instructionError == .noPendingRequest {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == "NolaMac.AgentHost.Permission" && nsError.code == 5 {
+            return true
+        }
+        let message = error.localizedDescription.lowercased()
+        return message.contains("no longer pending")
+            || message.contains("already resolved")
+            || message.contains("expired")
+            || message.contains("not pending")
+            || message.contains("http 409")
+            || message.contains("http 410")
+            || message.contains("http 404")
     }
 
     func providePermissionInstruction(_ instruction: String, requestID: String,

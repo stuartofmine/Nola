@@ -76,6 +76,41 @@
     let searchQuery = $state('');
     let selectedTemplateId = $state('');
 
+    function expertFormSnapshot() {
+        return JSON.stringify([
+            editingExpertId,
+            expertEffort,
+            selectedTemplateId,
+            expertName,
+            expertRole,
+            expertDescription,
+            expertModel,
+            expertPrompt,
+            expertTools,
+            expertSubagentCallable,
+        ]);
+    }
+    let formBaseline = $state(expertFormSnapshot());
+    const formDirty = $derived(expertFormSnapshot() !== formBaseline);
+
+    async function confirmDiscardForm(): Promise<boolean> {
+        if (!formDirty) return true;
+        if (!confirmation) return true;
+        return confirmation.ask({
+            title: t($locale, 'rooms.discardFormTitle'),
+            description: t($locale, 'rooms.discardFormBody'),
+            confirmLabel: t($locale, 'rooms.discardFormConfirm'),
+            destructive: true,
+        });
+    }
+
+    async function requestClose() {
+        if (saving) return;
+        if (!(await confirmDiscardForm())) return;
+        resetExpertForm();
+        onclose?.();
+    }
+
     const availableToolOptions = $derived.by(() => {
         const set = new Set<string>(STANDARD_TOOL_SUITE);
         for (const tId of expertTools) if (tId) set.add(tId);
@@ -140,9 +175,11 @@
         expertPrompt = '';
         expertTools = [];
         expertSubagentCallable = true;
+        formBaseline = expertFormSnapshot();
     }
 
-    function editExpert(exp: V2Expert) {
+    async function editExpert(exp: V2Expert) {
+        if (editingExpertId !== exp.id && !(await confirmDiscardForm())) return;
         expertSaveError = '';
         editingExpertId = exp.id;
         editingExpert = exp;
@@ -155,6 +192,7 @@
         expertPrompt = exp.systemPrompt || '';
         expertTools = [...(exp.allowedTools ?? [])];
         expertSubagentCallable = exp.subagentCallable !== false;
+        formBaseline = expertFormSnapshot();
     }
 
     function applyTemplate(templateId: string, replaceIdentity = false) {
@@ -166,6 +204,21 @@
         if (tpl.description && (replaceIdentity || !expertDescription.trim())) expertDescription = tpl.description;
         if (tpl.systemPrompt) expertPrompt = tpl.systemPrompt;
         if (tpl.suggestedTools?.length) expertTools = [...tpl.suggestedTools];
+    }
+
+    async function applyStarterTemplate(templateId: string) {
+        if (!(await confirmDiscardForm())) return;
+        resetExpertForm();
+        applyTemplate(templateId, true);
+    }
+
+    async function handleTemplateSelectChange(nextTemplateId: string) {
+        const previousTemplateId = selectedTemplateId;
+        if (formDirty && !(await confirmDiscardForm())) {
+            selectedTemplateId = previousTemplateId;
+            return;
+        }
+        applyTemplate(nextTemplateId);
     }
 
     async function saveExpert() {
@@ -273,7 +326,7 @@
                 {t($locale, 'rooms.refresh')}
             </button>
             {#if !standalone && onclose}
-                <button type="button" class="icon-close-btn" aria-label={t($locale, 'rooms.close')} onclick={onclose}>
+                <button type="button" class="icon-close-btn" aria-label={t($locale, 'rooms.close')} onclick={() => void requestClose()}>
                     <PrototypeIcon name="close" size={16} />
                 </button>
             {/if}
@@ -289,10 +342,7 @@
                     <button
                         type="button"
                         class="starter-card"
-                        onclick={() => {
-                            resetExpertForm();
-                            applyTemplate(tpl.id, true);
-                        }}
+                        onclick={() => void applyStarterTemplate(tpl.id)}
                     >
                         <span class="starter-avatar" aria-hidden="true">{tpl.name.slice(0, 1).toUpperCase()}</span>
                         <span class="starter-copy">
@@ -309,7 +359,8 @@
                     <input
                         type="search"
                         class="mgr-search"
-                        placeholder={t($locale, 'rooms.manageExperts')}
+                        placeholder={t($locale, 'rooms.searchPlaceholder')}
+                        aria-label={t($locale, 'rooms.searchPlaceholder')}
                         bind:value={searchQuery}
                     />
                 {/if}
@@ -348,7 +399,7 @@
                                     {/if}
                                 </div>
                                 <div class="entity-actions">
-                                    <button type="button" class="compact-btn" onclick={() => editExpert(exp)}>
+                                    <button type="button" class="compact-btn" onclick={() => void editExpert(exp)}>
                                         {t($locale, 'chatInspector.edit')}
                                     </button>
                                     <button
@@ -386,7 +437,7 @@
                 {#if roleTemplates.length}
                     <label class="field">
                         <span>{t($locale, 'rooms.promptTemplate')}</span>
-                        <select bind:value={selectedTemplateId} disabled={saving} onchange={e => applyTemplate(e.currentTarget.value)}>
+                        <select value={selectedTemplateId} disabled={saving} onchange={e => void handleTemplateSelectChange(e.currentTarget.value)}>
                             <option value="">{t($locale, 'rooms.defaultPromptTemplate')}</option>
                             {#each roleTemplates as tpl (tpl.id)}
                                 <option value={tpl.id}>{tpl.name}</option>
@@ -466,7 +517,7 @@
                         {saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}
                     </button>
                     {#if editingExpertId}
-                        <button type="button" class="compact-btn" onclick={resetExpertForm} disabled={saving}>
+                        <button type="button" class="compact-btn" onclick={async () => { if (await confirmDiscardForm()) resetExpertForm(); }} disabled={saving}>
                             {t($locale, 'shell.cancel')}
                         </button>
                     {/if}
@@ -482,12 +533,12 @@
 {:else}
     <dialog
         bind:this={dialog}
-        use:dialogBackdropDismiss={() => { if (!saving) onclose?.(); }}
+        use:dialogBackdropDismiss={() => { if (!saving) void requestClose(); }}
         class="expert-room-dialog"
         aria-label={t($locale, 'rooms.manageExperts')}
         oncancel={e => {
             e.preventDefault();
-            if (!saving) onclose?.();
+            if (!saving) void requestClose();
         }}
     >
         {@render managerContent()}
@@ -668,7 +719,6 @@
         font-size: 11px;
     }
     .attached-pill {
-        margin-inline-start: auto;
         padding: 2px 8px;
         border-radius: 999px;
         background: var(--accent-subtle);

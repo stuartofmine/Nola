@@ -71,9 +71,11 @@ fn mock_route(protocol: ModelProtocol) -> ModelRouteConfig {
         model: "mock-qwen3".into(),
         api_key: "k".into(),
         context_window: 128_000,
+        compact_threshold_tokens: None,
         max_output_tokens: Some(16_384),
         temperature: Some(0.1),
         top_p: None,
+        top_k: None,
         capabilities: ModelCapabilities::default(),
         reasoning_effort: None,
         prompt_cache_key: Some("k1".into()),
@@ -6045,4 +6047,394 @@ fn load_active_permission_grants_silently_skips_mac_conversation_records() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].id, durable.id);
     assert_eq!(loaded[0].rule.tool_pattern, "read_file");
+}
+
+#[test]
+fn batch1_apply_patch_and_bash_cwd_session_grants_and_exact_matching() {
+    use crate::policy::{
+        approval_target_key_for_workspace, classify_approval_metadata,
+        persist_session_target_approval, primary_resource_pattern,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(ws.join("src/b.rs"), "fn b() {}\n").unwrap();
+
+    let store = Store::open_in_memory().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let patch_spec = reg.get("apply_patch").unwrap().spec();
+    let bash_spec = reg.get("bash").unwrap().spec();
+    let sid = "sess-batch1-grants";
+
+    // 1. Single-file unified diff `--- a/src/a.rs` + `+++ b/src/a.rs` deduplicates to 1 path!
+    let unified_patch = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-fn a() {}\n+fn a() { 1; }\n";
+    let patch_args = json!({"patch": unified_patch});
+    assert!(
+        primary_resource_pattern("apply_patch", &patch_args, ws).is_some(),
+        "single-file unified diff must produce a primary_resource_pattern"
+    );
+    let key1 = approval_target_key_for_workspace("apply_patch", &patch_args, ws);
+    let unified_patch_v2 =
+        "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-fn a() {}\n+fn a() { 2; }\n";
+    let key2 = approval_target_key_for_workspace("apply_patch", &json!({"patch": unified_patch_v2}), ws);
+    assert!(key1.starts_with("patch:"));
+    assert_eq!(key1, key2, "apply_patch target key must key on canonical paths, not diff body");
+
+    let meta = classify_approval_metadata("apply_patch", &patch_args, "cautious");
+    assert_eq!(meta.target_preview.as_deref(), Some("src/a.rs"));
+    assert!(meta.allow_session_grant);
+
+    persist_session_target_approval(&store, sid, ws, "apply_patch", &patch_args).unwrap();
+    let mut reloaded = EffectivePolicy::default();
+    reloaded.apply_durable_grants(&store, sid, ws);
+    assert_eq!(
+        reloaded
+            .evaluate(&patch_spec, &json!({"patch": unified_patch_v2}), ws)
+            .action,
+        PermissionAction::Allow,
+        "persisted single-file apply_patch grant must match future edits to same file"
+    );
+
+    // 2. Multi-file apply_patch persists a grant per target path and matches subsequent multi-file patch.
+    let multi_patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-fn a() {}\n+fn a() { 3; }\n*** Update File: src/b.rs\n@@\n-fn b() {}\n+fn b() { 3; }\n*** End Patch";
+    let multi_args = json!({"patch": multi_patch});
+    persist_session_target_approval(&store, sid, ws, "apply_patch", &multi_args).unwrap();
+    let mut reloaded_multi = EffectivePolicy::default();
+    reloaded_multi.apply_durable_grants(&store, sid, ws);
+    assert_eq!(
+        reloaded_multi.evaluate(&patch_spec, &multi_args, ws).action,
+        PermissionAction::Allow,
+        "multi-file apply_patch grants must match all covered files"
+    );
+    // Unapproved third file must still Ask!
+    std::fs::write(ws.join("src/c.rs"), "fn c() {}\n").unwrap();
+    let smuggled_patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** Update File: src/c.rs\n@@\n-c\n+d\n*** End Patch";
+    assert_eq!(
+        reloaded_multi
+            .evaluate(&patch_spec, &json!({"patch": smuggled_patch}), ws)
+            .action,
+        PermissionAction::Ask,
+        "multi-file apply_patch with unapproved extra file must still Ask"
+    );
+
+    // 3. `bash` with in-workspace `cwd` AND backslashes/wildcards/long commands persists & matches!
+    let tricky_cmd = format!(
+        "echo 'a\\b * [1] ? {{x}}' && printf '{}'",
+        "x".repeat(520)
+    );
+    let bash_args = json!({"command": tricky_cmd, "cwd": "src"});
+    assert!(
+        primary_resource_pattern("bash", &bash_args, ws).is_some(),
+        "bash with in-workspace cwd must produce primary_resource_pattern"
+    );
+    persist_session_target_approval(&store, sid, ws, "bash", &bash_args).unwrap();
+    let mut reloaded_bash = EffectivePolicy::default();
+    reloaded_bash.apply_durable_grants(&store, sid, ws);
+    assert_eq!(
+        reloaded_bash.evaluate(&bash_spec, &bash_args, ws).action,
+        PermissionAction::Allow,
+        "persisted bash grant with in-workspace cwd & special chars must match"
+    );
+
+    // 4. `bash_prefix:` safe non-chaining rule allows prefix + args, rejects chaining!
+    let mut prefix_policy = EffectivePolicy::default();
+    prefix_policy.add_rule(PermissionRule {
+        scope: RuleScope::User,
+        action: PermissionAction::Allow,
+        tool_pattern: "bash".into(),
+        resource_pattern: Some("bash_prefix:cargo test".into()),
+    });
+    assert_eq!(
+        prefix_policy
+            .evaluate(&bash_spec, &json!({"command": "cargo test --lib", "cwd": "src"}), ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        prefix_policy
+            .evaluate(&bash_spec, &json!({"command": "cargo test && id"}), ws)
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        prefix_policy
+            .evaluate(&bash_spec, &json!({"command": "cargo test; rm -rf /tmp/x"}), ws)
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        prefix_policy
+            .evaluate(&bash_spec, &json!({"command": "cargo testing"}), ws)
+            .action,
+        PermissionAction::Ask
+    );
+}
+
+#[test]
+fn batch1_workspace_ancestor_secrets_service_and_readonly_shell_and_benign_auto_allows() {
+    use crate::policy::is_readonly_safe_shell_command;
+    use nola_tools::ToolHandler;
+
+    let outer = tempfile::tempdir().unwrap();
+    let ws = outer.path().join("secrets-service");
+    std::fs::create_dir_all(ws.join("secrets")).unwrap();
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(ws.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    std::fs::write(ws.join("existing.txt"), "old\n").unwrap();
+    std::fs::write(ws.join(".env"), "SECRET=1\n").unwrap();
+    std::fs::write(ws.join("secrets/prod.yaml"), "token: x\n").unwrap();
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let read_spec = reg.get("read_file").unwrap().spec();
+    let list_spec = reg.get("list_dir").unwrap().spec();
+    let glob_spec = reg.get("glob").unwrap().spec();
+    let grep_spec = reg.get("grep").unwrap().spec();
+    let write_spec = reg.get("write_file").unwrap().spec();
+    let edit_spec = reg.get("edit_file").unwrap().spec();
+    let patch_spec = reg.get("apply_patch").unwrap().spec();
+    let set_ws_spec = nola_tools::SetWorkspaceTool.spec();
+    let bash_ctrl_spec = reg.get("bash_control").unwrap().spec();
+    let pty_spec = reg.get("pty_exec").unwrap().spec();
+
+    let cautious = EffectivePolicy::default();
+
+    // Workspace ancestor named `secrets-service` MUST NOT cause false-positive prompts!
+    assert_eq!(
+        cautious
+            .evaluate(&read_spec, &json!({"path": "Cargo.toml"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&list_spec, &json!({"path": "secrets"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&glob_spec, &json!({"path": "secrets", "pattern": "*.rs"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&grep_spec, &json!({"path": "secrets", "pattern": "foo"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    // Real secrets inside `secrets-service` MUST still Ask!
+    assert_eq!(
+        cautious
+            .evaluate(&read_spec, &json!({"path": ".env"}), &ws)
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&read_spec, &json!({"path": "secrets/prod.yaml"}), &ws)
+            .action,
+        PermissionAction::Ask
+    );
+
+    // Benign cautious auto-allows: dry_run previews, pure-creation apply_patch, in-workspace set_workspace,
+    // bash_control("" | stop with job_id), pty_exec(close with session_id).
+    assert_eq!(
+        cautious
+            .evaluate(
+                &write_spec,
+                &json!({"path": "existing.txt", "content": "new", "dry_run": true}),
+                &ws
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &edit_spec,
+                &json!({"path": "existing.txt", "old_string": "old", "new_string": "new", "dry_run": true}),
+                &ws
+            )
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(
+                &write_spec,
+                &json!({"path": ".env", "content": "x", "dry_run": true}),
+                &ws
+            )
+            .action,
+        PermissionAction::Ask
+    );
+    let new_file_patch = "*** Begin Patch\n*** Add File: brand_new.rs\n+fn hi() {}\n*** End Patch";
+    assert_eq!(
+        cautious
+            .evaluate(&patch_spec, &json!({"patch": new_file_patch}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    let existing_file_patch = "*** Begin Patch\n*** Add File: existing.txt\n+overwrite\n*** End Patch";
+    assert_eq!(
+        cautious
+            .evaluate(&patch_spec, &json!({"patch": existing_file_patch}), &ws)
+            .action,
+        PermissionAction::Ask
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&set_ws_spec, &json!({"path": ws.join("sub").display().to_string()}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&bash_ctrl_spec, &json!({"job_id": "j1"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&bash_ctrl_spec, &json!({"job_id": "j1", "action": "stop"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+    assert_eq!(
+        cautious
+            .evaluate(&pty_spec, &json!({"session_id": "p1", "action": "close"}), &ws)
+            .action,
+        PermissionAction::Allow
+    );
+
+    // Read-only shell false-positive fixes
+    for safe_cmd in [
+        "git log \\\n  -n 5 --oneline",
+        "awk '\n{print $1}\n' Cargo.toml",
+        "awk '/foo|bar/ {print $1 \" -> \" $2}' Cargo.toml",
+        "sed -n '1,20p;21q' Cargo.toml",
+        "sed -n '/start/,$p' Cargo.toml",
+        "sed -n '/foo/,+5p' Cargo.toml",
+        "git config user.name",
+        "git -c color.ui=always -c core.quotepath=false -c core.pager=cat status",
+        "env LC_ALL=C sort Cargo.toml",
+        "printenv HOME",
+        "fdfind Cargo.toml",
+        "gsed -n '1,5p' Cargo.toml",
+        "gawk '{print $1}' Cargo.toml",
+        "ggrep package Cargo.toml",
+        "gfind . -maxdepth 1",
+        "readelf -h /bin/sh",
+        "objdump -h /bin/sh",
+        "ldd /bin/sh",
+        "base64 Cargo.toml",
+        "pgrep nola",
+        "pstree",
+        "ss -tuln",
+    ] {
+        assert!(
+            is_readonly_safe_shell_command(safe_cmd, &ws),
+            "expected safe read-only command to be allowed: {safe_cmd}"
+        );
+    }
+    for unsafe_cmd in [
+        "awk '{print > \"/tmp/out\"}' Cargo.toml",
+        "awk '{print | \"sh\"}' Cargo.toml",
+        "sed -n '1,5p;w /tmp/evil' Cargo.toml",
+        "git config user.name evil",
+        "git -c core.sshCommand=evil status",
+        "git status || id",
+        "base64 -o /tmp/out Cargo.toml",
+        "fdfind -x rm {}",
+    ] {
+        assert!(
+            !is_readonly_safe_shell_command(unsafe_cmd, &ws),
+            "expected unsafe shell command to be rejected: {unsafe_cmd}"
+        );
+    }
+}
+
+#[test]
+fn batch1_middleware_post_approval_external_bash_and_subagent_parent_inheritance() {
+    let ws = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // 1. User approves `bash` with external `cwd` under Cautious -> MUST execute, NOT fail with workspace_escape!
+    let mw = crate::ToolExecutionMiddleware::new(
+        EffectivePolicy::default(),
+        HookRunner::default(),
+        Some(Arc::new(|_, _, _| true)),
+    )
+    .with_persistence(store.clone(), "conv-ext-bash");
+    let ctx = ToolContext::new(ws.path()).with_session_id("conv-ext-bash");
+    let out = mw.execute(
+        &reg,
+        &ctx,
+        "bash",
+        json!({"command": "pwd", "cwd": outside.path().display().to_string()}),
+    );
+    assert!(
+        !out.result.is_error,
+        "explicitly approved bash with external cwd must succeed, got: {:?}",
+        out.result.payload
+    );
+
+    // 2. Subagent inherits parent `conv_meta` allow_all profile and durable session grants!
+    let parent_sid = "conv-parent-inherit";
+    let child_sid = "sub_task_inherit_1";
+    nola_store::conversation_access::bind_child(&store, child_sid, parent_sid).unwrap();
+    std::fs::write(ws.path().join("target.txt"), "v1").unwrap();
+    crate::policy::persist_session_target_approval(
+        &store,
+        parent_sid,
+        ws.path(),
+        "write_file",
+        &json!({"path": "target.txt"}),
+    )
+    .unwrap();
+    let child_mw = crate::ToolExecutionMiddleware::new(
+        EffectivePolicy::default(),
+        HookRunner::default(),
+        None,
+    )
+    .with_persistence(store.clone(), child_sid);
+    let child_ctx = ToolContext::new(ws.path()).with_session_id(child_sid);
+    let _ = reg.execute("read_file", &child_ctx, json!({"path": "target.txt"}));
+    let grant_out = child_mw.execute(
+        &reg,
+        &child_ctx,
+        "write_file",
+        json!({"path": "target.txt", "content": "v2"}),
+    );
+    assert!(
+        !grant_out.result.is_error,
+        "subagent must inherit parent durable grant, got: {:?}",
+        grant_out.result.payload
+    );
+
+    // Upgrade parent conv_meta to allow_all -> child executes unapproved write without prompting!
+    store
+        .set_kv(
+            &format!("conv_meta:{parent_sid}"),
+            &json!({"permissionProfile": "allow_all"}),
+        )
+        .unwrap();
+    std::fs::write(ws.path().join("other.txt"), "old").unwrap();
+    let _ = reg.execute("read_file", &child_ctx, json!({"path": "other.txt"}));
+    let prof_out = child_mw.execute(
+        &reg,
+        &child_ctx,
+        "write_file",
+        json!({"path": "other.txt", "content": "new"}),
+    );
+    assert!(
+        !prof_out.result.is_error,
+        "subagent must inherit parent live conv_meta allow_all profile, got: {:?}",
+        prof_out.result.payload
+    );
 }

@@ -111,9 +111,18 @@ struct MacMessageView: View {
             && (message.presentation?.traceItems.isEmpty ?? true)
     }
 
+    private var canRegenerateAssistantMessage: Bool {
+        message.role == .assistant
+            && !transcriptReadOnly
+            && regenerateMessage.sourceAllowsRegenerating
+            && regenerateMessage.latestAssistantMessageID == message.id
+    }
+
     private var showsMessageMetadata: Bool {
         guard message.role == .assistant else { return true }
-        return hasCopyableText || (assistantOutputIsComplete && hasAssistantResponse)
+        return hasCopyableText
+            || (assistantOutputIsComplete && hasAssistantResponse)
+            || (canRegenerateAssistantMessage && (message.deliveryState == .failed || message.deliveryState == .cancelled))
     }
 
     private var hasCopyableText: Bool {
@@ -308,7 +317,7 @@ struct MacMessageView: View {
         HStack(alignment: .top, spacing: 10) {
             if message.role == .user {
                 Spacer(minLength: min(96, max(48, transcriptWidth * 0.14)))
-            } else if showsRoleAvatar && message.role != .assistant {
+            } else if showsRoleAvatar && (message.role != .assistant || showsInlinePendingIndicator) {
                 Group {
                     if showsInlinePendingIndicator {
                         MacBreathingStatusLight(diameter: 18)
@@ -556,7 +565,7 @@ struct MacMessageView: View {
                             .disabled(!hasCopyableText)
                             .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
                             .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
-                            if (message.role == .assistant || message.role == .user) && !transcriptReadOnly && quoteMessage.enabled {
+                            if (message.role == .user || (message.role == .assistant && hasCopyableText)) && !transcriptReadOnly && quoteMessage.enabled {
                                 Button { quoteMessage.quote(conversationID, message) } label: {
                                     Image(systemName: "quote.opening").frame(width: 28, height: 28).contentShape(Rectangle())
                                 }

@@ -86,6 +86,12 @@ class AndroidApplicationRuntime(
         }
     }
 
+    /** Start a unified Rust Core `AgentEngine` multi-step turn backed by this application store. */
+    fun startAgentTurn(input: JsonObject): com.nola.core.CoreAgentTurnSession = synchronized(lock) {
+        check(handle != 0L) { "Application is closed" }
+        com.nola.core.CoreAgentTurnClient.start(handle, input)
+    }
+
     private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json")) { runId ->
         val identity = executeQuery(buildJsonObject {
             put("type", "load_run_identity"); put("run_id", runId)

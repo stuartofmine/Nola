@@ -89,7 +89,7 @@ export interface V2Attachment {
 export interface V2PermissionPrompt {
     requestId: string;
     tool: string;
-    reason: string;
+    reason?: string;
     arguments: unknown;
     riskLevel?: 'normal' | 'high';
     allowSessionGrant?: boolean;
@@ -528,7 +528,9 @@ export interface V2StreamCallbacks {
     onToolFinished?: (callId: string, name: string, ok: boolean, summary: string) => void;
     onUiSurface?: (snapshot: UiSnapshot) => void;
     onPermissionRequested?: (prompt: V2PermissionPrompt) => void;
+    onPermissionResolved?: (requestId: string) => void;
     onUserQuestion?: (question: V2UserQuestion) => void;
+    onUserQuestionResolved?: (requestId: string) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string) => void;
     onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome) => void;
@@ -598,6 +600,7 @@ export async function createV2Conversation(
         selectedModelId?: string;
         permissionProfile?: V2PermissionProfile;
         reasoningEffort?: V2ReasoningEffort;
+        workspace_root?: string;
     } = {},
     signal?: AbortSignal,
 ): Promise<ChatConversation> {
@@ -1281,6 +1284,11 @@ export function dispatchV2StreamFrame(
                 });
             }
             break;
+        case 'permission_resolved':
+            if (typeof ev.request_id === 'string') {
+                callbacks.onPermissionResolved?.(ev.request_id);
+            }
+            break;
         case 'user_question':
             if (typeof ev.request_id === 'string') {
                 callbacks.onUserQuestion?.({
@@ -1288,6 +1296,11 @@ export function dispatchV2StreamFrame(
                     question: String(ev.question ?? ''),
                     options: Array.isArray(ev.options) ? ev.options.map(String) : [],
                 });
+            }
+            break;
+        case 'user_question_resolved':
+            if (typeof ev.request_id === 'string') {
+                callbacks.onUserQuestionResolved?.(ev.request_id);
             }
             break;
         case 'compacted':

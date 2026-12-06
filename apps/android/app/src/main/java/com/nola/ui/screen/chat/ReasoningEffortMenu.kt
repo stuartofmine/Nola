@@ -40,20 +40,22 @@ import com.nola.ui.components.rememberReduceMotionEnabled
     "concise" -> stringResource(R.string.models_reasoning_simple)
     "balanced" -> stringResource(R.string.models_reasoning_medium)
     "detailed" -> stringResource(R.string.models_reasoning_complex)
-    else -> value
+    else -> value.trim().toIntOrNull()?.let { stringResource(R.string.chat_tokens_format, it) } ?: value
 }
 
 @Composable internal fun ReasoningEffortMenu(efforts: List<String>, preference: String,
     enabled: Boolean, onSelect: (String) -> Unit) {
     if (efforts.isEmpty()) return
-    val menuEfforts = remember(efforts) { (listOf("automatic") + efforts).distinct() }
+    val menuEfforts = remember(efforts, preference) {
+        (listOf("automatic") + efforts + listOfNotNull(preference.takeIf { it.isNotBlank() })).distinct()
+    }
     val reduceMotion = rememberReduceMotionEnabled()
     var open by remember { mutableStateOf(false) }
     val pillShape = RoundedCornerShape(NolaRadius.pill)
     Box {
         Row(
             modifier = Modifier
-                .heightIn(min = 34.dp)
+                .heightIn(min = 44.dp)
                 .clip(pillShape)
                 .background(NolaColors.glassFill)
                 .border(1.dp, NolaColors.glassBorder, pillShape)

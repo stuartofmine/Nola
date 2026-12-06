@@ -102,6 +102,41 @@ final class AppleLanHostBrowser: ObservableObject {
         }
 
         browser.start(queue: browserQueue)
+
+        // Run Rust Core UDP LAN discovery (`NOLA_DISCOVER_V1`) alongside Bonjour so
+        // hosts discovered via Core UDP broadcast merge into the unified host list.
+        browserQueue.async { [weak self] in
+            let coreHosts = appleCoreDiscoverLanHosts(timeoutMs: 1200)
+            guard !coreHosts.isEmpty else { return }
+            let mapped: [AppleDiscoveredLanHost] = coreHosts.compactMap { entry in
+                guard let hostId = entry["host_id"] as? String, !hostId.isEmpty,
+                      let originStr = entry["origin"] as? String, let origin = URL(string: originStr),
+                      let portNum = entry["port"] as? NSNumber else { return nil }
+                let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayName = (name?.isEmpty == false) ? name! : hostId
+                let tailcat = (entry["tailcat"] as? Bool) ?? false
+                let version = entry["version"] as? String
+                return AppleDiscoveredLanHost(
+                    id: hostId,
+                    serviceName: hostId,
+                    displayName: displayName,
+                    hostId: hostId,
+                    origin: origin,
+                    port: portNum.intValue,
+                    tailcatAvailable: tailcat,
+                    protocolVersion: version,
+                    lastSeenAt: Date()
+                )
+            }
+            guard !mapped.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionGeneration == generation else { return }
+                for host in mapped {
+                    self.hostsByServiceName[host.serviceName] = host
+                }
+                self.publishSortedHosts()
+            }
+        }
     }
 
     func stop() {

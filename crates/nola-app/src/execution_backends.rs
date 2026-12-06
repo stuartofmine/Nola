@@ -18,7 +18,8 @@ fn codex_catalog() -> Value {
         .into_iter().flatten().filter(|v| v["visibility"] == "list")
         .filter_map(|v| Some(json!({
             "id":v["slug"].as_str()?, "display_name":v["display_name"].as_str().or(v["slug"].as_str())?,
-            "is_default":false, "supports_reasoning":v["supported_reasoning_levels"].as_array().is_some_and(|a| !a.is_empty())
+            "is_default":false, "supports_reasoning":v["supported_reasoning_levels"].as_array().is_some_and(|a| !a.is_empty()),
+            "context_window":v["context_window"].as_u64()
         }))).collect();
     json!(models)
 }

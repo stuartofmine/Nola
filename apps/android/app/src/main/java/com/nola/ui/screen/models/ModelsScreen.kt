@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -331,6 +332,23 @@ fun ModelsScreen(
                 hostDetailSheetTab = null
                 viewModel.clearHostWorkspaceError()
             },
+        )
+    }
+
+    state.editingApiConfig?.let { editing ->
+        EndpointConfigSheet(
+            currentEndpoint = editing.endpoint,
+            currentApiKey = editing.apiKey,
+            currentModel = editing.model,
+            currentWireProtocol = editing.wireProtocol,
+            saving = state.savingEndpoint,
+            error = state.endpointSaveError,
+            onSave = { endpoint, key, model, protocol ->
+                viewModel.saveApiEndpoint(endpoint, key, model, protocol) {
+                    viewModel.dismissEditApiModel()
+                }
+            },
+            onDismiss = { if (!state.savingEndpoint) viewModel.dismissEditApiModel() },
         )
     }
 
@@ -627,6 +645,7 @@ fun ModelsScreen(
                     activatingModelId = state.activatingModelId,
                     activatingModelSource = state.activatingModelSource,
                     onSelect = { viewModel.selectModel(it) },
+                    onEdit = { viewModel.openEditApiModel(it) },
                     onDeleteLocal = { modelToDeleteId = it.selectionId },
                     onTest = { viewModel.openModelTest(it) },
                     onParams = { viewModel.openParameters(it) },
@@ -1529,6 +1548,7 @@ fun ModelListCard(
     runningLocalModelId: String? = null,
     onSelect: (ModelInfo) -> Unit,
     onStartLocal: ((ModelInfo) -> Unit)? = null,
+    onEdit: ((ModelInfo) -> Unit)? = null,
     onDeleteLocal: ((ModelInfo) -> Unit)? = null,
     onTest: ((ModelInfo) -> Unit)? = null,
     onCapabilities: ((ModelInfo) -> Unit)? = null,
@@ -1546,6 +1566,7 @@ fun ModelListCard(
                 isRunning = model.id == runningLocalModelId,
                 onClick = { onSelect(model) },
                 onStartLocal = onStartLocal?.let { action -> { action(model) } },
+                onEdit = onEdit?.let { action -> { action(model) } },
                 onDeleteLocal = onDeleteLocal?.let { action -> { action(model) } },
                 onTest = onTest?.let { action -> { action(model) } },
                 onCapabilities = onCapabilities?.let { action -> { action(model) } },
@@ -1762,6 +1783,7 @@ fun ModelRow(
     isRunning: Boolean = false,
     onClick: () -> Unit,
     onStartLocal: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
     onDeleteLocal: (() -> Unit)? = null,
     onTest: (() -> Unit)? = null,
     onCapabilities: (() -> Unit)? = null,
@@ -1857,6 +1879,7 @@ fun ModelRow(
                         includeOverflow = true,
                         onClick = onClick,
                         onStartLocal = onStartLocal,
+                        onEdit = onEdit,
                         onDeleteLocal = onDeleteLocal,
                         onTest = onTest,
                         onCapabilities = onCapabilities,
@@ -1867,6 +1890,7 @@ fun ModelRow(
                         model = model,
                         isAnyActivating = isAnyActivating,
                         isRunning = isRunning,
+                        onEdit = onEdit,
                         onDeleteLocal = onDeleteLocal,
                         onTest = onTest,
                         onCapabilities = onCapabilities,
@@ -1891,6 +1915,7 @@ fun ModelRow(
                         includeOverflow = false,
                         onClick = onClick,
                         onStartLocal = onStartLocal,
+                        onEdit = onEdit,
                         onDeleteLocal = onDeleteLocal,
                         onTest = onTest,
                         onCapabilities = onCapabilities,
@@ -1912,6 +1937,7 @@ private fun ModelRowActions(
     includeOverflow: Boolean,
     onClick: () -> Unit,
     onStartLocal: (() -> Unit)?,
+    onEdit: (() -> Unit)?,
     onDeleteLocal: (() -> Unit)?,
     onTest: (() -> Unit)?,
     onCapabilities: (() -> Unit)?,
@@ -1984,6 +2010,7 @@ private fun ModelRowActions(
                 model = model,
                 isAnyActivating = isAnyActivating,
                 isRunning = isRunning,
+                onEdit = onEdit,
                 onDeleteLocal = onDeleteLocal,
                 onTest = onTest,
                 onCapabilities = onCapabilities,
@@ -1998,6 +2025,7 @@ private fun ModelRowOverflowButton(
     model: ModelInfo,
     isAnyActivating: Boolean,
     isRunning: Boolean,
+    onEdit: (() -> Unit)?,
     onDeleteLocal: (() -> Unit)?,
     onTest: (() -> Unit)?,
     onCapabilities: (() -> Unit)?,
@@ -2021,6 +2049,22 @@ private fun ModelRowOverflowButton(
             expanded = overflowExpanded,
             onDismissRequest = { overflowExpanded = false }
         ) {
+            if (onEdit != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.intelligence_edit)) },
+                    leadingIcon = {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        overflowExpanded = false
+                        onEdit()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.common_parameters)) },
                 leadingIcon = {
@@ -2507,18 +2551,24 @@ internal fun isDirectGgufUrlQuery(query: String): Boolean {
 private fun discoverRemoteModels(
     endpoint: String,
     apiKey: String,
+    protocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
     invalidEndpointMessage: String = "Invalid endpoint URL",
 ): List<String> {
     val base = endpoint.trim().trimEnd('/')
     require(RemoteModelEndpointURL.isValid(base)) { invalidEndpointMessage }
-    val modelsUrl = if (base.endsWith("/models")) base else "$base/models"
+    val isAnthropic = protocol == ModelWireProtocol.Anthropic || base.contains("anthropic.com", ignoreCase = true)
+    val modelsUrl = when {
+        base.endsWith("/models") -> base
+        isAnthropic && !base.endsWith("/v1") -> "$base/v1/models"
+        else -> "$base/models"
+    }
     val conn = (java.net.URL(modelsUrl).openConnection() as java.net.HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = 10_000
         readTimeout = 10_000
         setRequestProperty("Accept", "application/json")
         if (apiKey.isNotEmpty()) {
-            if (base.contains("anthropic.com", ignoreCase = true)) {
+            if (isAnthropic) {
                 setRequestProperty("x-api-key", apiKey)
                 setRequestProperty("anthropic-version", "2023-06-01")
             } else {
@@ -2554,7 +2604,7 @@ private data class ApiProviderPreset(
 
 private val API_PROVIDER_PRESETS = listOf(
     ApiProviderPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", ModelWireProtocol.Responses),
-    ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-20250514", ModelWireProtocol.ChatCompletions),
+    ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-20250514", ModelWireProtocol.Anthropic),
     ApiProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", "llama3.2", ModelWireProtocol.ChatCompletions),
@@ -2701,11 +2751,12 @@ private fun EndpointConfigFields(
                     discoveryError = null
                     val targetEndpoint = endpoint.trim()
                     val targetKey = key.trim()
+                    val targetProtocol = protocol
                     discoveryJob = scope.launch {
                         val currentJob = coroutineContext[Job]
                         try {
                             val found = withContext(Dispatchers.IO) {
-                                discoverRemoteModels(targetEndpoint, targetKey, invalidEndpointMsg)
+                                discoverRemoteModels(targetEndpoint, targetKey, targetProtocol, invalidEndpointMsg)
                             }
                             discoveredModels = found
                             if (found.isEmpty()) {
@@ -2770,10 +2821,11 @@ private fun EndpointConfigFields(
         }
         NolaDisclosureBar(
             title = stringResource(R.string.models_advanced_settings),
-            subtitle = stringResource(
-                if (protocol == ModelWireProtocol.Responses) R.string.models_protocol_responses
-                else R.string.models_protocol_chat_completions
-            ),
+            subtitle = when (protocol) {
+                ModelWireProtocol.Responses -> stringResource(R.string.models_protocol_responses)
+                ModelWireProtocol.Anthropic -> "Anthropic Messages"
+                ModelWireProtocol.ChatCompletions -> stringResource(R.string.models_protocol_chat_completions)
+            },
             expanded = showAdvanced,
             onToggle = { showAdvanced = !showAdvanced },
             enabled = !saving,
@@ -2787,10 +2839,11 @@ private fun EndpointConfigFields(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModelWireProtocol.entries.forEach { value ->
                     NolaRadioOption(
-                        label = stringResource(
-                            if (value == ModelWireProtocol.Responses) R.string.models_protocol_responses
-                            else R.string.models_protocol_chat_completions
-                        ),
+                        label = when (value) {
+                            ModelWireProtocol.Responses -> stringResource(R.string.models_protocol_responses)
+                            ModelWireProtocol.Anthropic -> "Anthropic Messages"
+                            ModelWireProtocol.ChatCompletions -> stringResource(R.string.models_protocol_chat_completions)
+                        },
                         selected = protocol == value,
                         enabled = !saving
                     ) { protocol = value }

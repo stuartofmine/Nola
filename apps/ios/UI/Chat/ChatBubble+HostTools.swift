@@ -750,8 +750,12 @@ func localizedHostToolDisplayName(_ rawName: String) -> String {
         (key, fallback) = ("chat.host_tool.name.web_read", "Read webpage")
     case "tool_search":
         (key, fallback) = ("chat.host_tool.name.search_tools", "Search tools")
-    case "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find":
+    case "tool_output", "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find":
         (key, fallback) = ("chat.host_tool.name.read_output", "Read tool output")
+    case _ where coreToolPresentationMeta(rawName)?.displayCategory == "read_output":
+        (key, fallback) = ("chat.host_tool.name.read_output", "Read tool output")
+    case _ where coreToolPresentationMeta(rawName)?.displayCategory == "search_tools":
+        (key, fallback) = ("chat.host_tool.name.search_tools", "Search tools")
     case "memory_save", "memory_search":
         (key, fallback) = ("chat.host_tool.name.memory", "Manage memory")
     case "spawn_agent", "nola_orchestrate", "task_create", "task_update", "task_list", "task_get", "task_watch":

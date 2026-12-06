@@ -533,7 +533,7 @@ impl ToolHandler for ToolOutputTool {
                     "required": ["action"]
                 }),
             },
-            tier: ToolTier::Deferred,
+            tier: ToolTier::Core,
             domain: CapabilityDomain::System,
             read_only: true,
         }

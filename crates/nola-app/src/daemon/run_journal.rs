@@ -765,16 +765,29 @@ fn resolve_tool_permission(
         .ok_or(("invalid_state", "Permission request has no call".into()))?;
     let groups =
         conversation_access::blocked(store, run["conversation_id"].as_str().unwrap_or_default())?;
-    if !matches!(
-        decision,
-        Some("allow_once" | "allow_conversation" | "allow" | "approved")
-    ) || conversation_access::tool_blocked(&groups, name)
-    {
+    let decision_lc = decision.map(|d| d.trim().to_ascii_lowercase());
+    let is_allowed = matches!(
+        decision_lc.as_deref(),
+        Some(
+            "allow_once"
+                | "allow_conversation"
+                | "allow_session"
+                | "allow_always"
+                | "allow"
+                | "approve"
+                | "approved"
+        )
+    );
+    if !is_allowed || conversation_access::tool_blocked(&groups, name) {
         record_device_tool_denial(run, call, name, &pending["arguments"])?;
         return Ok(None);
     }
     enqueue_approved_tool(run, call, name, &pending["arguments"], &resolution["grant"])?;
-    Ok((decision == Some("allow_conversation")).then(|| {
+    let is_session_scope = matches!(
+        decision_lc.as_deref(),
+        Some("allow_conversation" | "allow_session" | "allow_always")
+    );
+    Ok(is_session_scope.then(|| {
         let resource = pending["resource"].as_str().unwrap_or_default();
         (format!("{name}:{resource}"), resolution["grant"].clone())
     }))
@@ -861,12 +874,14 @@ fn build_model_stream_payload(
         .and_then(|c| c.get("stream_tool_calls"))
         .and_then(|v| v.as_bool())
         .unwrap_or(native_tool_calls && stream_text);
-    let context_window_tokens = core_config
-        .pointer("/context_window/context_window_tokens")
-        .or_else(|| core_config.get("context_window_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(128_000)
-        .max(1_024);
+    let context_window_tokens = nola_types::resolve_context_window(
+        core_config
+            .pointer("/context_window/context_window_tokens")
+            .or_else(|| core_config.get("context_window_tokens"))
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize),
+    )
+    .max(1_024) as u64;
     let effective_max_output_tokens = core_config
         .pointer("/turn_identity/model_capability/max_output_tokens")
         .or_else(|| core_config.pointer("/context_window/reserved_output_tokens"))
@@ -1137,7 +1152,10 @@ pub(super) fn dispatch_begin_assistant_turn(
         .cloned()
         .unwrap_or_else(|| json!({}));
     if let Some(cb) = context_budget.as_object_mut() {
-        let win = cb.get("context_window_tokens").and_then(|v| v.as_i64()).unwrap_or(128_000);
+        let win = cb
+            .get("context_window_tokens")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS as i64);
         let res = cb.get("reserved_output_tokens").and_then(|v| v.as_i64()).unwrap_or(4_096);
         let lim = (win - res).max(1_024);
         cb.entry("context_window_tokens".to_string()).or_insert(json!(win));
@@ -2334,6 +2352,11 @@ fn reduce_host_response(
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
+                let is_allow_all = run
+                    .pointer("/core_config/permission_profile")
+                    .or_else(|| run.pointer("/core_config/permissionProfile"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|p| p.trim().eq_ignore_ascii_case("allow_all"));
                 let saved_grants = store
                     .get_kv(&format!("conv_tool_grants:{eff_conv}"))
                     .ok()
@@ -2358,11 +2381,8 @@ fn reduce_host_response(
                         .and_then(|c| c.pointer("/input_normalization/permission_contract/domain"))
                         .or_else(|| cap.and_then(|c| c.get("permission_domain")))
                         .and_then(|v| v.as_str());
-                    let rule_asks = rules.iter().any(|r| {
-                        let decision_ask =
-                            r.get("decision").and_then(|v| v.as_str()) == Some("ask");
-                        let cap_match = r
-                            .get("capability_pattern")
+                    let rule_matches_cap = |r: &Value| {
+                        r.get("capability_pattern")
                             .or_else(|| r.get("capability_id"))
                             .or_else(|| r.get("tool"))
                             .or_else(|| r.get("tool_name"))
@@ -2370,8 +2390,27 @@ fn reduce_host_response(
                             .and_then(|v| v.as_str())
                             .is_some_and(|m| {
                                 m == name || m == "*" || perm_domain.is_some_and(|d| m == d)
-                            });
-                        decision_ask && cap_match
+                            })
+                    };
+                    let rule_denies = rules.iter().any(|r| {
+                        let decision_deny = r
+                            .get("decision")
+                            .or_else(|| r.get("action"))
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|d| d.trim().eq_ignore_ascii_case("deny"));
+                        decision_deny && rule_matches_cap(r)
+                    });
+                    if rule_denies {
+                        record_device_tool_denial(&mut run, &call_id, &name, &arguments)?;
+                        continue;
+                    }
+                    let rule_asks = rules.iter().any(|r| {
+                        let decision_ask = r
+                            .get("decision")
+                            .or_else(|| r.get("action"))
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|d| d.trim().eq_ignore_ascii_case("ask"));
+                        decision_ask && rule_matches_cap(r)
                     });
                     let resource = arguments
                         .get("path")
@@ -2381,7 +2420,9 @@ fn reduce_host_response(
                         .unwrap_or("");
                     let grant_key = format!("{name}:{resource}");
                     let saved_grant = saved_grants.get(&grant_key).cloned();
-                    if (perm_domain.is_some() || rule_asks) && saved_grant.is_none() {
+                    if ((!is_allow_all && perm_domain.is_some()) || rule_asks)
+                        && saved_grant.is_none()
+                    {
                         let perm_req_id = new_id();
                         let host_req_id = new_id();
                         let perm_effect_id = new_id();

@@ -20,9 +20,10 @@ mod tests;
 
 pub use adapter::{
     adapter_for, audio_format_for_mime, extract_provider_error_message, finalize_response,
-    format_tail_reminders, format_user_friendly_llm_error, is_supported_audio_mime,
-    normalized_wire_reasoning_effort, BuiltHttpRequest, LlmError, ProtocolMediaLimits,
-    ProviderWireAdapter,
+    format_tail_reminders, format_user_friendly_llm_error, is_image_input_unsupported_error,
+    is_sampling_parameter_unsupported_error, is_supported_audio_mime,
+    normalized_wire_reasoning_effort, BuiltHttpRequest, LlmError,
+    ProtocolMediaLimits, ProviderWireAdapter,
 };
 pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
 pub use privacy::{is_local_or_lan_endpoint, should_redact_pii, PrivacyRedactor, RedactionOptions};

@@ -69,6 +69,37 @@ pub(crate) fn permission_profile_for_turn(
     })
 }
 
+/// Persist an explicit caller-supplied permission profile override (e.g. CLI `--yes` /
+/// `--permission-profile` / `NOLA_PERMISSION_PROFILE`) onto `session_meta:{conversation_id}` so
+/// stale `"cautious"` metadata on resumed sessions does not downgrade execution.
+pub(crate) fn override_permission_profile_for_turn(
+    store: &Store,
+    conversation_id: &str,
+    profile: PermissionProfile,
+) -> Result<PermissionProfile, nola_store::StoreError> {
+    let key = session_meta_key(conversation_id);
+    store.with_write_tx(|tx| {
+        if tx
+            .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
+            .is_some()
+        {
+            return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+        }
+        let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
+        let fields = meta
+            .as_object_mut()
+            .ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
+        fields.insert("permissionProfile".into(), json!(profile.as_str()));
+        fields.remove("permission_profile");
+        tx.set_kv(&key, &meta)?;
+        let perm_key = format!("conv_perm:{conversation_id}");
+        if tx.get_kv(&perm_key)?.is_some() {
+            tx.set_kv(&perm_key, &json!(profile.as_str()))?;
+        }
+        Ok(profile)
+    })
+}
+
 /// Hydrate durable control plane state for `conversation_id` from SQLite KV + event log.
 pub fn load_conversation_control_state(
     store: &Store,
@@ -143,12 +174,15 @@ pub fn load_conversation_control_state(
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
 
-    let permission_profile = normalize_permission_profile(
-        meta_kv
-            .get("permissionProfile")
-            .or_else(|| meta_kv.get("permission_profile"))
-            .and_then(|v| v.as_str()),
-    )
+    let explicit_perm = meta_kv
+        .get("permissionProfile")
+        .or_else(|| meta_kv.get("permission_profile"));
+    let permission_profile = match explicit_perm {
+        Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => {
+            normalize_permission_profile(v.as_str())
+        }
+        _ => crate::web_api::global_default_permission_profile(store).as_canonical_str(),
+    }
     .to_string();
     let plan_mode = is_plan_mode(store, conversation_id);
 
@@ -445,6 +479,9 @@ pub fn patch_conversation_control_state(
     }
     let state = load_conversation_control_state(store, conversation_id);
     runtime.set_control_state(conversation_id, state.clone());
+    if permission == Some(PermissionProfile::AllowAll) {
+        runtime.interactions().approve_all_pending(conversation_id);
+    }
     let mut snapshot = runtime.snapshot_with_control(conversation_id, state);
     drop(_guard);
     snapshot.background_tasks = load_conversation_background_tasks(store, conversation_id);
@@ -550,6 +587,12 @@ pub(crate) fn sync_control_state_after_legacy_write(
     if committed {
         let state = load_conversation_control_state(store, conv_id);
         runtime.set_control_state(conv_id, state);
+        if permission_profile
+            .and_then(|p| PermissionProfile::parse_strict(p).ok())
+            == Some(PermissionProfile::AllowAll)
+        {
+            runtime.interactions().approve_all_pending(conv_id);
+        }
     }
 }
 
@@ -973,5 +1016,61 @@ mod tests {
         .unwrap();
         assert!(cleared.control.model_override.is_none());
         assert!(store.get_session(conv_id).unwrap().unwrap().model_id.is_none());
+    }
+
+    #[test]
+    fn batch1_control_state_global_fallback_override_and_approve_all_pending() {
+        let store = Store::open_in_memory().unwrap();
+        let runtime = ConversationRuntime::new();
+        let conv_id = "conv-batch1-ctrl";
+
+        // Global fallback from agent_settings.permission_profile when session meta has none.
+        store
+            .set_kv("agent_settings", &json!({"permission_profile": "allow_all"}))
+            .unwrap();
+        assert_eq!(
+            load_conversation_control_state(&store, conv_id).permission_profile,
+            "allow_all"
+        );
+
+        // Explicit override replaces stale cautious profile on resumed sessions.
+        store
+            .set_kv(&session_meta_key(conv_id), &json!({"permissionProfile": "cautious"}))
+            .unwrap();
+        assert_eq!(
+            permission_profile_for_turn(&store, conv_id, PermissionProfile::AllowAll).unwrap(),
+            PermissionProfile::Cautious
+        );
+        assert_eq!(
+            override_permission_profile_for_turn(&store, conv_id, PermissionProfile::AllowAll)
+                .unwrap(),
+            PermissionProfile::AllowAll
+        );
+        assert_eq!(
+            load_conversation_control_state(&store, conv_id).permission_profile,
+            "allow_all"
+        );
+
+        // Patching permission_profile -> allow_all approves all queued pending approvals!
+        store
+            .set_kv(&session_meta_key(conv_id), &json!({"permissionProfile": "cautious"}))
+            .unwrap();
+        let rx = runtime.interactions().register_approval(
+            "req-allow-all".into(),
+            conv_id.into(),
+            "bash".into(),
+            "cwd:/ws|command:cargo build".into(),
+            "cautious".into(),
+            json!({"command": "cargo build"}),
+            now_ms() + 60_000,
+        );
+        patch_conversation_control_state(
+            &store,
+            &runtime,
+            conv_id,
+            &json!({"permission_profile": "allow_all"}),
+        )
+        .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), true);
     }
 }

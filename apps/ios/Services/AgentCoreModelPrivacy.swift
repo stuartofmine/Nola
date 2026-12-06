@@ -24,3 +24,152 @@ nonisolated func redactedModelRequestBody(_ data: Data, credential: String, endp
     #endif
     throw NolaError.llm(.invalidInput(reason: "Model request privacy filter unavailable."))
 }
+
+/// Core-owned tool presentation metadata (`display_category`, `is_plumbing`).
+nonisolated struct CoreToolPresentationMeta: Sendable {
+    let displayCategory: String
+    let isPlumbing: Bool
+}
+
+nonisolated func coreToolPresentationMeta(_ toolName: String) -> CoreToolPresentationMeta? {
+    #if canImport(NolaCore)
+    let data = Data(toolName.utf8)
+    let ptr = data.withUnsafeBytes { bytes in
+        nola_core_tool_metadata_json(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    guard let json = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+          let category = json["display_category"] as? String else { return nil }
+    return CoreToolPresentationMeta(
+        displayCategory: category,
+        isPlumbing: (json["is_plumbing"] as? Bool) ?? false
+    )
+    #else
+    return nil
+    #endif
+}
+
+/// Single-source Rust Core remote LLM streaming client for iOS (`nola-llm`).
+nonisolated enum CoreRemoteLlmStreamClient {
+    static var isAvailable: Bool {
+        #if canImport(NolaCore)
+        return nola_core_llm_stream_abi_version() == 1
+        #else
+        return false
+        #endif
+    }
+
+    static func stream(
+        payload: [String: Any],
+        producer: LLMStreamProducerControl? = nil
+    ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                #if canImport(NolaCore)
+                do {
+                    let reqData = try JSONSerialization.data(withJSONObject: payload)
+                    var errPtr: UnsafeMutablePointer<CChar>? = nil
+                    let handle = reqData.withUnsafeBytes { bytes in
+                        nola_core_llm_stream_start(
+                            bytes.bindMemory(to: UInt8.self).baseAddress,
+                            bytes.count,
+                            &errPtr
+                        )
+                    }
+                    if let errPtr {
+                        let msg = String(cString: errPtr)
+                        nola_core_free_c_string(errPtr)
+                        if handle == nil {
+                            throw NolaError.llm(.invalidInput(reason: msg))
+                        }
+                    }
+                    guard let handle else {
+                        throw NolaError.llm(.invalidResponse(reason: "Core LLM stream failed to start"))
+                    }
+                    defer {
+                        nola_core_llm_stream_cancel(handle)
+                        nola_core_llm_stream_free(handle)
+                    }
+                    while true {
+                        if Task.isCancelled {
+                            nola_core_llm_stream_cancel(handle)
+                            throw CancellationError()
+                        }
+                        guard let rawPtr = nola_core_llm_stream_poll(handle, 100) else { break }
+                        let evData = Data(bytes: rawPtr, count: strlen(rawPtr))
+                        nola_core_free_c_string(rawPtr)
+                        guard let ev = try? JSONSerialization.jsonObject(with: evData) as? [String: Any],
+                              let kind = ev["kind"] as? String else { continue }
+                        switch kind {
+                        case "idle", "stream_reset":
+                            continue
+                        case "eof":
+                            continuation.finish()
+                            return
+                        case "text_delta":
+                            if let text = ev["text"] as? String, !text.isEmpty {
+                                continuation.yield(.textDelta(text))
+                            }
+                        case "reasoning_delta":
+                            if let text = ev["text"] as? String, !text.isEmpty {
+                                continuation.yield(.reasoningDelta(text))
+                            }
+                        case "tool_call_delta":
+                            let idx = (ev["index"] as? NSNumber)?.intValue ?? 0
+                            let callId = ev["call_id"] as? String ?? ""
+                            let name = ev["name"] as? String ?? ""
+                            let argsDelta = ev["arguments_delta"] as? String ?? ""
+                            continuation.yield(.toolCallDelta(.init(
+                                index: idx,
+                                callId: callId,
+                                capabilityId: name,
+                                argumentsDelta: argsDelta
+                            )))
+                        case "usage":
+                            let inputTok = (ev["input_tokens"] as? NSNumber)?.intValue
+                            let outputTok = (ev["output_tokens"] as? NSNumber)?.intValue
+                            let totalTok = (inputTok != nil && outputTok != nil) ? (inputTok! + outputTok!) : nil
+                            continuation.yield(.usage(.init(
+                                promptTokens: inputTok,
+                                cachedInputTokens: (ev["cache_read_tokens"] as? NSNumber)?.intValue,
+                                cacheWriteInputTokens: (ev["cache_write_tokens"] as? NSNumber)?.intValue,
+                                completionTokens: outputTok,
+                                totalTokens: totalTok,
+                                reasoningTokens: (ev["reasoning_tokens"] as? NSNumber)?.intValue
+                            )))
+                        case "continuation":
+                            if let val = ev["value"],
+                               let data = try? JSONSerialization.data(withJSONObject: val),
+                               let text = String(data: data, encoding: .utf8) {
+                                continuation.yield(.continuation(text))
+                            }
+                        case "completed":
+                            let finish = ev["stop_reason"] as? String ?? "stop"
+                            continuation.yield(.completed(finishReason: finish))
+                            continuation.finish()
+                            return
+                        case "error":
+                            let msg = ev["message"] as? String ?? "Core remote LLM stream error"
+                            let status = (ev["status_code"] as? NSNumber)?.intValue
+                            if let status {
+                                throw NolaError.llm(.serverError(statusCode: status, message: msg))
+                            }
+                            throw NolaError.llm(.invalidResponse(reason: msg))
+                        default:
+                            continue
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+                #else
+                continuation.finish(throwing: NolaError.llm(.invalidInput(reason: "NolaCore unavailable")))
+                #endif
+            }
+            producer?.install(task)
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

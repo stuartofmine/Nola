@@ -20,7 +20,11 @@ struct MacHostPermissionCard: View {
 
     private var requestedFolder: URL? {
         MacWorkspacePermissionPromptPolicy.requestedFolderURL(
-            toolName: request.toolName, arguments: request.arguments, isAuthorized: { _ in false }
+            toolName: request.toolName,
+            arguments: request.arguments,
+            isAuthorized: { url in
+                MacSecurityScopedBookmarkStore.shared.isAuthorizedWorkspace(url, conversationID: request.sessionID)
+            }
         )
     }
 
@@ -284,7 +288,7 @@ struct MacHostPermissionCard: View {
 
             if request.allowConversation {
                 permissionOptionRow(
-                    title: String(localized: "Remember", table: "Chat"),
+                    title: String(localized: "Allow in Conversation"),
                     symbol: "checkmark.shield",
                     isPrimary: false,
                     isDestructive: false,
@@ -294,7 +298,7 @@ struct MacHostPermissionCard: View {
             }
         } else if request.allowConversation {
             permissionOptionRow(
-                title: String(localized: "Allow for Conversation"),
+                title: String(localized: "Allow in Conversation"),
                 symbol: "checkmark.shield.fill",
                 isPrimary: true,
                 isDestructive: false,

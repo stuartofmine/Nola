@@ -1930,12 +1930,15 @@ nonisolated enum MacToolTraceDisplayPolicy {
     }
 
     static func isProtocolPlumbingTool(_ rawTitle: String) -> Bool {
+        if let meta = appleCoreToolPresentationMeta(rawTitle) {
+            return meta.isPlumbing
+        }
         let title = rawTitle
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "-", with: "_")
             .replacingOccurrences(of: " ", with: "_")
             .lowercased()
-        return title == "tool_search" || title.hasPrefix("tool_output_")
+        return title == "tool_search" || title == "tool_output" || title.hasPrefix("tool_output_")
     }
 
     static func fileReadOperation(for trace: MacAssistantTrace) -> MacToolFileOperation? {

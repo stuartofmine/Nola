@@ -79,6 +79,10 @@ const entries: Record<string, string[]> = {
     subagentCallable: ['允许作为子任务直接调用', 'Callable directly as a Subagent', 'Direkt als Subagent aufrufbar', 'Invocable directamente como subagente', 'Appelable directement comme sous-agent', 'サブエージェントとして直接呼び出し可能', 'Прямой вызов как подагент', '允許作為子代理直接呼叫', '하위 에이전트로 직접 호출 가능'],
     expertFallbackName: ['专家', 'Expert', 'Experte', 'Experto', 'Expert', '専門家', 'Эксперт', '專家', '전문가'],
     roomActive: ['已关联', 'Active', 'Aktiv', 'Activa', 'Actif', '接続中', 'Активна', '已關聯', '활성'],
+    searchPlaceholder: ['搜索专家…', 'Search experts…', 'Expert:innen suchen…', 'Buscar expertos…', 'Rechercher des experts…', '専門家を検索…', 'Поиск экспертов…', '搜尋專家…', '전문가 검색…'],
+    discardFormTitle: ['放弃未保存的专家编辑？', 'Discard unsaved expert changes?', 'Ungespeicherte Änderungen verwerfen?', '¿Descartar cambios sin guardar?', 'Abandonner les modifications non enregistrées ?', '未保存の編集を破棄しますか？', 'Отменить несохранённые изменения?', '捨棄尚未儲存的專家編輯？', '저장되지 않은 전문가 변경 사항을 버릴까요?'],
+    discardFormBody: ['专家表单中未保存的修改将丢失。', 'Your unsaved edits in the expert form will be lost.', 'Ungespeicherte Eingaben im Expertenformular gehen verloren.', 'Se perderán los cambios no guardados del formulario.', 'Les modifications non enregistrées dans le formulaire seront perdues.', 'フォーム内の未保存の編集内容が失われます。', 'Несохранённые правки в форме будут потеряны.', '專家表單中未儲存的修改將會遺失。', '전문가 양식에 저장되지 않은 편집 내용이 사라집니다.'],
+    discardFormConfirm: ['放弃修改', 'Discard', 'Verwerfen', 'Descartar', 'Abandonner', '破棄', 'Отменить', '捨棄修改', '버리기'],
 };
 export const agentRoomMessages = Object.fromEntries(languages.map((language, index) => [language,
     Object.fromEntries(Object.entries(entries).map(([key, values]) => [`rooms.${key}`, values[index]])),

@@ -21,7 +21,8 @@
     } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
     import { workspaceContentNavigationEvent, navigateWorkspace } from '../lib/workspaceNavigation';
-    import { workspaceTabCloseEvent } from '../lib/workspacePageLocation';
+    import { workspaceDialog, workspaceTabCloseEvent } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { composerHeightFor } from '../lib/composerSize';
     import { inspectorUsesOverlay, layoutDefaults, setWorkspaceWidth, visiblePanelWidths, workspaceWidths } from '../lib/workspaceLayout';
     import {
@@ -125,6 +126,7 @@
     import ChatExpertPicker from '../components/chat/ChatExpertPicker.svelte';
 
     const NEW_DRAFT_KEY = '__new__';
+    const ownDialog = workspaceDialog();
 
     let moreActions = $state<ActionDisclosure>();
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
@@ -246,9 +248,36 @@
     let modelChoices = $state<V2ModelChoice[]>([]);
     let modelChoicesLoaded = $state(false);
     let selectedModelId = $state('');
+    let defaultPermissionProfile = $state<V2PermissionProfile>('cautious');
+    let newChatPermissionTouched = $state(false);
     let permissionProfile = $state<V2PermissionProfile>('cautious');
     let permissionSaving = $state(false);
     let reasoningEffort = $state<V2ReasoningEffort>('automatic');
+    let toolbarEl = $state<HTMLDivElement>();
+    let toolbarHasOverflowRight = $state(false);
+    let workspaceDialogEl = $state<HTMLDialogElement>();
+
+    function updateToolbarOverflow() {
+        const el = toolbarEl;
+        if (!el) {
+            toolbarHasOverflowRight = false;
+            return;
+        }
+        toolbarHasOverflowRight = el.scrollWidth - el.clientWidth - el.scrollLeft > 4;
+    }
+
+    $effect(() => {
+        const el = toolbarEl;
+        modelChoices.length;
+        activeWorkspaceDisplay;
+        viewportWidth;
+        if (!el) return;
+        updateToolbarOverflow();
+        if (typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(() => updateToolbarOverflow());
+        ro.observe(el);
+        return () => ro.disconnect();
+    });
 
     // Interactive prompts (FIFO queues) & submitting locks
     let pendingPermissions = $state<V2PermissionPrompt[]>([]);
@@ -348,6 +377,14 @@
             if (typeof res.is_scratch_workspace === 'boolean') {
                 hostWorkspaceIsScratch = res.is_scratch_workspace;
             }
+            const rawProfile = res.permission_profile ?? res.permissionProfile;
+            if (typeof rawProfile === 'string') {
+                const normalized = normalizeV2PermissionProfile(rawProfile);
+                defaultPermissionProfile = normalized;
+                if (!active && !newChatPermissionTouched) {
+                    permissionProfile = normalized;
+                }
+            }
         } catch {
             hostOnline = false;
         }
@@ -376,13 +413,27 @@
         void refreshHostWorkspaceMetadata(initialPath);
     }
 
+    function closeWorkspacePicker() {
+        workspacePickerOpen = false;
+        workspacePickerError = '';
+    }
+
+    $effect(() => {
+        const dlg = workspaceDialogEl;
+        if (!dlg) return;
+        if (workspacePickerOpen && !dlg.open) {
+            dlg.showModal();
+        } else if (!workspacePickerOpen && dlg.open) {
+            dlg.close();
+        }
+    });
+
     async function selectConversationWorkspace(targetPath: string) {
         const targetConvId = active?.conversationId ?? null;
         if (!targetConvId) {
-            hostWorkspacePath = targetPath === 'default' ? (workspaceListing?.defaultWorkspaceDir ?? '') : targetPath;
-            conversationWorkspacePath = '';
+            conversationWorkspacePath = targetPath === 'default' ? '' : targetPath;
             hostWorkspaceIsScratch = targetPath === 'default' ? (workspaceListing?.isScratchWorkspace ?? hostWorkspaceIsScratch) : false;
-            workspacePickerOpen = false;
+            closeWorkspacePicker();
             return;
         }
         workspaceSaving = true;
@@ -391,8 +442,9 @@
             const updated = await updateV2ConversationWorkspace(targetConvId, targetPath);
             if (active?.conversationId === targetConvId) {
                 conversationWorkspacePath = updated.workspaceRoot;
+                active = { ...active, workspaceRoot: updated.workspaceRoot || undefined };
                 hostWorkspaceIsScratch = updated.isScratchWorkspace;
-                workspacePickerOpen = false;
+                closeWorkspacePicker();
             }
         } catch (err) {
             if (active?.conversationId === targetConvId) {
@@ -640,15 +692,23 @@
     let lastScrollTop = 0;
     let lastTouchY: number | null = null;
 
+    function cancelPendingScroll() {
+        if (scrollRafId) {
+            cancelAnimationFrame(scrollRafId);
+            scrollRafId = 0;
+        }
+        pendingForceScroll = false;
+    }
+
     function handleTranscriptScroll() {
         if (!transcriptEl) return;
         const top = transcriptEl.scrollTop;
         const distanceFromBottom = transcriptEl.scrollHeight - top - transcriptEl.clientHeight;
-        if (distanceFromBottom <= 24) {
-            isPinnedToBottom = true;
-        } else if (top < lastScrollTop - 2) {
+        if (top < lastScrollTop - 1) {
             isPinnedToBottom = false;
-            pendingForceScroll = false;
+            cancelPendingScroll();
+        } else if (distanceFromBottom <= 8 && top >= lastScrollTop) {
+            isPinnedToBottom = true;
         }
         lastScrollTop = top;
     }
@@ -656,7 +716,7 @@
     function handleTranscriptWheel(event: WheelEvent) {
         if (event.deltaY < 0 && transcriptEl && transcriptEl.scrollTop > 0) {
             isPinnedToBottom = false;
-            pendingForceScroll = false;
+            cancelPendingScroll();
         }
     }
 
@@ -669,7 +729,7 @@
         if (y === undefined) return;
         if (lastTouchY !== null && y > lastTouchY + 2 && transcriptEl && transcriptEl.scrollTop > 0) {
             isPinnedToBottom = false;
-            pendingForceScroll = false;
+            cancelPendingScroll();
         }
         lastTouchY = y;
     }
@@ -703,6 +763,7 @@
         questionSubmitting = false;
         questionAnswerDraft = '';
         streaming = false;
+        cancelling = false;
     }
 
     let cancelling = $state(false);
@@ -711,7 +772,7 @@
     const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 15000] as const;
     const MAX_RECONNECT_ATTEMPTS = 8;
 
-    /** Explicit user Stop button: cancels the active Host run. Keep observing if cancellation fails. */
+    /** Explicit user Stop button: cancels the active Host run. Keep observing if cancellation takes >3s. */
     async function cancelActiveRun() {
         if (cancelling) return;
         const targetId = active?.conversationId ?? null;
@@ -722,6 +783,8 @@
         const serial = generation;
         cancelling = true;
         error = '';
+        setStatusNotice(t($locale, 'chatPage.cancelPending'));
+        let stillRunningAfterDeadline = false;
         try {
             await cancelV2Turn(targetId);
             // Wait briefly for the host run to release its active turn lock so an
@@ -733,6 +796,7 @@
                     if (!obs.active) {
                         if (serial !== generation) return;
                         detachStream();
+                        setStatusNotice('');
                         await reloadActiveConversation(targetId, serial);
                         return;
                     }
@@ -742,14 +806,22 @@
                 }
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
+            if (serial === generation && streaming) {
+                stillRunningAfterDeadline = true;
+                setStatusNotice(t($locale, 'chatPage.cancelStillStopping'));
+                if (!streamController) {
+                    queueObservation(targetId, serial, 0);
+                }
+            }
         } catch (cause) {
             const msg = errorMessage(cause);
             if (serial === generation) {
                 error = msg;
+                setStatusNotice('');
             }
             pushToast(msg, 'error');
         } finally {
-            if (serial === generation) {
+            if (serial === generation && !stillRunningAfterDeadline) {
                 cancelling = false;
             }
         }
@@ -759,8 +831,13 @@
         try {
             const list = await listV2ModelChoices();
             modelChoices = list;
-            if (!active && (!selectedModelId || !list.some(m => m.id === selectedModelId))) {
-                selectedModelId = list.find(m => m.selected)?.id ?? list[0]?.id ?? '';
+            const fallbackId = list.find(m => m.selected)?.id ?? list[0]?.id ?? '';
+            if (!active) {
+                if (!selectedModelId || !list.some(m => m.id === selectedModelId)) {
+                    selectedModelId = fallbackId;
+                }
+            } else if (selectedModelId && !list.some(m => m.id === selectedModelId)) {
+                selectedModelId = fallbackId;
             }
             if (list.length > 0) {
                 needsModelConfig = false;
@@ -903,7 +980,9 @@
             | 'onToolFinished'
             | 'onUiSurface'
             | 'onPermissionRequested'
+            | 'onPermissionResolved'
             | 'onUserQuestion'
+            | 'onUserQuestionResolved'
             | 'onCompacted'
             | 'onExpertReply'
         > = {
@@ -993,6 +1072,10 @@
                 pendingPermissions = enqueueByRequestId(pendingPermissions, prompt);
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
+            onPermissionResolved: requestId => {
+                if (serial !== generation) return;
+                pendingPermissions = dequeueByRequestId(pendingPermissions, requestId);
+            },
             onUserQuestion: question => {
                 if (serial !== generation) return;
                 flushDeltas();
@@ -1000,6 +1083,12 @@
                 pendingQuestions = enqueueByRequestId(pendingQuestions, question);
                 if (wasEmpty) questionAnswerDraft = '';
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
+            },
+            onUserQuestionResolved: requestId => {
+                if (serial !== generation) return;
+                const wasCurrent = pendingQuestions[0]?.requestId === requestId;
+                pendingQuestions = dequeueByRequestId(pendingQuestions, requestId);
+                if (wasCurrent) questionAnswerDraft = '';
             },
             onCompacted: summary => {
                 if (serial !== generation) return;
@@ -1050,6 +1139,7 @@
                     if (serial !== generation) return;
                 }
                 streaming = false;
+                cancelling = false;
                 reconnecting = false;
                 pendingPermissions = [];
                 pendingQuestions = [];
@@ -1127,6 +1217,7 @@
                             if (outcome) liveStream.updateMessage(m => ({ ...m, outcome }));
                             if (turnUsage) sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
                             streaming = false;
+                            cancelling = false;
                         },
                         onError: msg => {
                             if (serial !== generation) return;
@@ -1151,6 +1242,7 @@
                     await reloadActiveConversation(convId, serial);
                     if (serial === generation) {
                         streaming = false;
+                        cancelling = false;
                         setStatusNotice('');
                     }
                 }
@@ -1220,9 +1312,24 @@
         if (restoreFocus) composerEl?.focus();
     }
 
-    function selectSlashCommand(item: SlashCommandItem) {
+    async function selectSlashCommand(item: SlashCommandItem) {
         if (item.requiresActiveConversation && !active) return;
         closeSlashPicker();
+        if (item.command === '/clear') {
+            const hasExtraDraft =
+                attachments.length > 0 ||
+                selectedExperts.length > 0 ||
+                (draft.trim().length > 0 && !draft.trim().startsWith('/'));
+            if (hasExtraDraft && confirmation) {
+                const confirmed = await confirmation.ask({
+                    title: t($locale, 'shell.conversations.new'),
+                    description: t($locale, 'chatInspector.clearDraftConfirm'),
+                    confirmLabel: t($locale, 'shell.confirm'),
+                    destructive: true,
+                });
+                if (!confirmed) return;
+            }
+        }
         draft = item.command;
         void sendPrompt(item.command, []);
     }
@@ -1312,7 +1419,10 @@
         const prevMode = permissionProfile;
         const normalized = normalizeV2PermissionProfile(nextMode);
         permissionProfile = normalized;
-        if (!active) return;
+        if (!active) {
+            newChatPermissionTouched = true;
+            return;
+        }
         const targetId = active.conversationId;
         permissionSaving = true;
         try {
@@ -1409,6 +1519,36 @@
         loading = false;
     }
 
+    function startNewChat() {
+        flushAllDraftSyncTimers();
+        leaveConversation();
+        active = null;
+        messages = [];
+        reasoningOpenByMessage = {};
+        sessionUsage = emptyV2TokenUsage();
+        error = '';
+        lastFailedPrompt = null;
+        setStatusNotice('');
+        needsModelConfig = false;
+        confirmEditIndex = null;
+        expertPickerOpen = false;
+        expertTriggerRange = null;
+        closeSlashPicker();
+        conversationWorkspacePath = '';
+        attachedRoom = null;
+        runtimeSnapshot = null;
+        conversationPlan = { enabled: false, status: 'idle', steps: [] };
+        permissionProfile = defaultPermissionProfile;
+        newChatPermissionTouched = false;
+        reasoningEffort = 'automatic';
+        const fallbackModel = modelChoices.find(m => m.selected)?.id ?? modelChoices[0]?.id ?? '';
+        selectedModelId = fallbackModel;
+        restoreDraftForKey(NEW_DRAFT_KEY);
+        contentTabs = selectContentTab(contentTabs, conversationTabKey);
+        syncUrl(null, null);
+        void tick().then(() => composerEl?.focus());
+    }
+
     async function openConversation(conv: ChatConversation, preserveTab = false) {
         // Only edits schedule writes. An empty composer can still be waiting
         // for its initial snapshot when the user switches conversations.
@@ -1433,13 +1573,12 @@
         expertPickerOpen = false;
         expertTriggerRange = null;
         closeSlashPicker();
-        conversationWorkspacePath = '';
+        conversationWorkspacePath = conv.workspaceRoot ?? '';
         isPinnedToBottom = true;
         lastScrollTop = 0;
         sessionUsage = emptyV2TokenUsage();
         selectedModelId = conv.selectedModelId ?? '';
-        permissionProfile = 'cautious';
-        reasoningEffort = 'automatic';
+        newChatPermissionTouched = false;
         if (!preserveTab) {
             contentTabs = selectContentTab(contentTabs, conversationTabKey);
             syncUrl(conv.conversationId, null);
@@ -1635,6 +1774,7 @@
                 : {}),
             permissionProfile,
             reasoningEffort,
+            ...(conversationWorkspacePath ? { workspace_root: conversationWorkspacePath } : {}),
         });
         if (serial !== undefined && serial !== generation) {
             return null;
@@ -1805,12 +1945,25 @@
                 return;
             }
             if (!options.replacement && text === '/clear') {
+                const hasUnsavedMediaOrText =
+                    attachments.length > 0 ||
+                    selectedExperts.length > 0 ||
+                    (draft.trim().length > 0 && draft.trim() !== '/clear');
+                if (hasUnsavedMediaOrText && confirmation) {
+                    const confirmed = await confirmation.ask({
+                        title: t($locale, 'shell.conversations.new'),
+                        description: t($locale, 'chatInspector.clearDraftConfirm'),
+                        confirmLabel: t($locale, 'shell.confirm'),
+                        destructive: true,
+                    });
+                    if (!confirmed || serial !== generation) return;
+                }
                 try {
                     const fresh = await createV2Conversation({
                         ...(selectedModelId
                             ? { selectedModelId, selectedModelSource: resolveModelSource(selectedModelId) }
                             : {}),
-                        permissionProfile,
+                        permissionProfile: defaultPermissionProfile,
                         reasoningEffort,
                     });
                     if (serial !== generation) return;
@@ -2023,7 +2176,7 @@
                             }
                             if (streamErrored && canonical.messages.length <= preSendMessageCount && !hasAssistantOutput) {
                                 applyCanonicalMessages(canonical.messages);
-                                if (!preserveDraft) {
+                                if (!preserveDraft && !draft.trim()) {
                                     draft = sentText;
                                     attachments = [...sentAttachments];
                                     selectedExperts = [...sentExperts];
@@ -2042,7 +2195,7 @@
                                 );
                             } else if (streamErrored && !hasAssistantOutput) {
                                 messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
-                                if (!preserveDraft) {
+                                if (!preserveDraft && !draft.trim()) {
                                     draft = sentText;
                                     attachments = [...sentAttachments];
                                     selectedExperts = [...sentExperts];
@@ -2073,7 +2226,7 @@
                     if (acceptedByHost && !sawTerminalEvent) {
                         reconnectAfterSendConvId = conv.conversationId;
                     } else if (isBusyConflict) {
-                        if (!preserveDraft) {
+                        if (!preserveDraft && !draft.trim()) {
                             draft = sentText;
                             attachments = [...sentAttachments];
                             selectedExperts = [...sentExperts];
@@ -2083,7 +2236,7 @@
                         reconnectAfterSendConvId = conv.conversationId;
                     } else if (missingModel) {
                         needsModelConfig = true;
-                        if (!preserveDraft) {
+                        if (!preserveDraft && !draft.trim()) {
                             draft = sentText;
                             attachments = [...sentAttachments];
                             selectedExperts = [...sentExperts];
@@ -2133,7 +2286,7 @@
                                         hasAssistantOutput,
                                     ),
                                 );
-                                if (!hasAssistantOutput && !preserveDraft) {
+                                if (!hasAssistantOutput && !preserveDraft && !draft.trim()) {
                                     draft = sentText;
                                     attachments = [...sentAttachments];
                                     selectedExperts = [...sentExperts];
@@ -2145,7 +2298,7 @@
                         }
                         if (!canonicalReloaded && !hasAssistantOutput) {
                             messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
-                            if (!preserveDraft) {
+                            if (!preserveDraft && !draft.trim()) {
                                 draft = sentText;
                                 attachments = [...sentAttachments];
                                 selectedExperts = [...sentExperts];
@@ -2164,6 +2317,7 @@
                         messages = messages.filter(m => m.id !== assistantId);
                     }
                     streaming = false;
+                    cancelling = false;
                     pendingPermissions = [];
                     permissionSubmitting = false;
                     pendingQuestions = [];
@@ -2199,15 +2353,17 @@
             if (serial === generation && active?.conversationId === convId) {
                 if (cause instanceof ApiError && (cause.status === 404 || cause.status === 409 || cause.status === 410)) {
                     pendingPermissions = dequeueByRequestId(pendingPermissions, prompt.requestId);
+                    setStatusNotice(t($locale, 'chatPermission.inactive'), 4000);
+                } else {
+                    error = errorMessage(cause);
                 }
-                error = errorMessage(cause);
             }
         } finally {
             if (serial === generation) permissionSubmitting = false;
         }
     }
 
-    async function handleQuestionAnswer(answer: string) {
+    async function handleQuestionAnswer(answer: string | null) {
         const q = pendingQuestion;
         if (!q || !active || questionSubmitting) return;
         const convId = active.conversationId;
@@ -2225,8 +2381,10 @@
                 if (cause instanceof ApiError && (cause.status === 404 || cause.status === 409 || cause.status === 410)) {
                     pendingQuestions = dequeueByRequestId(pendingQuestions, q.requestId);
                     questionAnswerDraft = '';
+                    setStatusNotice(t($locale, 'chatPermission.inactive'), 4000);
+                } else {
+                    error = errorMessage(cause);
                 }
-                error = errorMessage(cause);
             }
         } finally {
             if (serial === generation) questionSubmitting = false;
@@ -2319,7 +2477,27 @@
 
     async function regenerateFrom(index: number) {
         const msg = messages.slice(0, index).reverse().find(item => item.role === 'user');
-        if (msg) await replaceMessage(msg, msg.content);
+        if (!msg) return;
+        let lastAssistantIndex = -1;
+        for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i].role === 'assistant') {
+                lastAssistantIndex = i;
+                break;
+            }
+        }
+        const hasLaterTurns =
+            (lastAssistantIndex >= 0 && index < lastAssistantIndex) ||
+            messages.slice(index + 1).some(item => item.role === 'user' || item.role === 'assistant');
+        if (hasLaterTurns && confirmation) {
+            const confirmed = await confirmation.ask({
+                title: t($locale, 'chatInspector.regenerate'),
+                description: t($locale, 'chatInspector.regenerateTruncateConfirm'),
+                confirmLabel: t($locale, 'chatInspector.regenerate'),
+                destructive: true,
+            });
+            if (!confirmed) return;
+        }
+        await replaceMessage(msg, msg.content);
     }
 
     async function retryFailedTurn() {
@@ -2569,10 +2747,7 @@
     onkeydown={event => {
         if (event.defaultPrevented) return;
         if (event.key === 'Escape') {
-            if (workspacePickerOpen) {
-                event.preventDefault();
-                workspacePickerOpen = false;
-            } else if (slashPickerOpen) {
+            if (slashPickerOpen) {
                 event.preventDefault();
                 closeSlashPicker(true);
             } else if (expertPickerOpen) {
@@ -2637,6 +2812,18 @@
                 >
                     <PrototypeIcon name={$darkAppearance ? 'sun' : 'moon'} size={16} />
                 </button>
+                {#if !sidebarOpen}
+                    <button
+                        type="button"
+                        class="icon-btn"
+                        title={t($locale, 'shell.conversations.new')}
+                        aria-label={t($locale, 'shell.conversations.new')}
+                        disabled={streaming}
+                        onclick={startNewChat}
+                    >
+                        <PrototypeIcon name="plus" size={16} />
+                    </button>
+                {/if}
             </div>
         </div>
 
@@ -2668,6 +2855,9 @@
                                 messages = [];
                                 reasoningOpenByMessage = {};
                                 sessionUsage = emptyV2TokenUsage();
+                                conversationWorkspacePath = '';
+                                permissionProfile = defaultPermissionProfile;
+                                newChatPermissionTouched = false;
                                 restoreDraftForKey(NEW_DRAFT_KEY);
                                 syncUrl(null);
                             }
@@ -2723,6 +2913,16 @@
                     onclick={() => navigateWorkspace('/conversations')}
                 >
                     <PrototypeIcon name="back" size={18} />
+                </button>
+                <button
+                    type="button"
+                    class="icon-btn"
+                    title={t($locale, 'shell.conversations.new')}
+                    aria-label={t($locale, 'shell.conversations.new')}
+                    disabled={streaming}
+                    onclick={startNewChat}
+                >
+                    <PrototypeIcon name="plus" size={18} />
                 </button>
             {/if}
             <ConversationContentTabsView
@@ -2939,6 +3139,7 @@
                                         submitting={questionSubmitting}
                                         bind:draft={questionAnswerDraft}
                                         onanswer={answer => void handleQuestionAnswer(answer)}
+                                        onskip={() => void handleQuestionAnswer(null)}
                                     />
                                 {/if}
                             </div>
@@ -3010,10 +3211,8 @@
                                             aria-selected={idx === slashHighlightIdx}
                                             {disabled}
                                             onmouseenter={() => (slashHighlightIdx = idx)}
-                                            onmousedown={e => {
-                                                e.preventDefault();
-                                                selectSlashCommand(cmd);
-                                            }}
+                                            onmousedown={e => e.preventDefault()}
+                                            onclick={() => void selectSlashCommand(cmd)}
                                         >
                                             <code class="slash-command-name">{cmd.command}</code>
                                             <span class="slash-command-desc">{t($locale, cmd.descriptionKey)}</span>
@@ -3094,7 +3293,8 @@
                                     onpaste={event => void handleComposerPaste(event)}
                                 ></textarea>
                                 <div class="composer-footer">
-                                    <div class="composer-toolbar">
+                                    <div class="composer-toolbar-wrap" class:has-overflow-right={toolbarHasOverflowRight}>
+                                    <div class="composer-toolbar" bind:this={toolbarEl} onscroll={updateToolbarOverflow}>
                                         <input
                                             bind:this={fileInputEl}
                                             type="file"
@@ -3146,20 +3346,31 @@
                                                 class="toolbar-select"
                                                 aria-label={t($locale, 'chatSession.model')}
                                                 value={selectedModelId}
-                                                disabled={streaming}
+                                                disabled={streaming || loading}
                                                 onchange={e => void handleModelChange(e.currentTarget.value)}
                                             >
                                                 <option value="">{t($locale, 'chatSession.autoModel')}</option>
+                                                {#if selectedModelId && !modelChoices.some(m => m.id === selectedModelId)}
+                                                    <option value={selectedModelId} disabled>{selectedModelId}</option>
+                                                {/if}
                                                 {#each modelChoices as choice (choice.id)}
                                                     <option value={choice.id}>{choice.displayName}</option>
                                                 {/each}
                                             </select>
+                                        {:else if modelChoicesLoaded}
+                                            <button
+                                                type="button"
+                                                class="toolbar-btn configure-model-btn"
+                                                onclick={() => openManagementTab('/models')}
+                                            >
+                                                {t($locale, 'chatSession.configureModel')}
+                                            </button>
                                         {/if}
                                         <select
                                             class="toolbar-select"
                                             aria-label={t($locale, 'chatSession.permission')}
                                             value={permissionProfile}
-                                            disabled={permissionSaving}
+                                            disabled={permissionSaving || loading}
                                             onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}
                                         >
                                             <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
@@ -3169,7 +3380,7 @@
                                             class="toolbar-select"
                                             aria-label={t($locale, 'chatSession.reasoning')}
                                             value={reasoningEffort}
-                                            disabled={streaming}
+                                            disabled={streaming || loading}
                                             onchange={e => void handleReasoningEffortChange(e.currentTarget.value as V2ReasoningEffort)}
                                         >
                                             <option value="automatic">{t($locale, 'chatSession.automatic')}</option>
@@ -3178,6 +3389,7 @@
                                             <option value="medium">{t($locale, 'chatSession.medium')}</option>
                                             <option value="high">{t($locale, 'chatSession.high')}</option>
                                         </select>
+                                    </div>
                                     </div>
                                     <div class="composer-actions">
                                         {#if streaming || cancelling}
@@ -3266,25 +3478,25 @@
     </main>
 </div>
 
-{#if workspacePickerOpen}
-    <div class="modal-backdrop" role="presentation" onclick={() => (workspacePickerOpen = false)}>
-        <div
-            class="workspace-picker-modal"
-            role="dialog"
-            tabindex="-1"
-            aria-modal="true"
-            aria-label={t($locale, 'chatWorkspace.title')}
-            onclick={e => e.stopPropagation()}
-            onkeydown={e => {
-                if (e.key === 'Escape') {
-                    e.stopPropagation();
-                    workspacePickerOpen = false;
-                }
-            }}
-        >
+<dialog
+    bind:this={workspaceDialogEl}
+    use:ownDialog
+    use:dialogBackdropDismiss={() => { if (!workspaceSaving) closeWorkspacePicker(); }}
+    class="workspace-picker-dialog"
+    aria-label={t($locale, 'chatWorkspace.title')}
+    oncancel={e => {
+        e.preventDefault();
+        if (!workspaceSaving) closeWorkspacePicker();
+    }}
+    onclose={() => {
+        workspacePickerOpen = false;
+    }}
+>
+    {#if workspacePickerOpen}
+        <div class="workspace-picker-modal">
             <header class="workspace-picker-header">
                 <h3>{t($locale, 'chatWorkspace.title')}</h3>
-                <button type="button" class="ghost" onclick={() => (workspacePickerOpen = false)}>
+                <button type="button" class="picker-action-btn" disabled={workspaceSaving} onclick={closeWorkspacePicker}>
                     {t($locale, 'chatWorkspace.close')}
                 </button>
             </header>
@@ -3310,7 +3522,7 @@
                 <div class="workspace-picker-nav">
                     <button
                         type="button"
-                        class="ghost"
+                        class="picker-action-btn"
                         disabled={workspacePickerLoading}
                         onclick={() => void refreshHostWorkspaceMetadata(null)}
                     >
@@ -3319,7 +3531,7 @@
                     {#if workspaceListing.parent}
                         <button
                             type="button"
-                            class="ghost"
+                            class="picker-action-btn"
                             disabled={workspacePickerLoading}
                             onclick={() => void refreshHostWorkspaceMetadata(workspaceListing?.parent)}
                         >
@@ -3328,7 +3540,7 @@
                     {/if}
                     <button
                         type="button"
-                        class="ghost"
+                        class="picker-action-btn"
                         disabled={workspaceSaving}
                         onclick={() => void selectConversationWorkspace('default')}
                     >
@@ -3389,7 +3601,7 @@
                                 </button>
                                 <button
                                     type="button"
-                                    class="ghost"
+                                    class="picker-action-btn"
                                     disabled={workspaceSaving}
                                     onclick={() => void selectConversationWorkspace(entry.path)}
                                 >
@@ -3404,8 +3616,8 @@
             {/if}
             <p class="muted workspace-picker-hint">{t($locale, 'chatWorkspace.scopeHint')}</p>
         </div>
-    </div>
-{/if}
+    {/if}
+</dialog>
 
 <style>
     .chat-shell {
@@ -3917,6 +4129,22 @@
         padding-top: 8px;
         border-top: 1px solid var(--hairline);
     }
+    .composer-toolbar-wrap {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        display: flex;
+    }
+    .composer-toolbar-wrap.has-overflow-right::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 28px;
+        pointer-events: none;
+        background: linear-gradient(90deg, transparent, var(--dialog-bg, var(--surface)) 88%);
+    }
     .composer-toolbar {
         flex: 1;
         min-width: 0;
@@ -3928,6 +4156,11 @@
         overflow-x: auto;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
+    }
+    .configure-model-btn {
+        color: var(--content);
+        border-color: var(--outline);
+        font-weight: 500;
     }
     .composer-toolbar::-webkit-scrollbar {
         display: none;
@@ -4166,28 +4399,35 @@
         background: color-mix(in srgb, var(--warning) 14%, transparent);
         border: 1px solid color-mix(in srgb, var(--warning) 28%, transparent);
     }
-    .modal-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 90;
-        background: rgba(0, 0, 0, 0.55);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
-    }
-    .workspace-picker-modal {
-        width: min(560px, 100%);
+    .workspace-picker-dialog {
+        width: min(560px, calc(100vw - 32px));
         max-height: 78vh;
-        overflow-y: auto;
-        display: grid;
-        gap: 12px;
         padding: 18px;
         border-radius: 14px;
         background: var(--dialog-bg, var(--surface));
         color: var(--content);
         border: 1px solid var(--dialog-border, var(--glass-rim));
         box-shadow: var(--dialog-shadow);
+        overflow-y: auto;
+    }
+    .workspace-picker-modal {
+        display: grid;
+        gap: 12px;
+    }
+    .picker-action-btn {
+        flex: 0 0 auto;
+        padding: 6px 12px;
+        min-height: 34px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--content);
+        font-size: 0.84rem;
+        cursor: pointer;
+    }
+    .picker-action-btn:hover:not(:disabled) {
+        background: var(--hover);
+        border-color: var(--outline);
     }
     .workspace-picker-header {
         display: flex;

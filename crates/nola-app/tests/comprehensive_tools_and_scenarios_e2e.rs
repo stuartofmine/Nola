@@ -98,9 +98,11 @@ fn test_route(image_input: bool) -> ModelRouteConfig {
         protocol: ModelProtocol::OpenAiChat,
         api_key: "sk-test".into(),
         context_window: 128_000,
+        compact_threshold_tokens: None,
         max_output_tokens: Some(4096),
         temperature: Some(0.2),
         top_p: None,
+        top_k: None,
         reasoning_effort: Some("medium".into()),
         capabilities: ModelCapabilities {
             stream_reasoning: true,

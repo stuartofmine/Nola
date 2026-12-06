@@ -86,7 +86,9 @@ export function executionParameterValidationError(profile: RemoteProfile): Model
             || !['responses', 'siwc_responses'].includes(profile.endpoint.wireProtocol) || profile.reasoning?.control !== 'effort'
             || !profile.reasoning.efforts?.includes('none'))) return { code: 'modelValidation.executionSamplingReasoning' };
     if (!profile.executionCapabilities?.samplingParameters
-        && (Number(parameters.temperature ?? 0.7) !== 0.7 || Number(parameters.topP ?? 0.9) !== 0.9)) {
+        && ((parameters.temperature != null && Number(parameters.temperature) !== 0.7)
+            || (parameters.topP != null && Number(parameters.topP) !== 0.9)
+            || parameters.topK != null)) {
         return { code: 'modelValidation.executionSampling' };
     }
     const penalty = Number(parameters.presencePenalty ?? 0) !== 0 || Number(parameters.frequencyPenalty ?? 0) !== 0;
@@ -141,6 +143,6 @@ export function groupedProfiles(profiles: RemoteProfile[]) {
 }
 
 export function parameterChanges(original: RemoteProfile['parameters'], draft: RemoteProfile['parameters']) {
-    const allowed = ['temperature', 'topP', 'maxOutputTokens', 'maxContextLength', 'presencePenalty', 'frequencyPenalty', 'seed', 'stopSequences'];
+    const allowed = ['temperature', 'topP', 'topK', 'maxOutputTokens', 'maxContextLength', 'compactThresholdTokens', 'presencePenalty', 'frequencyPenalty', 'seed', 'stopSequences'];
     return Object.fromEntries(allowed.filter(key => key in draft && draft[key] !== original[key]).map(key => [key, draft[key]]));
 }

@@ -2,6 +2,7 @@
     import { onMount } from 'svelte';
     import { get } from 'svelte/store';
     import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
     import { workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import { locale, t } from '../lib/i18n';
@@ -207,6 +208,22 @@
     }
 
     let stopping = $state(false);
+    let copiedOutput = $state(false);
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+    async function copyOutput() {
+        if (!output) return;
+        const ok = await copyTextToClipboard(output);
+        if (!ok) {
+            pushToast(t($locale, 'chatPage.copyFailed'), 'error');
+            return;
+        }
+        clearTimeout(copyTimer);
+        copiedOutput = true;
+        copyTimer = setTimeout(() => {
+            copiedOutput = false;
+        }, 1800);
+    }
 
     async function stop() {
         if (stopping) return;
@@ -245,9 +262,17 @@
         void load();
         return () => {
             disposed = true;
+            clearTimeout(copyTimer);
             const convId = activeConversationId;
+            activeConversationId = null;
             controller?.abort();
-            if (convId) void cancelV2Turn(convId).catch(() => {});
+            if (convId) {
+                void cancelV2Turn(convId)
+                    .catch(() => {})
+                    .finally(() => {
+                        void unscopedApi(conversationUrl(convId), { method: 'DELETE', keepalive: true }).catch(() => {});
+                    });
+            }
         };
     });
 </script>
@@ -356,7 +381,7 @@
                 oncompositionend={() => (lastCompositionEndMs = Date.now())}
                 onkeydown={handlePromptKeydown}
             ></textarea>
-            <p class="muted shortcut-hint">{t($locale, 'chatInspector.shortcutSendHint')}</p>
+            <p class="muted shortcut-hint">{t($locale, 'modelTest.shortcutRunHint')}</p>
             <div class="metrics">
                 <h3>{t($locale, 'modelTest.metrics')}</h3>
                 <p>{t($locale, 'modelTest.firstToken')} <strong>{firstTokenMs === null ? '—' : `${(firstTokenMs / 1000).toFixed(2)} s`}</strong></p>
@@ -392,11 +417,14 @@
         <section id="{componentId}-output" aria-labelledby="{componentId}-output-title" class="card output">
             <header class="output-header">
                 <h2 id="{componentId}-output-title">{t($locale, 'modelTest.output')}</h2>
-                <button type="button" onclick={clear} disabled={busy || (!output && !error)}>{t($locale, 'modelTest.clear')}</button>
+                <div class="output-actions">
+                    <button type="button" onclick={() => void copyOutput()} disabled={!output}>{t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')}</button>
+                    <button type="button" onclick={clear} disabled={busy || (!output && !error)}>{t($locale, 'modelTest.clear')}</button>
+                </div>
             </header>
             {#if busy}<p role="status" class="muted">{t($locale, 'modelTest.running')}</p>{/if}
             {#if output}
-                <div class="rendered-output"><Markdown source={output} /></div>
+                <div class="rendered-output"><Markdown source={output} streaming={busy} /></div>
             {:else}
                 <p class="muted">{t($locale, 'modelTest.empty')}</p>
             {/if}
@@ -418,7 +446,8 @@
     .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
     .metrics .sub-metric { font-size: 12px; color: var(--muted); }
     .metrics progress { width: 100%; height: 6px; }
-    .output-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .output-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .output-actions { display: flex; align-items: center; gap: 8px; }
     @container model-test (max-width: 820px) {
         .compact-panes { display: flex; gap: 6px; }
         .model-test-grid { grid-template-columns: minmax(0, 1fr); padding: 0 16px 24px; }

@@ -241,6 +241,22 @@ class AndroidLanHostDiscovery(context: Context) {
         } catch (_: Throwable) {
             stop()
         }
+
+        // Also run Rust Core UDP LAN discovery (`NOLA_DISCOVER_V1`) in parallel so hosts
+        // discovered via Core UDP broadcast merge seamlessly with Android NSD mDNS results.
+        if (com.nola.core.CoreRemoteHostClient.isAvailable) {
+            callbackExecutor.execute {
+                val discovered = runCatching {
+                    com.nola.core.CoreRemoteHostClient.discoverLanHosts(timeoutMs = 1200)
+                }.getOrDefault(emptyList())
+                synchronized(lock) {
+                    if (sessionGeneration != generation) return@execute
+                }
+                for (host in discovered) {
+                    registry.upsert(host)
+                }
+            }
+        }
     }
 
     fun stop() {

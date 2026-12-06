@@ -48,7 +48,7 @@ use serde_json::{json, Value};
 
 use crate::config::{
     apply_config_file, bind_store_vault_path, default_db_path, default_home_dir,
-    default_vault_path, discover_config_path, frozen_system_blocks_for_run, load_active_config,
+    default_vault_path, discover_config_path, load_active_config,
     parse_applied_config_json, read_config_file_safe, redacted_applied_llm_config,
     resolve_fallback_routes, resolve_model_route, save_applied_config, strip_jsonc, AppliedConfig,
     ConnectionConfig, DefaultModelSelection, ModelEntry,
@@ -88,7 +88,7 @@ const EXAMPLE_CONFIG_JSONC: &str = r#"{
         "models": [
           {
             "id": "gpt-4.1",
-            "context_window": 128000,
+            "context_window": 262144,
             "max_output_tokens": 16384,
             "temperature": 0.2,
           },
@@ -562,7 +562,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     )
 }
 
-fn resolve_profile(opts: &CliOptions) -> PermissionProfile {
+fn resolve_explicit_cli_profile(opts: &CliOptions) -> Option<PermissionProfile> {
     opts.permission_profile
         .or_else(|| opts.profile.as_deref().and_then(PermissionProfile::parse))
         .or_else(|| {
@@ -571,7 +571,10 @@ fn resolve_profile(opts: &CliOptions) -> PermissionProfile {
                 .and_then(|s| PermissionProfile::parse(&s))
         })
         .or_else(|| opts.yes.then_some(PermissionProfile::AllowAll))
-        .unwrap_or(PermissionProfile::Cautious)
+}
+
+fn resolve_profile(opts: &CliOptions) -> PermissionProfile {
+    resolve_explicit_cli_profile(opts).unwrap_or(PermissionProfile::Cautious)
 }
 
 fn resolve_network_allowed(opts: &CliOptions, cfg: &AppliedConfig) -> bool {

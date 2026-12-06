@@ -3,16 +3,16 @@
 //! LLM-backed atomic extraction & consolidation with offline fallback), Codebase Memory snapshot,
 //! and post-compaction `conversation_recall` tool backed by `events_fts` & `read_event_range`.
 
-use std::collections::HashSet;
 use std::process::Command;
 use std::sync::Arc;
 
 use nola_llm::LlmClient;
-use nola_store::Store;
+use nola_store::{bilingual_jaccard, Store};
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, CapabilityDomain, FrozenSystemBlock, HistoryMessage, MemoryItem,
-    ModelRouteConfig, StructuredModelRequest, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier,
+    estimate_text_tokens, new_id, now_ms, CapabilityDomain, FrozenSystemBlock, HistoryMessage,
+    MemoryItem, ModelRouteConfig, StructuredModelRequest, ToolExecutionResult, ToolSchema,
+    ToolSpec, ToolTier,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -184,7 +184,7 @@ fn default_unit_score() -> f32 {
     0.8
 }
 
-/// Sidecar Memory v2 metadata persisted alongside `MemoryItem` in `module_records("memory_meta")`.
+/// Sidecar Memory v2/v3 metadata persisted alongside `MemoryItem` in `module_records("memory_meta")`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryMetadata {
     #[serde(default)]
@@ -201,6 +201,14 @@ pub struct MemoryMetadata {
     pub sensitivity: MemorySensitivity,
     #[serde(default)]
     pub provenance: MemoryProvenance,
+    #[serde(default)]
+    pub access_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_accessed_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl Default for MemoryMetadata {
@@ -213,11 +221,15 @@ impl Default for MemoryMetadata {
             importance: 0.5,
             sensitivity: MemorySensitivity::Normal,
             provenance: MemoryProvenance::default(),
+            access_count: 0,
+            last_accessed_ms: None,
+            superseded_by: None,
+            pinned: false,
         }
     }
 }
 
-/// Enriched Memory v2 view flattening the canonical `MemoryItem` with typed v2 metadata.
+/// Enriched Memory v2/v3 view flattening the canonical `MemoryItem` with typed metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRecordV2 {
     #[serde(flatten)]
@@ -229,6 +241,14 @@ pub struct MemoryRecordV2 {
     pub importance: f32,
     pub sensitivity: MemorySensitivity,
     pub provenance: MemoryProvenance,
+    #[serde(default)]
+    pub access_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_accessed_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl MemoryRecordV2 {
@@ -242,6 +262,10 @@ impl MemoryRecordV2 {
             importance: meta.importance.clamp(0.0, 1.0),
             sensitivity: meta.sensitivity,
             provenance: meta.provenance,
+            access_count: meta.access_count,
+            last_accessed_ms: meta.last_accessed_ms,
+            superseded_by: meta.superseded_by,
+            pinned: meta.pinned,
         }
     }
 
@@ -254,11 +278,15 @@ impl MemoryRecordV2 {
             importance: self.importance,
             sensitivity: self.sensitivity,
             provenance: self.provenance.clone(),
+            access_count: self.access_count,
+            last_accessed_ms: self.last_accessed_ms,
+            superseded_by: self.superseded_by.clone(),
+            pinned: self.pinned,
         }
     }
 }
 
-/// Optional filter criteria for Memory v2 searches.
+/// Optional filter criteria for Memory v2/v3 searches.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySearchFilter {
     pub namespace: Option<String>,
@@ -268,9 +296,14 @@ pub struct MemorySearchFilter {
     pub sensitivity: Option<MemorySensitivity>,
     pub min_confidence: Option<f32>,
     pub min_importance: Option<f32>,
+    pub exclude_sensitive: bool,
+    pub include_superseded: bool,
+    pub min_relevance: Option<f64>,
 }
 
-/// Persist a Memory v2 record (`MemoryItem` in FTS5 + `MemoryMetadata` sidecar).
+/// Persist a Memory v2/v3 record (`MemoryItem` in FTS5 + `MemoryMetadata` sidecar).
+/// Automatically marks any older IDs listed in `meta.provenance.supersedes` with
+/// `superseded_by = Some(item.id)` so outdated/contradicted facts never pollute recall.
 pub fn save_memory_v2(
     store: &Store,
     item: MemoryItem,
@@ -278,8 +311,22 @@ pub fn save_memory_v2(
 ) -> Result<MemoryRecordV2, nola_store::StoreError> {
     meta.confidence = meta.confidence.clamp(0.0, 1.0);
     meta.importance = meta.importance.clamp(0.0, 1.0);
+    // A freshly written/revised record is active, never superseded by itself.
+    meta.superseded_by = None;
+    let superseded_targets: Vec<String> = meta
+        .provenance
+        .supersedes
+        .iter()
+        .filter(|old_id| old_id.as_str() != item.id.as_str())
+        .cloned()
+        .collect();
     store.upsert_memory(&item)?;
     store.put_module_record(KIND_MEMORY_META, &item.id, &meta)?;
+    for old_id in superseded_targets {
+        let mut old_meta = load_memory_metadata(store, &old_id);
+        old_meta.superseded_by = Some(item.id.clone());
+        let _ = store.put_module_record(KIND_MEMORY_META, &old_id, &old_meta);
+    }
     Ok(MemoryRecordV2::from_parts(item, meta))
 }
 
@@ -292,28 +339,58 @@ pub fn load_memory_metadata(store: &Store, id: &str) -> MemoryMetadata {
         .unwrap_or_default()
 }
 
-/// Search Memory v2 entries using SQLite FTS5 BM25 plus optional typed metadata filters.
+/// Composite Memory v3 ranking score combining bilingual lexical relevance, recency half-life
+/// decay (45 days, bypassed when `pinned`), importance, confidence, and access frequency boost.
+pub fn score_memory_record(
+    item: &MemoryItem,
+    meta: &MemoryMetadata,
+    lexical_relevance: f64,
+    now_epoch_ms: i64,
+) -> f64 {
+    let age_days = ((now_epoch_ms.saturating_sub(item.updated_at_ms)).max(0) as f64)
+        / 86_400_000.0;
+    let recency = if meta.pinned {
+        1.0
+    } else {
+        0.45 + 0.55 * 0.5_f64.powf(age_days / 45.0)
+    };
+    let importance = 0.65 + 0.55 * (meta.importance.clamp(0.0, 1.0) as f64);
+    let confidence = 0.55 + 0.45 * (meta.confidence.clamp(0.0, 1.0) as f64);
+    let access_boost = (1.0 + ((meta.access_count as f64) + 1.0).ln() * 0.08).min(1.25);
+    let pin_boost = if meta.pinned { 1.20 } else { 1.0 };
+    lexical_relevance * recency * importance * confidence * access_boost * pin_boost
+}
+
+/// Search Memory v2/v3 entries using bilingual hybrid search (FTS5 BM25 + CJK 2-grams),
+/// multi-factor ranking (relevance × recency × importance × confidence × access_boost),
+/// superseded filtering, and optional privacy/metadata filters.
 pub fn search_memory_v2(
     store: &Store,
     query: &str,
     filter: &MemorySearchFilter,
     limit: usize,
 ) -> Result<Vec<MemoryRecordV2>, nola_store::StoreError> {
-    let has_meta_filter = filter.owner.is_some()
-        || filter.scope.is_some()
-        || filter.kind.is_some()
-        || filter.sensitivity.is_some()
-        || filter.min_confidence.is_some()
-        || filter.min_importance.is_some();
-    let fetch_limit = if has_meta_filter {
-        limit.saturating_mul(5).clamp(25, 250)
-    } else {
-        limit.max(1)
-    };
-    let raw = store.search_memory(query, filter.namespace.as_deref(), fetch_limit)?;
-    let mut results = Vec::new();
-    for item in raw {
+    let fetch_limit = limit.saturating_mul(5).clamp(25, 250);
+    let ns_arr = filter.namespace.as_deref().map(|n| [n]);
+    let raw = store.search_memory_scored(
+        query,
+        ns_arr.as_ref().map(|a| a.as_slice()),
+        fetch_limit,
+    )?;
+    let now = now_ms();
+    let min_rel = filter.min_relevance.unwrap_or(0.0);
+    let mut ranked: Vec<(MemoryRecordV2, f64)> = Vec::new();
+    for (item, rel) in raw {
+        if rel < min_rel {
+            continue;
+        }
         let meta = load_memory_metadata(store, &item.id);
+        if !filter.include_superseded && meta.superseded_by.is_some() {
+            continue;
+        }
+        if filter.exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive {
+            continue;
+        }
         if let Some(owner) = filter.owner {
             if meta.owner != owner {
                 continue;
@@ -344,12 +421,81 @@ pub fn search_memory_v2(
                 continue;
             }
         }
-        results.push(MemoryRecordV2::from_parts(item, meta));
-        if results.len() >= limit.max(1) {
+        let score = score_memory_record(&item, &meta, rel, now);
+        ranked.push((MemoryRecordV2::from_parts(item, meta), score));
+    }
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.item.updated_at_ms.cmp(&a.0.item.updated_at_ms))
+    });
+    ranked.truncate(limit.max(1));
+    Ok(ranked.into_iter().map(|(rec, _)| rec).collect())
+}
+
+/// Unified, token-budgeted, privacy-aware memory recall across multiple namespaces
+/// (including `default`, workspace, session, and `intelligence:memory`).
+/// Automatically records `access_count` / `last_accessed_ms` for recalled hits.
+pub fn recall_memories_budgeted(
+    store: &Store,
+    query: &str,
+    namespaces: &[&str],
+    max_items: usize,
+    max_tokens: usize,
+    min_relevance: f64,
+    exclude_sensitive: bool,
+) -> Result<Vec<MemoryRecordV2>, nola_store::StoreError> {
+    if query.trim().is_empty() || max_items == 0 || max_tokens == 0 {
+        return Ok(Vec::new());
+    }
+    let fetch_limit = max_items.saturating_mul(6).clamp(24, 150);
+    let raw = store.search_memory_scored(query, Some(namespaces), fetch_limit)?;
+    let now = now_ms();
+    let mut ranked: Vec<(MemoryRecordV2, f64)> = Vec::new();
+    for (item, rel) in raw {
+        if rel < min_relevance {
+            continue;
+        }
+        if item.namespace == "code_memory" || item.tags.iter().any(|t| t == "code_memory") {
+            continue;
+        }
+        let meta = load_memory_metadata(store, &item.id);
+        if meta.superseded_by.is_some() {
+            continue;
+        }
+        if exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive {
+            continue;
+        }
+        if meta.confidence < 0.35 {
+            continue;
+        }
+        let score = score_memory_record(&item, &meta, rel, now);
+        ranked.push((MemoryRecordV2::from_parts(item, meta), score));
+    }
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.item.updated_at_ms.cmp(&a.0.item.updated_at_ms))
+    });
+
+    let mut out = Vec::new();
+    let mut used_tokens = 0usize;
+    for (mut rec, _) in ranked {
+        if out.len() >= max_items {
             break;
         }
+        let line_tokens =
+            estimate_text_tokens(&rec.item.title) + estimate_text_tokens(&rec.item.content) + 12;
+        if !out.is_empty() && used_tokens.saturating_add(line_tokens) > max_tokens {
+            continue;
+        }
+        used_tokens = used_tokens.saturating_add(line_tokens);
+        rec.access_count = rec.access_count.saturating_add(1);
+        rec.last_accessed_ms = Some(now);
+        let _ = store.put_module_record(KIND_MEMORY_META, &rec.item.id, &rec.metadata());
+        out.push(rec);
     }
-    Ok(results)
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,24 +517,7 @@ struct ExtractedFactDraft {
 }
 
 fn token_jaccard(a: &str, b: &str) -> f32 {
-    let tok = |s: &str| -> HashSet<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .map(|w| w.trim().to_ascii_lowercase())
-            .filter(|w| w.len() >= 2)
-            .collect()
-    };
-    let sa = tok(a);
-    let sb = tok(b);
-    if sa.is_empty() || sb.is_empty() {
-        return 0.0;
-    }
-    let inter = sa.intersection(&sb).count() as f32;
-    let union = sa.union(&sb).count() as f32;
-    if union == 0.0 {
-        0.0
-    } else {
-        inter / union
-    }
+    bilingual_jaccard(a, b)
 }
 
 fn parse_extracted_facts_json(raw: &str) -> Option<Vec<ExtractedFactDraft>> {
@@ -434,18 +563,23 @@ fn consolidate_fact(
     }
     let ts = now_ms();
     let existing = store
-        .search_memory(&title, Some(namespace), 5)
+        .search_memory(&format!("{title} {content}"), Some(namespace), 8)
         .unwrap_or_default();
     let mut matched_id: Option<String> = None;
     let mut created_at_ms = ts;
     let mut supersedes = Vec::new();
     for cand in existing {
+        let cand_meta = load_memory_metadata(store, &cand.id);
+        if cand_meta.superseded_by.is_some() {
+            continue;
+        }
         let title_match = cand.title.trim().eq_ignore_ascii_case(title.trim());
         let sim = token_jaccard(
             &format!("{} {}", cand.title, cand.content),
             &format!("{title} {content}"),
         );
-        if title_match || sim >= 0.65 {
+        let title_sim = token_jaccard(&cand.title, &title);
+        if title_match || sim >= 0.45 || title_sim >= 0.72 {
             matched_id = Some(cand.id.clone());
             created_at_ms = cand.created_at_ms;
             supersedes.push(cand.id);
@@ -495,10 +629,53 @@ fn consolidate_fact(
             turn_id: None,
             supersedes,
         },
+        access_count: 0,
+        last_accessed_ms: None,
+        superseded_by: None,
+        pinned: false,
     };
     save_memory_v2(store, item, meta)
         .map(Some)
         .map_err(|e| e.to_string())
+}
+
+fn classify_bilingual_durable_signal(text: &str) -> Option<(&'static str, f32)> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("prefer")
+        || lower.contains("always use")
+        || lower.contains("never use")
+        || lower.contains("remember that")
+        || lower.contains("from now on")
+        || text.contains("记住")
+        || text.contains("偏好")
+        || text.contains("以后都")
+        || text.contains("统一使用")
+        || text.contains("不要用")
+        || text.contains("优先使用")
+    {
+        return Some(("preference", 0.85));
+    }
+    if lower.contains("decid")
+        || lower.contains("we chose")
+        || lower.contains("choose ")
+        || lower.contains("architecture")
+        || text.contains("决定")
+        || text.contains("方案确定")
+        || text.contains("采用")
+    {
+        return Some(("decision", 0.8));
+    }
+    if lower.contains("how to")
+        || lower.contains("how should we")
+        || lower.contains("steps")
+        || lower.contains("workflow")
+        || text.contains("步骤")
+        || text.contains("流程")
+        || text.contains("发布")
+    {
+        return Some(("procedure", 0.72));
+    }
+    None
 }
 
 fn deterministic_fallback_extract(
@@ -518,23 +695,15 @@ fn deterministic_fallback_extract(
         .chars()
         .take(80)
         .collect();
-    let lower_prompt = clean_prompt.to_ascii_lowercase();
-    let kind = if lower_prompt.contains("prefer") || lower_prompt.contains("always use") {
-        "preference"
-    } else if lower_prompt.contains("decid") || lower_prompt.contains("choose") {
-        "decision"
-    } else if lower_prompt.contains("how to") || lower_prompt.contains("steps") {
-        "procedure"
-    } else {
-        "fact"
-    };
+    let (kind, importance) =
+        classify_bilingual_durable_signal(&clean_prompt).unwrap_or(("fact", 0.6));
     vec![ExtractedFactDraft {
         title,
         content: clean_answer.chars().take(600).collect(),
         kind: Some(kind.into()),
         owner: Some("user".into()),
-        confidence: Some(0.7),
-        importance: Some(0.6),
+        confidence: Some(0.75),
+        importance: Some(importance),
         sensitivity: Some("normal".into()),
         tags: vec!["auto_distilled".into()],
     }]
@@ -544,6 +713,7 @@ fn deterministic_fallback_extract(
 pub struct MemoryWorker;
 
 impl MemoryWorker {
+    /// Distill a completed turn into deduplicated Memory v2/v3 when it contains durable value.
     pub fn distill_turn(
         suite: &ModulesSuite,
         namespace: &str,
@@ -554,28 +724,73 @@ impl MemoryWorker {
         if answer.chars().count() < 80 {
             return Ok(None);
         }
-        let clean_prompt = nola_llm::PrivacyRedactor::redact_text(user_prompt);
-        let clean_answer = nola_llm::PrivacyRedactor::redact_text(answer);
-        let title: String = clean_prompt
-            .lines()
-            .next()
-            .unwrap_or("Session insight")
-            .chars()
-            .take(80)
-            .collect();
-        let content: String = clean_answer.chars().take(600).collect();
-        let ts = now_ms();
-        let item = MemoryItem {
-            id: new_id(),
-            namespace: namespace.to_string(),
-            title,
-            content,
-            tags: vec!["auto_distilled".into()],
-            created_at_ms: ts,
-            updated_at_ms: ts,
+        let target_ns = if namespace.trim().is_empty() || namespace == "tui" {
+            "default"
+        } else {
+            namespace
         };
-        suite.store.upsert_memory(&item)?;
-        Ok(Some(item))
+        let drafts = deterministic_fallback_extract(user_prompt, answer);
+        for draft in drafts.into_iter().take(1) {
+            if let Ok(Some(rec)) =
+                consolidate_fact(&suite.store, target_ns, "", "turn_distill", draft)
+            {
+                return Ok(Some(rec.item));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Pre-Compaction Memory Flush: deterministically harvest explicit durable preferences,
+    /// constraints, and decisions from history messages right before Tier-2 compaction folds them,
+    /// consolidating into long-term memory so key user directives survive lossy summarization.
+    pub fn flush_before_compaction(
+        store: &Store,
+        namespace: &str,
+        session_id: &str,
+        messages: &[HistoryMessage],
+    ) -> Result<Vec<MemoryRecordV2>, String> {
+        let mut drafts = Vec::new();
+        for msg in messages {
+            let HistoryMessage::User { content, .. } = msg else {
+                continue;
+            };
+            let trimmed = content.trim();
+            if trimmed.starts_with("<compacted_history_summary>")
+                || trimmed.chars().count() < 12
+            {
+                continue;
+            }
+            if let Some((kind, importance)) = classify_bilingual_durable_signal(trimmed) {
+                let redacted = nola_llm::PrivacyRedactor::redact_text(trimmed);
+                let title: String = redacted
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("User directive")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect();
+                drafts.push(ExtractedFactDraft {
+                    title,
+                    content: redacted.chars().take(600).collect(),
+                    kind: Some(kind.into()),
+                    owner: Some("user".into()),
+                    confidence: Some(0.85),
+                    importance: Some(importance),
+                    sensitivity: Some("normal".into()),
+                    tags: vec!["pre_compaction_flush".into()],
+                });
+            }
+        }
+        let mut saved = Vec::new();
+        for draft in drafts.into_iter().take(6) {
+            if let Some(rec) =
+                consolidate_fact(store, namespace, session_id, "pre_compaction_flush", draft)?
+            {
+                saved.push(rec);
+            }
+        }
+        Ok(saved)
     }
 
     /// Extract atomic Memory v2 facts using an LLM route when available, deduplicating and
@@ -807,6 +1022,10 @@ impl ToolHandler for MemorySaveTool {
                 .and_then(MemorySensitivity::parse)
                 .unwrap_or(MemorySensitivity::Normal),
             provenance,
+            access_count: 0,
+            last_accessed_ms: None,
+            superseded_by: None,
+            pinned: args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false),
         };
         match save_memory_v2(&self.suite.store, item, meta) {
             Ok(rec) => ToolExecutionResult::ok_structured(
@@ -894,6 +1113,7 @@ impl ToolHandler for MemorySearchTool {
                 .get("min_importance")
                 .and_then(|v| v.as_f64())
                 .map(|v| v as f32),
+            ..Default::default()
         };
         match search_memory_v2(&self.suite.store, query, &filter, limit) {
             Ok(items) => {
@@ -1326,5 +1546,109 @@ mod tests {
         );
         assert!(!read_alias.is_error);
         assert_eq!(read_alias.payload.to_model_value()["count"], 1);
+    }
+
+    #[test]
+    fn memory_v3_superseding_privacy_filtering_recency_ranking_and_pre_compaction_flush() {
+        let store = Store::open_in_memory().unwrap();
+        let now = now_ms();
+
+        // 1. Old preference gets superseded by newer preference -> old one MUST be hidden from search!
+        let old = save_memory_v2(
+            &store,
+            MemoryItem {
+                id: "pref-tabs".into(),
+                namespace: "default".into(),
+                title: "缩进风格偏好".into(),
+                content: "写代码一律使用 Tabs 缩进。".into(),
+                tags: vec!["style".into()],
+                created_at_ms: now - 30 * 86_400_000,
+                updated_at_ms: now - 30 * 86_400_000,
+            },
+            MemoryMetadata {
+                kind: MemoryKind::Preference,
+                importance: 0.8,
+                confidence: 0.9,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _new = save_memory_v2(
+            &store,
+            MemoryItem {
+                id: "pref-spaces".into(),
+                namespace: "default".into(),
+                title: "缩进风格偏好".into(),
+                content: "写代码改用 2 个空格缩进，不要用 Tabs。".into(),
+                tags: vec!["style".into()],
+                created_at_ms: now,
+                updated_at_ms: now,
+            },
+            MemoryMetadata {
+                kind: MemoryKind::Preference,
+                importance: 0.9,
+                confidence: 0.95,
+                provenance: MemoryProvenance {
+                    source: "explicit".into(),
+                    supersedes: vec![old.item.id.clone()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 2. Sensitive memory MUST be excluded when exclude_sensitive = true (cloud egress)!
+        let _secret = save_memory_v2(
+            &store,
+            MemoryItem {
+                id: "sens-1".into(),
+                namespace: "default".into(),
+                title: "缩进风格内部账号".into(),
+                content: "内部审查环境密码提示与缩进风格检查脚本。".into(),
+                tags: vec![],
+                created_at_ms: now,
+                updated_at_ms: now,
+            },
+            MemoryMetadata {
+                sensitivity: MemorySensitivity::Sensitive,
+                importance: 1.0,
+                confidence: 1.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let recalled = recall_memories_budgeted(
+            &store,
+            "代码缩进风格偏好",
+            &["default"],
+            5,
+            800,
+            0.2,
+            true,
+        )
+        .unwrap();
+        assert_eq!(recalled.len(), 1, "only active non-sensitive preference should be recalled: {recalled:?}");
+        assert_eq!(recalled[0].item.id, "pref-spaces");
+        assert_eq!(recalled[0].access_count, 1);
+
+        // 3. Pre-compaction memory flush harvests Chinese & English durable preferences before folding!
+        let history = vec![
+            HistoryMessage::User {
+                content: "记住：以后所有后端接口错误统一返回 CanonicalError JSON 结构。".into(),
+                media: Vec::new(),
+            },
+            HistoryMessage::User {
+                content: "ok".into(),
+                media: Vec::new(),
+            },
+        ];
+        let flushed =
+            MemoryWorker::flush_before_compaction(&store, "default", "sess-flush-1", &history)
+                .unwrap();
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].kind, MemoryKind::Preference);
+        assert!(flushed[0].item.content.contains("CanonicalError"));
     }
 }

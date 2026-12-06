@@ -58,7 +58,7 @@
             <span class="permission-tool-badge" title={prompt.tool}>{localizedToolName($locale, prompt.tool)}</span>
             {#if queueCount > 1}
                 <span class="queue-count-badge" aria-label={`1 / ${queueCount}`}>
-                    1 / {queueCount}
+                    1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
                 </span>
             {/if}
         </div>
@@ -205,6 +205,9 @@
         line-height: 18px;
         overflow-wrap: anywhere;
         white-space: pre-wrap;
+        max-height: 180px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
     }
     .permission-target code {
         flex: 1;

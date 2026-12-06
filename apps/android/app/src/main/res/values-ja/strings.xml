@@ -374,6 +374,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">最大出力</string>
     <string name="models_max_context">最大コンテキスト</string>
+    <string name="models_compact_threshold">圧縮コンテキストしきい値</string>
+    <string name="models_compact_threshold_hint">任意（1,024〜4,000,000 トークン、空欄 = 自動 75%）</string>
+    <string name="models_compact_threshold_placeholder">自動 (75%)</string>
     <string name="models_show_thinking">思考を表示</string>
     <string name="models_show_thinking_desc">利用可能な推論の要約を表示します。推論の強度は変わりません。</string>
     <string name="models_custom_system_prompt">カスタムシステムプロンプト</string>

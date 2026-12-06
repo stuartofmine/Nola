@@ -145,6 +145,7 @@ data class ChatUiState(
     val permissionMode: com.nola.core.AndroidAgentPermissionMode = com.nola.core.AndroidAgentPermissionMode.Cautious,
     val permissionSaving: Boolean = false,
     val permissionSaveFailed: Boolean = false,
+    val failedPermissionMode: com.nola.core.AndroidAgentPermissionMode? = null,
     val permissionConfigurationOwner: com.nola.data.local.PermissionConfigurationOwner? = null,
     val permissionCommitRevision: Long = 0,
     val permissionPolicyRunId: String? = null,

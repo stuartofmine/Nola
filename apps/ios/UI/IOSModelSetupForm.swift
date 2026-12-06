@@ -24,6 +24,7 @@ struct IOSModelSetupForm: View {
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focusedField: Field?
     @State private var showsAdvanced = false
+    @State private var showSecret = false
     @State private var error: String?
     @State private var busy = false
     @State private var discoveredModels: [AppleModelCatalogDiscovery.Model] = []
@@ -136,10 +137,34 @@ struct IOSModelSetupForm: View {
                     .accessibilityIdentifier("model.setup.endpoint")
             }
             field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"), focused: focusedField == .key) {
-                SecureField(NSLocalizedString("model.setup.key_hint", value: "As required by your service", comment: "API key hint"), text: $draft.secret)
-                    .focused($focusedField, equals: .key)
-                    .submitLabel(.next).onSubmit { focusedField = .model }
-                    .accessibilityIdentifier("model.setup.key")
+                HStack(spacing: 8) {
+                    if showSecret {
+                        TextField(NSLocalizedString("model.setup.key_hint", value: "As required by your service", comment: "API key hint"), text: $draft.secret)
+                            .focused($focusedField, equals: .key)
+                            .submitLabel(.next).onSubmit { focusedField = .model }
+                            .accessibilityIdentifier("model.setup.key")
+                    } else {
+                        SecureField(NSLocalizedString("model.setup.key_hint", value: "As required by your service", comment: "API key hint"), text: $draft.secret)
+                            .focused($focusedField, equals: .key)
+                            .submitLabel(.next).onSubmit { focusedField = .model }
+                            .accessibilityIdentifier("model.setup.key")
+                    }
+                    Button {
+                        showSecret.toggle()
+                    } label: {
+                        Image(systemName: showSecret ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 32, minHeight: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(NSLocalizedString(
+                        showSecret ? "model.setup.hide_key" : "model.setup.show_key",
+                        value: showSecret ? "Hide API key" : "Show API key",
+                        comment: "Toggle API key visibility"
+                    ))
+                    .accessibilityIdentifier("model.setup.key.toggle")
+                }
             }
             field(NSLocalizedString("model.setup.model_id", value: "Default model ID", comment: "Default model ID"), focused: focusedField == .model) {
                 TextField(NSLocalizedString("model.setup.model_hint", value: "Model ID from your service", comment: "Model ID hint"), text: $draft.modelID)
@@ -192,7 +217,24 @@ struct IOSModelSetupForm: View {
                     .frame(minHeight: 44)
             }
             .disclosureGroupStyle(NolaRowDisclosureStyle())
-            if let error { Text(error).font(.callout).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled).accessibilityIdentifier("model.setup.error") }
+            if let error {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(error).font(.callout).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled).accessibilityIdentifier("model.setup.error")
+                    if draft.savedModel != nil {
+                        Button {
+                            draft.savedModel = nil
+                            self.error = nil
+                        } label: {
+                            Text(NSLocalizedString("model.setup.start_over_edit", value: "Start Over / Edit", comment: "Reset locked setup form after save error"))
+                                .font(.footnote.weight(.medium))
+                                .frame(minHeight: 40)
+                        }
+                        .buttonStyle(NolaSecondaryButtonStyle())
+                        .disabled(busy)
+                        .accessibilityIdentifier("model.setup.startOver")
+                    }
+                }
+            }
             Button(action: save) {
                 HStack(spacing: 8) {
                     if busy { ProgressView().tint(DesignTokens.onActionColor) }

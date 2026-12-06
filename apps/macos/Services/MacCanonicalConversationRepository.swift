@@ -2106,10 +2106,13 @@ final class MacCanonicalConversationRepository {
     }
 
     nonisolated private static func isProtocolPlumbingTool(_ capabilityID: String) -> Bool {
+        if let meta = appleCoreToolPresentationMeta(capabilityID) {
+            return meta.isPlumbing
+        }
         let normalized = capabilityID
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return normalized == "tool_search" || normalized.hasPrefix("tool_output_")
+        return normalized == "tool_search" || normalized == "tool_output" || normalized.hasPrefix("tool_output_")
     }
 
     nonisolated private static func filePath(fromResourceURI uri: String) -> String? {

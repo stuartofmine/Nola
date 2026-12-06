@@ -1,5 +1,7 @@
 <script lang="ts">
+    import { tick } from 'svelte';
     import { locale, t } from '../../lib/i18n';
+    import { isImeComposingKeyEvent } from '../../lib/ime';
     import { shouldShowMessageBody, stickReasoningToBottom } from '../../lib/chatHelpers';
     import { attachmentItemKey } from '../../lib/interactionQueue';
     import { extractMessageSources } from '../../lib/messageSources';
@@ -72,7 +74,21 @@
         sourcesExpanded ? messageSources : messageSources.slice(0, 3),
     );
     let editText = $state('');
-    $effect(() => { if (confirmingEdit) editText = msg.content; });
+    let editTextarea = $state<HTMLTextAreaElement>();
+    let editCompositionEndMs = 0;
+    let userToggledReasoning = false;
+    $effect(() => {
+        if (confirmingEdit) {
+            editText = msg.content;
+            void tick().then(() => {
+                if (editTextarea) {
+                    editTextarea.focus();
+                    const end = editTextarea.value.length;
+                    editTextarea.setSelectionRange(end, end);
+                }
+            });
+        }
+    });
 </script>
 
 <article
@@ -140,7 +156,32 @@
 
     {#if confirmingEdit && msg.role === 'user'}
         <div class="inline-confirm" role="alertdialog" aria-label={t($locale, 'chatInspector.editTruncateConfirm')}>
-            <label>{t($locale, 'chatInspector.editTruncateConfirm')}<textarea bind:value={editText} disabled={sending} onkeydown={e => { if (e.key === 'Escape') { e.preventDefault(); oncancelEdit(); } }}></textarea></label>
+            <label>
+                {t($locale, 'chatInspector.editTruncateConfirm')}
+                <textarea
+                    class="inline-edit-textarea"
+                    bind:this={editTextarea}
+                    bind:value={editText}
+                    rows="4"
+                    disabled={sending}
+                    oncompositionend={() => (editCompositionEndMs = Date.now())}
+                    onkeydown={e => {
+                        if (e.key === 'Escape') {
+                            e.preventDefault();
+                            oncancelEdit();
+                        } else if (
+                            (e.metaKey || e.ctrlKey) &&
+                            e.key === 'Enter' &&
+                            !isImeComposingKeyEvent(e, editCompositionEndMs) &&
+                            !sending &&
+                            (editText.trim() || msg.attachments?.length)
+                        ) {
+                            e.preventDefault();
+                            onconfirmEdit(editText);
+                        }
+                    }}
+                ></textarea>
+            </label>
             <div class="inline-confirm-actions">
                 <button
                     type="button"
@@ -192,13 +233,15 @@
             class="reasoning-box"
             open={reasoningOpen}
             ontoggle={event => {
+                if (!userToggledReasoning) return;
+                userToggledReasoning = false;
                 const next = event.currentTarget.open;
                 if (next !== reasoningOpen) {
                     ontoggleReasoning(next);
                 }
             }}
         >
-            <summary>
+            <summary onclick={() => { userToggledReasoning = true; }}>
                 <span class="disclosure-label">{t($locale, 'chatPage.thinking')}</span>
                 <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M4 6l4 4 4-4" />
@@ -213,7 +256,7 @@
 
     {#if msg.uiSurfaces?.length}
         <div class="ui-surfaces">
-            {#each msg.uiSurfaces as snap (snap.identity.surface_id + ':' + snap.identity.generation)}
+            {#each msg.uiSurfaces as snap (snap.identity.surface_id)}
                 <Surface
                     snapshot={snap}
                     oninteraction={onsurfaceInteraction}
@@ -227,7 +270,7 @@
         <ChatExpertReplies replies={msg.expertReplies} {resolveAccent} />
     {/if}
 
-    {#if shouldShowMessageBody(msg)}
+    {#if shouldShowMessageBody(msg) && !(confirmingEdit && msg.role === 'user')}
         <div class="message-body">
             {#if msg.role === 'assistant'}
                 {#if msg.content}
@@ -297,10 +340,6 @@
         flex-direction: column;
         gap: 10px;
         min-width: 0;
-    }
-    .message.assistant:not(:last-child) {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 120px;
     }
     .message.user {
         align-self: flex-end;
@@ -395,7 +434,7 @@
     }
     .user-floating-actions {
         position: absolute;
-        top: -14px;
+        bottom: -14px;
         right: 10px;
         padding: 2px;
         border-radius: 999px;
@@ -477,6 +516,11 @@
         width: 100%;
         display: grid;
         gap: 6px;
+    }
+    .inline-edit-textarea {
+        width: 100%;
+        min-height: 92px;
+        resize: vertical;
     }
     .inline-confirm-actions {
         display: flex;
