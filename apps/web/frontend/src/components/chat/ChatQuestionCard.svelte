@@ -9,12 +9,14 @@
         submitting,
         draft = $bindable(''),
         onanswer,
+        onskip,
     }: {
         question: V2UserQuestion;
         queueCount: number;
         submitting: boolean;
         draft?: string;
         onanswer: (answer: string) => void;
+        onskip?: () => void;
     } = $props();
 
     let questionCompositionEndMs = 0;
@@ -26,7 +28,7 @@
             <strong>{question.question}</strong>
             {#if queueCount > 1}
                 <span class="queue-count-badge" aria-label={`1 / ${queueCount}`}>
-                    1 / {queueCount}
+                    1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
                 </span>
             {/if}
         </div>
@@ -60,25 +62,36 @@
             }
         }}
     >
-        <input
-            type="text"
+        <textarea
+            rows="2"
             bind:value={draft}
             disabled={submitting}
-            placeholder={t($locale, 'chatPage.placeholder')}
+            placeholder={t($locale, 'chatInspector.questionPlaceholder')}
             aria-label={t($locale, 'chatPage.stateWaitingInput')}
             oncompositionend={() => (questionCompositionEndMs = Date.now())}
             onkeydown={e => {
-                if (
-                    (e.key === 'Enter' || e.keyCode === 13) &&
-                    isImeComposingKeyEvent(e, questionCompositionEndMs)
-                ) {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    if (isImeComposingKeyEvent(e, questionCompositionEndMs)) {
+                        e.preventDefault();
+                        return;
+                    }
                     e.preventDefault();
+                    if (!submitting && draft.trim()) {
+                        onanswer(draft.trim());
+                    }
                 }
             }}
-        />
-        <button type="submit" class="primary" disabled={submitting || !draft.trim()}>
-            {t($locale, 'chatPage.send')}
-        </button>
+        ></textarea>
+        <div class="question-form-actions">
+            {#if onskip}
+                <button type="button" disabled={submitting} onclick={onskip}>
+                    {t($locale, 'chatInspector.questionSkip')}
+                </button>
+            {/if}
+            <button type="submit" class="primary" disabled={submitting || !draft.trim()}>
+                {t($locale, 'chatPage.send')}
+            </button>
+        </div>
     </form>
 </div>
 
@@ -127,8 +140,13 @@
     }
     .question-form {
         display: flex;
-        flex-wrap: wrap;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .question-form-actions {
+        display: flex;
         align-items: center;
+        justify-content: flex-end;
         gap: 8px;
     }
     .question-options {
@@ -184,19 +202,21 @@
         background: var(--choice-active-bg);
         transform: scale(0.985);
     }
-    .question-form input {
-        flex: 1;
-        min-width: 180px;
-        min-height: 40px;
-        padding: 8px 14px;
+    .question-form textarea {
+        width: 100%;
+        min-height: 60px;
+        max-height: 200px;
+        padding: 10px 14px;
         border: 1px solid var(--choice-border);
         border-radius: 12px;
         background: var(--input-bg);
         color: var(--content);
+        resize: vertical;
+        line-height: 1.5;
     }
-    .question-form button[type='submit'] {
-        min-height: 40px;
-        padding: 0 18px;
+    .question-form-actions button {
+        min-height: 38px;
+        padding: 0 16px;
         border-radius: 12px;
     }
     .muted {

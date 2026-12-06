@@ -21,6 +21,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.Json
@@ -207,8 +208,9 @@ internal class OpenAiResponsesAdapter(
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun events(input: ModelInput): Flow<LlmStreamEvent> = flow {
+    fun events(input: ModelInput, allowImageFallback: Boolean = true): Flow<LlmStreamEvent> = flow {
         val body = responsesRequestBody(input, config)
+        var fallbackInput: ModelInput? = null
         httpClient.preparePost(openAiResponsesUrl(config.baseUrl)) {
             applyStreamingTimeouts(httpClient)
             contentType(ContentType.Application.Json)
@@ -216,7 +218,12 @@ internal class OpenAiResponsesAdapter(
             setBody(ModelRequestPrivacy.redact(body, config.apiKey, config.baseUrl))
         }.execute { response ->
             if (response.status.value !in 200..299) {
-                throw llmRequestException(response.status.value, response.bodyAsText())
+                val errorBody = response.bodyAsText()
+                if (allowImageFallback && isImageInputUnsupportedError(response.status.value, errorBody)) {
+                    fallbackInput = input.withoutImageAttachments()
+                    if (fallbackInput != null) return@execute
+                }
+                throw llmRequestException(response.status.value, errorBody)
             }
             var completed = false
             var streamedText = false
@@ -348,6 +355,9 @@ internal class OpenAiResponsesAdapter(
                 }
             }
             check(completed) { "Responses stream ended before a terminal response event" }
+        }
+        fallbackInput?.let { retry ->
+            emitAll(events(retry, allowImageFallback = false))
         }
     }.flowOn(Dispatchers.IO)
 

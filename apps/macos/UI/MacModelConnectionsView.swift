@@ -2124,7 +2124,7 @@ private struct MacModelCapabilityOverrideEditor: View {
     @State private var declarationError = false
     private struct Values: Codable {
         var toolCalls = true
-        var imageInput = false
+        var imageInput = true
         var reasoning = false
         var samplingParameters = false
         var samplingRequiresNoReasoning = false

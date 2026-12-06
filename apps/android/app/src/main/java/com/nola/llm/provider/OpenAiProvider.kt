@@ -99,6 +99,72 @@ internal fun JsonObjectBuilder.putGenerationParameters(config: OpenAiProvider.Co
         ModelParameterLimits.validatedOutputTokens(config.maxCompletionTokens))
 }
 
+internal fun isImageInputUnsupportedError(statusCode: Int, errorBody: String): Boolean {
+    if (statusCode !in setOf(400, 415, 422)) return false
+    val lower = errorBody.lowercase()
+    return lower.contains("does not support image") ||
+        lower.contains("not support image") ||
+        lower.contains("image input is not supported") ||
+        lower.contains("image_url") ||
+        lower.contains("input_image") ||
+        lower.contains("vision is not supported") ||
+        lower.contains("not a multimodal") ||
+        lower.contains("does not support multimodal") ||
+        lower.contains("cannot read image") ||
+        lower.contains("unknown variant `image`") ||
+        (lower.contains("unsupported") && lower.contains("image")) ||
+        (lower.contains("invalid content type") && lower.contains("image"))
+}
+
+internal fun ModelInput.withoutImageAttachments(): ModelInput? {
+    val (imageAtts, keptAtts) = attachments.partition {
+        it.mimeType.trim().lowercase().startsWith("image/")
+    }
+    if (imageAtts.isEmpty()) return null
+    val names = imageAtts.joinToString(", ") { it.name.ifBlank { "image" } }
+    val note = "[Media omitted: provider rejected image input for this model ($names)]"
+    val updatedMessages = if (messages.isNotEmpty()) {
+        val lastUserIdx = messages.indexOfLast { it["role"] == "user" }
+        if (lastUserIdx >= 0) {
+            messages.mapIndexed { idx, msg ->
+                if (idx != lastUserIdx) msg else {
+                    val prev = msg["content"].orEmpty()
+                    msg + ("content" to if (prev.isEmpty()) note else "$prev\n$note")
+                }
+            }
+        } else messages
+    } else messages
+    val updatedCanonical = if (canonicalMessages.isNotEmpty()) {
+        val lastUserIdx = canonicalMessages.indexOfLast {
+            it["role"]?.jsonPrimitive?.contentOrNull == "user"
+        }
+        if (lastUserIdx >= 0) {
+            canonicalMessages.mapIndexed { idx, msg ->
+                if (idx != lastUserIdx) msg else {
+                    val existing = msg["content"]
+                    val prevText = (existing as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    buildJsonObject {
+                        msg.forEach { (k, v) -> if (k != "content") put(k, v) }
+                        if (existing is JsonArray) {
+                            put("content", JsonArray(existing + buildJsonObject {
+                                put("type", "text")
+                                put("text", note)
+                            }))
+                        } else {
+                            put("content", if (prevText.isEmpty()) note else "$prevText\n$note")
+                        }
+                    }
+                }
+            }
+        } else canonicalMessages
+    } else canonicalMessages
+    return copy(
+        attachments = keptAtts,
+        messages = updatedMessages,
+        canonicalMessages = updatedCanonical,
+    )
+}
+
 private fun validateExecution(input: ModelInput, config: OpenAiProvider.Config) {
     val capabilities = config.executionCapabilities
     require(capabilities.imageInput || input.attachments.isEmpty()) {
@@ -247,9 +313,19 @@ class OpenAiProvider @Inject constructor(
         )
     }
 
-    override fun generateSummaryStream(input: ModelInput): Flow<String> = flow<String> {
+    override fun generateSummaryStream(input: ModelInput): Flow<String> =
+        generateSummaryStreamInternal(input, allowImageFallback = true)
+
+    private fun generateSummaryStreamInternal(
+        input: ModelInput,
+        allowImageFallback: Boolean,
+    ): Flow<String> = flow<String> {
         val cfg = config ?: return@flow
         validateExecution(input, cfg)
+        if (CoreRemoteLlmClient.isAvailableFor(cfg)) {
+            emitAll(CoreRemoteLlmClient.streamSummaryText(input, cfg))
+            return@flow
+        }
         if (cfg.wireProtocol == ModelWireProtocol.Responses) {
             val enableThinking = input.userPrefs["enable_thinking"] != "false"
             var thinkingOpen = false
@@ -299,6 +375,7 @@ class OpenAiProvider @Inject constructor(
             }
         }
 
+        var fallbackInput: ModelInput? = null
         httpClient.preparePost(openAiChatCompletionsUrl(cfg.baseUrl)) {
             applyStreamingTimeouts(httpClient)
             contentType(ContentType.Application.Json)
@@ -307,6 +384,10 @@ class OpenAiProvider @Inject constructor(
         }.execute { response ->
             if (response.status.value !in 200..299) {
                 val errorBody = response.bodyAsText()
+                if (allowImageFallback && isImageInputUnsupportedError(response.status.value, errorBody)) {
+                    fallbackInput = input.withoutImageAttachments()
+                    if (fallbackInput != null) return@execute
+                }
                 throw llmRequestException(response.status.value, errorBody)
             }
             val channel = response.bodyAsChannel()
@@ -359,11 +440,24 @@ class OpenAiProvider @Inject constructor(
             }
             if (thinkingOpen) emit("</think>\n")
         }
+        fallbackInput?.let { retry ->
+            emitAll(generateSummaryStreamInternal(retry, allowImageFallback = false))
+        }
     }.flowOn(Dispatchers.IO)
 
-    override fun generateEventStream(input: ModelInput): Flow<LlmStreamEvent> = flow {
+    override fun generateEventStream(input: ModelInput): Flow<LlmStreamEvent> =
+        generateEventStreamInternal(input, allowImageFallback = true)
+
+    private fun generateEventStreamInternal(
+        input: ModelInput,
+        allowImageFallback: Boolean,
+    ): Flow<LlmStreamEvent> = flow {
         val cfg = config ?: error("No model configured")
         validateExecution(input, cfg)
+        if (CoreRemoteLlmClient.isAvailableFor(cfg)) {
+            emitAll(CoreRemoteLlmClient.streamEvents(input, cfg))
+            return@flow
+        }
         if (cfg.wireProtocol == ModelWireProtocol.Responses) {
             emitAll(OpenAiResponsesAdapter(httpClient, cfg).events(input))
             return@flow
@@ -386,6 +480,7 @@ class OpenAiProvider @Inject constructor(
             }
         }
 
+        var fallbackInput: ModelInput? = null
         httpClient.preparePost(openAiChatCompletionsUrl(cfg.baseUrl)) {
             applyStreamingTimeouts(httpClient)
             contentType(ContentType.Application.Json)
@@ -393,7 +488,12 @@ class OpenAiProvider @Inject constructor(
             setBody(ModelRequestPrivacy.redact(body, cfg.apiKey, cfg.baseUrl))
         }.execute { response ->
             if (response.status.value !in 200..299) {
-                throw llmRequestException(response.status.value, response.bodyAsText())
+                val errorBody = response.bodyAsText()
+                if (allowImageFallback && isImageInputUnsupportedError(response.status.value, errorBody)) {
+                    fallbackInput = input.withoutImageAttachments()
+                    if (fallbackInput != null) return@execute
+                }
+                throw llmRequestException(response.status.value, errorBody)
             }
             val states = mutableMapOf<Int, NativeToolCallState>()
             var finishReason = "stop"
@@ -488,6 +588,9 @@ class OpenAiProvider @Inject constructor(
                 }
             }
             emit(LlmStreamEvent.Completed(finishReason))
+        }
+        fallbackInput?.let { retry ->
+            emitAll(generateEventStreamInternal(retry, allowImageFallback = false))
         }
     }.flowOn(Dispatchers.IO)
 

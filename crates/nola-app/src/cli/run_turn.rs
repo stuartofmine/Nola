@@ -20,6 +20,7 @@ pub(super) struct HostRunOverrides {
     pub(super) reasoning_effort: Option<String>,
     pub(super) temperature: Option<f64>,
     pub(super) top_p: Option<f64>,
+    pub(super) top_k: Option<u32>,
     pub(super) max_output_tokens: Option<usize>,
     pub(super) max_iterations: Option<usize>,
     pub(super) context_window_tokens: Option<usize>,
@@ -376,6 +377,12 @@ pub(super) fn handle_run_subcommand(
             .get("top_p")
             .or_else(|| req.get("topP"))
             .and_then(|v| v.as_f64());
+        let top_k = req
+            .get("top_k")
+            .or_else(|| req.get("topK"))
+            .and_then(|v| v.as_u64())
+            .filter(|&n| n >= 1)
+            .and_then(|n| u32::try_from(n).ok());
         let max_output_tokens = req
             .get("max_output_tokens")
             .or_else(|| req.get("maxOutputTokens"))
@@ -492,6 +499,7 @@ pub(super) fn handle_run_subcommand(
             reasoning_effort,
             temperature,
             top_p,
+            top_k,
             max_output_tokens,
             max_iterations,
             context_window_tokens,
@@ -558,6 +566,9 @@ pub(super) fn execute_agent_turn(
         if let Some(tp) = ov.top_p {
             route.top_p = Some(tp);
         }
+        if let Some(tk) = ov.top_k {
+            route.top_k = Some(tk);
+        }
         if let Some(max_out) = ov.max_output_tokens {
             route.max_output_tokens = Some(max_out);
         }
@@ -578,6 +589,7 @@ pub(super) fn execute_agent_turn(
             if !sp {
                 route.temperature = None;
                 route.top_p = None;
+                route.top_k = None;
             }
         }
         if let Some(sr) = ov.stream_reasoning {
@@ -676,13 +688,62 @@ pub(super) fn execute_agent_turn(
     let prompt = queued_text.as_deref().unwrap_or(prompt);
 
 
-    let profile = overrides
+    let explicit_profile = overrides
         .as_ref()
         .and_then(|o| o.permission_profile)
-        .unwrap_or_else(|| resolve_profile(opts));
-    let profile = crate::runtime_state::permission_profile_for_turn(store, &effective_session_id, profile)
-        .map_err(|error| error.to_string())?;
+        .or_else(|| resolve_explicit_cli_profile(opts));
     let network_allowed = resolve_network_allowed(opts, &cfg);
+
+    let (profile, workspace_trusted, mut policy) = if let Some(explicit) = explicit_profile {
+        let profile = crate::runtime_state::override_permission_profile_for_turn(
+            store,
+            &effective_session_id,
+            explicit,
+        )
+        .map_err(|error| error.to_string())?;
+        let workspace_trusted = profile == PermissionProfile::AllowAll;
+        let policy = EffectivePolicy::load(
+            workspace,
+            home.as_deref(),
+            workspace_trusted,
+            Some(profile),
+            network_allowed,
+        );
+        (profile, workspace_trusted, policy)
+    } else {
+        // Load user settings (~/.nola/settings.json) with cli_profile=None so user settings
+        // permission_profile is NOT overwritten back to Cautious!
+        let mut loaded = EffectivePolicy::load(
+            workspace,
+            home.as_deref(),
+            false,
+            None,
+            network_allowed,
+        );
+        let initial = if loaded.profile != PermissionProfile::Cautious {
+            loaded.profile
+        } else {
+            crate::web_api::global_default_permission_profile(store)
+        };
+        let profile = crate::runtime_state::permission_profile_for_turn(
+            store,
+            &effective_session_id,
+            initial,
+        )
+        .map_err(|error| error.to_string())?;
+        let workspace_trusted = profile == PermissionProfile::AllowAll;
+        if workspace_trusted || profile != loaded.profile {
+            loaded = EffectivePolicy::load(
+                workspace,
+                home.as_deref(),
+                workspace_trusted,
+                Some(profile),
+                network_allowed,
+            );
+        }
+        (profile, workspace_trusted, loaded)
+    };
+    crate::web_api::apply_store_user_permission_rules(store, &mut policy);
 
     let fallbacks = resolve_fallback_routes(&cfg);
     let show_cli_retry_notice =
@@ -697,14 +758,6 @@ pub(super) fn execute_agent_turn(
         });
     }
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
-    let workspace_trusted = profile == PermissionProfile::AllowAll;
-    let mut policy = EffectivePolicy::load(
-        workspace,
-        home.as_deref(),
-        workspace_trusted,
-        Some(profile),
-        network_allowed,
-    );
     if overrides.as_ref().is_some_and(|ov| {
         ov.context_components.iter().any(|c| {
             c.get("kind")
@@ -748,22 +801,30 @@ pub(super) fn execute_agent_turn(
         );
     }
 
-    if !opts.no_tools && (opts.host_request_stdin || opts.json_mode) {
-        let authority_id = crate::web_api::ensure_source_store_epoch(store);
-        let turn_run_id = overrides
-            .as_ref()
-            .and_then(|o| o.submission_id.as_deref());
-        let turn_msg_id = overrides
-            .as_ref()
-            .and_then(|o| o.assistant_message_id.as_deref());
-        register_a2ui_tools(
-            suite,
-            &mut registry,
-            &authority_id,
-            &effective_session_id,
-            turn_run_id,
-            turn_msg_id,
-        );
+    let supports_a2ui = opts.host_request_stdin;
+    if !opts.no_tools {
+        if supports_a2ui {
+            let authority_id = crate::web_api::ensure_source_store_epoch(store);
+            let turn_run_id = overrides
+                .as_ref()
+                .and_then(|o| o.submission_id.as_deref());
+            let turn_msg_id = overrides
+                .as_ref()
+                .and_then(|o| o.assistant_message_id.as_deref());
+            register_a2ui_tools(
+                suite,
+                &mut registry,
+                &authority_id,
+                &effective_session_id,
+                turn_run_id,
+                turn_msg_id,
+            );
+        } else {
+            // Headless CLI / plain `--json` runs have no interactive A2UI renderer;
+            // match TUI by stripping `render_ui_surface` / `delete_ui_surface` schemas.
+            registry.unregister("render_ui_surface");
+            registry.unregister("delete_ui_surface");
+        }
     }
 
     let json_mode = opts.json_mode || opts.host_request_stdin;
@@ -1175,7 +1236,12 @@ pub(super) fn execute_agent_turn(
         None => None,
     };
 
-    let mut frozen_blocks = frozen_system_blocks_for_run(workspace, &cfg, !opts.no_tools);
+    let mut frozen_blocks = crate::config::frozen_system_blocks_with_options(
+        workspace,
+        &cfg,
+        !opts.no_tools,
+        supports_a2ui,
+    );
     frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(store, &effective_session_id, cloud));
     let effective_lang = opts.lang.clone().or_else(|| {
         std::env::var("NOLA_LANG")
@@ -2279,11 +2345,28 @@ pub(super) fn resolve_route_with_overrides(
         let mut capabilities = matched_entry
             .and_then(|e| e.capabilities.clone())
             .unwrap_or_default();
+        let entry_temp = matched_entry.and_then(|e| e.temperature);
+        let entry_top_p = matched_entry.and_then(|e| e.top_p);
+        let entry_top_k = matched_entry.and_then(|e| e.top_k);
+        capabilities.sampling_parameters =
+            crate::model_catalog::resolve_sampling_parameters_capability(
+                matched_entry.and_then(|e| e.capabilities.as_ref()),
+                &ep,
+                &m,
+                entry_temp.is_some() || entry_top_p.is_some() || entry_top_k.is_some(),
+                cfg.network_policy.as_deref() != Some("deny"),
+            );
         if nola_llm::normalized_wire_reasoning_effort(effective_reasoning_effort.as_deref())
             .is_some()
         {
             capabilities.reasoning = true;
         }
+        let resolved_ctx = crate::model_catalog::resolve_model_context_window(
+            matched_entry.and_then(|e| e.context_window),
+            &ep,
+            &m,
+            cfg.network_policy.as_deref() != Some("deny"),
+        );
         return Ok(ModelRouteConfig {
             connection_id: ov_connection_id
                 .or_else(|| matched_conn.map(|c| c.id.clone()))
@@ -2292,12 +2375,12 @@ pub(super) fn resolve_route_with_overrides(
             protocol,
             model: m,
             api_key,
-            context_window: matched_entry
-                .and_then(|e| e.context_window)
-                .unwrap_or(128_000),
+            context_window: resolved_ctx,
+            compact_threshold_tokens: matched_entry.and_then(|e| e.compact_threshold_tokens),
             max_output_tokens: matched_entry.and_then(|e| e.max_output_tokens),
-            temperature: matched_entry.and_then(|e| e.temperature).or(Some(0.2)),
-            top_p: matched_entry.and_then(|e| e.top_p),
+            temperature: entry_temp,
+            top_p: entry_top_p,
+            top_k: entry_top_k,
             capabilities,
             reasoning_effort: effective_reasoning_effort,
             prompt_cache_key: Some("nola-v2-host".into()),

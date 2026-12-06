@@ -2966,9 +2966,11 @@ fn load_today_facts_and_model_connections_and_draft_ds_override() {
         models: vec![crate::config::ModelEntry {
             id: "gpt-5".into(),
             context_window: None,
+            compact_threshold_tokens: None,
             max_output_tokens: None,
             temperature: None,
             top_p: None,
+            top_k: None,
             reasoning_effort: None,
             capabilities: None,
         }],
@@ -5800,4 +5802,170 @@ fn github_skill_daemon_domain_actions_validate_and_enforce_policy_offline() {
     )
     .unwrap_err();
     assert_eq!(denied_install.0, "network_denied");
+}
+
+#[test]
+fn batch1_daemon_and_run_journal_permission_decision_parity_allow_all_and_macos_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
+    let call = |command, args| dispatch_command(&store, &suite, command, &args).unwrap();
+
+    // 1. `daemon.rs` resolve_wait accepts `allow_conversation` as session-scoped grant (not denied!).
+    let conv_wait = "conv-daemon-wait-parity";
+    let interactions = crate::shared_conversation_runtime().interactions();
+    let rx = interactions.register_approval(
+        "wait-conv-1".into(),
+        conv_wait.into(),
+        "bash".into(),
+        "cwd:/ws|command:cargo test".into(),
+        "cautious".into(),
+        json!({"command": "cargo test"}),
+        now_ms() + 60_000,
+    );
+    let res = call(
+        "respond_to_conversation_wait",
+        json!({
+            "conversation_id": conv_wait,
+            "wait_id": "wait-conv-1",
+            "decision": "allow_conversation"
+        }),
+    );
+    assert_eq!(res["resolved"], true);
+    assert_eq!(rx.try_recv().unwrap(), true);
+    assert!(interactions.has_session_grant(conv_wait, "bash", "cwd:/ws|command:cargo test"));
+    interactions.cancel_conversation(conv_wait, true);
+
+    // 2. `upsert_permission_grant` normalizes macOS payloads into valid `DurablePermissionGrant`s.
+    let mac_conv = "conv-mac-grant";
+    let sess = nola_types::Session {
+        id: mac_conv.into(),
+        title: "Mac".into(),
+        workspace_root: dir.path().display().to_string(),
+        model_connection: None,
+        model_id: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    };
+    store.upsert_session(&sess).unwrap();
+    call(
+        "upsert_permission_grant",
+        json!({
+            "input": {
+                "id": "mac-conversation-grant-1",
+                "target": {"type": "conversation", "conversation_id": mac_conv},
+                "capability_pattern": "bash",
+                "resource_pattern": "cargo test",
+                "decision": "allow",
+                "created_at_ms": 1,
+                "updated_at_ms": 1
+            }
+        }),
+    );
+    let active_grants = nola_engine::load_active_permission_grants(&store, mac_conv, dir.path());
+    assert_eq!(active_grants.len(), 1);
+    assert_eq!(active_grants[0].rule.tool_pattern, "bash");
+    assert_eq!(active_grants[0].rule.resource_pattern.as_deref(), Some("cargo test"));
+
+    // 3. `run_journal.rs` honors `allow_all` for capability `perm_domain`, respects explicit `deny`,
+    //    and accepts `allow_session` / `allow_always` as session grants.
+    let conv_allow = "conv-journal-allow-all";
+    let run_allow = "run-journal-allow-all";
+    call(
+        "begin_assistant_turn",
+        json!({
+            "conversation_id": conv_allow,
+            "core_config": {
+                "session_id": conv_allow,
+                "model": "test",
+                "permission_profile": "allow_all",
+                "host_catalog": {
+                    "capabilities": [
+                        {"id": "write_file", "permission_domain": "files_write"},
+                        {"id": "delete_file", "permission_domain": "files_write"}
+                    ]
+                },
+                "permission_rules": {
+                    "rules": [{"tool": "delete_file", "decision": "deny"}]
+                }
+            },
+            "submission": {"type": "user_input", "submission_id": run_allow}
+        }),
+    );
+    let model_req = call("claim_committed_host_requests", json!({"run_id": run_allow}))["requests"][0]["request_id"].clone();
+    call(
+        "reduce_and_accept_host_response",
+        json!({
+            "run_id": run_allow,
+            "response": {
+                "request_id": model_req,
+                "payload": {
+                    "type": "model_completed",
+                    "tool_calls": [
+                        {"call_id": "c-write", "name": "write_file", "arguments": {"path": "a.txt"}},
+                        {"call_id": "c-del", "name": "delete_file", "arguments": {"path": "b.txt"}}
+                    ]
+                }
+            }
+        }),
+    );
+    let next_reqs = call("claim_committed_host_requests", json!({"run_id": run_allow}))["requests"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(next_reqs.len(), 1, "write_file executes under allow_all; delete_file is denied");
+    assert_eq!(next_reqs[0]["payload"]["type"], "execute_tool");
+    assert_eq!(next_reqs[0]["payload"]["capability_id"], "write_file");
+
+    // 4. `run_journal.rs` accepts `allow_session` and persists `conv_tool_grants`!
+    let conv_sess = "conv-journal-allow-session";
+    let run_sess = "run-journal-allow-session";
+    call(
+        "begin_assistant_turn",
+        json!({
+            "conversation_id": conv_sess,
+            "core_config": {
+                "session_id": conv_sess,
+                "model": "test",
+                "permission_profile": "cautious",
+                "permission_rules": {"rules": [{"tool": "write_file", "decision": "ask"}]}
+            },
+            "submission": {"type": "user_input", "submission_id": run_sess}
+        }),
+    );
+    let mreq = call("claim_committed_host_requests", json!({"run_id": run_sess}))["requests"][0]["request_id"].clone();
+    call(
+        "reduce_and_accept_host_response",
+        json!({
+            "run_id": run_sess,
+            "response": {
+                "request_id": mreq,
+                "payload": {
+                    "type": "model_completed",
+                    "tool_calls": [{"call_id": "c1", "name": "write_file", "arguments": {"path": "notes.md"}}]
+                }
+            }
+        }),
+    );
+    let perm_req = call("claim_committed_host_requests", json!({"run_id": run_sess}))["requests"][0].clone();
+    assert_eq!(perm_req["payload"]["type"], "request_permission");
+    call(
+        "reduce_and_accept_host_response",
+        json!({
+            "run_id": run_sess,
+            "response": {
+                "request_id": perm_req["request_id"],
+                "payload": {
+                    "type": "permission_resolved",
+                    "permission_request_id": perm_req["payload"]["permission_request_id"],
+                    "resolution": {"decision": "allow_session", "grant": {"scope": "session"}}
+                }
+            }
+        }),
+    );
+    let grants_kv = store
+        .get_kv(&format!("conv_tool_grants:{conv_sess}"))
+        .unwrap()
+        .unwrap();
+    assert!(grants_kv.get("write_file:notes.md").is_some());
 }

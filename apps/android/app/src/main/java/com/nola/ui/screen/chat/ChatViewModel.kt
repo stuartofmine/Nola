@@ -3154,8 +3154,37 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    fun retrySavePermissionMode() {
+        val targetMode = displayedState.value.failedPermissionMode ?: displayedState.value.permissionMode
+        viewModelScope.launch {
+            try {
+                savePermissionMode(targetMode)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // savePermissionModeForOwner already updated permissionSaveFailed and reverted mode
+            }
+        }
+    }
+
+    fun selectPermissionMode(mode: com.nola.core.AndroidAgentPermissionMode) {
+        viewModelScope.launch {
+            try {
+                savePermissionMode(mode)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // savePermissionModeForOwner already updated permissionSaveFailed and reverted mode
+            }
+        }
+    }
+
     fun clearPermissionSaveFailed() {
-        _uiState.update { if (it.permissionSaveFailed) it.copy(permissionSaveFailed = false) else it }
+        _uiState.update {
+            if (it.permissionSaveFailed || it.failedPermissionMode != null) {
+                it.copy(permissionSaveFailed = false, failedPermissionMode = null)
+            } else it
+        }
     }
 
     private suspend fun savePermissionModeForOwner(mode: com.nola.core.AndroidAgentPermissionMode) {
@@ -3165,7 +3194,14 @@ class ChatViewModel @Inject constructor(
         if (_uiState.value.permissionSaving) return
         val previousMode = _uiState.value.permissionMode
         session.permissionHydration.invalidate()
-        _uiState.update { it.copy(permissionMode = mode, permissionSaving = true, permissionSaveFailed = false) }
+        _uiState.update {
+            it.copy(
+                permissionMode = mode,
+                permissionSaving = true,
+                permissionSaveFailed = false,
+                failedPermissionMode = null,
+            )
+        }
         try {
             var committedRevision = 0L
             val policyOwner = refreshPermissionOwnerProjection()
@@ -3184,13 +3220,11 @@ class ChatViewModel @Inject constructor(
                 observeRemotePermissionPolicy(identity, remoteConfiguration, remoteSaved, mode)
                 session.permissionHydration.confirm(identity)
             } else if (conversationId != null && remoteConfiguration != null && _uiState.value.currentModel?.source == ModelInfo.ModelSource.WebHost) {
-                runCatching {
-                    webAgentProvider.patchConversationRuntimeState(
-                        conversationId = conversationId,
-                        patch = com.nola.data.local.ConversationControlPatch(permissionProfile = mode.wireValue),
-                        configuration = remoteConfiguration,
-                    )
-                }
+                webAgentProvider.patchConversationRuntimeState(
+                    conversationId = conversationId,
+                    patch = com.nola.data.local.ConversationControlPatch(permissionProfile = mode.wireValue),
+                    configuration = remoteConfiguration,
+                )
             }
             check(!session.retired && refreshPermissionOwnerProjection() == policyOwner) { "The permission Run owner changed before the local mirror save" }
             if (conversationId != null) {
@@ -3205,17 +3239,22 @@ class ChatViewModel @Inject constructor(
             }
             if (_uiState.value.conversationId == conversationId) turnRuntime.deviceCoordinator()?.refreshPermissionPolicy()
             _uiState.update {
-                if (it.conversationId == conversationId) it.copy(permissionSaving = false,
+                if (it.conversationId == conversationId) it.copy(
+                    permissionSaving = false,
+                    permissionSaveFailed = false,
+                    failedPermissionMode = null,
                     permissionCommitRevision = committedRevision,
-                    configurationRevision = maxOf(it.configurationRevision, committedRevision)) else it
+                    configurationRevision = maxOf(it.configurationRevision, committedRevision),
+                ) else it
             }
         } catch (error: Throwable) {
             _uiState.update {
                 if (it.conversationId == conversationId) {
                     it.copy(
-                        permissionMode = mode,
+                        permissionMode = previousMode,
                         permissionSaving = false,
                         permissionSaveFailed = true,
+                        failedPermissionMode = mode,
                     )
                 } else it
             }
@@ -5411,6 +5450,7 @@ class ChatViewModel @Inject constructor(
                     executionMode = executionMode.wireValue,
                     maxIterations = 0,
                     contextWindowTokens = state.effectiveGenerationParameters.maxContextTokens,
+                    compactThresholdTokens = state.effectiveGenerationParameters.compactThresholdTokens,
                     grantedCapabilities = toolPlan.grantedCapabilities,
                 ),
                 turnContextComponents = prepared?.turnContextComponents.orEmpty(),
@@ -6284,15 +6324,29 @@ class ChatViewModel @Inject constructor(
                 traceCoordinator.permissionResolved(request.id, request.toolName, allow)?.let { applyTraceEvent(it) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                if (isV2Permission) v2PermissionRequestIds.add(request.id)
-                restoreFailedHostPermissionIfCurrent(
-                    stateFlow = _uiState,
-                    permissionSession = permissionSession,
-                    request = request,
-                    targetConversationId = targetConversationId,
-                    ownerConversationId = ownerConversationId,
-                    errorMessage = e.message ?: context.getString(R.string.chat_agent_error),
-                )
+                if (isTerminalPermissionResolutionError(e)) {
+                    val currentRemaining = permissionSession.hostRequests()
+                    _uiState.update {
+                        if (ownerConversationId == null || it.conversationId == ownerConversationId) {
+                            it.copy(
+                                pendingPermissionRequests = currentRemaining,
+                                permissionRequest = currentRemaining.firstOrNull(),
+                                error = e.message?.takeIf { msg -> msg.isNotBlank() }
+                                    ?: context.getString(R.string.chat_agent_error),
+                            )
+                        } else it
+                    }
+                } else {
+                    if (isV2Permission) v2PermissionRequestIds.add(request.id)
+                    restoreFailedHostPermissionIfCurrent(
+                        stateFlow = _uiState,
+                        permissionSession = permissionSession,
+                        request = request,
+                        targetConversationId = targetConversationId,
+                        ownerConversationId = ownerConversationId,
+                        errorMessage = e.message ?: context.getString(R.string.chat_agent_error),
+                    )
+                }
             }
         }
     }
@@ -8027,6 +8081,33 @@ internal fun shouldRestoreFailedHostPermission(
         requested != null -> matches(requested)
         else -> target != null || ownerConversationId != null
     }
+}
+
+internal fun isTerminalPermissionResolutionError(error: Throwable): Boolean {
+    if (error is com.nola.data.remote.api.WebHostStatusException) {
+        if (error.statusCode in setOf(404, 409, 410)) return true
+        val code = error.errorCode?.lowercase().orEmpty()
+        if (code in setOf("conflict", "not_found", "gone", "expired", "permission_expired", "permission_not_pending", "already_resolved")) {
+            return true
+        }
+    }
+    if (error is io.ktor.client.plugins.ResponseException) {
+        if (error.response.status.value in setOf(404, 409, 410)) return true
+    }
+    val message = error.message?.lowercase().orEmpty()
+    return message.contains("no longer pending") ||
+        message.contains("already resolved") ||
+        message.contains("expired") ||
+        message.contains("not pending") ||
+        message.contains("(409)") ||
+        message.contains("http 409") ||
+        message.contains("status 409") ||
+        message.contains("(410)") ||
+        message.contains("http 410") ||
+        message.contains("status 410") ||
+        message.contains("(404)") ||
+        message.contains("http 404") ||
+        message.contains("status 404")
 }
 
 internal fun restoreFailedHostPermissionIfCurrent(

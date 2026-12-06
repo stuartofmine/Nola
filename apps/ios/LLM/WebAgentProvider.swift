@@ -348,7 +348,7 @@ nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable {
 public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     public let allowConversation: Bool
     public let supportsIntervention: Bool?
-    public var allowsIntervention: Bool { deviceBridge != true && supportsIntervention != false }
+    public var allowsIntervention: Bool { deviceBridge != true && supportsIntervention == true }
     public let id: String
     public let toolName: String
     public let argsPreview: String

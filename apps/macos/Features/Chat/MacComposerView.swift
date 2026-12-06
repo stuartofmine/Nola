@@ -948,7 +948,7 @@ struct MacComposerView: View {
             .buttonStyle(MacCircularComposerButtonStyle(
                 baseFill: colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.06)
             ))
-            .help("Attach Files")
+            .help(String(localized: "Attach Files"))
             .accessibilityLabel(String(localized: "Attach Files"))
             .layoutPriority(2)
 

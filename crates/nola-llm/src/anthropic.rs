@@ -343,7 +343,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
             } else if let Some(tp) = route.top_p {
                 body.insert("top_p".into(), json!(tp));
             }
-            if let Some(tk) = params.top_k {
+            if let Some(tk) = params.top_k.or(route.top_k) {
                 body.insert("top_k".into(), json!(tk));
             }
         }
@@ -811,9 +811,11 @@ mod tests {
             model: "claude-sonnet-4-5".into(),
             api_key: "test-key".into(),
             context_window: 200_000,
+            compact_threshold_tokens: None,
             max_output_tokens: Some(8_192),
             temperature: None,
             top_p: None,
+            top_k: None,
             capabilities: nola_types::ModelCapabilities::default(),
             reasoning_effort: None,
             prompt_cache_key: None,

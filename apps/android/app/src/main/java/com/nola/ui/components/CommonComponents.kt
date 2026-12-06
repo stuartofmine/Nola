@@ -194,7 +194,7 @@ internal fun hostToolDisplayNameStringRes(toolName: String): Int? {
         "github_skill_install" -> R.string.chat_tool_install_skill_host
         "device_skill_read_resource" -> R.string.chat_tool_read_skill_file
         "tool_search" -> R.string.chat_host_tool_name_search_tools
-        "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find" -> R.string.chat_host_tool_name_read_output
+        "tool_output", "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find" -> R.string.chat_host_tool_name_read_output
         "memory_save", "memory_search" -> R.string.chat_host_tool_name_memory
         "delegate_expert" -> R.string.chat_host_tool_name_expert
         "spawn_agent", "nola_orchestrate" -> R.string.chat_host_tool_name_subtask
@@ -215,7 +215,23 @@ internal fun hostToolDisplayNameStringRes(toolName: String): Int? {
             normalized.startsWith("skill_") -> R.string.chat_host_tool_name_skill
             normalized.startsWith("mcp_") -> R.string.chat_host_tool_name_mcp
             normalized.startsWith("background_") -> R.string.chat_host_tool_name_background
-            else -> null
+            else -> {
+                val coreCategory = runCatching {
+                    com.nola.core.AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))
+                        ?.toString(Charsets.UTF_8)
+                        ?.let { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }
+                        ?.get("display_category")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                }.getOrNull()
+                when (coreCategory) {
+                    "read_output" -> R.string.chat_host_tool_name_read_output
+                    "search_tools" -> R.string.chat_host_tool_name_search_tools
+                    "web_search" -> R.string.chat_host_tool_name_web_search
+                    "web_read" -> R.string.chat_host_tool_name_web_read
+                    "memory" -> R.string.chat_host_tool_name_memory
+                    "subtask" -> R.string.chat_host_tool_name_subtask
+                    else -> null
+                }
+            }
         }
     }
 }

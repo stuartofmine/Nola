@@ -322,23 +322,20 @@ struct MacConversationLoadingView: View {
 struct MacConversationInterruptionSurface<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: () -> Content
-    @State private var contentHeight: CGFloat?
 
     var body: some View {
-        ScrollView(.vertical) {
+        ViewThatFits(in: .vertical) {
             VStack(alignment: .leading, spacing: 10, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.size.height
-                } action: { height in
-                    contentHeight = height
-                }
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 10, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(height: max(1, maxHeight))
         }
-        // Start with a usable viewport. A one-point bootstrap clips the
-        // controls before AppKit lays out the scroll document, so its geometry
-        // callback may never provide the measurement needed to expand it.
-        .frame(height: max(1, min(maxHeight, contentHeight ?? maxHeight)))
+        .frame(maxHeight: max(1, maxHeight))
         .accessibilityIdentifier("chat.pending-decisions")
     }
 }
@@ -455,8 +452,8 @@ struct MacConversationSearchBar: View {
                 Image(systemName: "xmark")
             }
             .buttonStyle(MacInlineIconButtonStyle(size: 28))
-            .help("Close Search")
-            .accessibilityLabel("Close Search")
+            .help(String(localized: "Close Search"))
+            .accessibilityLabel(String(localized: "Close Search"))
             .accessibilityIdentifier("workspace.closeTranscriptSearch")
         }
         .padding(.horizontal, 14)

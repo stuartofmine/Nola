@@ -4,7 +4,7 @@ import { endpointSnapshot, endpointValidationError } from './modelEndpoints.ts';
 import { ModelValidationError, type ModelValidationIssue } from './modelValidation.ts';
 
 const editableParameters = ['temperature', 'topP', 'maxOutputTokens', 'maxContextLength',
-    'presencePenalty', 'frequencyPenalty', 'seed', 'stopSequences'];
+    'compactThresholdTokens', 'presencePenalty', 'frequencyPenalty', 'seed', 'stopSequences'];
 
 export function copyRemoteCatalog(profiles: RemoteProfileDraft[]): RemoteProfileDraft[] {
     return profiles.filter(profile => profile.provider === 'openai-compatible' && !profile.connectionId).map(profile => ({

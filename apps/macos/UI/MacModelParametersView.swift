@@ -49,6 +49,15 @@ struct MacModelParameterDraftForm: View {
         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 12) {
             if advanced {
                 Group {
+                    decimal(String(localized: "model.parameters.temperature"), key: "temperature", path: \.temperature, range: 0...2)
+                    decimal(String(localized: "model.parameters.top_p"), key: "topP", path: \.topP, range: 0...1)
+                    optionalInteger(
+                        String(localized: "model.parameters.top_k"),
+                        key: "topK",
+                        path: \.topK,
+                        range: 1...1_000,
+                        placeholder: String(localized: "mac.model_parameters.optional")
+                    )
                     decimal(String(localized: "model.parameters.presence_penalty"), key: "presence", path: \.presencePenalty, range: -2...2)
                     decimal(String(localized: "model.parameters.frequency_penalty"), key: "frequency", path: \.frequencyPenalty, range: -2...2)
                 }.disabled(!samplingAvailable)
@@ -92,12 +101,14 @@ struct MacModelParameterDraftForm: View {
                 }
                 integer(String(localized: "model.parameters.context"), key: "context", path: \.maxContextLength,
                         range: ModelParameterLimits.remoteContextTokens)
+                optionalInteger(
+                    String(localized: "Compaction threshold", table: "ModelCenter"),
+                    key: "compactThreshold",
+                    path: \.compactThresholdTokens,
+                    range: 1_024...ModelParameterLimits.remoteContextTokens.upperBound
+                )
                 integer(String(localized: "model.parameters.max_output"), key: "output", path: \.maxOutputTokens,
                         range: ModelParameterLimits.outputTokens)
-                Group {
-                    decimal(String(localized: "model.parameters.temperature"), key: "temperature", path: \.temperature, range: 0...2)
-                    decimal(String(localized: "model.parameters.top_p"), key: "topP", path: \.topP, range: 0...1)
-                }.disabled(!samplingAvailable)
                 GridRow {
                     Text(String(localized: "mac.model_parameters.stream"))
                     HStack {
@@ -142,6 +153,37 @@ struct MacModelParameterDraftForm: View {
             TextField(title, text: Binding(
                 get: { draft.text[key] ?? String(draft.parameters[keyPath: path]) },
                 set: { draft.update($0, field: key, integer: path, range: range) }))
+            .foregroundStyle(draft.invalidFields.contains(key) ? MacDesignColor.danger : Color.primary)
+            .frame(width: 140).monospacedDigit()
+            .accessibilityIdentifier("model-parameter-" + key)
+            .help("\(range.lowerBound)–\(range.upperBound)")
+        }
+    }
+
+    private func optionalInteger(
+        _ title: String,
+        key: String,
+        path: WritableKeyPath<ModelParameters, Int?>,
+        range: ClosedRange<Int>,
+        placeholder: String = String(localized: "Auto (75%)", table: "ModelCenter")
+    ) -> some View {
+        GridRow {
+            Text(title)
+            TextField(placeholder, text: Binding(
+                get: { draft.text[key] ?? draft.parameters[keyPath: path].map(String.init) ?? "" },
+                set: { input in
+                    draft.text[key] = input
+                    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        draft.parameters[keyPath: path] = nil
+                        draft.invalidFields.remove(key)
+                    } else if let parsed = ModelParameterNumberParser.integer(trimmed), range.contains(parsed) {
+                        draft.parameters[keyPath: path] = parsed
+                        draft.invalidFields.remove(key)
+                    } else {
+                        draft.invalidFields.insert(key)
+                    }
+                }))
             .foregroundStyle(draft.invalidFields.contains(key) ? MacDesignColor.danger : Color.primary)
             .frame(width: 140).monospacedDigit()
             .accessibilityIdentifier("model-parameter-" + key)
@@ -398,6 +440,7 @@ struct MacModelParametersView: View {
     @State private var selectedPreset: MacModelParameterPreset
     @State private var numericText: [String: String] = [:]
     @State private var invalidNumericFields: Set<String> = []
+    @State private var showAdvanced = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(route: MacModelParametersRoute) {
@@ -439,11 +482,20 @@ struct MacModelParametersView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    presetCard
                     limitsCard
-                    samplingCard
-                    behaviorCard
                     outputCard
+                    DisclosureGroup(
+                        String(localized: "Advanced", table: "ModelCenter"),
+                        isExpanded: $showAdvanced
+                    ) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            presetCard
+                            samplingCard
+                            behaviorCard
+                        }
+                        .padding(.top, 8)
+                    }
+                    .font(.headline)
                 }
                 .frame(maxWidth: 720)
                 .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
@@ -546,6 +598,14 @@ struct MacModelParametersView: View {
                 unit: String(localized: "mac.model_parameters.unit.tokens")
             )
             Divider().opacity(0.45)
+            optionalIntegerRow(
+                String(localized: "Compaction threshold", table: "ModelCenter"),
+                value: $parameters.compactThresholdTokens,
+                minimum: 1_024,
+                maximum: contextRange.upperBound,
+                unit: String(localized: "mac.model_parameters.unit.tokens")
+            )
+            Divider().opacity(0.45)
             integerRow(
                 String(localized: "model.parameters.max_output"),
                 value: $parameters.maxOutputTokens,
@@ -603,6 +663,16 @@ struct MacModelParametersView: View {
             if route.isLocal {
                 Divider().opacity(0.45)
                 integerRow(String(localized: "model.parameters.top_k"), value: Binding(get: { LocalSamplingSettings(parameters: parameters).topK }, set: { parameters.topK = $0 }), minimum: 1, unit: String(localized: "mac.model_parameters.unit.candidates"))
+            } else {
+                Divider().opacity(0.45)
+                optionalIntegerRow(
+                    String(localized: "model.parameters.top_k"),
+                    value: $parameters.topK,
+                    minimum: 1,
+                    maximum: 1_000,
+                    unit: String(localized: "mac.model_parameters.unit.candidates"),
+                    placeholder: String(localized: "mac.model_parameters.optional")
+                )
             }
         }
     }
@@ -707,6 +777,40 @@ struct MacModelParametersView: View {
                     invalidNumericFields.remove(title)
                 } else { invalidNumericFields.insert(title) }
             }))
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+        }
+    }
+
+    private func optionalIntegerRow(
+        _ title: String,
+        value: Binding<Int?>,
+        minimum: Int,
+        maximum: Int,
+        unit: String,
+        placeholder: String = String(localized: "Auto (75%)", table: "ModelCenter")
+    ) -> some View {
+        responsiveParameterRow(
+            title: title,
+            detail: "\(minimum.formatted(.number))–\(maximum.formatted(.number)) \(unit)"
+        ) {
+            TextField(placeholder, text: Binding(
+                get: { numericText[title] ?? value.wrappedValue.map(String.init) ?? "" },
+                set: { text in
+                    numericText[title] = text
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        value.wrappedValue = nil
+                        invalidNumericFields.remove(title)
+                    } else if let parsed = ModelParameterNumberParser.integer(trimmed), parsed >= minimum, parsed <= maximum {
+                        value.wrappedValue = parsed
+                        invalidNumericFields.remove(title)
+                    } else {
+                        invalidNumericFields.insert(title)
+                    }
+                }))
                 .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
@@ -845,6 +949,7 @@ struct MacModelParametersView: View {
 
     private var hasUnsavedChanges: Bool {
         !numericText.isEmpty || parameters.maxContextLength != savedParameters.maxContextLength
+            || parameters.compactThresholdTokens != savedParameters.compactThresholdTokens
             || parameters.maxOutputTokens != savedParameters.maxOutputTokens
             || parameters.temperature != savedParameters.temperature
             || parameters.topP != savedParameters.topP

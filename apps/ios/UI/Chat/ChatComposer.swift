@@ -99,13 +99,30 @@ final class ChatPasteAwareTextView: UITextView {
     var onPasteFailure: ((Error) -> Void)?
     var mentionsVisible = false
     var mentionCommand: (String) -> Bool = { _ in false }
+    var onCommandSend: () -> Void = {}
     override var keyCommands: [UIKeyCommand]? {
-        guard mentionsVisible, markedTextRange == nil else { return super.keyCommands }
-        return [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\t", UIKeyCommand.inputEscape].map {
-            let command = UIKeyCommand(input: $0, modifierFlags: [], action: #selector(chooseMention(_:)))
-            command.wantsPriorityOverSystemBehavior = true
-            return command
-        } + (super.keyCommands ?? [])
+        var commands: [UIKeyCommand] = []
+        if markedTextRange == nil {
+            let sendCommand = UIKeyCommand(
+                input: "\r",
+                modifierFlags: .command,
+                action: #selector(handleCommandSend(_:))
+            )
+            sendCommand.wantsPriorityOverSystemBehavior = true
+            commands.append(sendCommand)
+        }
+        if mentionsVisible, markedTextRange == nil {
+            commands.append(contentsOf: [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\t", UIKeyCommand.inputEscape].map {
+                let command = UIKeyCommand(input: $0, modifierFlags: [], action: #selector(chooseMention(_:)))
+                command.wantsPriorityOverSystemBehavior = true
+                return command
+            })
+        }
+        return commands + (super.keyCommands ?? [])
+    }
+    @objc private func handleCommandSend(_ key: UIKeyCommand) {
+        guard markedTextRange == nil else { return }
+        onCommandSend()
     }
     @objc private func chooseMention(_ key: UIKeyCommand) {
         guard markedTextRange == nil else { return }
@@ -211,6 +228,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
     var mentionCommand: (String) -> Bool = { _ in false }
     var mentionEditor = AppleMentionEditor()
     var onMarkedTextChange: (Bool) -> Void = { _ in }
+    var onCommandSend: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -232,6 +250,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         context.coordinator.parent = self
         view.mentionsVisible = mentionsVisible
         view.mentionCommand = mentionCommand
+        view.onCommandSend = onCommandSend
         view.pastedText = mentionEditor.pasted
         ChatComposerAccessibility.configure(view)
         let inkColor = UIColor(DesignTokens.contentColor)
@@ -780,7 +799,7 @@ struct ChatComposer<ModelControl: View>: View {
     }
 
     private var canSend: Bool {
-        isGenerating || (!isImportingAttachments && isEditable && (inputText.hasPrefix("/") || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
+        isGenerating || (!isImportingAttachments && isEditable && (ComposerCommand.parse(inputText)?.command != nil || !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty))
     }
 
     var body: some View {
@@ -932,7 +951,7 @@ struct ChatComposer<ModelControl: View>: View {
             }
             ChatPasteAwareEditor(
                 text: $inputText,
-                isEditable: true,
+                isEditable: isEditable,
                 focus: focus,
                 onPasteFiles: { onBeginAttachFiles()(.success($0)) },
                 onPasteFailure: { onBeginAttachFiles()(.failure($0)) },
@@ -941,6 +960,12 @@ struct ChatComposer<ModelControl: View>: View {
                 onMarkedTextChange: { marked in
                     if hasMarkedText != marked {
                         hasMarkedText = marked
+                    }
+                },
+                onCommandSend: {
+                    if canSend && !isGenerating {
+                        NolaHaptics.selection()
+                        onSend()
                     }
                 }
             )
@@ -1025,6 +1050,7 @@ struct ChatComposer<ModelControl: View>: View {
         Menu {
             Button {
                 guard !showPhotosPicker, !isImportingAttachments else { return }
+                cancelAttachmentPicker()
                 attachmentCompletion = onBeginAttachFiles()
                 dismissKeyboardForPicker()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
@@ -1040,6 +1066,7 @@ struct ChatComposer<ModelControl: View>: View {
             .accessibilityIdentifier("chat.composer.attach.photos")
 
             Button {
+                cancelAttachmentPicker()
                 attachmentCompletion = onBeginAttachFiles()
                 dismissKeyboardForPicker()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {

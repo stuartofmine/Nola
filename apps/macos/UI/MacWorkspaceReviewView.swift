@@ -429,8 +429,8 @@ struct MacWorkspaceReviewView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .help("Switch Git worktree or create a new isolated worktree")
-        .accessibilityLabel("Git Worktrees")
+        .help(String(localized: "Switch Git worktree or create a new isolated worktree"))
+        .accessibilityLabel(String(localized: "Git Worktrees"))
         .accessibilityIdentifier("mac-git-worktrees-menu")
     }
 

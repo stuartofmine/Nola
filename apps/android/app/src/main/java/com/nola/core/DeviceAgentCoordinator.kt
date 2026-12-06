@@ -1475,7 +1475,10 @@ class DeviceAgentCoordinator internal constructor(
             put(
                 "context_window",
                 buildJsonObject {
-                    put("context_window_tokens", config.contextWindowTokens ?: 128_000)
+                    put("context_window_tokens", AgentCoreContextPolicy.resolveContextWindow(config.contextWindowTokens))
+                    config.compactThresholdTokens?.takeIf { it >= 1_024 }?.let {
+                        put("compact_threshold_tokens", it)
+                    }
                     put("reserved_output_tokens", config.reservedOutputTokens)
                     put("auto_compact_percent", 80)
                     put("compaction_target_percent", 45)

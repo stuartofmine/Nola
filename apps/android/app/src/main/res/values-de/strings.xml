@@ -374,6 +374,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">Maximale Ausgabe</string>
     <string name="models_max_context">Maximaler Kontext</string>
+    <string name="models_compact_threshold">Komprimierungsschwelle</string>
+    <string name="models_compact_threshold_hint">Optional (1.024–4.000.000 Tokens; leer = Automatisch 75 %)</string>
+    <string name="models_compact_threshold_placeholder">Automatisch (75 %)</string>
     <string name="models_show_thinking">Denken anzeigen</string>
     <string name="models_show_thinking_desc">Verfügbare Zusammenfassungen der Überlegungen anzeigen. Der Denkaufwand bleibt unverändert.</string>
     <string name="models_custom_system_prompt">Benutzerdefinierter System-Prompt</string>

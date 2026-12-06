@@ -1727,9 +1727,11 @@ pub(super) fn dispatch_domain_command(
                                     .map(|mid| crate::config::ModelEntry {
                                         id: mid.to_string(),
                                         context_window: None,
+                                        compact_threshold_tokens: None,
                                         max_output_tokens: None,
                                         temperature: None,
                                         top_p: None,
+                                        top_k: None,
                                         reasoning_effort: None,
                                         capabilities: None,
                                     })
@@ -2153,12 +2155,14 @@ pub(super) fn dispatch_domain_command(
                                     .get("context_window")
                                     .and_then(|v| v.as_u64())
                                     .map(|n| n as usize),
+                                compact_threshold_tokens: None,
                                 max_output_tokens: m
                                     .get("output_limit")
                                     .and_then(|v| v.as_u64())
                                     .map(|n| n as usize),
                                 temperature: None,
                                 top_p: None,
+                                top_k: None,
                                 reasoning_effort: None,
                                 capabilities: None,
                             });
@@ -2281,9 +2285,11 @@ pub(super) fn dispatch_domain_command(
                         conn.models.push(crate::config::ModelEntry {
                             id: mid.to_string(),
                             context_window: None,
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         });
@@ -2463,12 +2469,14 @@ pub(super) fn dispatch_domain_command(
                                             .get("context_window")
                                             .and_then(|v| v.as_u64())
                                             .map(|n| n as usize),
+                                        compact_threshold_tokens: None,
                                         max_output_tokens: m
                                             .get("output_limit")
                                             .and_then(|v| v.as_u64())
                                             .map(|n| n as usize),
                                         temperature: None,
                                         top_p: None,
+                                        top_k: None,
                                         reasoning_effort: None,
                                         capabilities: None,
                                     })
@@ -2805,6 +2813,8 @@ pub(super) fn dispatch_domain_command(
                         "maxOutputTokens",
                         "context_window",
                         "maxContextLength",
+                        "compact_threshold_tokens",
+                        "compactThresholdTokens",
                         "reasoning_effort",
                     ] {
                         if let Some(v) = input.get(k) {

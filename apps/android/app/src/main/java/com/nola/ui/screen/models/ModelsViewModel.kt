@@ -71,6 +71,7 @@ data class ModelsUiState(
     val apiKey: String = "",
     val savingEndpoint: Boolean = false,
     val endpointSaveError: String? = null,
+    val editingApiConfig: com.nola.data.repository.ApiModelConfig? = null,
     val apiModel: String = "",
     val apiWireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
     val webHostUrl: String = "",
@@ -689,11 +690,23 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
+    fun openEditApiModel(model: ModelInfo) {
+        viewModelScope.launch {
+            val config = withContext(Dispatchers.IO) { modelRepo.getApiModelConfigFor(model) } ?: return@launch
+            _uiState.update { it.copy(editingApiConfig = config, endpointSaveError = null) }
+        }
+    }
+
+    fun dismissEditApiModel() {
+        _uiState.update { it.copy(editingApiConfig = null, endpointSaveError = null) }
+    }
+
     fun stopLocalModel() {
         viewModelScope.launch {
             localLlamaProvider.stopAsync()
             if (_uiState.value.selectedModelSource == ModelInfo.ModelSource.Local) {
                 modelService.usePlaceholder()
+                prefs.clearDefaultModelSelection()
                 _uiState.update { it.copy(selectedModelId = null, selectedModelSource = null) }
             }
         }

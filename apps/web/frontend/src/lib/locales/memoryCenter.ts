@@ -38,6 +38,8 @@ const entries: Record<string, string[]> = {
     confidence: ['可信度', 'Confidence', 'Konfidenz', 'Confianza', 'Confiance', '確信度', 'Уверенность', '信心度', '신뢰도'],
     source: ['来源', 'Source', 'Quelle', 'Fuente', 'Source', '出典', 'Источник', '來源', '출처'],
     limit: ['最多显示最近 2,000 条记忆，搜索及版本状态仅涵盖已加载记录。', 'Up to 2,000 recent memories. Search and revision status cover loaded records only.', 'Bis zu 2.000 aktuelle Erinnerungen. Suche und Revisionsstatus betreffen nur geladene Einträge.', 'Hasta 2000 recuerdos recientes. La búsqueda y el estado de revisión solo abarcan registros cargados.', 'Jusqu’à 2 000 souvenirs récents. Recherche et statut des révisions limités aux entrées chargées.', '最近の記憶を最大2,000件表示します。検索と改訂状態は読み込み済みの記録のみが対象です。', 'До 2000 последних записей. Поиск и статус версий охватывают только загруженные записи.', '最多顯示最近 2,000 筆記憶，搜尋與修訂狀態僅涵蓋已載入的紀錄。', '최근 메모리 최대 2,000개를 표시합니다. 검색 및 버전 상태는 불러온 항목에만 적용됩니다.'],
+    noMemories: ['暂无已保存的记忆。', 'No memories saved yet.', 'Noch keine Erinnerungen gespeichert.', 'Aún no hay memorias guardadas.', 'Aucun souvenir enregistré pour le moment.', '保存された記憶はまだありません。', 'Сохранённых воспоминаний пока нет.', '尚無已儲存的記憶。', '저장된 메모리가 아직 없습니다.'],
+    clearSearch: ['清除搜索', 'Clear search', 'Suche leeren', 'Borrar búsqueda', 'Effacer la recherche', '検索をクリア', 'Очистить поиск', '清除搜尋', '검색 지우기'],
 };
 export const memoryCenterMessages = Object.fromEntries(languages.map((language, index) => [language,
     Object.fromEntries(Object.entries(entries).map(([key, values]) => [`memoryCenter.${key}`, values[index]])),

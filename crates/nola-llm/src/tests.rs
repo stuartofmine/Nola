@@ -39,9 +39,11 @@ fn sample_route(protocol: ModelProtocol) -> ModelRouteConfig {
         model: "test-model".into(),
         api_key: "test-key".into(),
         context_window: 262_144,
+        compact_threshold_tokens: None,
         max_output_tokens: Some(32_768),
         temperature: Some(0.2),
         top_p: Some(0.95),
+        top_k: None,
         capabilities: ModelCapabilities {
             tool_calls: true,
             image_input: true,

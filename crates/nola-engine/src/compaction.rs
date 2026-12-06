@@ -134,6 +134,17 @@ pub(crate) fn compact_history_budgeted(
     summarizer: &dyn Fn(&[HistoryMessage], usize) -> Option<String>,
     force: bool,
 ) -> CompactionReport {
+    compact_history_with_flush(history, budget, fixed_overhead_tokens, summarizer, None, force)
+}
+
+pub(crate) fn compact_history_with_flush(
+    history: &mut Vec<HistoryMessage>,
+    budget: ContextBudget,
+    fixed_overhead_tokens: usize,
+    summarizer: &dyn Fn(&[HistoryMessage], usize) -> Option<String>,
+    on_before_fold: Option<&dyn Fn(&[HistoryMessage])>,
+    force: bool,
+) -> CompactionReport {
     let tokens_before = estimate_history_tokens(history);
     let trigger = budget.history_budget(fixed_overhead_tokens, budget.auto_compact_threshold());
     let target = budget.history_budget(fixed_overhead_tokens, budget.compact_target_tokens());
@@ -286,24 +297,41 @@ pub(crate) fn compact_history_budgeted(
     }
 
     // --- Tier 2: Structured Working-State Summary Compaction ---
+    // Dynamically select the split point by tail token budget (~28% of target history budget,
+    // or ~12% under force compaction) while strictly preserving atomic Assistant+Tool pairs.
     let mut summary_compacted_messages = 0usize;
     let mut lineage: Option<CompactionSummaryMetadata> = None;
-    let keep_recent = if force { 2 } else { 6 }.min(history.len().saturating_sub(1));
-    let mut split_idx = history.len().saturating_sub(keep_recent);
-    // Avoid splitting between an Assistant tool_calls turn and its matching Tool results!
-    while split_idx > 0 && matches!(history.get(split_idx), Some(HistoryMessage::Tool { .. })) {
-        split_idx -= 1;
-    }
+    let tail_budget_tokens = if force {
+        (target / 10).max(128)
+    } else {
+        ((target * 25) / 100).min(hard_limit / 2).max(256)
+    };
+    let min_keep = if force { 2 } else { 4 };
+    let max_keep = if force {
+        2
+    } else {
+        (history.len() / 2).clamp(min_keep, 10)
+    };
+    let split_idx = choose_tail_split_index(history, tail_budget_tokens, min_keep, max_keep);
     if split_idx >= 2 && !matches!(history.get(split_idx), Some(HistoryMessage::Tool { .. })) {
         let old_slice = &history[..split_idx];
+        if let Some(flush) = on_before_fold {
+            flush(old_slice);
+        }
         let meta = CompactionSummaryMetadata::from_slice(0, old_slice);
+        let ledger = extract_working_state_ledger(old_slice);
         let total_target = tokens_before.saturating_add(fixed_overhead_tokens) / 2;
         let retained = summarized_history(history, split_idx, &meta, "");
-        let summary_budget = total_target.saturating_sub(fixed_overhead_tokens)
-            .saturating_sub(estimate_history_tokens(&retained)).clamp(1, 2048);
-        let summary_text = summarizer(old_slice, summary_budget)
+        let summary_budget = total_target
+            .saturating_sub(fixed_overhead_tokens)
+            .saturating_sub(estimate_history_tokens(&retained))
+            .clamp(1, 2048);
+        let summary_text = match summarizer(old_slice, summary_budget)
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| deterministic_ledger_summary(old_slice));
+        {
+            Some(llm_text) => format_merged_working_state_summary(&ledger, Some(&llm_text)),
+            None => format_merged_working_state_summary(&ledger, None),
+        };
 
         let candidate = summarized_history(history, split_idx, &meta, &summary_text);
 
@@ -347,8 +375,12 @@ pub(crate) fn compact_history_budgeted(
             cut -= 1;
         }
         if cut >= 1 && !matches!(history.get(cut), Some(HistoryMessage::Tool { .. })) {
+            if let Some(flush) = on_before_fold {
+                flush(&history[..cut]);
+            }
             let meta = CompactionSummaryMetadata::from_slice(0, &history[..cut]);
-            let summary_text = deterministic_ledger_summary(&history[..cut]);
+            let ledger = extract_working_state_ledger(&history[..cut]);
+            let summary_text = format_merged_working_state_summary(&ledger, None);
             let trimmed = summarized_history(history, cut, &meta, &summary_text);
             if estimate_history_tokens(&trimmed) < current_tokens {
                 *history = trimmed;
@@ -565,14 +597,147 @@ fn shrink_tool_message(
     true
 }
 
-fn deterministic_ledger_summary(slice: &[HistoryMessage]) -> String {
-    let mut initial_goal: Option<String> = None;
+/// Choose a Tier-2 compaction split index by retaining a recent tail up to `tail_token_budget`
+/// (and at least `min_keep_messages` when history allows), without ever splitting an
+/// `Assistant(tool_calls)` from its matching `Tool` result messages.
+fn choose_tail_split_index(
+    history: &[HistoryMessage],
+    tail_token_budget: usize,
+    min_keep_messages: usize,
+    max_keep_messages: usize,
+) -> usize {
+    if history.len() <= min_keep_messages {
+        return 0;
+    }
+    let max_keep = max_keep_messages.max(min_keep_messages).min(history.len().saturating_sub(2));
+    if max_keep == 0 {
+        return 0;
+    }
+    let mut kept_tokens = 0usize;
+    let mut kept_msgs = 0usize;
+    let mut split_idx = history.len();
+    for idx in (0..history.len()).rev() {
+        if kept_msgs >= max_keep {
+            break;
+        }
+        let tok = estimate_history_message_tokens(&history[idx]);
+        if kept_msgs >= min_keep_messages && kept_tokens.saturating_add(tok) > tail_token_budget {
+            break;
+        }
+        kept_tokens = kept_tokens.saturating_add(tok);
+        kept_msgs += 1;
+        split_idx = idx;
+        if kept_msgs >= min_keep_messages
+            && kept_tokens >= tail_token_budget / 2
+            && matches!(history[idx], HistoryMessage::User { .. })
+            && idx >= 2
+        {
+            break;
+        }
+    }
+    // Never leave fewer than 2 messages to fold, and never orphan a Tool message.
+    while split_idx > 0 && matches!(history.get(split_idx), Some(HistoryMessage::Tool { .. })) {
+        split_idx -= 1;
+    }
+    split_idx
+}
+
+const WORKING_STATE_OPEN: &str = "<working_state_json>";
+const WORKING_STATE_CLOSE: &str = "</working_state_json>";
+
+/// Structured rolling working-state ledger carried forward losslessly across N compactions,
+/// eliminating "photocopy of a photocopy" drift on long multi-step sessions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct WorkingStateLedger {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    narrative: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    files_modified: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    files_read: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    output_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    commands: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
+    #[serde(default)]
+    compacted_message_total: usize,
+}
+
+impl WorkingStateLedger {
+    fn merge_prior(&mut self, prior: WorkingStateLedger) {
+        if self.goal.is_none() {
+            self.goal = prior.goal;
+        }
+        if self.narrative.is_none() {
+            self.narrative = prior.narrative;
+        }
+        for c in prior.constraints {
+            push_unique_bounded(&mut self.constraints, c, 10);
+        }
+        self.files_modified.extend(prior.files_modified);
+        self.files_read.extend(prior.files_read);
+        self.output_ids.extend(prior.output_ids);
+        for cmd in prior.commands {
+            push_unique_bounded(&mut self.commands, cmd, 10);
+        }
+        for err in prior.errors {
+            push_unique_bounded(&mut self.errors, err, 6);
+        }
+        self.compacted_message_total = self
+            .compacted_message_total
+            .saturating_add(prior.compacted_message_total);
+    }
+}
+
+fn push_unique_bounded(vec: &mut Vec<String>, val: String, max_len: usize) {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if vec.iter().any(|existing| existing == trimmed) {
+        return;
+    }
+    vec.push(trimmed.to_string());
+    if vec.len() > max_len {
+        let drop_n = vec.len() - max_len;
+        vec.drain(..drop_n);
+    }
+}
+
+fn is_constraint_directive(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("must ")
+        || lower.contains("never ")
+        || lower.contains("do not ")
+        || lower.contains("don't ")
+        || lower.contains("prefer ")
+        || lower.contains("always ")
+        || text.contains("必须")
+        || text.contains("不要")
+        || text.contains("不能")
+        || text.contains("记住")
+        || text.contains("偏好")
+        || text.contains("统一")
+}
+
+fn parse_prior_working_state(content: &str) -> Option<WorkingStateLedger> {
+    let start = content.find(WORKING_STATE_OPEN)? + WORKING_STATE_OPEN.len();
+    let end = content[start..].find(WORKING_STATE_CLOSE)? + start;
+    serde_json::from_str::<WorkingStateLedger>(content[start..end].trim()).ok()
+}
+
+fn extract_working_state_ledger(slice: &[HistoryMessage]) -> WorkingStateLedger {
+    let mut ledger = WorkingStateLedger::default();
     let mut prior_highlights: Vec<String> = Vec::new();
-    let mut files_touched: BTreeSet<String> = BTreeSet::new();
-    let mut files_read: BTreeSet<String> = BTreeSet::new();
-    let mut commands: Vec<String> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
+    let mut folded_fresh = 0usize;
 
     for (idx, msg) in slice.iter().enumerate() {
         match msg {
@@ -582,32 +747,39 @@ fn deterministic_ledger_summary(slice: &[HistoryMessage]) -> String {
                     .strip_prefix("<compacted_history_summary>")
                     .and_then(|s| s.strip_suffix("</compacted_history_summary>"))
                 {
-                    for l in inner.lines().map(str::trim).filter(|l| !l.is_empty()).take(14) {
-                        prior_highlights.push(l.chars().take(180).collect());
+                    if let Some(prior) = parse_prior_working_state(inner) {
+                        ledger.merge_prior(prior);
+                    } else {
+                        for l in inner.lines().map(str::trim).filter(|l| !l.is_empty()).take(10) {
+                            if !l.starts_with("[lineage:") {
+                                prior_highlights.push(l.chars().take(180).collect());
+                            }
+                        }
                     }
-                } else if idx == 0 && initial_goal.is_none() {
-                    let goal: String = content
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(500)
-                        .collect();
-                    initial_goal = Some(goal);
                 } else {
-                    let snippet: String = content
+                    folded_fresh += 1;
+                    let flat: String = content
                         .lines()
                         .map(str::trim)
                         .filter(|l| !l.is_empty())
                         .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(200)
-                        .collect();
-                    if !snippet.is_empty() {
-                        notes.push(format!("User: {snippet}"));
+                        .join(" ");
+                    if idx == 0 && ledger.goal.is_none() && !flat.is_empty() {
+                        ledger.goal = Some(flat.chars().take(500).collect());
+                    } else if !flat.is_empty() {
+                        if is_constraint_directive(&flat) {
+                            push_unique_bounded(
+                                &mut ledger.constraints,
+                                flat.chars().take(200).collect(),
+                                10,
+                            );
+                        } else {
+                            push_unique_bounded(
+                                &mut ledger.notes,
+                                format!("User: {}", flat.chars().take(180).collect::<String>()),
+                                8,
+                            );
+                        }
                     }
                 }
             }
@@ -616,28 +788,36 @@ fn deterministic_ledger_summary(slice: &[HistoryMessage]) -> String {
                 tool_calls,
                 ..
             } => {
+                folded_fresh += 1;
                 for tc in tool_calls {
                     if tc.name == "bash" {
                         if let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str()) {
-                            let short: String = cmd.lines().next().unwrap_or("").chars().take(100).collect();
-                            commands.push(short);
+                            let short: String =
+                                cmd.lines().next().unwrap_or("").chars().take(100).collect();
+                            push_unique_bounded(&mut ledger.commands, short, 10);
                         }
                     } else if matches!(
                         tc.name.as_str(),
                         "write_file" | "edit_file" | "multi_edit_file" | "delete_file"
                     ) {
                         if let Some(p) = tc.arguments.get("path").and_then(|v| v.as_str()) {
-                            files_touched.insert(p.to_string());
+                            ledger.files_modified.insert(p.to_string());
                         }
                     } else if tc.name == "read_file" {
                         if let Some(p) = tc.arguments.get("path").and_then(|v| v.as_str()) {
-                            files_read.insert(p.to_string());
+                            ledger.files_read.insert(p.to_string());
                         }
                     }
                 }
                 if tool_calls.is_empty() && !content.trim().is_empty() {
-                    let first: String = content.lines().next().unwrap_or("").chars().take(160).collect();
-                    notes.push(format!("Assistant: {first}"));
+                    let first: String = content
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(160)
+                        .collect();
+                    push_unique_bounded(&mut ledger.notes, format!("Assistant: {first}"), 8);
                 }
             }
             HistoryMessage::Tool {
@@ -646,45 +826,115 @@ fn deterministic_ledger_summary(slice: &[HistoryMessage]) -> String {
                 is_error,
                 ..
             } => {
+                folded_fresh += 1;
                 let val = payload.to_model_value();
+                if let Some(oid) = val.get("output_id").and_then(|v| v.as_str()) {
+                    ledger.output_ids.insert(format!("{tool_name}:{oid}"));
+                }
                 if *is_error {
                     let summary: String = payload.ui_summary().chars().take(140).collect();
-                    errors.push(format!("{tool_name}: {summary}"));
-                } else if let Some(oid) = val.get("output_id").and_then(|v| v.as_str()) {
-                    notes.push(format!("Spilled {tool_name} output_id={oid}"));
+                    push_unique_bounded(&mut ledger.errors, format!("{tool_name}: {summary}"), 6);
                 }
             }
         }
     }
 
-    let mut sections = vec![format!("Compacted {} earlier messages:", slice.len())];
-    if let Some(goal) = initial_goal {
-        sections.push(format!("Goal: {goal}"));
+    ledger.compacted_message_total = ledger.compacted_message_total.saturating_add(folded_fresh);
+    for h in prior_highlights {
+        push_unique_bounded(&mut ledger.notes, h, 8);
     }
-    if !prior_highlights.is_empty() {
-        sections.push("Prior Summary:".into());
-        for h in prior_highlights.into_iter().take(12) {
-            sections.push(format!("  {h}"));
-        }
+    ledger
+}
+
+fn format_merged_working_state_summary(
+    ledger: &WorkingStateLedger,
+    llm_narrative: Option<&str>,
+) -> String {
+    let mut sections = Vec::new();
+    let effective_narrative = llm_narrative
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| ledger.narrative.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+    let has_llm = effective_narrative.is_some();
+    if let Some(narrative) = effective_narrative {
+        sections.push(narrative.to_string());
+    } else {
+        sections.push(format!(
+            "Compacted {} earlier messages:",
+            ledger.compacted_message_total
+        ));
     }
-    if !files_touched.is_empty() {
-        let list: Vec<&str> = files_touched.iter().take(20).map(String::as_str).collect();
+    if let Some(ref goal) = ledger.goal {
+        let clipped_goal: String = if has_llm {
+            goal.chars().take(240).collect()
+        } else {
+            goal.clone()
+        };
+        sections.push(format!("Goal: {clipped_goal}"));
+    }
+    if !ledger.constraints.is_empty() {
+        sections.push(format!("Constraints: {}", ledger.constraints.join(" | ")));
+    }
+    if !ledger.files_modified.is_empty() {
+        let list: Vec<&str> = ledger
+            .files_modified
+            .iter()
+            .take(24)
+            .map(String::as_str)
+            .collect();
         sections.push(format!("Files Modified: {}", list.join(", ")));
     }
-    if !files_read.is_empty() {
-        let list: Vec<&str> = files_read.iter().take(20).map(String::as_str).collect();
+    if !has_llm && !ledger.files_read.is_empty() {
+        let list: Vec<&str> = ledger
+            .files_read
+            .iter()
+            .take(20)
+            .map(String::as_str)
+            .collect();
         sections.push(format!("Files Read: {}", list.join(", ")));
     }
-    if !commands.is_empty() {
-        let recent_cmds: Vec<&str> = commands.iter().rev().take(8).rev().map(String::as_str).collect();
-        sections.push(format!("Recent Commands: {}", recent_cmds.join(" ; ")));
+    if !ledger.output_ids.is_empty() {
+        let list: Vec<&str> = ledger
+            .output_ids
+            .iter()
+            .take(12)
+            .map(String::as_str)
+            .collect();
+        sections.push(format!("Spilled Output IDs: {}", list.join(", ")));
     }
-    if !errors.is_empty() {
-        let recent_errs: Vec<&str> = errors.iter().rev().take(5).rev().map(String::as_str).collect();
-        sections.push(format!("Errors Seen: {}", recent_errs.join(" | ")));
+    if !has_llm {
+        if !ledger.commands.is_empty() {
+            sections.push(format!("Recent Commands: {}", ledger.commands.join(" ; ")));
+        }
+        if !ledger.errors.is_empty() {
+            sections.push(format!("Errors Seen: {}", ledger.errors.join(" | ")));
+        }
+        for n in &ledger.notes {
+            sections.push(format!("- {n}"));
+        }
     }
-    for n in notes.into_iter().rev().take(6).rev() {
-        sections.push(format!("- {n}"));
+    // Embed a lean machine-readable hard-fact anchor (excluding verbose prose notes/commands)
+    // so repeated compactions merge Goal/Constraints/Modified Files/Output IDs losslessly.
+    let anchor = WorkingStateLedger {
+        goal: ledger.goal.as_ref().map(|g| g.chars().take(240).collect()),
+        narrative: effective_narrative.map(|n| n.chars().take(600).collect()),
+        constraints: ledger.constraints.clone(),
+        files_modified: ledger.files_modified.clone(),
+        files_read: if has_llm {
+            BTreeSet::new()
+        } else {
+            ledger.files_read.iter().take(12).cloned().collect()
+        },
+        output_ids: ledger.output_ids.clone(),
+        commands: Vec::new(),
+        errors: ledger.errors.iter().rev().take(3).rev().cloned().collect(),
+        notes: Vec::new(),
+        compacted_message_total: ledger.compacted_message_total,
+    };
+    if let Ok(state_json) = serde_json::to_string(&anchor) {
+        sections.push(format!(
+            "{WORKING_STATE_OPEN}{state_json}{WORKING_STATE_CLOSE}"
+        ));
     }
     sections.join("\n")
 }
@@ -1008,6 +1258,120 @@ mod compaction_pairing_tests {
             by_id("r5").get("reason").and_then(Value::as_str),
             Some("superseded_by_newer_read_or_edit"),
             "earlier read must be superseded by later edit_file"
+        );
+    }
+
+    #[test]
+    fn multi_round_compaction_preserves_working_state_goal_constraints_files_and_fires_flush() {
+        let mut history = vec![
+            HistoryMessage::User {
+                content: "Refactor payment gateway with zero downtime".into(),
+                media: vec![],
+            },
+            HistoryMessage::User {
+                content: "记住：必须保持向后兼容，不要破坏 v1 API 契约。".into(),
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: "Editing core module ".to_string() + &"details ".repeat(900),
+                reasoning: None,
+                tool_calls: vec![make_tool_call("c1", "edit_file", "src/payments/gateway.rs")],
+                continuation: None,
+            },
+            HistoryMessage::Tool {
+                call_id: "c1".into(),
+                tool_name: "edit_file".into(),
+                payload: ToolModelPayload::structured(
+                    json!({"path": "src/payments/gateway.rs", "output_id": "out-pay-01"}),
+                    "Edited gateway.rs",
+                ),
+                is_error: false,
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: "Adding tests ".to_string() + &"analysis ".repeat(900),
+                reasoning: None,
+                tool_calls: vec![make_tool_call("c2", "write_file", "src/payments/tests.rs")],
+                continuation: None,
+            },
+            HistoryMessage::Tool {
+                call_id: "c2".into(),
+                tool_name: "write_file".into(),
+                payload: ToolModelPayload::text("ok"),
+                is_error: false,
+                media: vec![],
+            },
+            HistoryMessage::User {
+                content: "Now verify latency benchmarks".into(),
+                media: vec![],
+            },
+            HistoryMessage::Assistant {
+                content: "Running benchmarks now.".into(),
+                reasoning: None,
+                tool_calls: vec![],
+                continuation: None,
+            },
+        ];
+
+        let flushed_count = std::sync::atomic::AtomicUsize::new(0);
+        let on_flush = |slice: &[HistoryMessage]| {
+            flushed_count.fetch_add(slice.len(), std::sync::atomic::Ordering::SeqCst);
+        };
+        let budget = ContextBudget::for_window(4_096, false);
+        let r1 = compact_history_with_flush(
+            &mut history,
+            budget,
+            1_200,
+            &|_, _| Some("Phase 1 refactored payment gateway.".into()),
+            Some(&on_flush),
+            false,
+        );
+        assert!(r1.summary_compacted_messages > 0);
+        assert!(flushed_count.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        assert_valid_tool_call_pairing(&history);
+
+        // Append more turns and trigger a SECOND compaction (simulating long multi-compaction session)
+        for i in 0..4 {
+            history.push(HistoryMessage::User {
+                content: format!("Follow-up step {i}: {}", "benchmark log ".repeat(350)),
+                media: vec![],
+            });
+            history.push(HistoryMessage::Assistant {
+                content: format!("Completed step {i}."),
+                reasoning: None,
+                tool_calls: vec![],
+                continuation: None,
+            });
+        }
+        let r2 = compact_history_with_flush(
+            &mut history,
+            budget,
+            1_200,
+            &|_, _| Some("Phase 2 completed benchmark sweep.".into()),
+            Some(&on_flush),
+            false,
+        );
+        assert!(r2.summary_compacted_messages > 0);
+        assert_valid_tool_call_pairing(&history);
+
+        let HistoryMessage::User { content: summary_text, .. } = &history[0] else {
+            panic!("first message after compaction must be summary");
+        };
+        assert!(
+            summary_text.contains("Refactor payment gateway with zero downtime"),
+            "original goal MUST survive 2nd compaction: {summary_text}"
+        );
+        assert!(
+            summary_text.contains("向后兼容"),
+            "explicit Chinese constraint MUST survive 2nd compaction: {summary_text}"
+        );
+        assert!(
+            summary_text.contains("src/payments/gateway.rs"),
+            "modified file path MUST survive 2nd compaction: {summary_text}"
+        );
+        assert!(
+            summary_text.contains("out-pay-01"),
+            "spilled output_id MUST survive 2nd compaction: {summary_text}"
         );
     }
 }

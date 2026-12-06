@@ -39,7 +39,7 @@
         requestedQuery = key;
         controller?.abort(); const request = new AbortController(); controller = request;
         loading = true; error = '';
-        if (snapshotQuery !== key) { entries = []; cursor = null; }
+        if (snapshotQuery !== key) { cursor = null; }
         try {
             const response = await api<ActivityPage>('/api/activity', {method: 'POST', signal: request.signal,
                 body: JSON.stringify({source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40})});
@@ -47,15 +47,15 @@
                 entries = more ? Array.from(new Map([...entries, ...response.entries].map(entry => [entry.run_id, entry])).values()) : response.entries;
                 cursor = response.next_cursor; snapshotQuery = key;
             }
-        } catch (cause) { if (!disposed && !request.signal.aborted && queryKey() === key) { error = activityErrorKey(cause); retryMore = more; } }
+        } catch (cause) { if (!disposed && !request.signal.aborted && queryKey() === key) { error = activityErrorKey(cause); retryMore = more; if (snapshotQuery !== key) entries = []; } }
         finally { if (!disposed && !request.signal.aborted && requestedQuery === key) loading = false; }
     }
     $effect(() => {
         const key = activityQueryKey(source, needsResponse, query);
-        // Clear a different query immediately, including its pagination, while
-        // preserving the last successful snapshot for same-query refreshes.
+        // Keep previous entries visible during search debounce (with aria-busy)
+        // while clearing stale pagination cursor for a different query.
         untrack(() => {
-            if (snapshotQuery !== key) { entries = []; cursor = null; }
+            if (snapshotQuery !== key) { cursor = null; }
             error = ''; loading = true;
         });
         pendingRefresh = setTimeout(() => { void untrack(() => load()); }, 200);
@@ -99,7 +99,7 @@
         return () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); };
     });
 </script>
-<div class="activity-list" class:full>
+<div class="activity-list" class:full class:is-refreshing={loading && entries.length > 0} aria-busy={loading}>
     <p class="muted scope">{t($locale, 'activity.localScope')}</p>
     <div class="filters">
         <label>{t($locale, 'activity.source')}<select bind:value={source}>
@@ -163,6 +163,7 @@
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
     .activity-list { display: grid; gap: 14px; min-width: 0; }
+    .activity-list.is-refreshing .activity-row { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
     .full { width: 100%; }
     .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
     label { display: grid; gap: 6px; }

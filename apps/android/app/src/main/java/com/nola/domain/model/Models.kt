@@ -84,7 +84,8 @@ data class ConversationMessage(
 @Serializable
 enum class ModelWireProtocol(val wireValue: String) {
     @SerialName("chat_completions") ChatCompletions("chat_completions"),
-    @SerialName("responses") Responses("responses");
+    @SerialName("responses") Responses("responses"),
+    @SerialName("anthropic") Anthropic("anthropic");
 
     companion object {
         fun fromWireValue(value: String): ModelWireProtocol? = entries.firstOrNull { it.wireValue == value }
@@ -138,7 +139,8 @@ data class ModelParameters(
     val topP: Float = 0.9f,
     val topK: Int? = null,
     @kotlinx.serialization.SerialName("maxOutputTokens") val maxCompletionTokens: Int = 16_384,
-    @kotlinx.serialization.SerialName("maxContextLength") val maxContextTokens: Int = 65536,
+    @kotlinx.serialization.SerialName("maxContextLength") val maxContextTokens: Int = 262_144,
+    @kotlinx.serialization.SerialName("compactThresholdTokens") val compactThresholdTokens: Int? = null,
     val presencePenalty: Double = 0.0,
     val frequencyPenalty: Double = 0.0,
     val repetitionPenalty: Double? = null,
@@ -495,7 +497,7 @@ data class HostAgentPermissionRequest(
     val deviceBridge: Boolean = false,
     val permissionInstructions: List<com.nola.core.AgentPermissionInstruction> = emptyList(),
     val safeReviewText: String? = null,
-    val supportsIntervention: Boolean = true,
+    val supportsIntervention: Boolean = false,
 )
 
 /** Current Core timestamp contract. Numeric historical payloads are rejected. */

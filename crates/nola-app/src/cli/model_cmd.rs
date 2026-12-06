@@ -170,6 +170,11 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                     }
                 }
             }
+            crate::model_catalog::enrich_catalog_with_known_metadata(
+                &mut discovered,
+                &conn.endpoint,
+                cfg.network_policy.as_deref() != Some("deny"),
+            );
             if save_discovered && !discovered_ids.is_empty() {
                 let mut updated_cfg = cfg.clone();
                 if let Some(c) = updated_cfg
@@ -178,14 +183,36 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                     .iter_mut()
                     .find(|c| c.id == conn.id)
                 {
-                    for mid in &discovered_ids {
-                        if !c.models.iter().any(|m| m.id == *mid) {
+                    for item in &discovered {
+                        let Some(mid) = item.get("id").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let discovered_ctx = item
+                            .get("context_window")
+                            .and_then(|v| v.as_u64())
+                            .map(|n| n as usize)
+                            .filter(|&n| n >= 512);
+                        let discovered_out = item
+                            .get("output_limit")
+                            .and_then(|v| v.as_u64())
+                            .map(|n| n as usize)
+                            .filter(|&n| n > 0);
+                        if let Some(existing) = c.models.iter_mut().find(|m| m.id == mid) {
+                            if existing.context_window.is_none() {
+                                existing.context_window = discovered_ctx;
+                            }
+                            if existing.max_output_tokens.is_none() {
+                                existing.max_output_tokens = discovered_out;
+                            }
+                        } else {
                             c.models.push(ModelEntry {
-                                id: mid.clone(),
-                                context_window: None,
-                                max_output_tokens: None,
+                                id: mid.to_string(),
+                                context_window: discovered_ctx,
+                                compact_threshold_tokens: None,
+                                max_output_tokens: discovered_out,
                                 temperature: None,
                                 top_p: None,
+                                top_k: None,
                                 reasoning_effort: None,
                                 capabilities: None,
                             });
@@ -363,9 +390,11 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                         existing.models.push(ModelEntry {
                             id: mid.clone(),
                             context_window: None,
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         });
@@ -379,9 +408,11 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                         vec![ModelEntry {
                             id: mid.clone(),
                             context_window: None,
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         }]
@@ -1908,9 +1939,11 @@ pub(super) fn perform_text_generation_probe(
         api_key: api_key.to_string(),
         model: model_id.to_string(),
         context_window: 32_768,
+        compact_threshold_tokens: None,
         max_output_tokens: Some(PROBE_OUTPUT_TOKENS),
         temperature: None,
         top_p: None,
+        top_k: None,
         reasoning_effort: None,
         prompt_cache_key: None,
         capabilities: nola_types::ModelCapabilities::default(),

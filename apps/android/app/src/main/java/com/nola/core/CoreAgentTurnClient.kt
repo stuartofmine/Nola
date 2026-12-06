@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: Apache-2.0
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
+package com.nola.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Normalized events and interactive host callback requests emitted by the unified
+ * Rust Core `AgentEngine` turn pump (`nola_core_agent_turn_*`).
+ */
+sealed interface CoreAgentTurnEvent {
+    data class SessionStarted(val sessionId: String, val runId: String, val model: String) : CoreAgentTurnEvent
+    data class TextDelta(val delta: String) : CoreAgentTurnEvent
+    data class ReasoningDelta(val delta: String) : CoreAgentTurnEvent
+    data object StreamReset : CoreAgentTurnEvent
+    data class ToolStarted(
+        val callId: String,
+        val name: String,
+        val arguments: JsonElement?,
+        val displayCategory: String?,
+        val isPlumbing: Boolean,
+    ) : CoreAgentTurnEvent
+
+    data class ToolFinished(
+        val callId: String,
+        val name: String,
+        val isError: Boolean,
+        val summary: String,
+        val fullOutputRef: String?,
+    ) : CoreAgentTurnEvent
+
+    data class Compacted(
+        val tokensBefore: Int,
+        val tokensAfter: Int,
+        val microTools: Int,
+        val summaryMessages: Int,
+    ) : CoreAgentTurnEvent
+
+    data class JournalCommitted(val frame: JsonObject) : CoreAgentTurnEvent
+
+    /** On-device inference callback (ONLY fired when `route.mode == "local_host"`). */
+    data class LocalModelRequest(val requestId: String, val payload: JsonObject) : CoreAgentTurnEvent
+
+    /** OS-native device tool callback (Calendar, Location, Clipboard, etc.). */
+    data class DeviceToolRequest(
+        val requestId: String,
+        val toolName: String,
+        val arguments: JsonObject,
+        val readOnly: Boolean,
+    ) : CoreAgentTurnEvent
+
+    /** Native permission / approval confirmation callback. */
+    data class ApprovalRequest(
+        val requestId: String,
+        val tool: String,
+        val arguments: JsonElement?,
+        val reason: String,
+    ) : CoreAgentTurnEvent
+
+    /** Interactive user question callback from `request_user_input`. */
+    data class UserQuestion(
+        val requestId: String,
+        val question: String,
+        val options: List<String>,
+    ) : CoreAgentTurnEvent
+
+    data class TurnCompleted(
+        val sessionId: String,
+        val runId: String,
+        val steps: Int,
+        val finalText: String,
+        val stopReason: String?,
+        val cancelled: Boolean,
+        val usage: JsonObject?,
+    ) : CoreAgentTurnEvent
+
+    data class TurnFailed(
+        val error: String,
+        val canonicalError: CanonicalError?,
+        val cancelled: Boolean,
+    ) : CoreAgentTurnEvent
+}
+
+/**
+ * Active handle for a Core-owned `AgentEngine` multi-step turn pump.
+ * Safe to cancel from any thread; guaranteed to free native memory on completion or cancellation.
+ */
+class CoreAgentTurnSession internal constructor(
+    private val handle: Long,
+) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun respond(payload: JsonObject): Boolean {
+        if (closed.get() || handle == 0L) return false
+        val raw = AgentCoreNative.nativeAgentTurnRespond(
+            handle,
+            payload.toString().toByteArray(Charsets.UTF_8),
+        ) ?: return false
+        val obj = runCatching {
+            json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
+        }.getOrNull()
+        return obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+    }
+
+    fun respondApproval(requestId: String, approved: Boolean): Boolean = respond(
+        buildJsonObject {
+            put("request_id", requestId)
+            put("approved", approved)
+        },
+    )
+
+    fun respondDeviceTool(
+        requestId: String,
+        output: JsonElement,
+        isError: Boolean = false,
+        errorCode: String? = null,
+    ): Boolean = respond(
+        buildJsonObject {
+            put("request_id", requestId)
+            put("is_error", isError)
+            put("output", output)
+            if (!errorCode.isNullOrBlank()) put("error_code", errorCode)
+        },
+    )
+
+    fun respondUserQuestion(requestId: String, answer: String?, cancelled: Boolean = false): Boolean = respond(
+        buildJsonObject {
+            put("request_id", requestId)
+            put("cancelled", cancelled)
+            if (answer != null) put("answer", answer)
+        },
+    )
+
+    fun cancel() {
+        if (!closed.get() && handle != 0L) {
+            AgentCoreNative.nativeAgentTurnCancel(handle)
+        }
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true) && handle != 0L) {
+            AgentCoreNative.nativeAgentTurnCancel(handle)
+            AgentCoreNative.nativeAgentTurnFree(handle)
+        }
+    }
+
+    fun events(pollWaitMs: Int = 200): Flow<CoreAgentTurnEvent> = flow {
+        try {
+            while (!closed.get()) {
+                currentCoroutineContext().ensureActive()
+                val raw = AgentCoreNative.nativeAgentTurnPoll(handle, pollWaitMs) ?: break
+                val obj = runCatching {
+                    json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
+                }.getOrNull() ?: continue
+                when (obj["kind"]?.jsonPrimitive?.contentOrNull) {
+                    "idle", "engine_turn_completed" -> continue
+                    "eof" -> break
+                    "session_started" -> emit(
+                        CoreAgentTurnEvent.SessionStarted(
+                            sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            runId = obj["run_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            model = obj["model"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        ),
+                    )
+                    "text_delta" -> {
+                        val delta = obj["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (delta.isNotEmpty()) emit(CoreAgentTurnEvent.TextDelta(delta))
+                    }
+                    "reasoning_delta" -> {
+                        val delta = obj["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (delta.isNotEmpty()) emit(CoreAgentTurnEvent.ReasoningDelta(delta))
+                    }
+                    "stream_reset" -> emit(CoreAgentTurnEvent.StreamReset)
+                    "tool_started" -> {
+                        val meta = obj["meta"] as? JsonObject
+                        emit(
+                            CoreAgentTurnEvent.ToolStarted(
+                                callId = obj["call_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                arguments = obj["arguments"],
+                                displayCategory = meta?.get("display_category")?.jsonPrimitive?.contentOrNull,
+                                isPlumbing = meta?.get("is_plumbing")?.jsonPrimitive?.booleanOrNull == true,
+                            ),
+                        )
+                    }
+                    "tool_finished" -> emit(
+                        CoreAgentTurnEvent.ToolFinished(
+                            callId = obj["call_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull == true,
+                            summary = obj["summary"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            fullOutputRef = obj["full_output_ref"]?.jsonPrimitive?.contentOrNull,
+                        ),
+                    )
+                    "compacted" -> emit(
+                        CoreAgentTurnEvent.Compacted(
+                            tokensBefore = obj["tokens_before"]?.jsonPrimitive?.intOrNull ?: 0,
+                            tokensAfter = obj["tokens_after"]?.jsonPrimitive?.intOrNull ?: 0,
+                            microTools = obj["micro_tools"]?.jsonPrimitive?.intOrNull ?: 0,
+                            summaryMessages = obj["summary_messages"]?.jsonPrimitive?.intOrNull ?: 0,
+                        ),
+                    )
+                    "journal_committed" -> (obj["frame"] as? JsonObject)?.let {
+                        emit(CoreAgentTurnEvent.JournalCommitted(it))
+                    }
+                    "local_model_request" -> emit(
+                        CoreAgentTurnEvent.LocalModelRequest(
+                            requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            payload = obj,
+                        ),
+                    )
+                    "device_tool_request" -> emit(
+                        CoreAgentTurnEvent.DeviceToolRequest(
+                            requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            arguments = (obj["arguments"] as? JsonObject) ?: JsonObject(emptyMap()),
+                            readOnly = obj["read_only"]?.jsonPrimitive?.booleanOrNull == true,
+                        ),
+                    )
+                    "approval_request" -> emit(
+                        CoreAgentTurnEvent.ApprovalRequest(
+                            requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            tool = obj["tool"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            arguments = obj["arguments"],
+                            reason = obj["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        ),
+                    )
+                    "user_question" -> emit(
+                        CoreAgentTurnEvent.UserQuestion(
+                            requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            question = obj["question"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            options = (obj["options"] as? JsonArray)
+                                ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                                .orEmpty(),
+                        ),
+                    )
+                    "turn_completed" -> {
+                        emit(
+                            CoreAgentTurnEvent.TurnCompleted(
+                                sessionId = obj["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                runId = obj["run_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                steps = obj["steps"]?.jsonPrimitive?.intOrNull ?: 0,
+                                finalText = obj["final_text"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                                stopReason = obj["stop_reason"]?.jsonPrimitive?.contentOrNull,
+                                cancelled = obj["cancelled"]?.jsonPrimitive?.booleanOrNull == true,
+                                usage = obj["usage"] as? JsonObject,
+                            ),
+                        )
+                        break
+                    }
+                    "turn_failed" -> {
+                        val canon = (obj["canonical_error"] as? JsonObject)?.let {
+                            CanonicalErrorParser.parseFromJsonObject(it)
+                        }
+                        emit(
+                            CoreAgentTurnEvent.TurnFailed(
+                                error = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Turn failed",
+                                canonicalError = canon,
+                                cancelled = obj["cancelled"]?.jsonPrimitive?.booleanOrNull == true,
+                            ),
+                        )
+                        break
+                    }
+                }
+            }
+        } finally {
+            close()
+        }
+    }.flowOn(Dispatchers.IO)
+}
+
+/**
+ * Entry point for running full multi-step turns inside Rust Core's authoritative `AgentEngine`.
+ */
+object CoreAgentTurnClient {
+    val isAvailable: Boolean
+        get() = AgentCoreNative.isAgentTurnAvailable
+
+    fun start(applicationHandle: Long, request: JsonObject): CoreAgentTurnSession {
+        check(isAvailable) { "Rust Core AgentEngine turn pump is unavailable" }
+        check(applicationHandle != 0L) { "Invalid NolaCoreApplication handle" }
+        val handle = AgentCoreNative.nativeAgentTurnStart(
+            applicationHandle,
+            request.toString().toByteArray(Charsets.UTF_8),
+        )
+        check(handle != 0L) { "Failed to start Core AgentEngine turn pump" }
+        return CoreAgentTurnSession(handle)
+    }
+}

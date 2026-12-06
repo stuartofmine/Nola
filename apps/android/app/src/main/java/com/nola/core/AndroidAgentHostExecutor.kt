@@ -627,51 +627,43 @@ class AndroidAgentHostExecutor(
         instant(isoKey) ?: longValue(msKey)?.let(Instant::ofEpochMilli)
 
 
+    private fun tryExecuteCoreWebTool(tool: String, arguments: JsonObject): JsonElement? {
+        if (!AgentCoreNative.isApplicationAvailable) return null
+        val reqBytes = buildJsonObject {
+            put("tool", tool)
+            put("arguments", arguments)
+        }.toString().toByteArray(Charsets.UTF_8)
+        val raw = runCatching { AgentCoreNative.nativeWebToolExecute(reqBytes) }.getOrNull() ?: return null
+        val obj = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
+        }.getOrNull() ?: return null
+        if (obj["ok"]?.jsonPrimitive?.content == "true") {
+            return obj["payload"]
+        }
+        return null
+    }
+
     private suspend fun webSearch(request: AndroidAgentHostCallRequest): JsonElement =
         withContext(Dispatchers.IO) {
+            tryExecuteCoreWebTool("web_search", request.arguments)?.let { return@withContext it }
             val query = request.arguments.text("query")?.trim()?.takeIf(String::isNotEmpty)
                 ?: error("web_search requires query")
             val maxResults = (request.arguments.longValue("max_results")?.toInt() ?: 6).coerceIn(1, 10)
             val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
-            var provider = "duckduckgo_html"
-            val hits = try {
-                val (status, _, bytes) = fetchPublicUrlBytes(
-                    "https://html.duckduckgo.com/html/?q=$encoded", "text/html", 12_000,
-                )
-                check(status == 200) { "DuckDuckGo HTTP $status" }
-                val html = bytes.decodeToString()
-                AndroidMobileWebGuard.parseDuckDuckGoHtml(html, maxResults).also {
-                    check(it.isNotEmpty() || html.contains("class=\"no-results", ignoreCase = true)) {
-                        "DuckDuckGo returned an unrecognized result page"
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (first: Exception) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                provider = "bing_rss"
-                try {
-                    val (status, _, bytes) = fetchPublicUrlBytes(
-                        "https://www.bing.com/search?format=rss&q=$encoded", "application/rss+xml, application/xml, text/xml", 12_000,
-                    )
-                    check(status == 200) { "Bing HTTP $status" }
-                    val xml = bytes.decodeToString()
-                    check(xml.contains("<rss", true) && xml.contains("</channel>", true)) {
-                        "Bing returned an unrecognized result page"
-                    }
-                    AndroidMobileWebGuard.parseBingRss(xml, maxResults).also {
-                        check(it.isNotEmpty() || !xml.contains("<item", true)) { "Bing results could not be read" }
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (last: Exception) {
-                    error("Web search unavailable. DuckDuckGo: ${first.message}. Bing: ${last.message}")
+            val (status, _, bytes) = fetchPublicUrlBytes(
+                "https://html.duckduckgo.com/html/?q=$encoded", "text/html", 12_000,
+            )
+            check(status == 200) { "DuckDuckGo HTTP $status" }
+            val html = bytes.decodeToString()
+            val hits = AndroidMobileWebGuard.parseDuckDuckGoHtml(html, maxResults).also {
+                check(it.isNotEmpty() || html.contains("class=\"no-results", ignoreCase = true)) {
+                    "DuckDuckGo returned an unrecognized result page"
                 }
             }
 
             buildJsonObject {
                 put("query", query)
-                put("provider", provider)
+                put("provider", "duckduckgo_html")
                 put("count", hits.size)
                 put(
                     "results",
@@ -692,6 +684,7 @@ class AndroidAgentHostExecutor(
 
     private suspend fun webFetch(request: AndroidAgentHostCallRequest): JsonElement =
         withContext(Dispatchers.IO) {
+            tryExecuteCoreWebTool("web_fetch", request.arguments)?.let { return@withContext it }
             val rawUrl = request.arguments.text("url")?.trim()?.takeIf(String::isNotEmpty)
                 ?: error("web_fetch requires url")
             val maxChars = (request.arguments.longValue("max_chars")?.toInt() ?: 12_000).coerceIn(500, 40_000)

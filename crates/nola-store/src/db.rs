@@ -1476,74 +1476,60 @@ impl Store {
         namespace: Option<&str>,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, StoreError> {
+        let namespaces = namespace.map(|ns| [ns]);
+        let scored = self.search_memory_scored(
+            query,
+            namespaces.as_ref().map(|a| a.as_slice()),
+            limit,
+        )?;
+        Ok(scored.into_iter().map(|(item, _)| item).collect())
+    }
+
+    /// Hybrid bilingual (CJK 2-gram + ASCII prefix/FTS5 BM25) memory search returning
+    /// `(MemoryItem, normalized_relevance_score)` where `score` is in `(0.0, 1.0]`.
+    ///
+    /// - Empty query returns the most recent items with score `1.0`.
+    /// - Combines SQLite FTS5 BM25 (with prefix matching on alphanumeric words) and CJK
+    ///   character bigram/substring recall + weighted field overlap (`title` > `tags` > `content`),
+    ///   fixing the unicode61 blind spot on Chinese/Japanese/Korean queries.
+    pub fn search_memory_scored(
+        &self,
+        query: &str,
+        namespaces: Option<&[&str]>,
+        limit: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
         let sanitized: String = query.chars().filter(|&c| c != '\0').collect();
         let trimmed = sanitized.trim();
+        let cap = limit.max(1);
         self.with_conn(|conn| {
             if trimmed.is_empty() {
-                return Self::list_memory_inner(conn, namespace, limit);
+                let items = match namespaces {
+                    Some([single]) => Self::list_memory_inner(conn, Some(single), cap)?,
+                    Some(list) if !list.is_empty() => {
+                        Self::list_memory_multi_inner(conn, list, cap)?
+                    }
+                    _ => Self::list_memory_inner(conn, None, cap)?,
+                };
+                return Ok(items.into_iter().map(|m| (m, 1.0)).collect());
             }
-            // Bound tokens to 24 to prevent SQLite FTS5 expression-depth errors on long prompts.
-            let tokens: Vec<String> = trimmed
-                .split_whitespace()
-                .filter(|t| !t.is_empty())
-                .take(24)
-                .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
-                .collect();
-            if tokens.is_empty() {
-                return Self::list_memory_inner(conn, namespace, limit);
-            }
-            let fts_query = tokens.join(" OR ");
-            let mut stmt = conn.prepare(
-                "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms
-                 FROM memory_fts f
-                 JOIN memory_items m ON m.id = f.id
-                 WHERE memory_fts MATCH ?1
-                   AND (?2 IS NULL OR m.namespace = ?2)
-                 ORDER BY bm25(memory_fts) ASC, m.updated_at_ms DESC
-                 LIMIT ?3",
-            )?;
-            let rows = stmt.query_map(params![fts_query, namespace, limit.max(1) as i64], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (id, ns, title, content, tags_raw, c, u) = row?;
-                out.push(MemoryItem {
-                    id,
-                    namespace: ns,
-                    title,
-                    content,
-                    tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                    created_at_ms: c,
-                    updated_at_ms: u,
-                });
-            }
-            // CJK / non-space-delimited substring fallback when unicode61 FTS5 finds 0 hits
-            if out.is_empty() && !trimmed.is_ascii() {
-                let like_pat = format!(
-                    "%{}%",
-                    trimmed
-                        .replace('\\', "\\\\")
-                        .replace('%', "\\%")
-                        .replace('_', "\\_")
-                );
-                let mut stmt = conn.prepare(
+
+            // Literal path/escape queries (e.g. Windows paths or escaped LIKE literals without spaces)
+            // must match verbatim via escaped LIKE so `a\fooXbar` never falsely matches `a\foo%bar`.
+            if !trimmed.contains(char::is_whitespace) && trimmed.contains('\\') {
+                let like_pat = format!("%{}%", escape_sql_like(trimmed));
+                let (ns_clause, ns_params) = build_namespace_filter_sql(namespaces, 2);
+                let sql = format!(
                     "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
                      FROM memory_items
-                     WHERE (?1 IS NULL OR namespace = ?1)
-                       AND (title LIKE ?2 ESCAPE '\\' OR content LIKE ?2 ESCAPE '\\' OR tags_json LIKE ?2 ESCAPE '\\')
+                     WHERE (title LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\' OR tags_json LIKE ?1 ESCAPE '\\'){ns_clause}
                      ORDER BY updated_at_ms DESC
-                     LIMIT ?3",
-                )?;
-                let rows = stmt.query_map(params![namespace, like_pat, limit.max(1) as i64], |r| {
+                     LIMIT {cap}"
+                );
+                let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + ns_params.len());
+                params_vec.push(rusqlite::types::Value::Text(like_pat));
+                params_vec.extend(ns_params);
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
@@ -1554,21 +1540,252 @@ impl Store {
                         r.get::<_, i64>(6)?,
                     ))
                 })?;
+                let mut out = Vec::new();
                 for row in rows {
                     let (id, ns, title, content, tags_raw, c, u) = row?;
-                    out.push(MemoryItem {
-                        id,
-                        namespace: ns,
-                        title,
-                        content,
-                        tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                        created_at_ms: c,
-                        updated_at_ms: u,
-                    });
+                    out.push((
+                        MemoryItem {
+                            id,
+                            namespace: ns,
+                            title,
+                            content,
+                            tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                            created_at_ms: c,
+                            updated_at_ms: u,
+                        },
+                        1.0,
+                    ));
+                }
+                return Ok(out);
+            }
+
+            let (ascii_terms, cjk_terms) = extract_bilingual_terms(trimmed);
+            if ascii_terms.is_empty() && cjk_terms.is_empty() {
+                let items = match namespaces {
+                    Some([single]) => Self::list_memory_inner(conn, Some(single), cap)?,
+                    Some(list) if !list.is_empty() => {
+                        Self::list_memory_multi_inner(conn, list, cap)?
+                    }
+                    _ => Self::list_memory_inner(conn, None, cap)?,
+                };
+                return Ok(items.into_iter().map(|m| (m, 0.5)).collect());
+            }
+
+            let candidate_cap = cap.saturating_mul(4).clamp(24, 160);
+            let mut by_id: std::collections::HashMap<String, (MemoryItem, f64, f64)> =
+                std::collections::HashMap::new();
+
+            // Channel A: SQLite FTS5 BM25 with prefix matching on word tokens.
+            let mut fts_tokens: Vec<String> = ascii_terms
+                .iter()
+                .take(20)
+                .map(|tok| {
+                    let esc = tok.replace('"', "\"\"");
+                    if tok.len() >= 3 && tok.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        format!("\"{esc}\"*")
+                    } else {
+                        format!("\"{esc}\"")
+                    }
+                })
+                .collect();
+            // Include up to 4 raw non-ASCII whitespace segments so exact CJK terms also hit FTS5.
+            for seg in trimmed
+                .split_whitespace()
+                .filter(|s| !s.is_ascii() && !s.is_empty())
+                .take(4)
+            {
+                fts_tokens.push(format!("\"{}\"", seg.replace('"', "\"\"")));
+            }
+            if !fts_tokens.is_empty() {
+                let fts_query = fts_tokens.join(" OR ");
+                let (ns_clause, ns_params) = build_namespace_filter_sql(namespaces, 2);
+                let sql = format!(
+                    "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms, bm25(memory_fts)
+                     FROM memory_fts f
+                     JOIN memory_items m ON m.id = f.id
+                     WHERE memory_fts MATCH ?1{ns_clause}
+                     ORDER BY bm25(memory_fts) ASC, m.updated_at_ms DESC
+                     LIMIT {}",
+                    candidate_cap
+                );
+                let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + ns_params.len());
+                params_vec.push(rusqlite::types::Value::Text(fts_query));
+                params_vec.extend(ns_params);
+                if let Ok(mut stmt) = conn.prepare(&sql) {
+                    if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, i64>(6)?,
+                            r.get::<_, f64>(7).unwrap_or(-0.5),
+                        ))
+                    }) {
+                        for row in rows.flatten() {
+                            let (id, ns, title, content, tags_raw, c, u, bm25_raw) = row;
+                            // SQLite FTS5 bm25() is negative (more negative = stronger match).
+                            let mag = (-bm25_raw).max(0.0);
+                            let fts_score = (mag / (mag + 3.0)).clamp(0.18, 1.0);
+                            let item = MemoryItem {
+                                id: id.clone(),
+                                namespace: ns,
+                                title,
+                                content,
+                                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                                created_at_ms: c,
+                                updated_at_ms: u,
+                            };
+                            by_id.insert(id, (item, fts_score, 0.0));
+                        }
+                    }
                 }
             }
-            Ok(out)
+
+            // Channel B: CJK bigram + substring candidate recall (essential for Chinese/Japanese/Korean
+            // where unicode61 cannot segment unspaced text, and helpful for compound identifiers).
+            let mut probe_terms: Vec<String> = Vec::new();
+            for t in &cjk_terms {
+                if probe_terms.len() < 16 {
+                    probe_terms.push(t.clone());
+                }
+            }
+            if by_id.len() < cap {
+                for t in &ascii_terms {
+                    if probe_terms.len() < 16 && t.len() >= 3 {
+                        probe_terms.push(t.clone());
+                    }
+                }
+            }
+            if !probe_terms.is_empty() {
+                let mut like_clauses = Vec::with_capacity(probe_terms.len());
+                let mut params_vec: Vec<rusqlite::types::Value> = Vec::new();
+                for term in &probe_terms {
+                    let p_idx = params_vec.len() + 1;
+                    let esc = escape_sql_like(term);
+                    params_vec.push(rusqlite::types::Value::Text(format!("%{esc}%")));
+                    like_clauses.push(format!(
+                        "(lower(title) LIKE ?{p_idx} ESCAPE '\\' OR lower(content) LIKE ?{p_idx} ESCAPE '\\' OR lower(tags_json) LIKE ?{p_idx} ESCAPE '\\')"
+                    ));
+                }
+                let (ns_clause, ns_params) =
+                    build_namespace_filter_sql(namespaces, params_vec.len() + 1);
+                params_vec.extend(ns_params);
+                let sql = format!(
+                    "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
+                     FROM memory_items
+                     WHERE ({}){ns_clause}
+                     ORDER BY updated_at_ms DESC
+                     LIMIT {}",
+                    like_clauses.join(" OR "),
+                    candidate_cap
+                );
+                if let Ok(mut stmt) = conn.prepare(&sql) {
+                    if let Ok(rows) =
+                        stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, String>(4)?,
+                                r.get::<_, i64>(5)?,
+                                r.get::<_, i64>(6)?,
+                            ))
+                        })
+                    {
+                        for row in rows.flatten() {
+                            let (id, ns, title, content, tags_raw, c, u) = row;
+                            let tags: Vec<String> =
+                                serde_json::from_str(&tags_raw).unwrap_or_default();
+                            let item = MemoryItem {
+                                id: id.clone(),
+                                namespace: ns,
+                                title,
+                                content,
+                                tags,
+                                created_at_ms: c,
+                                updated_at_ms: u,
+                            };
+                            by_id.entry(id).or_insert((item, 0.0, 0.0));
+                        }
+                    }
+                }
+            }
+
+            // Re-score every candidate with unified bilingual field overlap + FTS5 fusion.
+            let mut scored: Vec<(MemoryItem, f64)> = by_id
+                .into_values()
+                .filter_map(|(item, fts_score, _)| {
+                    let overlap = score_memory_bilingual_overlap(
+                        &item,
+                        trimmed,
+                        &ascii_terms,
+                        &cjk_terms,
+                    );
+                    let fused = if fts_score > 0.0 && overlap > 0.0 {
+                        (fts_score.max(overlap) + 0.25 * fts_score.min(overlap)).min(1.0)
+                    } else if overlap > 0.0 {
+                        overlap
+                    } else {
+                        fts_score * 0.65
+                    };
+                    (fused > 0.05).then_some((item, fused))
+                })
+                .collect();
+
+            scored.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms))
+            });
+            scored.truncate(cap);
+            Ok(scored)
         })
+    }
+
+    fn list_memory_multi_inner(
+        conn: &Connection,
+        namespaces: &[&str],
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, StoreError> {
+        let (ns_clause, ns_params) = build_namespace_filter_sql(Some(namespaces), 1);
+        let sql = format!(
+            "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
+             FROM memory_items
+             WHERE 1=1{ns_clause}
+             ORDER BY updated_at_ms DESC
+             LIMIT {}",
+            limit.max(1)
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ns_params.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, ns, title, content, tags_raw, c, u) = row?;
+            out.push(MemoryItem {
+                id,
+                namespace: ns,
+                title,
+                content,
+                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                created_at_ms: c,
+                updated_at_ms: u,
+            });
+        }
+        Ok(out)
     }
 
     fn list_memory_inner(
@@ -3814,4 +4031,277 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[test]
+    fn bilingual_cjk_and_hybrid_memory_search_ranks_accurately() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("mem_cjk.db")).unwrap();
+        let ts = now_ms();
+        store
+            .upsert_memory(&MemoryItem {
+                id: "m-sec".into(),
+                namespace: "default".into(),
+                title: "代码审查偏好".into(),
+                content: "进行代码审查时优先指出安全漏洞和并发风险，不要只挑格式问题。".into(),
+                tags: vec!["review".into(), "安全".into()],
+                created_at_ms: ts,
+                updated_at_ms: ts,
+            })
+            .unwrap();
+        store
+            .upsert_memory(&MemoryItem {
+                id: "m-ui".into(),
+                namespace: "default".into(),
+                title: "前端主题偏好".into(),
+                content: "界面统一采用暗黑主题，框架使用 React 19 和 Tailwind。".into(),
+                tags: vec!["ui".into(), "暗黑".into()],
+                created_at_ms: ts,
+                updated_at_ms: ts,
+            })
+            .unwrap();
+        store
+            .upsert_memory(&MemoryItem {
+                id: "m-food".into(),
+                namespace: "default".into(),
+                title: "午餐记录".into(),
+                content: "今天中午吃了牛肉面。".into(),
+                tags: vec![],
+                created_at_ms: ts,
+                updated_at_ms: ts,
+            })
+            .unwrap();
+
+        // Natural Chinese query without spaces MUST hit security review preference via CJK bigrams!
+        let hits = store
+            .search_memory_scored("帮我做一下安全审查", Some(&["default"]), 5)
+            .unwrap();
+        assert!(!hits.is_empty(), "CJK natural query must recall Chinese memory");
+        assert_eq!(hits[0].0.id, "m-sec");
+        assert!(hits[0].1 >= 0.25, "expected strong CJK relevance score, got {}", hits[0].1);
+        assert!(hits.iter().all(|(m, _)| m.id != "m-food"), "unrelated memory must not match");
+
+        // Mixed Chinese + English query
+        let mixed = store
+            .search_memory_scored("暗黑模式 React 组件", Some(&["default"]), 5)
+            .unwrap();
+        assert!(!mixed.is_empty());
+        assert_eq!(mixed[0].0.id, "m-ui");
+
+        // Bilingual similarity must detect Chinese near-duplicates (previously 0.0!)
+        let sim = bilingual_jaccard(
+            "代码审查时优先指出安全漏洞",
+            "代码审查优先关注安全漏洞问题",
+        );
+        assert!(sim >= 0.35, "Chinese near-duplicate Jaccard should be significant, got {sim}");
+    }
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x3040..=0x30FF
+            | 0xAC00..=0xD7AF
+    )
+}
+
+fn escape_sql_like(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn build_namespace_filter_sql(
+    namespaces: Option<&[&str]>,
+    start_param_idx: usize,
+) -> (String, Vec<rusqlite::types::Value>) {
+    let Some(list) = namespaces.filter(|l| !l.is_empty()) else {
+        return (String::new(), Vec::new());
+    };
+    if list.len() == 1 {
+        return (
+            format!(" AND namespace = ?{start_param_idx}"),
+            vec![rusqlite::types::Value::Text(list[0].to_string())],
+        );
+    }
+    let placeholders: Vec<String> = (0..list.len())
+        .map(|i| format!("?{}", start_param_idx + i))
+        .collect();
+    let params = list
+        .iter()
+        .map(|s| rusqlite::types::Value::Text((*s).to_string()))
+        .collect();
+    (
+        format!(" AND namespace IN ({})", placeholders.join(", ")),
+        params,
+    )
+}
+
+/// Extract bilingual search terms `(ascii_words, cjk_bigrams_or_unigrams)` from arbitrary text.
+/// Shared single source of truth across `nola-store`, `nola-modules`, and `nola-engine`.
+pub fn extract_bilingual_terms(text: &str) -> (Vec<String>, Vec<String>) {
+    const ASCII_STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "into", "your", "have", "will",
+        "what", "when", "where", "which", "about", "please", "could", "would", "should", "there",
+        "their", "they", "them", "then", "than", "make", "just", "some", "more", "also", "been",
+        "into", "onto", "over", "under", "very", "here", "does", "dont", "cant",
+    ];
+    const CJK_STOP_BIGRAMS: &[&str] = &[
+        "一下", "一个", "这个", "那个", "什么", "怎么", "可以", "帮我", "请问", "我们", "你们",
+        "他们", "如果", "因为", "所以", "但是", "还是", "或者", "已经", "现在", "今天", "就是",
+        "不是", "没有", "需要", "想要", "知道", "看看", "觉得", "应该", "这样", "那样",
+    ];
+
+    let mut ascii_seen = std::collections::HashSet::new();
+    let mut ascii_out = Vec::new();
+    let mut cjk_seen = std::collections::HashSet::new();
+    let mut cjk_out = Vec::new();
+
+    let mut cur_ascii = String::new();
+    let mut cur_cjk: Vec<char> = Vec::new();
+
+    let flush_ascii = |buf: &mut String,
+                       seen: &mut std::collections::HashSet<String>,
+                       out: &mut Vec<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        let lower = buf.to_ascii_lowercase();
+        buf.clear();
+        if lower.len() >= 2 && !ASCII_STOP.contains(&lower.as_str()) && seen.insert(lower.clone()) {
+            out.push(lower.clone());
+        }
+        if lower.contains('_') || lower.contains('-') {
+            for part in lower.split(|c| c == '_' || c == '-') {
+                if part.len() >= 2
+                    && !ASCII_STOP.contains(&part)
+                    && seen.insert(part.to_string())
+                {
+                    out.push(part.to_string());
+                }
+            }
+        }
+    };
+
+    let flush_cjk = |run: &mut Vec<char>,
+                     seen: &mut std::collections::HashSet<String>,
+                     out: &mut Vec<String>| {
+        if run.is_empty() {
+            return;
+        }
+        if run.len() == 1 {
+            let s: String = run.iter().collect();
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+        } else {
+            for win in run.windows(2) {
+                let bg: String = win.iter().collect();
+                if !CJK_STOP_BIGRAMS.contains(&bg.as_str()) && seen.insert(bg.clone()) {
+                    out.push(bg);
+                }
+            }
+        }
+        run.clear();
+    };
+
+    for ch in text.chars() {
+        if is_cjk_char(ch) {
+            flush_ascii(&mut cur_ascii, &mut ascii_seen, &mut ascii_out);
+            cur_cjk.push(ch);
+        } else if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            flush_cjk(&mut cur_cjk, &mut cjk_seen, &mut cjk_out);
+            cur_ascii.push(ch);
+        } else {
+            flush_ascii(&mut cur_ascii, &mut ascii_seen, &mut ascii_out);
+            flush_cjk(&mut cur_cjk, &mut cjk_seen, &mut cjk_out);
+        }
+    }
+    flush_ascii(&mut cur_ascii, &mut ascii_seen, &mut ascii_out);
+    flush_cjk(&mut cur_cjk, &mut cjk_seen, &mut cjk_out);
+
+    ascii_out.truncate(24);
+    cjk_out.truncate(24);
+    (ascii_out, cjk_out)
+}
+
+/// Bilingual token + CJK 2-gram Jaccard similarity in `[0.0, 1.0]`.
+pub fn bilingual_jaccard(a: &str, b: &str) -> f32 {
+    let to_set = |s: &str| -> std::collections::HashSet<String> {
+        let (asc, cjk) = extract_bilingual_terms(s);
+        let mut set = std::collections::HashSet::with_capacity(asc.len() + cjk.len());
+        set.extend(asc);
+        set.extend(cjk);
+        set
+    };
+    let sa = to_set(a);
+    let sb = to_set(b);
+    if sa.is_empty() || sb.is_empty() {
+        return 0.0;
+    }
+    let inter = sa.intersection(&sb).count() as f32;
+    let union = sa.union(&sb).count() as f32;
+    if union == 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+fn score_memory_bilingual_overlap(
+    item: &MemoryItem,
+    raw_query: &str,
+    ascii_terms: &[String],
+    cjk_terms: &[String],
+) -> f64 {
+    let title_l = item.title.to_lowercase();
+    let content_l = item.content.to_lowercase();
+    let tags_l = item.tags.join(" ").to_lowercase();
+    let raw_l = raw_query.to_lowercase();
+
+    // Exact phrase containment bonus
+    let mut exact_bonus = 0.0;
+    if raw_l.chars().count() >= 2 {
+        if title_l.contains(&raw_l) {
+            exact_bonus = 0.45;
+        } else if content_l.contains(&raw_l) {
+            exact_bonus = 0.30;
+        }
+    }
+
+    let total_terms = ascii_terms.len() + cjk_terms.len();
+    if total_terms == 0 {
+        return exact_bonus;
+    }
+
+    let mut matched_weight = 0.0;
+    let mut matched_count = 0usize;
+    for term in ascii_terms.iter().chain(cjk_terms.iter()) {
+        if title_l.contains(term.as_str()) {
+            matched_weight += 1.35;
+            matched_count += 1;
+        } else if tags_l.contains(term.as_str()) {
+            matched_weight += 1.15;
+            matched_count += 1;
+        } else if content_l.contains(term.as_str()) {
+            matched_weight += 1.0;
+            matched_count += 1;
+        }
+    }
+    if matched_count == 0 {
+        return exact_bonus;
+    }
+    // Use bounded denominator so long natural-language prompts with 10+ tokens still score
+    // strongly when 2-4 core topic terms match!
+    let denom = (total_terms.min(6) as f64).max(1.0);
+    let coverage = (matched_weight / denom).min(1.0);
+    // Single weak CJK bigram on a long query gets damped to avoid false positives.
+    let confidence_scale = if total_terms >= 4 && matched_count == 1 && exact_bonus == 0.0 {
+        0.55
+    } else {
+        1.0
+    };
+    ((coverage * 0.85 * confidence_scale) + exact_bonus).min(1.0)
 }

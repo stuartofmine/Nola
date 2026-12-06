@@ -2894,7 +2894,9 @@ impl TuiApp {
         self.focused_task_id = None;
 
         // Restore saved permission profile from session_state unless CLI explicitly overrode it.
-        if !keep_permission {
+        if keep_permission {
+            let _ = persist_session_profile(&self.store, &sess.id, self.permission_profile);
+        } else {
             self.permission_profile = stored_permission_profile(&self.store, &sess.id).unwrap_or(Some(PermissionProfile::Cautious)).unwrap_or_else(|| self
                 .store
                 .get_kv(&format!("session_state:{}", sess.id))
@@ -2913,6 +2915,7 @@ impl TuiApp {
             Some(self.permission_profile),
             self.network_allowed,
         );
+        crate::web_api::apply_store_user_permission_rules(&self.store, &mut self.base_policy);
         if !keep_model {
             // Restore the session's model route when available in active config.
             if let Some(mid) = sess.model_id.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -3058,6 +3061,7 @@ impl TuiApp {
                     Some(self.permission_profile),
                     self.network_allowed,
                 );
+                crate::web_api::apply_store_user_permission_rules(&self.store, &mut self.base_policy);
                 self.base_policy.plan_mode = self.cached_plan_mode;
                 self.subagents
                     .configure_parent(self.route_snapshot(), self.base_policy.clone());
@@ -3398,7 +3402,7 @@ impl TuiApp {
                         "本轮未生成最终回复（工具调用被拦截或已取消）。",
                     ));
                 }
-                let _ = MemoryWorker::distill_turn(&self.suite, "tui", &prompt, &res.final_text);
+                let _ = MemoryWorker::distill_turn(&self.suite, "default", &prompt, &res.final_text);
                 let step_usage = self
                     .last_step_usage
                     .lock()
@@ -3749,6 +3753,7 @@ impl TuiApp {
                     &self.workspace, self.suite.user_home.as_deref(), self.workspace_trusted,
                     Some(self.default_permission), self.network_allowed,
                 );
+                crate::web_api::apply_store_user_permission_rules(&self.store, &mut self.base_policy);
                 self.base_policy.plan_mode = false;
                 self.subagents
                     .configure_parent(self.route_snapshot(), self.base_policy.clone());
@@ -4150,9 +4155,11 @@ impl TuiApp {
                             conn.models.push(crate::config::ModelEntry {
                                 id: model_id.to_string(),
                                 context_window: None,
+                                compact_threshold_tokens: None,
                                 max_output_tokens: None,
                                 temperature: None,
                                 top_p: None,
+                                top_k: None,
                                 reasoning_effort: None,
                                 capabilities: None,
                             });
@@ -4241,19 +4248,23 @@ impl TuiApp {
                                                 == Some(model_id)
                                         })
                                     });
-                                let context_window = catalog_entry
-                                    .and_then(|m| {
-                                        m.get("context_window")
-                                            .or_else(|| m.get("contextWindow"))
-                                            .and_then(|v| v.as_u64())
-                                    })
-                                    .or_else(|| {
-                                        c.pointer("/connection/context_window")
-                                            .or_else(|| c.get("context_window"))
-                                            .and_then(|v| v.as_u64())
-                                    })
-                                    .map(|v| (v as usize).max(4_096))
-                                    .unwrap_or(128_000);
+                                let context_window = crate::model_catalog::resolve_model_context_window(
+                                    catalog_entry
+                                        .and_then(|m| {
+                                            m.get("context_window")
+                                                .or_else(|| m.get("contextWindow"))
+                                                .and_then(|v| v.as_u64())
+                                        })
+                                        .or_else(|| {
+                                            c.pointer("/connection/context_window")
+                                                .or_else(|| c.get("context_window"))
+                                                .and_then(|v| v.as_u64())
+                                        })
+                                        .map(|v| v as usize),
+                                    &endpoint,
+                                    model_id,
+                                    true,
+                                );
                                 let max_output_tokens = catalog_entry
                                     .and_then(|m| {
                                         m.get("max_output_tokens")
@@ -4287,6 +4298,7 @@ impl TuiApp {
                                 route.max_output_tokens = max_output_tokens;
                                 route.temperature = None;
                                 route.top_p = None;
+                                route.top_k = None;
                                 route.capabilities = capabilities;
                                 route.reasoning_effort = prev_effort.clone();
                                 matched = true;
@@ -4741,6 +4753,7 @@ impl TuiApp {
             Some(self.permission_profile),
             self.network_allowed,
         );
+        crate::web_api::apply_store_user_permission_rules(&self.store, &mut self.base_policy);
         // Switching the permission profile must not silently drop Plan Mode.
         self.base_policy.plan_mode = self.cached_plan_mode;
         self.ctx.permission_profile = self.permission_profile;
@@ -6002,6 +6015,7 @@ impl TuiApp {
                         turn_id: None,
                         supersedes: Vec::new(),
                     },
+                    ..Default::default()
                 };
                 match save_memory_v2(&self.store, item, meta) {
                     Ok(saved) => self.push_system(format!(
@@ -8275,22 +8289,29 @@ pub fn run_tui(
 
     // Never implicitly trust repository `.nola/settings.json` or `.nola/hooks.json` in TUI!
     let workspace_trusted = false;
-    let permission_profile = launch
+    let explicit_cli_profile = launch
         .permission_profile
         .or_else(|| {
             std::env::var("NOLA_PERMISSION_PROFILE")
                 .ok()
                 .and_then(|s| PermissionProfile::parse(&s))
         })
-        .or_else(|| launch.yes.then_some(PermissionProfile::AllowAll))
-        .unwrap_or(PermissionProfile::Cautious);
-    let base_policy = EffectivePolicy::load(
+        .or_else(|| launch.yes.then_some(PermissionProfile::AllowAll));
+    let mut base_policy = EffectivePolicy::load(
         workspace,
         suite.user_home.as_deref(),
         workspace_trusted,
-        Some(permission_profile),
+        explicit_cli_profile,
         network_allowed,
     );
+    crate::web_api::apply_store_user_permission_rules(&store, &mut base_policy);
+    if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::Cautious {
+        let global_default = crate::web_api::global_default_permission_profile(&store);
+        if global_default != PermissionProfile::Cautious {
+            base_policy.profile = global_default;
+        }
+    }
+    let permission_profile = base_policy.profile;
 
     let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller))
         .with_source_delivery_check(crate::check_source_delivery));
@@ -8469,13 +8490,16 @@ pub fn run_tui(
 
     if !first_turn {
         if let Some(sess) = resumed_session {
-            app.resume_session(&sess, launch.model.is_some(), launch.permission_profile.is_some() || launch.yes);
+            app.resume_session(&sess, launch.model.is_some(), explicit_cli_profile.is_some());
             if let Some(endpoint) = launch.endpoint {
                 let mut resumed = app.route_snapshot();
                 resumed.endpoint = endpoint;
                 app.update_route(resumed);
             }
         } else {
+            if explicit_cli_profile.is_some() {
+                let _ = persist_session_profile(&app.store, &session_id, app.permission_profile);
+            }
             app.push_system(format!("Resuming session {session_id}"));
             app.load_session_preview(&session_id);
         }
@@ -8901,6 +8925,7 @@ pub(crate) fn build_line_mode_approval_callback(
     cancel: Arc<AtomicBool>,
 ) -> ApprovalCallback {
     let grants: Arc<Mutex<BTreeSet<(String, String)>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let prompt_lock: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
     Arc::new(
         move |spec: &nola_types::ToolSpec, args: &Value, reason: &str| {
             if cancel.load(Ordering::SeqCst) {
@@ -8918,6 +8943,30 @@ pub(crate) fn build_line_mode_approval_callback(
                     return true;
                 }
             }
+            // Serialize concurrent line-mode TTY prompts so parallel tool calls do not interleave
+            // stdin/stderr, and re-check grants + session_meta after acquiring the lock!
+            let _prompt_guard = prompt_lock.lock().unwrap();
+            if cancel.load(Ordering::SeqCst) {
+                return false;
+            }
+            if stored_permission_profile(&store, &session_id).ok().flatten()
+                == Some(PermissionProfile::AllowAll)
+            {
+                return true;
+            }
+            if approval_meta.allow_session_grant {
+                let guard = grants.lock().unwrap();
+                if guard.contains(&exact_key) || guard.contains(&prefix_key) {
+                    return true;
+                }
+            }
+            let live_workspace = store
+                .get_session(&session_id)
+                .ok()
+                .flatten()
+                .map(|s| PathBuf::from(&s.workspace_root))
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| workspace.clone());
             let display_target = format_approval_target(&spec.schema.name, args);
             let summary = format_permission_summary(&spec.schema.name, &display_target, args);
             match prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason) {
@@ -8932,7 +8981,7 @@ pub(crate) fn build_line_mode_approval_callback(
                         let _ = nola_engine::policy::persist_session_target_approval(
                             &store,
                             &session_id,
-                            &workspace,
+                            &live_workspace,
                             &spec.schema.name,
                             args,
                         );

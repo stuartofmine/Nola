@@ -25,12 +25,19 @@ internal fun acceptHostPermissionEvent(
     val existingQueue = state.hostPermissionQueue
     // A replayed predecessor ask cannot replace or duplicate the successor carrying its instruction.
     if (existingQueue.any { queued -> queued.permissionInstructions.any { it.permissionRequestId == event.id } }) return null
+    val fallbackSafeReviewText = event.safeReviewText?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+        val toolLabel = event.toolName.trim().ifEmpty { "tool" }
+        val preview = event.reason.trim().takeIf { it.isNotEmpty() }
+            ?: event.message.trim().takeIf { it.isNotEmpty() }
+            ?: event.match.trim().takeIf { it.isNotEmpty() }
+        if (preview != null) "$toolLabel: $preview" else toolLabel
+    }
     val request = HostAgentPermissionRequest(
         allowConversation = event.allowConversation,
         id = event.id, toolName = event.toolName, args = event.args.mapValues { it.value },
         match = event.match, reason = event.reason, permissionInstructions = event.permissionInstructions,
         message = event.message, nonce = event.nonce, hostId = event.hostId,
-        safeReviewText = event.safeReviewText,
+        safeReviewText = fallbackSafeReviewText,
         supportsIntervention = event.supportsIntervention,
         clientId = event.clientId, sessionId = event.sessionId,
         taskId = event.taskId,

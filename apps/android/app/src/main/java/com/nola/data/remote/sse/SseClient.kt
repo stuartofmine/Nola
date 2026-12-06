@@ -64,7 +64,7 @@ sealed class SseEvent {
         val expiresAt: Long? = null,
         val protocolVersion: Int? = null,
         val safeReviewText: String? = null,
-        val supportsIntervention: Boolean = true,
+        val supportsIntervention: Boolean = false,
     ) : SseEvent()
     data class DeviceToolRequest(
         val id: String,
@@ -139,6 +139,16 @@ class SseClient @Inject constructor(
         mobileCryptoToken: String? = null,
         requestClient: HttpClient = httpClient
     ): Flow<SseEvent> = flow {
+        if (requestClient === httpClient && com.nola.core.CoreRemoteHostClient.isAvailable) {
+            collectCoreRemoteSse(
+                url = url,
+                method = "POST",
+                bodyJson = bodyJson,
+                headers = headers,
+                mobileCryptoToken = mobileCryptoToken,
+            ) { emit(it) }
+            return@flow
+        }
         requestClient.preparePost(url) {
             headers.forEach { (k, v) -> this.headers.append(k, v) }
             setBody(TextContent(bodyJson, ContentType.Application.Json))
@@ -154,6 +164,16 @@ class SseClient @Inject constructor(
         mobileCryptoToken: String? = null,
         requestClient: HttpClient = httpClient
     ): Flow<SseEvent> = flow {
+        if (requestClient === httpClient && com.nola.core.CoreRemoteHostClient.isAvailable) {
+            collectCoreRemoteSse(
+                url = url,
+                method = "GET",
+                bodyJson = null,
+                headers = headers,
+                mobileCryptoToken = mobileCryptoToken,
+            ) { emit(it) }
+            return@flow
+        }
         requestClient.prepareGet(url) {
             headers.forEach { (k, v) -> this.headers.append(k, v) }
             applyStreamingTimeouts(requestClient)
@@ -161,6 +181,45 @@ class SseClient @Inject constructor(
             collectSseResponse(response, mobileCryptoToken) { emit(it) }
         }
     }.flowOn(Dispatchers.IO)
+
+    private suspend fun collectCoreRemoteSse(
+        url: String,
+        method: String,
+        bodyJson: String?,
+        headers: Map<String, String>,
+        mobileCryptoToken: String?,
+        emitEvent: suspend (SseEvent) -> Unit,
+    ) {
+        val bodyElement = bodyJson?.let { kotlinx.serialization.json.JsonPrimitive(it) }
+        com.nola.core.CoreRemoteHostClient.streamSse(
+            baseUrl = url,
+            path = "",
+            method = method,
+            headers = headers,
+            body = bodyElement,
+        ).collect { ev ->
+            when (ev) {
+                is com.nola.core.CoreRemoteSseEvent.Frame -> {
+                    val payload = ev.rawData.trim()
+                    if (payload.isEmpty() || payload == "[DONE]") return@collect
+                    try {
+                        decodeSsePayload(payload, mobileCryptoToken, json)?.let { emitEvent(it) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: IllegalStateException) {
+                        throw e
+                    } catch (e: Exception) {
+                        runCatching { android.util.Log.w("SseClient", "Skipping undecodable Core SSE frame: ${e.message}") }
+                    }
+                }
+                is com.nola.core.CoreRemoteSseEvent.Error -> {
+                    if (ev.status > 0) throw SseStatusException(ev.status)
+                    throw IllegalStateException(ev.message)
+                }
+                else -> {}
+            }
+        }
+    }
 
     private suspend fun collectSseResponse(
         response: HttpResponse,

@@ -374,7 +374,7 @@ struct MacTranscriptFollowControl: View {
                 .accessibilityIdentifier("chat.transcript.followLatest")
                 .padding(.trailing, 18)
                 .padding(.bottom, bottomClearance + 8)
-                .help("Go to Latest Message")
+                .help(String(localized: "Go to Latest Message"))
                 .accessibilityLabel(String(localized: "Go to Latest Message"))
                 .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
             }

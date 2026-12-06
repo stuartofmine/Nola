@@ -2306,6 +2306,11 @@ struct MacAddRemoteModelSheet: View {
                         value: $parameters.maxContextLength,
                         range: ModelParameterLimits.remoteContextTokens
                     )
+                    optionalParameterField(
+                        String(localized: "Compaction threshold", table: "ModelCenter"),
+                        value: $parameters.compactThresholdTokens,
+                        range: 1_024...ModelParameterLimits.remoteContextTokens.upperBound
+                    )
                     parameterField(
                         String(localized: "Maximum output", table: "ModelCenter"),
                         value: $parameters.maxOutputTokens,
@@ -2423,6 +2428,43 @@ struct MacAddRemoteModelSheet: View {
                     invalidNumericFields.remove(title)
                 } else { invalidNumericFields.insert(title) }
             }))
+                .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 126)
+        }
+    }
+
+    private func optionalParameterField(
+        _ title: String,
+        value: Binding<Int?>,
+        range: ClosedRange<Int>
+    ) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text("\(range.lowerBound.formatted(.number))–\(range.upperBound.formatted(.number))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            TextField(String(localized: "Auto (75%)", table: "ModelCenter"), text: Binding(
+                get: { numericText[title] ?? value.wrappedValue.map(String.init) ?? "" },
+                set: { text in
+                    numericText[title] = text
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        value.wrappedValue = nil
+                        invalidNumericFields.remove(title)
+                    } else if let parsed = ModelParameterNumberParser.integer(trimmed), range.contains(parsed) {
+                        value.wrappedValue = parsed
+                        invalidNumericFields.remove(title)
+                    } else {
+                        invalidNumericFields.insert(title)
+                    }
+                }))
                 .foregroundStyle(invalidNumericFields.contains(title) ? MacDesignColor.danger : Color.primary)
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()

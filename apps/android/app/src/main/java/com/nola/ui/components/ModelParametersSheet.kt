@@ -1,6 +1,11 @@
 package com.nola.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -76,8 +81,11 @@ fun ModelParametersContent(
     var temperature by rememberSaveable(draftVersion) { mutableFloatStateOf(parameters.temperature.coerceIn(0f, 2f)) }
     var topP by rememberSaveable(draftVersion) { mutableFloatStateOf(parameters.topP.coerceIn(0f, 1f)) }
     var topK by rememberSaveable(draftVersion) { mutableIntStateOf((parameters.topK ?: 40).coerceIn(1, 200)) }
+    var remoteTopKText by rememberSaveable(draftVersion) { mutableStateOf(parameters.topK?.toString().orEmpty()) }
+    var advancedExpanded by rememberSaveable(draftVersion) { mutableStateOf(false) }
     var maxTokensText by rememberSaveable(draftVersion) { mutableStateOf(parameters.maxCompletionTokens.toString()) }
     var maxContextText by rememberSaveable(draftVersion) { mutableStateOf(parameters.maxContextTokens.toString()) }
+    var compactThresholdText by rememberSaveable(draftVersion) { mutableStateOf(parameters.compactThresholdTokens?.toString().orEmpty()) }
     val initialReasoningSelection = baseline.reasoningPreference ?: baseline.reasoningTier ?: "automatic"
     var reasoningPreference by rememberSaveable(draftVersion) { mutableStateOf(parameters.reasoningPreference ?: parameters.reasoningTier ?: "automatic") }
     var enableThinking by rememberSaveable(draftVersion) { mutableStateOf(parameters.enableThinking) }
@@ -87,11 +95,14 @@ fun ModelParametersContent(
     var reloadAfterDiscard by rememberSaveable { mutableStateOf(false) }
     val initialMaxTokens = baseline.maxCompletionTokens.toString()
     val initialMaxContext = baseline.maxContextTokens.toString()
+    val initialCompactThreshold = baseline.compactThresholdTokens?.toString().orEmpty()
+    val initialRemoteTopK = baseline.topK?.toString().orEmpty()
     val dirty = abs(temperature - baseline.temperature) > 0.004f
         || abs(topP - baseline.topP) > 0.004f
-        || (supportsTopK && topK != (baseline.topK ?: 40))
+        || (if (supportsTopK) topK != (baseline.topK ?: 40) else remoteTopKText.trim() != initialRemoteTopK)
         || maxTokensText != initialMaxTokens
         || maxContextText != initialMaxContext
+        || compactThresholdText != initialCompactThreshold
         || reasoningPreference != initialReasoningSelection
         || enableThinking != baseline.enableThinking
         || streamOutput != baseline.streamOutput
@@ -99,15 +110,26 @@ fun ModelParametersContent(
     LaunchedEffect(dirty) { onDirtyChange?.invoke(dirty) }
     val maxTokensValue = maxTokensText.toIntOrNull()
     val maxContextValue = maxContextText.toIntOrNull()
+    val compactThresholdTrimmed = compactThresholdText.trim()
+    val compactThresholdValue = compactThresholdTrimmed.takeIf(String::isNotEmpty)?.toIntOrNull()
+    val compactThresholdValid = compactThresholdTrimmed.isEmpty()
+        || (compactThresholdValue != null && compactThresholdValue in 1_024..com.nola.domain.model.ModelParameterLimits.remoteContextTokens.last)
+    val remoteTopKTrimmed = remoteTopKText.trim()
+    val remoteTopKValue = remoteTopKTrimmed.takeIf(String::isNotEmpty)?.toIntOrNull()
+    val remoteTopKValid = supportsTopK || remoteTopKTrimmed.isEmpty() || (remoteTopKValue != null && remoteTopKValue in 1..1_000)
     val valid = maxTokensValue != null && maxTokensValue in com.nola.domain.model.ModelParameterLimits.outputTokens
         && maxContextValue != null && maxContextValue in com.nola.domain.model.ModelParameterLimits.remoteContextTokens
+        && compactThresholdValid
+        && remoteTopKValid
     val requestDismiss = { if (!saving) { reloadAfterDiscard = false; if (dirty) showDiscardDialog = true else onDismiss() } }
     val resetToDefaults = {
         temperature = defaults.temperature.coerceIn(0f, 2f)
         topP = defaults.topP.coerceIn(0f, 1f)
         topK = (defaults.topK ?: 40).coerceIn(1, 200)
+        remoteTopKText = defaults.topK?.toString().orEmpty()
         maxTokensText = defaults.maxCompletionTokens.toString()
         maxContextText = defaults.maxContextTokens.toString()
+        compactThresholdText = defaults.compactThresholdTokens?.toString().orEmpty()
         reasoningPreference = defaults.reasoningPreference ?: defaults.reasoningTier ?: "automatic"
         enableThinking = defaults.enableThinking
         streamOutput = defaults.streamOutput
@@ -170,42 +192,82 @@ fun ModelParametersContent(
             }
 
             item {
-                Text(stringResource(R.string.models_sampling), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(8.dp))
-                SliderParameterField(
-                    label = stringResource(R.string.models_temperature),
-                    valueText = String.format(displayLocale, "%.2f", temperature),
-                    value = temperature,
-                    valueRange = 0f..2f,
-                    enabled = !saving,
-                    onValueChange = { temperature = (it * 20f).roundToInt() / 20f },
-                )
-                SliderParameterField(
-                    label = stringResource(R.string.models_top_p),
-                    valueText = String.format(displayLocale, "%.2f", topP),
-                    value = topP,
-                    valueRange = 0f..1f,
-                    enabled = !saving,
-                    onValueChange = { topP = (it * 20f).roundToInt() / 20f },
-                )
-                if (supportsTopK) {
-                    SliderParameterField(
-                        label = stringResource(R.string.models_top_k),
-                        valueText = topK.toString(),
-                        value = topK.toFloat(),
-                        valueRange = 1f..200f,
-                        enabled = !saving,
-                        onValueChange = { topK = it.roundToInt().coerceIn(1, 200) },
-                    )
-                }
-            }
-
-            item { Spacer(Modifier.height(16.dp)) }
-            item {
                 Text(stringResource(R.string.models_limits), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(8.dp))
                 NumericParameterField(stringResource(R.string.models_max_output), maxTokensText, "${com.nola.domain.model.ModelParameterLimits.outputTokens.first} ... ${com.nola.domain.model.ModelParameterLimits.outputTokens.last}", false, enabled = !saving, isError = maxTokensValue == null || maxTokensValue !in com.nola.domain.model.ModelParameterLimits.outputTokens) { maxTokensText = it }
                 NumericParameterField(stringResource(R.string.models_max_context), maxContextText, "${com.nola.domain.model.ModelParameterLimits.remoteContextTokens.first} ... ${com.nola.domain.model.ModelParameterLimits.remoteContextTokens.last}", false, enabled = !saving, isError = maxContextValue == null || maxContextValue !in com.nola.domain.model.ModelParameterLimits.remoteContextTokens) { maxContextText = it }
+                NumericParameterField(
+                    label = stringResource(R.string.models_compact_threshold),
+                    value = compactThresholdText,
+                    rangeText = stringResource(R.string.models_compact_threshold_hint),
+                    allowDecimal = false,
+                    enabled = !saving,
+                    isError = !compactThresholdValid,
+                    placeholder = stringResource(R.string.models_compact_threshold_placeholder),
+                ) { compactThresholdText = it }
+            }
+
+            item { Spacer(Modifier.height(12.dp)) }
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { advancedExpanded = !advancedExpanded }
+                        .heightIn(min = 48.dp)
+                        .testTag("model-parameters-advanced-toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        stringResource(R.string.models_advanced_settings),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = if (advancedExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (advancedExpanded) {
+                    Spacer(Modifier.height(8.dp))
+                    SliderParameterField(
+                        label = stringResource(R.string.models_temperature),
+                        valueText = String.format(displayLocale, "%.2f", temperature),
+                        value = temperature,
+                        valueRange = 0f..2f,
+                        enabled = !saving,
+                        onValueChange = { temperature = (it * 20f).roundToInt() / 20f },
+                    )
+                    SliderParameterField(
+                        label = stringResource(R.string.models_top_p),
+                        valueText = String.format(displayLocale, "%.2f", topP),
+                        value = topP,
+                        valueRange = 0f..1f,
+                        enabled = !saving,
+                        onValueChange = { topP = (it * 20f).roundToInt() / 20f },
+                    )
+                    if (supportsTopK) {
+                        SliderParameterField(
+                            label = stringResource(R.string.models_top_k),
+                            valueText = topK.toString(),
+                            value = topK.toFloat(),
+                            valueRange = 1f..200f,
+                            enabled = !saving,
+                            onValueChange = { topK = it.roundToInt().coerceIn(1, 200) },
+                        )
+                    } else {
+                        NumericParameterField(
+                            label = stringResource(R.string.models_top_k),
+                            value = remoteTopKText,
+                            rangeText = "1 ... 1000",
+                            allowDecimal = false,
+                            enabled = !saving,
+                            isError = !remoteTopKValid,
+                        ) { remoteTopKText = it }
+                    }
+                }
             }
 
             if (reasoningEfforts.isNotEmpty()) {
@@ -266,9 +328,10 @@ fun ModelParametersContent(
                     baseline.copy(
                         temperature = temperature,
                         topP = topP,
-                        topK = if (supportsTopK) topK else baseline.topK,
+                        topK = if (supportsTopK) topK else remoteTopKValue,
                         maxCompletionTokens = maxTokensValue ?: baseline.maxCompletionTokens,
                         maxContextTokens = maxContextValue ?: baseline.maxContextTokens,
+                        compactThresholdTokens = compactThresholdValue,
                         reasoningTier = when {
                             reasoningPreference == initialReasoningSelection -> baseline.reasoningTier
                             reasoningPreference in setOf("concise", "balanced", "detailed") -> reasoningPreference
@@ -448,6 +511,7 @@ fun NumericParameterField(
     allowDecimal: Boolean,
     enabled: Boolean = true,
     isError: Boolean = false,
+    placeholder: String? = null,
     onValueChange: (String) -> Unit
 ) {
     OutlinedTextField(
@@ -456,6 +520,7 @@ fun NumericParameterField(
         enabled = enabled,
         isError = isError,
         label = { Text(label) },
+        placeholder = placeholder?.let { text -> { Text(text) } },
         supportingText = { Text(rangeText) },
         singleLine = true,
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(

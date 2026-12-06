@@ -297,6 +297,9 @@ nonisolated struct MacRemoteEndpointSnapshot: Sendable {
 
 nonisolated enum MacRemoteEndpointURL {
     static func isValid(_ value: String) -> Bool {
+        if let coreValid = appleCoreValidateRemoteEndpointURL(value) {
+            return coreValid
+        }
         guard let components = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = components.scheme?.lowercased(),
               ["http", "https"].contains(scheme),
@@ -506,7 +509,7 @@ struct MacAppleChatConfiguration: Sendable {
         baseURL: URL,
         apiKey: String,
         model: String,
-        contextWindowTokens: Int = 128_000,
+        contextWindowTokens: Int = appleCoreDefaultContextWindowTokens,
         capabilities: Set<MacRemoteModelCapability> = [.chat]
     ) {
         self.profileID = profileID
@@ -515,7 +518,7 @@ struct MacAppleChatConfiguration: Sendable {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.model = model
-        self.contextWindowTokens = min(max(contextWindowTokens, 2_000), 4_000_000)
+        self.contextWindowTokens = min(max(contextWindowTokens, 512), 4_000_000)
         self.capabilities = capabilities
     }
 }

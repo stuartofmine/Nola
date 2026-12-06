@@ -3229,7 +3229,9 @@ pub fn dispatch_command(
                             d.trim().to_ascii_lowercase().as_str(),
                             "allow"
                                 | "allow_once"
+                                | "allow_conversation"
                                 | "allow_session"
+                                | "allow_always"
                                 | "approve"
                                 | "approved"
                                 | "yes"
@@ -3244,7 +3246,12 @@ pub fn dispatch_command(
                     if args
                         .get("decision")
                         .and_then(|v| v.as_str())
-                        .is_some_and(|d| d.trim().eq_ignore_ascii_case("allow_session"))
+                        .is_some_and(|d| {
+                            matches!(
+                                d.trim().to_ascii_lowercase().as_str(),
+                                "allow_conversation" | "allow_session" | "allow_always"
+                            )
+                        })
                     {
                         "session"
                     } else {
@@ -5489,7 +5496,7 @@ pub fn dispatch_command(
                     "model_id": "default",
                     "endpoint": "",
                     "protocol": "chat_completions",
-                    "context_window": 128_000
+                    "context_window": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS
                 }),
             };
             let owner = json!({
@@ -6331,7 +6338,7 @@ pub fn dispatch_command(
                             "promptCache": false,
                             "visionInput": false,
                             "nativePdfInput": false,
-                            "contextWindowTokens": 128000,
+                            "contextWindowTokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
                             "maxOutputTokens": 16384,
                             "requestContinuation": false,
                             "maxRequestContinuations": 0,
@@ -7378,13 +7385,15 @@ pub fn dispatch_command(
         "validate_run_process_observations" => Ok(Value::Bool(false)),
         "upsert_permission_grant" => {
             let input = args.get("input").unwrap_or(args);
+            let grant_src = input.get("grant").unwrap_or(input);
             let conv_id = input
                 .get("conversation_id")
                 .or_else(|| args.get("conversation_id"))
+                .or_else(|| grant_src.get("conversation_id"))
+                .or_else(|| grant_src.pointer("/target/conversation_id"))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("global");
-            let grant_src = input.get("grant").unwrap_or(input);
             let grant_id = grant_src
                 .get("id")
                 .or_else(|| grant_src.get("grant_id"))
@@ -7394,6 +7403,30 @@ pub fn dispatch_command(
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
             let ts = now_ms();
+            let raw_ws = grant_src
+                .get("workspace_root")
+                .or_else(|| input.get("workspace_root"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    (conv_id != "global")
+                        .then(|| {
+                            store
+                                .get_session(conv_id)
+                                .ok()
+                                .flatten()
+                                .map(|s| PathBuf::from(&s.workspace_root))
+                                .filter(|p| !p.as_os_str().is_empty())
+                        })
+                        .flatten()
+                })
+                .unwrap_or_else(|| suite.workspace_root.clone());
+            let canonical_ws = std::fs::canonicalize(&raw_ws)
+                .unwrap_or(raw_ws)
+                .display()
+                .to_string();
             let mut grant = grant_src.clone();
             if let Some(obj) = grant.as_object_mut() {
                 obj.insert("id".into(), json!(grant_id));
@@ -7403,11 +7436,60 @@ pub fn dispatch_command(
                     obj.entry("session_id".to_string())
                         .or_insert_with(|| json!(conv_id));
                 }
+                obj.entry("workspace_root".to_string())
+                    .or_insert_with(|| json!(canonical_ws));
+                obj.entry("explicitly_approved".to_string())
+                    .or_insert_with(|| json!(true));
                 obj.entry("active".to_string())
                     .or_insert_with(|| json!(true));
                 obj.insert("updated_at_ms".into(), json!(ts));
                 obj.entry("created_at_ms".to_string())
                     .or_insert_with(|| json!(ts));
+                // Normalize client grant payloads (e.g. macOS `capability_pattern` / `resource_pattern`
+                // / `decision` or `tool`) into a valid `DurablePermissionGrant.rule` so
+                // `load_active_permission_grants` honors them instead of skipping them as `Opaque`.
+                if !obj.get("rule").is_some_and(|v| v.is_object()) {
+                    let tool_pattern = obj
+                        .get("tool_pattern")
+                        .or_else(|| obj.get("capability_pattern"))
+                        .or_else(|| obj.get("tool"))
+                        .or_else(|| obj.get("capability_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    if let Some(tool_pattern) = tool_pattern {
+                        let action = match obj
+                            .get("decision")
+                            .or_else(|| obj.get("action"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("allow")
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str()
+                        {
+                            "deny" | "block" | "reject" => nola_types::PermissionAction::Deny,
+                            "ask" | "prompt" => nola_types::PermissionAction::Ask,
+                            _ => nola_types::PermissionAction::Allow,
+                        };
+                        let resource_pattern = obj
+                            .get("resource_pattern")
+                            .or_else(|| obj.get("resource"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != "*")
+                            .map(ToString::to_string);
+                        let rule = nola_types::PermissionRule {
+                            scope: nola_types::RuleScope::User,
+                            action,
+                            tool_pattern,
+                            resource_pattern,
+                        };
+                        if let Ok(rule_val) = serde_json::to_value(&rule) {
+                            obj.insert("rule".into(), rule_val);
+                        }
+                    }
+                }
             }
             let key = format!("conv_grants:{conv_id}");
             let mut grants = store
@@ -9230,10 +9312,12 @@ pub fn dispatch_command(
                 .cloned()
                 .filter(|v| v.is_object())
                 .unwrap_or_else(|| json!({"version": 1, "host_id": "local-host"}));
-            let ctx_window = core_config
-                .pointer("/context_window/context_window_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(128_000);
+            let ctx_window = nola_types::resolve_context_window(
+                core_config
+                    .pointer("/context_window/context_window_tokens")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize),
+            ) as u64;
             let reserved = core_config
                 .pointer("/context_window/reserved_output_tokens")
                 .and_then(|v| v.as_u64())
@@ -9417,7 +9501,10 @@ pub fn dispatch_command(
                             }
                         }
                         if let Some(cb) = obj.get_mut("context_budget").and_then(|v| v.as_object_mut()) {
-                            let win = cb.get("context_window_tokens").and_then(|v| v.as_i64()).unwrap_or(128_000);
+                            let win = cb
+                                .get("context_window_tokens")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS as i64);
                             let res = cb.get("reserved_output_tokens").and_then(|v| v.as_i64()).unwrap_or(4_096);
                             let lim = (win - res).max(1_024);
                             cb.entry("prompt_token_limit".to_string()).or_insert(json!(lim));
@@ -10170,7 +10257,7 @@ pub fn dispatch_command(
                             "tools": [],
                             "host_catalog": {"host_id": "mobile-device"},
                             "context_window": {
-                                "context_window_tokens": 128_000,
+                                "context_window_tokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
                                 "reserved_output_tokens": 4_096
                             },
                             "turn_identity": {}
@@ -10570,7 +10657,7 @@ pub fn dispatch_command(
                             "tools": [],
                             "host_catalog": {"host_id": "mobile-device"},
                             "context_window": {
-                                "context_window_tokens": 128_000,
+                                "context_window_tokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
                                 "reserved_output_tokens": 4_096
                             },
                             "turn_identity": {}

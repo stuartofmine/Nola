@@ -19,6 +19,7 @@
     import EndpointCredentialEditor from '../components/EndpointCredentialEditor.svelte';
     import CreateRemoteModel from '../components/CreateRemoteModel.svelte';
     import { protocolTitle } from '../lib/modelEndpoints';
+    import { credentialPath, credentialRequest, credentialSnapshot, type EndpointCredential } from '../lib/endpointCredentials';
     import { catalogDraftDirty, catalogDraftValidationError, catalogReplacement, copyRemoteCatalog, discoveredModelsForEndpoint, endpointDiscoveryMatchesSaved, primaryChatModelId,
         stageCatalogDelete, stageCatalogMove, stageEndpoint, stageModel } from '../lib/remoteCatalogDraft';
     import type { DiscoveredModelCatalog } from '../lib/remoteCatalogDraft';
@@ -54,6 +55,8 @@
     let discoveringEndpoint = $state('');
     let discoveredModels = $state<Record<string, DiscoveredModelCatalog>>({});
     let credentialGenerations = $state<Record<string, number>>({});
+    let pendingCredentials = $state<Record<string, string>>({});
+    let expandedEndpoints = $state<Record<string, boolean>>({});
     let discoveryNotice = $state('');
     let discoveryError = $state('');
     let dialog: HTMLDialogElement;
@@ -83,11 +86,15 @@
         && ['concise', 'balanced', 'detailed'].includes(thinking.defaultPreference ?? ''));
     const invalidThinkingDefault = $derived(!legacyThinkingDefault && thinking.defaultPreference != null && thinking.defaultPreference !== 'automatic' && !thinkingOptions.includes(thinking.defaultPreference));
     const dirty = $derived(!!editing && (Object.keys(metadataChanges(editing, metadata)).length > 0 || Object.keys(parameterChanges(editing.parameters, draft)).length > 0 || Object.keys(reasoningChanges(editing.reasoning, thinking)).length > 0));
-    const primaryFields = [
+    const primaryFields: { key: string; label: string; min: number; max: number; step: number; optional?: boolean; placeholder?: string }[] = [
+        { key: 'maxOutputTokens', label: 'remote.output', min: 64, max: 1000000, step: 1 },
+        { key: 'maxContextLength', label: 'models.context', min: 512, max: 4000000, step: 1, optional: true, placeholder: 'models.contextAutoPlaceholder' },
+        { key: 'compactThresholdTokens', label: 'models.compactThreshold', min: 1024, max: 4000000, step: 1, optional: true, placeholder: 'models.compactThresholdPlaceholder' },
+    ];
+    const samplingFields: { key: string; label: string; min: number; max: number; step: number }[] = [
         { key: 'temperature', label: 'models.temperature', min: 0, max: 2, step: 0.05 },
         { key: 'topP', label: 'modelDisplay.topP', min: 0, max: 1, step: 0.01 },
-        { key: 'maxOutputTokens', label: 'remote.output', min: 64, max: 1000000, step: 1 },
-        { key: 'maxContextLength', label: 'models.context', min: 512, max: 4000000, step: 1 },
+        { key: 'topK', label: 'modelDisplay.topK', min: 1, max: 1000, step: 1 },
     ];
     const penaltyFields = [
         { key: 'presencePenalty', label: 'remote.presence', min: -2, max: 2, step: 0.1 },
@@ -133,6 +140,25 @@
     }
     function setEndpointEnabled(endpointId: string, enabled: boolean) { selectionNotice = ''; draftCatalog = stageEndpoint(draftCatalog, endpointId, { enabled }); }
     function setModelEnabled(model: RemoteProfile, enabled: boolean) { selectionNotice = ''; draftCatalog = stageModel(draftCatalog, model.id, { enabled }); }
+    function setModelAsDefault(target: RemoteProfile) {
+        selectionNotice = '';
+        const otherMax = draftCatalog
+            .filter(m => m.id !== target.id && m.enabled && m.endpoint.enabled && m.capabilities.includes('chat'))
+            .reduce((max, m) => Math.max(max, m.priority), -1);
+        if (otherMax < 0) return;
+        if (otherMax >= 100) {
+            draftCatalog = draftCatalog.map(m => {
+                if (m.id === target.id) return { ...m, priority: 100 };
+                if (m.priority >= 100 && m.enabled && m.endpoint.enabled && m.capabilities.includes('chat')) {
+                    return { ...m, priority: 99 };
+                }
+                return m;
+            });
+        } else {
+            const nextPriority = Math.min(100, Math.max(target.priority, otherMax + 1));
+            draftCatalog = stageModel(draftCatalog, target.id, { priority: nextPriority });
+        }
+    }
     async function mutateCatalog(action: 'move_endpoint' | 'move_model' | 'delete_endpoint' | 'delete_model', targetId: string, name: string, direction?: -1 | 1) {
         if (busy) return;
         if (action.startsWith('delete')) {
@@ -165,7 +191,7 @@
         dialog.close(); editing = undefined;
         busy = false;
     }
-    function discardCatalog() { savedCatalog = copyRemoteCatalog(profiles); draftCatalog = copyRemoteCatalog(profiles); selectionError = ''; }
+    function discardCatalog() { savedCatalog = copyRemoteCatalog(profiles); draftCatalog = copyRemoteCatalog(profiles); pendingCredentials = {}; selectionError = ''; }
     async function confirmDiscardCatalog() {
         if (busy) return;
         if (catalogDirty && !await confirmation.ask({ title: t($locale, 'remote.discard_title'),
@@ -188,15 +214,33 @@
     async function saveCatalog() {
         if (busy || !catalogDirty || dirty || catalogError) return;
         busy = true; selectionError = ''; catalogWarning = '';
+        const stagedKeys = { ...pendingCredentials };
         try {
             const result = await api<{ profiles: RemoteProfile[]; credentialCleanupPending?: boolean }>('/api/model-profiles/catalog/replace', {
                 method: 'POST', body: JSON.stringify(catalogReplacement(savedCatalog, draftCatalog)),
             });
             savedCatalog = copyRemoteCatalog(result.profiles);
             draftCatalog = copyRemoteCatalog(result.profiles);
+            pendingCredentials = {};
+            const savedEndpointIds = new Set(result.profiles.map(p => p.endpoint.id));
+            let credSaveFailed = false;
+            for (const [epId, secret] of Object.entries(stagedKeys)) {
+                if (!secret || !savedEndpointIds.has(epId)) continue;
+                try {
+                    const currentCred = credentialSnapshot(await api<EndpointCredential>(credentialPath(epId)), epId);
+                    await api<EndpointCredential>(credentialPath(epId), {
+                        method: 'POST',
+                        body: JSON.stringify(credentialRequest(currentCred, 'replace', secret)),
+                    });
+                    credentialGenerations = { ...credentialGenerations, [epId]: (credentialGenerations[epId] ?? 0) + 1 };
+                } catch {
+                    credSaveFailed = true;
+                }
+            }
             onSelectionSaved(result.profiles);
             window.dispatchEvent(new CustomEvent('nola:models-updated'));
-            if (result.credentialCleanupPending) catalogWarning = 'remote.credential_cleanup_pending';
+            if (credSaveFailed) catalogWarning = 'remote.credential_save_failed';
+            else if (result.credentialCleanupPending) catalogWarning = 'remote.credential_cleanup_pending';
             else selectionNotice = t($locale, 'remote.saved');
         } catch (cause) { selectionError = errorMessage(cause); }
         finally { busy = false; }
@@ -216,31 +260,35 @@
         credentialGenerations = { ...credentialGenerations, [endpointID]: (credentialGenerations[endpointID] ?? 0) + 1 };
         const next = { ...discoveredModels }; delete next[endpointID]; discoveredModels = next;
     }} />
-<CreateRemoteModel bind:this={creation} profiles={draftCatalog} onStage={profile => { selectionNotice = ''; draftCatalog = [...draftCatalog, profile]; }} />
+<CreateRemoteModel bind:this={creation} profiles={draftCatalog} onStage={(profile, apiKey) => {
+    selectionNotice = '';
+    draftCatalog = [...draftCatalog, profile];
+    expandedEndpoints = { ...expandedEndpoints, [profile.endpoint.id]: true };
+    if (apiKey) pendingCredentials = { ...pendingCredentials, [profile.endpoint.id]: apiKey };
+}} />
 {#if selectionError}<div class="notice error" role="alert">{modelValidationText($locale, selectionError)} <button type="button" disabled={busy} onclick={reloadCatalog}>{t($locale, 'models.reload')}</button></div>{/if}
 {#if catalogDirty && catalogError}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
 {#if selectionNotice}<p role="status">{selectionNotice}</p>{/if}
 {#if catalogWarning}<p class="notice error" role="alert">{t($locale, catalogWarning)}</p>{/if}
 {#if discoveryError}<p class="notice error" role="alert">{t($locale, 'remote.discovery_failed')}: {discoveryError}</p>{/if}
 {#if discoveryNotice}<p role="status">{discoveryNotice}</p>{/if}
-{#if !hostedInToolbar || catalogDirty}
+{#if !hostedInToolbar}
 <div class="catalog-actions">
-    {#if !hostedInToolbar}
-        <button type="button" class:primary={!catalogDirty} disabled={busy} onclick={() => creation?.open()}>{t($locale, 'remote.add_endpoint_model')}</button>
-    {/if}
-    {#if catalogDirty}
-        <button type="button" class="danger" disabled={busy} onclick={confirmDiscardCatalog}>{t($locale, 'models.discard')}</button>
-        <button type="button" class="primary" disabled={busy || !!catalogError} onclick={saveCatalog}>{t($locale, busy ? 'models.saving' : 'models.save')}</button>
-    {/if}
+    <button type="button" class:primary={!catalogDirty} disabled={busy} onclick={() => creation?.open()}>{t($locale, 'remote.add_endpoint_model')}</button>
 </div>
 {/if}
 {#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}<div class="empty-catalog-card"><p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p></div>{/if}
 {#if draftCatalog.length}<p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>{/if}
-{#if catalogDirty}<p class="muted" role="status">{t($locale, 'remote.unsaved_changes')}</p>{/if}
 <div class="groups">
     {#each groups as group (group.endpoint.id)}
         {@const credentialsBlocked = catalogDirty || !savedCatalog.some(model => model.endpoint.id === group.endpoint.id)}
-        <details class="endpoint-card"><summary class="endpoint-summary"><strong>{group.endpoint.name || group.endpoint.baseURL}</strong><span class="muted">{group.models.length} · {protocolTitle(group.endpoint.wireProtocol)}</span></summary>
+        <details
+            class="endpoint-card"
+            open={groups.length === 1 || Boolean(expandedEndpoints[group.endpoint.id])}
+            ontoggle={e => {
+                expandedEndpoints = { ...expandedEndpoints, [group.endpoint.id]: e.currentTarget.open };
+            }}
+        ><summary class="endpoint-summary"><strong>{group.endpoint.name || group.endpoint.baseURL}</strong><span class="muted">{group.models.length} · {protocolTitle(group.endpoint.wireProtocol)}</span></summary>
             <header class="row between endpoint-head">
                 <div class="identity"><h2>{group.endpoint.name || group.endpoint.baseURL}</h2><p class="muted endpoint" title={group.endpoint.baseURL}>{group.endpoint.baseURL}</p><p class="muted">{protocolTitle(group.endpoint.wireProtocol || 'chat_completions')}</p></div>
                 {#if group.models.some(model => model.provider === 'openai-compatible')}
@@ -286,7 +334,15 @@
             </div>
             {#each group.models as model (model.id)}
                 <article class="model">
-                    <div class="row between"><div class="identity"><h2>{model.displayName || model.modelName}</h2><p class="muted">{model.modelName}</p></div><div class="actions wide-actions"><button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={() => edit(model)} disabled={busy}>{t($locale, 'models.configure')}…</button>
+                    <div class="row between"><div class="identity"><h2>{model.displayName || model.modelName}</h2><p class="muted">{model.modelName}</p></div><div class="actions wide-actions">
+                        {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat')}
+                            {#if primaryModelId === model.id}
+                                <span class="default-badge">{t($locale, 'remote.default_active')}</span>
+                            {:else}
+                                <button type="button" class="use-default-btn" disabled={busy} onclick={() => setModelAsDefault(model)}>{t($locale, 'remote.set_default')}</button>
+                            {/if}
+                        {/if}
+                        <button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={() => edit(model)} disabled={busy}>{t($locale, 'models.configure')}…</button>
                         {#if model.provider === 'openai-compatible'}
                             {@const members = group.models.filter(value => value.provider === 'openai-compatible')}
                             {@const position = members.findIndex(value => value.id === model.id)}
@@ -295,6 +351,9 @@
                             <button type="button" class="danger" aria-label={t($locale, 'remote.delete_model')} disabled={busy || members.length <= 1} onclick={() => mutateCatalog('delete_model', model.id, model.displayName || model.modelName)}>{t($locale, 'remote.delete_model')}</button>
                         {/if}
                     </div><details class="compact-actions" use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
+                        {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat') && primaryModelId !== model.id}
+                            <button type="button" onclick={event => { closeMenu(event.currentTarget); setModelAsDefault(model); }} disabled={busy}>{t($locale, 'remote.set_default')}</button>
+                        {/if}
                         <button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={event => { closeMenu(event.currentTarget); void edit(model); }} disabled={busy}>{t($locale, 'models.configure')}…</button>
                         {#if model.provider === 'openai-compatible'}
                             {@const members = group.models.filter(value => value.provider === 'openai-compatible')}
@@ -320,6 +379,15 @@
         </details>
     {/each}
 </div>
+{#if catalogDirty}
+    <div class="sticky-save-bar" role="region" aria-label={t($locale, 'remote.unsaved_changes')}>
+        <span class="sticky-save-label" role="status">{t($locale, 'remote.unsaved_changes')}</span>
+        <div class="sticky-save-actions">
+            <button type="button" class="danger" disabled={busy} onclick={confirmDiscardCatalog}>{t($locale, 'models.discard')}</button>
+            <button type="button" class="primary" disabled={busy || !!catalogError} onclick={saveCatalog}>{t($locale, busy ? 'models.saving' : 'models.save')}</button>
+        </div>
+    </div>
+{/if}
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
     {#if editing}<form onsubmit={save} aria-busy={busy}>
         <div><h2>{editing.displayName || editing.modelName}</h2><p class="muted">{t($locale, 'remote.defaults_hint')}</p></div>
@@ -334,11 +402,11 @@
             <div class="efforts">{#each capabilities as capability}<label><input type="checkbox" value={capability} bind:group={metadata.capabilities} />{capabilityTitle(capability)}</label>{/each}</div>
             <p class="muted">{t($locale, 'remote.execution_capabilities_hint')}</p>
             <div class="efforts execution-capabilities">
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.toolCalls} />{t($locale, 'remote.execution.tool_calls')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageInput} />{t($locale, 'remote.execution.image_input')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { if (!metadata.executionCapabilities.samplingParameters) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.sampling')}</label>
-                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
+                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.toolCalls} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.tool_calls')}</label>
+                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
+                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
+                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = null; draft.topP = null; draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
+                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
             </div>
             <p class="muted">{t($locale, 'remote.execution_unchecked_hint')}</p>
             {#if declarationError}
@@ -349,11 +417,14 @@
             {/if}
         </fieldset>
         <div class="fields">
-            {#each primaryFields as field}<label>{t($locale, field.label)}<input type="number" value={Number(draft[field.key] ?? 0)} oninput={event => draft[field.key] = event.currentTarget.valueAsNumber} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required /></label>{/each}
+            {#each primaryFields as field}<label>{t($locale, field.label)}<input type="number" value={field.optional ? (draft[field.key] == null ? '' : Number(draft[field.key])) : Number(draft[field.key] ?? 0)} placeholder={field.placeholder ? t($locale, field.placeholder) : undefined} oninput={event => draft[field.key] = field.optional && event.currentTarget.value === '' ? null : event.currentTarget.valueAsNumber} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required={!field.optional} /></label>{/each}
         </div>
         <details class="disclosure">
             <summary>{t($locale, 'remote.advanced')}</summary>
             <div class="fields advanced-fields">
+                {#each samplingFields as field}
+                    <label>{t($locale, field.label)}<input type="number" value={draft[field.key] == null ? '' : Number(draft[field.key])} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={event => { const raw = event.currentTarget.value; draft[field.key] = raw === '' ? null : event.currentTarget.valueAsNumber; if (raw !== '' && !metadata.executionCapabilities.samplingParameters) metadata.executionCapabilities.samplingParameters = true; }} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} /></label>
+                {/each}
                 <label>{t($locale, 'remote.priority')}<input type="number" bind:value={metadata.priority} min="0" max="100" step="1" disabled={busy} required /></label>
                 {#if editing.endpoint.wireProtocol === 'chat_completions'}
                     <label>{t($locale, 'remote.execution.output_field')}
@@ -407,7 +478,7 @@
             {#if thinkingError}<p role="alert" class="error">{modelValidationText($locale, thinkingError)}</p>{/if}
         </fieldset>
         {#if parameterError}<p role="alert" class="error">{modelValidationText($locale, parameterError)}</p>{/if}
-        <div class="actions"><button type="button" onclick={() => close()} disabled={busy}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={busy || !dirty || !!declarationError || !!thinkingError || !!parameterError}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div>
+        <div class="actions"><button type="button" onclick={() => close()} disabled={busy}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={busy || !dirty || !!declarationError || !!thinkingError || !!parameterError}>{t($locale, busy ? 'models.saving' : 'remote.apply_changes')}</button></div>
     </form>{/if}
 </dialog>
 <style>
@@ -417,6 +488,51 @@
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); }
     .endpoint-card[open] > summary { margin-bottom: 16px; }
     .catalog-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:16px 0 }
+    .sticky-save-bar {
+        position: sticky;
+        bottom: max(12px, env(safe-area-inset-bottom, 0px));
+        z-index: 20;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 20px;
+        padding: 12px 18px;
+        border-radius: 16px;
+        border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--glass-rim));
+        background: var(--dialog-bg, var(--surface));
+        box-shadow: var(--dialog-shadow);
+    }
+    .sticky-save-label {
+        font-size: 0.9rem;
+        font-weight: 550;
+        color: var(--content);
+    }
+    .sticky-save-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-inline-start: auto;
+    }
+    .default-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--success) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--success) 32%, transparent);
+        color: var(--success);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .model .wide-actions .use-default-btn {
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 4px 12px;
+        font-size: 12.5px;
+    }
     .empty-catalog-card { background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 24px 20px; text-align: center; }
     .empty-catalog { margin: 0; padding: 0; color: var(--muted); line-height: 1.6; text-align: center; }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }

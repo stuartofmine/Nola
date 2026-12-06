@@ -94,7 +94,7 @@ enum MacAssistantPreferences {
     }
 
     static func contextLimit(in store: MacApplicationPort) -> Int {
-        max(16_384, value(for: MacProductSettingKeys.contextLimit, default: 128_000, in: store))
+        max(16_384, value(for: MacProductSettingKeys.contextLimit, default: appleCoreDefaultContextWindowTokens, in: store))
     }
 
     static func setContextLimit(_ limit: Int, in store: MacApplicationPort = MacApplicationPort.shared) {

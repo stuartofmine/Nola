@@ -44,6 +44,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
@@ -765,7 +766,7 @@ internal fun ChatScreen(
         if (action != null) {
             viewModel.completeLocalHealthPermission(
                 action.requestId,
-                granted.containsAll(AndroidHealthDataSource.readPermissions)
+                granted.any(AndroidHealthDataSource.readPermissions::contains)
             )
         }
     }
@@ -1758,7 +1759,7 @@ internal fun ChatScreen(
                     }
                     if (permissionStatus == "failed") {
                         TextButton(
-                            onClick = { scope.launch { viewModel.savePermissionMode(state.permissionMode) } },
+                            onClick = { viewModel.retrySavePermissionMode() },
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("chat.controls.permission.retry")
@@ -2135,6 +2136,116 @@ internal fun ChatScreen(
                             enabled = !savingReasoning && !state.processingState.blocksInput,
                             onSelect = viewModel::selectReasoningPreference,
                         )
+                        var showPermissionModeMenu by remember { mutableStateOf(false) }
+                        Box {
+                            val permLabel = stringResource(
+                                when (state.permissionMode) {
+                                    com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
+                                    com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
+                                }
+                            )
+                            Surface(
+                                onClick = { showPermissionModeMenu = true },
+                                enabled = !state.permissionSaving,
+                                shape = RoundedCornerShape(999.dp),
+                                color = NolaColors.glassFill,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (state.permissionSaveFailed) MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                    else NolaColors.glassBorder
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("chat.composer.permissionMode"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Security,
+                                        contentDescription = null,
+                                        tint = if (state.permissionSaveFailed) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = permLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showPermissionModeMenu,
+                                onDismissRequest = { showPermissionModeMenu = false },
+                            ) {
+                                Text(
+                                    stringResource(R.string.chat_permission_mode),
+                                    modifier = Modifier.padding(12.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                com.nola.core.AndroidAgentPermissionMode.entries.forEach { mode ->
+                                    val labelRes = when (mode) {
+                                        com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
+                                        com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(labelRes)) },
+                                        trailingIcon = {
+                                            if (state.permissionMode == mode) {
+                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                            }
+                                        },
+                                        enabled = !state.permissionSaving,
+                                        onClick = {
+                                            showPermissionModeMenu = false
+                                            viewModel.selectPermissionMode(mode)
+                                        },
+                                        modifier = Modifier.testTag("chat.permissionMode.${mode.wireValue}"),
+                                    )
+                                }
+                            }
+                        }
+                        if (state.hostGoalInProgress) {
+                            Surface(
+                                onClick = { inspector = ConversationInspector.Progress },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("chat.composer.goalProgress"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.nola_goal),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.inspector_progress),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 },
                 modelControl = {},
@@ -2164,7 +2275,16 @@ internal fun ChatScreen(
                 onMentionKey = { key ->
                     if (!canMutateDraft()) false else if (commandsVisible && (commandCandidates.isNotEmpty() || key == Key.Escape)) when (key) {
                         Key.Escape -> { commandDismissed = inputText; true }
-                        Key.Enter, Key.Tab -> { commandCandidates.getOrNull(commandIndex)?.let(::completeCommand); true }
+                        Key.Enter -> {
+                            val exact = ComposerCommand.parse(inputText)?.first
+                            if (exact != null) {
+                                executeCommand()
+                            } else {
+                                commandCandidates.getOrNull(commandIndex)?.let(::completeCommand)
+                            }
+                            true
+                        }
+                        Key.Tab -> { commandCandidates.getOrNull(commandIndex)?.let(::completeCommand); true }
                         Key.DirectionUp, Key.DirectionDown -> {
                             commandIndex = (commandIndex + (if (key == Key.DirectionUp) -1 else 1) + commandCandidates.size) % commandCandidates.size
                             true
@@ -2187,7 +2307,7 @@ internal fun ChatScreen(
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
                 enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionSaving && !composerDrafts.initializing.value,
                 showGoalProgress = state.hostGoalInProgress,
-                isGenerating = stopRecoveredRun != null || (presentationReady && state.processingState.isGenerating && !inputText.startsWith("/")),
+                isGenerating = stopRecoveredRun != null || (presentationReady && state.processingState.isGenerating && ComposerCommand.parse(inputText)?.first == null),
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
@@ -2241,17 +2361,17 @@ internal fun ChatScreen(
                         stopRecoveredRun()
                         return@sendOrStop
                     }
-                    val canStopGeneration = presentationReady && state.processingState.isGenerating && !inputText.startsWith("/")
+                    val isValidSlashCommand = ComposerCommand.parse(inputText)?.first != null
+                    val canStopGeneration = presentationReady && state.processingState.isGenerating && !isValidSlashCommand
                     if (canStopGeneration) {
                         if (!hasCurrentDraftScope()) return@sendOrStop
                         viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
                         return@sendOrStop
                     }
-                    if (state.hostGoalInProgress) { inspector = ConversationInspector.Progress; return@sendOrStop }
                     if (!hasCurrentDraftScope()) return@sendOrStop
                     // Stopping an exact active owner must remain available even
                     // when a separate draft cannot currently be persisted.
-                    if ((!state.processingState.isGenerating || inputText.startsWith("/")) && !canMutateDraft()) return@sendOrStop
+                    if ((!state.processingState.isGenerating || isValidSlashCommand) && !canMutateDraft()) return@sendOrStop
                     if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
                         android.util.Log.d("NolaAgentProtocol", "ui_send_tapped conversation=${state.conversationId} processing=${state.processingState} " +
                             "permission_saving=${state.permissionSaving} permission_failed=${state.permissionSaveFailed} importing=$isImportingAttachments")
@@ -2301,7 +2421,10 @@ internal fun ChatScreen(
                 val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                     as android.content.ClipboardManager
                 clipboard.setPrimaryClip(
-                    android.content.ClipData.newPlainText("Nola message", displayText)
+                    android.content.ClipData.newPlainText(
+                        context.getString(R.string.chat_message_actions_title),
+                        displayText
+                    )
                 )
                 actionMessageId = null
             },
@@ -2463,7 +2586,7 @@ internal fun ChatTranscript(
     val taskHandlesById = remember(state.coreTaskProjection) {
         state.coreTaskProjection.orderedTasks.associateBy { it.id }
     }
-    var followsLatest by rememberSaveable { mutableStateOf(true) }
+    var followsLatest by rememberSaveable(state.conversationId) { mutableStateOf(true) }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
     var userScrollSession by remember(listState) { mutableStateOf(false) }
     val reduceMotion = rememberReduceMotionEnabled()
@@ -2927,7 +3050,13 @@ internal fun ChatTranscript(
             }
         }
         }
-        permissionNavigation?.let { pending ->
+        val pendingPermissionVisible by remember(listState, permissionNavigation?.itemKey) {
+            derivedStateOf {
+                val targetKey = permissionNavigation?.itemKey ?: return@derivedStateOf false
+                listState.layoutInfo.visibleItemsInfo.any { it.key == targetKey }
+            }
+        }
+        permissionNavigation?.takeIf { !pendingPermissionVisible }?.let { pending ->
             PendingPermissionNavigation(
                 count = pending.count,
                 toolName = pending.toolName,
@@ -3297,8 +3426,9 @@ internal fun ChatComposerBar(
         label = "chat-composer-border",
     )
     val canSend = inputText.trim().isNotEmpty() || attachments.isNotEmpty()
+    val hasValidSlashCommand = ComposerCommand.parse(inputText)?.first != null
     val canKeyboardSend = !isGenerating && draftWritable &&
-        (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend))
+        (hasValidSlashCommand || (enabled && !isImportingAttachments && canSend))
     Column(
         modifier = modifier
             .testTag("chat.composer")
@@ -3443,7 +3573,7 @@ internal fun ChatComposerBar(
                     }
                 )
 
-                val sendEnabled = showGoalProgress || isGenerating || (draftWritable && (inputText.startsWith("/") || (enabled && !isImportingAttachments && canSend)))
+                val sendEnabled = isGenerating || (draftWritable && (hasValidSlashCommand || (enabled && !isImportingAttachments && canSend)))
                 val sendBackground = when {
                     isGenerating -> MaterialTheme.colorScheme.error
                     sendEnabled -> MaterialTheme.colorScheme.primary
@@ -3463,11 +3593,7 @@ internal fun ChatComposerBar(
                         onSendOrStop()
                     }
                 ) {
-                    val iconState = when {
-                        isGenerating -> 1
-                        showGoalProgress -> 0
-                        else -> 2
-                    }
+                    val iconState = if (isGenerating) 1 else 2
                     Box(modifier = Modifier.testTag("chat.composer.send")) {
                         AnimatedContent(
                             targetState = iconState,
@@ -3478,8 +3604,8 @@ internal fun ChatComposerBar(
                             label = "chat-composer-action-icon",
                         ) { target ->
                             Icon(
-                                painterResource(when (target) { 0 -> R.drawable.nola_goal; 1 -> R.drawable.nola_stop; else -> R.drawable.nola_arrow }),
-                                contentDescription = stringResource(when (target) { 0 -> R.string.inspector_progress; 1 -> R.string.chat_stop; else -> R.string.chat_send }),
+                                painterResource(if (target == 1) R.drawable.nola_stop else R.drawable.nola_arrow),
+                                contentDescription = stringResource(if (target == 1) R.string.chat_stop else R.string.chat_send),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -4705,26 +4831,30 @@ fun MessageBubble(
             AnswerContextFooter(message = message)
         }
         val copyText = if (isUser) visibleText else executionAnswer(message.canonicalParts, message.text)
-        if (copyText.isNotBlank()) androidx.compose.foundation.layout.FlowRow(
+        val canRegenerate = !isUser && !readOnlyHistory && onRegenerate != null && !isStreaming
+        val canEditResend = isUser && !readOnlyHistory && onResendEditedMessage != null
+        if (copyText.isNotBlank() || canRegenerate || canEditResend) androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.padding(top = if (isUser) 2.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            MessageCopyAction(copyText, compact = isUser)
-            if (!readOnlyHistory && onQuote != null && !isStreaming) {
-                TextButton(
-                    onClick = { onQuote(copyText) },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 40.dp).testTag("chat.message.quote.${message.id}"),
-                ) {
-                    Text(
-                        stringResource(R.string.chat_quote),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            if (copyText.isNotBlank()) {
+                MessageCopyAction(copyText, compact = isUser)
+                if (!readOnlyHistory && onQuote != null && !isStreaming) {
+                    TextButton(
+                        onClick = { onQuote(copyText) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 40.dp).testTag("chat.message.quote.${message.id}"),
+                    ) {
+                        Text(
+                            stringResource(R.string.chat_quote),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
-            if (!isUser && !readOnlyHistory && onRegenerate != null && !isStreaming) {
+            if (canRegenerate) {
                 TextButton(
                     enabled = !isConversationGenerating,
                     onClick = onRegenerate,
@@ -4738,7 +4868,7 @@ fun MessageBubble(
                     )
                 }
             }
-            if (isUser && !readOnlyHistory && onResendEditedMessage != null) {
+            if (canEditResend) {
                 MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
             }
         }

@@ -36,6 +36,7 @@ pub struct ToolExecutionMiddleware {
     pub approval: Option<ApprovalCallback>,
     store: Option<Store>,
     session_id: Option<String>,
+    parent_session_id: Option<String>,
 }
 
 impl ToolExecutionMiddleware {
@@ -50,6 +51,7 @@ impl ToolExecutionMiddleware {
             approval,
             store: None,
             session_id: None,
+            parent_session_id: None,
         }
     }
 
@@ -65,6 +67,16 @@ impl ToolExecutionMiddleware {
     pub fn with_persistence(mut self, store: Store, session_id: impl Into<String>) -> Self {
         self.store = Some(store);
         self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Attach an explicit parent conversation ID so subagents inherit parent session permission
+    /// profiles, durable session grants, and plan mode live during execution.
+    pub fn with_parent_session(mut self, parent_session_id: impl Into<String>) -> Self {
+        let pid = parent_session_id.into();
+        if !pid.trim().is_empty() {
+            self.parent_session_id = Some(pid);
+        }
         self
     }
 
@@ -179,7 +191,7 @@ impl ToolExecutionMiddleware {
         }
 
         // Stage 4: Execute tool handler
-        let latest = self.effective_policy_snapshot(&ctx.workspace_root);
+        let (latest, has_persisted_profile) = self.effective_policy_snapshot_with_source(&ctx.workspace_root);
         let decision = latest.evaluate(&spec, &args, &ctx.workspace_root);
         if decision.action == PermissionAction::Deny {
             return MiddlewareOutcome {
@@ -195,8 +207,19 @@ impl ToolExecutionMiddleware {
                 reminders,
             };
         }
+        let mut effective_ctx = ctx.clone();
+        if has_persisted_profile {
+            effective_ctx.permission_profile = latest.profile;
+        }
+        if (approved_decision.is_some() && matches!(tool_name, "bash" | "pty_exec"))
+            || (decision.action == PermissionAction::Allow
+                && (decision.reason.starts_with("matched User rule")
+                    || decision.reason.starts_with("matched CliOverride rule")))
+        {
+            effective_ctx.permission_profile = PermissionProfile::AllowAll;
+        }
         let result = match self.blocked_groups() {
-            Ok(groups) => registry.execute_scoped(tool_name, ctx, args.clone(), &groups),
+            Ok(groups) => registry.execute_scoped(tool_name, &effective_ctx, args.clone(), &groups),
             Err(error) => error,
         };
 
@@ -225,31 +248,88 @@ impl ToolExecutionMiddleware {
         MiddlewareOutcome { result, reminders }
     }
 
+    fn read_session_meta_profile(
+        store: &Store,
+        sid: &str,
+    ) -> Option<PermissionProfile> {
+        for key in [format!("conv_meta:{sid}"), format!("session_meta:{sid}")] {
+            match store.get_kv(&key) {
+                Ok(Some(meta)) if meta.is_object() => {
+                    if let Some(value) = meta
+                        .get("permissionProfile")
+                        .or_else(|| meta.get("permission_profile"))
+                    {
+                        return Some(
+                            value
+                                .as_str()
+                                .and_then(|profile| PermissionProfile::parse_strict(profile).ok())
+                                .unwrap_or(PermissionProfile::Cautious),
+                        );
+                    }
+                }
+                Ok(Some(_)) | Err(_) => return Some(PermissionProfile::Cautious),
+                Ok(None) => {}
+            }
+        }
+        None
+    }
+
     fn effective_policy_snapshot(&self, workspace_root: &std::path::Path) -> EffectivePolicy {
+        self.effective_policy_snapshot_with_source(workspace_root).0
+    }
+
+    fn effective_policy_snapshot_with_source(
+        &self,
+        workspace_root: &std::path::Path,
+    ) -> (EffectivePolicy, bool) {
         let mut effective = self
             .policy
             .read()
             .map(|guard| guard.clone())
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
+        let mut has_persisted_profile = false;
         if let (Some(store), Some(sid)) = (&self.store, &self.session_id) {
-            match store.get_kv(&format!("session_meta:{sid}")) {
-                Ok(Some(meta)) if meta.is_object() => {
-                    if let Some(value) = meta.get("permissionProfile").or_else(|| meta.get("permission_profile")) {
-                        effective.profile = value.as_str()
-                            .and_then(|profile| PermissionProfile::parse_strict(profile).ok())
-                            .unwrap_or(PermissionProfile::Cautious);
+            let mut chain: Vec<String> = vec![sid.clone()];
+            if let Some(ref pid) = self.parent_session_id {
+                if !chain.contains(pid) {
+                    chain.push(pid.clone());
+                }
+                if let Ok(ancestors) = nola_store::conversation_access::lineage(store, pid) {
+                    for anc in ancestors {
+                        if !chain.contains(&anc) {
+                            chain.push(anc);
+                        }
                     }
                 }
-                Ok(Some(_)) | Err(_) => effective.profile = PermissionProfile::Cautious,
-                Ok(None) => {}
+            } else if sid.starts_with("sub_") {
+                if let Ok(ancestors) = nola_store::conversation_access::lineage(store, sid) {
+                    for anc in ancestors {
+                        if !chain.contains(&anc) {
+                            chain.push(anc);
+                        }
+                    }
+                }
             }
-            effective.apply_durable_grants(store, sid, workspace_root);
-            let key = format!("plan_mode:{sid}");
-            if store.get_kv(&key).ok().flatten().is_some() {
-                effective.plan_mode = is_plan_mode(store, sid);
+
+            for id in &chain {
+                if let Some(profile) = Self::read_session_meta_profile(store, id) {
+                    effective.profile = profile;
+                    has_persisted_profile = true;
+                    break;
+                }
+            }
+            for id in &chain {
+                effective.apply_durable_grants(store, id, workspace_root);
+            }
+            for id in &chain {
+                let key = format!("plan_mode:{id}");
+                if store.get_kv(&key).ok().flatten().is_some() {
+                    effective.plan_mode = is_plan_mode(store, id);
+                    break;
+                }
             }
         }
-        effective
+        (effective, has_persisted_profile)
     }
 
     fn enforce_policy(
@@ -276,6 +356,48 @@ impl ToolExecutionMiddleware {
         match decision.action {
             PermissionAction::Allow => None,
             PermissionAction::Deny => {
+                if decision
+                    .reason
+                    .starts_with("unable to determine target path(s)")
+                {
+                    let missing: Vec<String> = spec
+                        .schema
+                        .parameters
+                        .get("required")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|k| k.as_str())
+                                .filter(|k| {
+                                    args.get(*k)
+                                        .is_none_or(|v| v.is_null() || v.as_str() == Some(""))
+                                })
+                                .map(ToString::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let msg = if missing.is_empty() {
+                        format!(
+                            "invalid arguments for '{}': {}",
+                            spec.schema.name, decision.reason
+                        )
+                    } else {
+                        format!(
+                            "missing required parameter(s) [{}] for '{}': {}",
+                            missing.join(", "),
+                            spec.schema.name,
+                            decision.reason
+                        )
+                    };
+                    return Some(ToolExecutionResult::err_structured(
+                        "invalid_arguments",
+                        msg,
+                        Some(json!({
+                            "domain": decision.domain,
+                            "missing_required": missing,
+                        })),
+                    ));
+                }
                 let code = if effective.plan_mode && decision.reason.starts_with("Plan Mode is active:") {
                     "plan_mode_blocked"
                 } else {

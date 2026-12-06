@@ -80,6 +80,7 @@ nonisolated public enum PromptResponseStyle: String, Codable, CaseIterable, Iden
 
 nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     public var maxContextLength: Int = 65_536
+    public var compactThresholdTokens: Int? = nil
     public var maxOutputTokens: Int = 16_384
     public var topK: Int? = nil
     public var topP: Double = 0.9
@@ -100,6 +101,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case maxContextLength
+        case compactThresholdTokens
         case maxOutputTokens
         case topK
         case topP
@@ -135,7 +137,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     )
 
     public static let webAlignedCloudDefaults = ModelParameters(
-        maxContextLength: 128_000,
+        maxContextLength: 262_144,
         maxOutputTokens: 16_384,
         topK: nil,
         topP: 0.9,
@@ -153,6 +155,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
 
     public init(
         maxContextLength: Int = 65_536,
+        compactThresholdTokens: Int? = nil,
         maxOutputTokens: Int = 16_384,
         topK: Int? = nil,
         topP: Double = 0.9,
@@ -168,6 +171,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
         customSystemPrompt: String = ""
     ) {
         self.maxContextLength = maxContextLength
+        self.compactThresholdTokens = compactThresholdTokens
         self.maxOutputTokens = maxOutputTokens
         self.topK = topK
         self.topP = topP
@@ -196,6 +200,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             var value = (decoder.userInfo[.nolaProfileHostDefaults] as? ModelParameters) ?? .webAlignedCloudDefaults
             if let v = try fields.decodeIfPresent(Int.self, forKey: .maxContextLength) { value.maxContextLength = v }
+            if fields.contains(.compactThresholdTokens) { value.compactThresholdTokens = try fields.decodeIfPresent(Int.self, forKey: .compactThresholdTokens) }
             if let v = try fields.decodeIfPresent(Int.self, forKey: .maxOutputTokens) { value.maxOutputTokens = v }
             if let v = try fields.decodeIfPresent(Double.self, forKey: .temperature) { value.temperature = v }
             if let v = try fields.decodeIfPresent(Double.self, forKey: .topP) { value.topP = v }

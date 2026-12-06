@@ -162,8 +162,18 @@ struct ChatTopBar: View {
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityIdentifier("chat.room.members")
             } else {
-                modelPicker
-                    .layoutPriority(1)
+                HStack(spacing: 6) {
+                    modelPicker
+                        .layoutPriority(1)
+                    if !reasoningEfforts.isEmpty {
+                        ReasoningEffortMenu(
+                            efforts: reasoningEfforts,
+                            preference: reasoningPreference,
+                            disabled: !reasoningSelectionEnabled,
+                            select: onSelectReasoning
+                        )
+                    }
+                }
             }
 
             Spacer(minLength: 4)

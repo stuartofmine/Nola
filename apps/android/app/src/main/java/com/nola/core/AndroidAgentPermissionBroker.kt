@@ -145,13 +145,14 @@ class AndroidAgentPermissionBroker(private val context: Context) {
             androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
         }
-        val calendarGranted = listOf(
-            android.Manifest.permission.READ_CALENDAR,
+        val calendarReadGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.READ_CALENDAR
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val calendarWriteGranted = calendarReadGranted && androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
             android.Manifest.permission.WRITE_CALENDAR
-        ).all { permission ->
-            androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val processInfo = android.app.ActivityManager.RunningAppProcessInfo()
         android.app.ActivityManager.getMyMemoryState(processInfo)
         val foreground = processInfo.importance <=
@@ -166,7 +167,9 @@ class AndroidAgentPermissionBroker(private val context: Context) {
                 "files_write" to "ask",
                 "clipboard" to if (permissionMode == AndroidAgentPermissionMode.AllowAll) "granted" else "ask",
                 "location" to if (locationGranted) "granted" else "ask",
-                "calendar" to if (calendarGranted) "granted" else "ask"
+                "calendar" to if (calendarReadGranted) "granted" else "ask",
+                "calendar_read" to if (calendarReadGranted) "granted" else "ask",
+                "calendar_write" to if (calendarWriteGranted) "granted" else "ask"
             ),
             availableCapabilities = AndroidAgentToolRegistry.capabilities,
             isForeground = foreground,

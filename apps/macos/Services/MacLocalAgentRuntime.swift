@@ -1036,6 +1036,7 @@ protocol MacLocalAgentRuntime: Actor {
         allow: Bool,
         scope: MacPermissionGrantScope
     ) throws
+    func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) throws
     func respondUserInput(
         conversationID: String,
@@ -1070,6 +1071,7 @@ extension MacLocalAgentRuntime {
     ) -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
         AsyncThrowingStream { $0.finish(throwing: MacLocalAgentResumeError.snapshotUnavailable) }
     }
+    func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async {}
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) throws {
         throw MacPermissionInstructionError.unsupported
     }
@@ -1248,7 +1250,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         if let localEndpoint {
             configuration["native_model_route"] = try localEndpoint.nativeRoute()
         }
-        for key in ["max_output_tokens", "temperature", "top_p", "sampling_override", "generation_options", "reasoning_selection", "reasoning_tier",
+        for key in ["max_output_tokens", "temperature", "top_p", "top_k", "sampling_override", "generation_options", "reasoning_selection", "reasoning_tier",
                     "max_retries", "parallel_tool_calls", "thinking_enabled", "reasoning_summary_supported", "prompt_cache", "prompt_cache_retention"] {
             configuration[key] = generation[key]
         }
@@ -1547,6 +1549,19 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         scope: MacPermissionGrantScope = .once
     ) throws {
         try sendPermissionDecision(conversationID: conversationID, request: request, decision: request.decision(allow: allow, scope: scope))
+    }
+
+    func updatePermissionMode(conversationID: String, mode: MacPermissionMode) async {
+        guard let process = processes[conversationID], process.isRunning,
+              let input = controlInputs[conversationID] else {
+            return
+        }
+        let payload: [String: Any] = [
+            "type": "permission_profile_update",
+            "conversation_id": conversationID,
+            "permission_profile": mode.permissionProfile,
+        ]
+        try? writeControlFrame(payload, to: input)
     }
 
     func providePermissionInstruction(conversationID: String, request: MacRemotePermissionRequest, instruction: String) throws {
@@ -2611,7 +2626,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             "execution_backend": request.executionBackend,
             "model_test_mode": request.modelTestMode,
             "input_origin": request.inputOrigin,
-            "vision_input": request.visionInput && (remoteCapabilities?.imageInput ?? (localEndpoint != nil)),
+            "vision_input": request.visionInput && (remoteCapabilities?.imageInput ?? true),
             "max_iterations": request.maxModelIterations,
             "attachments": request.attachmentURLs.compactMap { url -> [String: Any]? in
                 let accessed = url.startAccessingSecurityScopedResource()
@@ -2674,6 +2689,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             payload["max_output_tokens"] = parameters.maxOutputTokens
             payload["temperature"] = parameters.temperature
             payload["top_p"] = parameters.topP
+            if let topK = parameters.topK { payload["top_k"] = topK }
             // A local runtime keeps startup defaults for its lifetime. Always
             // send the already-resolved request values, even when they happen
             // to equal the UI defaults; its startup defaults may differ.
@@ -2766,7 +2782,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                   case .object(let primary) = frozen.primary else { throw MacEditedResendError.sourceUnavailable }
             payload["edited_resend_operation_id"] = operation
             payload["expert_template_authority"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppleExpertTemplateAuthority.local()))
-            for key in ["max_output_tokens", "temperature", "top_p", "sampling_override", "generation_options", "reasoning_selection", "reasoning_tier",
+            for key in ["max_output_tokens", "temperature", "top_p", "top_k", "sampling_override", "generation_options", "reasoning_selection", "reasoning_tier",
                         "max_retries", "parallel_tool_calls", "thinking_enabled", "reasoning_summary_supported", "prompt_cache", "prompt_cache_retention"] {
                 if let value = generation[key] { payload[key] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value), options: [.fragmentsAllowed]) }
                 else { payload.removeValue(forKey: key) }

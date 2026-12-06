@@ -35,7 +35,7 @@ data class SseEventDto(
     val code: String? = null,
     @SerialName("reason_code") val reasonCode: String? = null,
     @SerialName("safe_review_text") val safeReviewText: String? = null,
-    @SerialName("supports_intervention") val supportsIntervention: Boolean = true,
+    @SerialName("supports_intervention") val supportsIntervention: Boolean = false,
     val nonce: String? = null,
     @SerialName("host_id") val hostId: String? = null,
     @SerialName("client_id") val clientId: String? = null,

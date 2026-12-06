@@ -32,6 +32,7 @@
     let query = $state('');
     let filter = $state('all');
     let draft = $state(newAutomationDraft());
+    let hostDefaultWorkspace = $state('');
     const workspaceHintId = $props.id();
     let workspaceInput = $state<HTMLInputElement>();
     let searchInput: HTMLInputElement;
@@ -59,7 +60,12 @@
         editing = action ? structuredClone($state.snapshot(action)) : undefined;
         draft = editing
             ? automationEditDraft(editing)
-            : { ...newAutomationDraft(), ...(initialName ? { name: initialName } : {}), permissionProfile: 'cautious' };
+            : {
+                  ...newAutomationDraft(),
+                  ...(hostDefaultWorkspace ? { workspaceRoot: hostDefaultWorkspace } : {}),
+                  ...(initialName ? { name: initialName } : {}),
+                  permissionProfile: 'cautious',
+              };
         draftBaseline = JSON.stringify(draft);
         creating = true; error = ''; workspaceInvalid = false; revisionConflict = false;
         void refreshSkills();
@@ -150,7 +156,7 @@
         try {
             if (operation !== 'toggle') {
                 const prefix = operation === 'run' ? 'runConfirm' : operation;
-                const accepted = await confirmation.ask({ title: t($locale, `automation.${prefix}Title`), description: t($locale, operation === 'run' ? 'automation.executionContractHint' : `automation.${prefix}Body`, { name: captured.name }), confirmLabel: t($locale, operation === 'run' ? 'automation.runNow' : `automation.${operation}`), destructive: true });
+                const accepted = await confirmation.ask({ title: t($locale, `automation.${prefix}Title`), description: t($locale, operation === 'run' ? 'automation.executionContractHint' : `automation.${prefix}Body`, { name: captured.name }), confirmLabel: t($locale, operation === 'run' ? 'automation.runNow' : `automation.${operation}`), destructive: operation === 'delete' });
                 if (!accepted || disposed) return;
             }
             const payload = await api('/api/scheduled-actions');
@@ -188,8 +194,25 @@
         } catch (cause) { if (!disposed) error = cause instanceof ApiError && cause.code === 'automation_revision_conflict' ? 'automation.approvalChanged' : 'automation.requestFailed'; }
         finally { if (!disposed) busy = false; }
     }
+    async function loadHostDefaultWorkspace() {
+        try {
+            const res = await api<Record<string, unknown>>('/api/agent/settings');
+            if (disposed) return;
+            const candidate = typeof res.default_workspace_dir === 'string' ? res.default_workspace_dir.trim() : '';
+            if (candidate && isAbsoluteWorkspaceRoot(candidate)) {
+                hostDefaultWorkspace = candidate;
+                if (creating && !editing && !draft.workspaceRoot.trim() && JSON.stringify(draft) === draftBaseline) {
+                    draft.workspaceRoot = candidate;
+                    draftBaseline = JSON.stringify(draft);
+                }
+            }
+        } catch {
+            // Optional workspace pre-fill.
+        }
+    }
     onMount(() => { const initialDraft = pageLocation.read().searchParams.get('draft');
         if (initialDraft) { void openEditor(undefined, initialDraft); }
+        void loadHostDefaultWorkspace();
         void refresh(); return () => { disposed = true; controller?.abort(); }; });
 </script>
 

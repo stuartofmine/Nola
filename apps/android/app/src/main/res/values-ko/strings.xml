@@ -448,6 +448,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">최대 출력</string>
     <string name="models_max_context">최대 컨텍스트</string>
+    <string name="models_compact_threshold">컨텍스트 압축 임계값</string>
+    <string name="models_compact_threshold_hint">선택 사항 (1,024–4,000,000 토큰, 비워두면 자동 75%)</string>
+    <string name="models_compact_threshold_placeholder">자동 (75%)</string>
     <string name="models_show_thinking">사고 과정 표시</string>
     <string name="models_show_thinking_desc">사용 가능한 추론 요약을 표시합니다. 추론 강도는 변경되지 않습니다.</string>
     <string name="models_custom_system_prompt">사용자 지정 시스템 프롬프트</string>

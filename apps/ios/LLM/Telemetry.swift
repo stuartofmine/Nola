@@ -25,7 +25,10 @@ public enum Telemetry {
     }
 
     public static func estimateTokens(from text: String) -> Int {
-        // rough heuristic: 4 chars ~ 1 token
+        if let coreTokens = appleCoreEstimateTokens(text) {
+            return max(1, coreTokens)
+        }
+        // Fallback heuristic when NolaCore is unavailable
         let chars = text.count
         return max(1, chars / 4)
     }

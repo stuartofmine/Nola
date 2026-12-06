@@ -258,10 +258,87 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         try await generateSummaryReceipt(input: input, timeout: timeout).output
     }
 
+    private var shouldUseCoreRemoteTransport: Bool {
+        streamSession === URLSession.shared && CoreRemoteLlmStreamClient.isAvailable
+    }
+
+    private func buildCoreRemotePayload(input: ModelInput) throws -> [String: Any] {
+        let prompt = try buildPrompt(for: input)
+        let protocolName: String = switch config.wireProtocol {
+        case .chatCompletions: "openai_chat"
+        case .responses: "openai_responses"
+        case .anthropic: "anthropic"
+        }
+        let enableThinking = input.userPrefs["enable_thinking"] != "false"
+        var messages: [[String: Any]] = []
+        if !prompt.system.isEmpty {
+            messages.append(["role": "system", "content": prompt.system])
+        }
+        if let rawMsgs = input.userPrefs["messages_json"],
+           let data = rawMsgs.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+           !parsed.isEmpty {
+            messages.append(contentsOf: parsed)
+        } else {
+            messages.append(["role": "user", "content": prompt.userContent])
+        }
+        var payload: [String: Any] = [
+            "protocol": protocolName,
+            "endpoint": config.baseURL.absoluteString,
+            "api_key": config.apiKey,
+            "model": effectiveModel,
+            "max_output_tokens": config.maxCompletionTokens,
+            "stream": true,
+            "messages": messages,
+            "capabilities": [
+                "toolCalls": config.executionCapabilities.toolCalls,
+                "imageInput": config.executionCapabilities.imageInput,
+                "reasoning": config.executionCapabilities.reasoning,
+                "samplingParameters": config.executionCapabilities.samplingParameters,
+                "streamReasoning": true,
+            ],
+        ]
+        if config.executionCapabilities.samplingParameters {
+            payload["temperature"] = config.temperature
+            payload["top_p"] = config.topP
+        }
+        if enableThinking, config.executionCapabilities.reasoning {
+            if let sel = config.reasoningSelection, let val = sel["value"] as? String, !val.isEmpty {
+                payload["reasoning_effort"] = val
+            } else {
+                payload["reasoning_effort"] = "medium"
+            }
+        }
+        if let digest = input.userPrefs["stable_prompt_digest"],
+           let key = derivedPromptCacheKey(stablePrefixSHA256: digest) {
+            payload["prompt_cache_key"] = key
+        }
+        if !prompt.attachments.isEmpty {
+            payload["attachments"] = prompt.attachments.map { att in
+                ["name": att.name, "mime_type": att.mimeType, "base64_data": att.base64Data]
+            }
+        }
+        if let toolsJSON = input.userPrefs["tools_json"],
+           let data = toolsJSON.data(using: .utf8),
+           let tools = try? JSONSerialization.jsonObject(with: data) as? [Any],
+           !tools.isEmpty {
+            payload["tools"] = tools
+        }
+        if let contJSON = input.providerContinuationJSON,
+           let data = contJSON.data(using: .utf8),
+           let cont = try? JSONSerialization.jsonObject(with: data) {
+            payload["provider_continuation"] = cont
+        }
+        return payload
+    }
+
     private func generateStructuredEventStream(
         input: ModelInput,
         producer: LLMStreamProducerControl? = nil
     ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+        if shouldUseCoreRemoteTransport, let corePayload = try? buildCoreRemotePayload(input: input) {
+            return CoreRemoteLlmStreamClient.stream(payload: corePayload, producer: producer)
+        }
         if config.wireProtocol == .anthropic {
             return generateAnthropicEventStream(input: input, producer: producer)
         }
@@ -1694,6 +1771,9 @@ extension OpenAIProvider: LLMControlledEventStreamingClient {
         if config.wireProtocol == .responses || config.wireProtocol == .anthropic {
             return generateStructuredEventStream(input: input, producer: producer)
         }
+        if shouldUseCoreRemoteTransport, let corePayload = try? buildCoreRemotePayload(input: input) {
+            return CoreRemoteLlmStreamClient.stream(payload: corePayload, producer: producer)
+        }
         let requestId = Self.makeRequestId(prefix: "agent-stream")
         let promptResult = Result { try buildPrompt(for: input) }
         let enableThinking = input.userPrefs["enable_thinking"] != "false"
@@ -1704,22 +1784,43 @@ extension OpenAIProvider: LLMControlledEventStreamingClient {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let prompt = try promptResult.get()
-                    let request = try makeRequest(
-                        system: prompt.system,
-                        userContent: prompt.userContent,
-                        attachments: prompt.attachments,
+                    var activePrompt = try promptResult.get()
+                    var request = try makeRequest(
+                        system: activePrompt.system,
+                        userContent: activePrompt.userContent,
+                        attachments: activePrompt.attachments,
                         stream: true,
                         timeout: nil,
                         requestId: requestId,
                         enableThinking: enableThinking,
                         promptCacheKey: promptCacheKey
                     )
-                    let (bytes, response) = try await streamSession.bytes(for: request)
+                    var (bytes, response) = try await streamSession.bytes(for: request)
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         var body = Data()
                         for try await byte in bytes { body.append(byte) }
-                        try validateHTTP(response: http, data: body, requestId: requestId)
+                        if Self.isImageInputUnsupportedError(statusCode: http.statusCode, data: body),
+                           let fallback = Self.strippedImageFallback(from: input) {
+                            activePrompt = try buildPrompt(for: fallback)
+                            request = try makeRequest(
+                                system: activePrompt.system,
+                                userContent: activePrompt.userContent,
+                                attachments: activePrompt.attachments,
+                                stream: true,
+                                timeout: nil,
+                                requestId: requestId,
+                                enableThinking: enableThinking,
+                                promptCacheKey: promptCacheKey
+                            )
+                            (bytes, response) = try await streamSession.bytes(for: request)
+                            if let retryHttp = response as? HTTPURLResponse, !(200...299).contains(retryHttp.statusCode) {
+                                var retryBody = Data()
+                                for try await byte in bytes { retryBody.append(byte) }
+                                try validateHTTP(response: retryHttp, data: retryBody, requestId: requestId)
+                            }
+                        } else {
+                            try validateHTTP(response: http, data: body, requestId: requestId)
+                        }
                     }
 
                     var toolStates: [Int: OpenAINativeToolStreamState] = [:]
@@ -2064,13 +2165,58 @@ extension OpenAIProvider {
         return request
     }
 
+    static func isImageInputUnsupportedError(statusCode: Int, data: Data) -> Bool {
+        guard statusCode == 400 || statusCode == 415 || statusCode == 422 else { return false }
+        let lower = (String(data: data, encoding: .utf8) ?? "").lowercased()
+        return lower.contains("does not support image")
+            || lower.contains("not support image")
+            || lower.contains("image input is not supported")
+            || lower.contains("image_url")
+            || lower.contains("input_image")
+            || lower.contains("vision is not supported")
+            || lower.contains("not a multimodal")
+            || lower.contains("does not support multimodal")
+            || lower.contains("cannot read image")
+            || lower.contains("unknown variant `image`")
+            || (lower.contains("unsupported") && lower.contains("image"))
+            || (lower.contains("invalid content type") && lower.contains("image"))
+    }
+
+    static func strippedImageFallback(from input: ModelInput) -> ModelInput? {
+        let imageAttachments = input.attachments.filter {
+            $0.mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("image/")
+        }
+        guard !imageAttachments.isEmpty else { return nil }
+        let keptAttachments = input.attachments.filter {
+            !$0.mimeType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("image/")
+        }
+        let names = imageAttachments.map { $0.name.isEmpty ? "image" : $0.name }.joined(separator: ", ")
+        let note = "[Media omitted: provider rejected image input for this model (\(names))]"
+        var prefs = input.userPrefs
+        if let existing = prefs["message"], !existing.isEmpty {
+            prefs["message"] = existing + "\n" + note
+        } else {
+            prefs["message"] = note
+        }
+        return ModelInput(
+            dateRange: input.dateRange,
+            candidates: input.candidates,
+            userPrefs: prefs,
+            attachments: keptAttachments,
+            providerContinuationJSON: input.providerContinuationJSON,
+            selectedExperts: input.selectedExperts,
+            expertMentions: input.expertMentions,
+            expertSelectionSourceEpoch: input.expertSelectionSourceEpoch
+        )
+    }
+
     func generateResponsesEventStream(input: ModelInput, producer: LLMStreamProducerControl? = nil) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         let requestId = Self.makeRequestId(prefix: "responses")
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let request = try responsesRequest(input: input)
-                    let (bytes, response) = try await streamSession.bytes(for: request)
+                    var request = try responsesRequest(input: input)
+                    var (bytes, response) = try await streamSession.bytes(for: request)
                     if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         var body = Data()
                         let maxErrorBytes = 64 * 1024
@@ -2081,7 +2227,20 @@ extension OpenAIProvider {
                                 break
                             }
                         }
-                        try validateHTTP(response: http, data: body, requestId: requestId)
+                        if Self.isImageInputUnsupportedError(statusCode: http.statusCode, data: body),
+                           let fallback = Self.strippedImageFallback(from: input) {
+                            request = try responsesRequest(input: fallback)
+                            (bytes, response) = try await streamSession.bytes(for: request)
+                            if let retryHttp = response as? HTTPURLResponse, !(200...299).contains(retryHttp.statusCode) {
+                                var retryBody = Data()
+                                for try await byte in bytes {
+                                    if retryBody.count < maxErrorBytes { retryBody.append(byte) } else { break }
+                                }
+                                try validateHTTP(response: retryHttp, data: retryBody, requestId: requestId)
+                            }
+                        } else {
+                            try validateHTTP(response: http, data: body, requestId: requestId)
+                        }
                     }
                     var completed = false
                     var streamedText = false
