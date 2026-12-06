@@ -480,6 +480,37 @@ pub(super) fn conversation_source_projection(
     Ok(json!({"sources":bindings,"items":items}))
 }
 
+fn read_local_model_limits(
+    store: &Store,
+    local_id: &str,
+    runtime: Option<&Value>,
+) -> (Option<usize>, Option<usize>) {
+    let rec = store
+        .get_module_record::<Value>("local_model", local_id)
+        .ok()
+        .flatten();
+    let params = rec.as_ref().and_then(|r| r.get("parameters"));
+    let ctx = params
+        .and_then(|p| {
+            p.get("contextTokens")
+                .or_else(|| p.get("maxContextLength"))
+                .or_else(|| p.get("context_window"))
+        })
+        .or_else(|| runtime.and_then(|rt| rt.get("context_window")))
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .filter(|&n| n >= 512);
+    let compact = params
+        .and_then(|p| {
+            p.get("compactThresholdTokens")
+                .or_else(|| p.get("compact_threshold_tokens"))
+        })
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .filter(|&n| n >= 1_024);
+    (ctx, compact)
+}
+
 pub(super) fn apply_conversation_model_selection(
     store: &Store,
     cfg: &mut crate::config::AppliedConfig,
@@ -554,18 +585,28 @@ pub(super) fn apply_conversation_model_selection(
                     .and_then(|v| v.as_str())
                     .unwrap_or("local-model")
                     .to_string();
+                let (local_ctx, local_compact) = read_local_model_limits(store, &local_id, Some(rt));
                 let conn_id = format!("local:{local_id}");
                 let model_name = override_model.clone().unwrap_or_else(|| local_id.clone());
                 let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
                 if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                     existing.endpoint = v1_ep;
-                    if !existing.models.iter().any(|m| m.id == model_name) {
+                    if let Some(m) = existing.models.iter_mut().find(|m| m.id == model_name) {
+                        if m.context_window.is_none() {
+                            m.context_window = local_ctx;
+                        }
+                        if m.compact_threshold_tokens.is_none() {
+                            m.compact_threshold_tokens = local_compact;
+                        }
+                    } else {
                         existing.models.push(ModelEntry {
                             id: model_name.clone(),
-                            context_window: None,
+                            context_window: local_ctx,
+                            compact_threshold_tokens: local_compact,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         });
@@ -580,10 +621,12 @@ pub(super) fn apply_conversation_model_selection(
                         api_key_env: None,
                         models: vec![ModelEntry {
                             id: model_name.clone(),
-                            context_window: None,
+                            context_window: local_ctx,
+                            compact_threshold_tokens: local_compact,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         }],
@@ -600,28 +643,33 @@ pub(super) fn apply_conversation_model_selection(
             if let Some(local_id) = conn_id.strip_prefix("local:") {
                 if !cfg.llm.connections.iter().any(|c| c.id == conn_id) {
                     let running = LocalModelProcessManager::global().list_running_models();
-                    if let Some(ep) = running
+                    if let Some(rt) = running
                         .iter()
                         .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(local_id))
-                        .and_then(|r| r.get("endpoint").and_then(|v| v.as_str()))
                     {
-                        cfg.llm.connections.push(ConnectionConfig {
-                            id: conn_id.clone(),
-                            endpoint: format!("{}/v1", ep.trim_end_matches('/')),
-                            protocol: Some("chat_completions".into()),
-                            provider: Some("local".into()),
-                            api_key: None,
-                            api_key_env: None,
-                            models: vec![ModelEntry {
-                                id: model_name.clone(),
-                                context_window: None,
-                                max_output_tokens: None,
-                                temperature: None,
-                                top_p: None,
-                                reasoning_effort: None,
-                                capabilities: None,
-                            }],
-                        });
+                        if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
+                            let (local_ctx, local_compact) =
+                                read_local_model_limits(store, local_id, Some(rt));
+                            cfg.llm.connections.push(ConnectionConfig {
+                                id: conn_id.clone(),
+                                endpoint: format!("{}/v1", ep.trim_end_matches('/')),
+                                protocol: Some("chat_completions".into()),
+                                provider: Some("local".into()),
+                                api_key: None,
+                                api_key_env: None,
+                                models: vec![ModelEntry {
+                                    id: model_name.clone(),
+                                    context_window: local_ctx,
+                                    compact_threshold_tokens: local_compact,
+                                    max_output_tokens: None,
+                                    temperature: None,
+                                    top_p: None,
+                                    top_k: None,
+                                    reasoning_effort: None,
+                                    capabilities: None,
+                                }],
+                            });
+                        }
                     }
                 }
             }
@@ -644,6 +692,7 @@ pub(super) fn apply_conversation_model_selection(
                 .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(mid.as_str()))
             {
                 if let Some(ep) = rt.get("endpoint").and_then(|v| v.as_str()) {
+                    let (local_ctx, local_compact) = read_local_model_limits(store, mid, Some(rt));
                     let conn_id = format!("local:{mid}");
                     let v1_ep = format!("{}/v1", ep.trim_end_matches('/'));
                     if !cfg.llm.connections.iter().any(|c| c.id == conn_id) {
@@ -656,10 +705,12 @@ pub(super) fn apply_conversation_model_selection(
                             api_key_env: None,
                             models: vec![ModelEntry {
                                 id: mid.clone(),
-                                context_window: None,
+                                context_window: local_ctx,
+                                compact_threshold_tokens: local_compact,
                                 max_output_tokens: None,
                                 temperature: None,
                                 top_p: None,
+                                top_k: None,
                                 reasoning_effort: None,
                                 capabilities: None,
                             }],

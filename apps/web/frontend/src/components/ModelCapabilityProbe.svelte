@@ -13,8 +13,8 @@
     let disposed = false;
     const assessment = $derived(snapshot.document.capability_assessments?.find(item => item.model_id === model.model_id && item.protocol === model.protocol));
     const credentialBinding = $derived(snapshot.probe_credential_bindings?.[model.protocol]);
-    let override = $state<ExecutionCapabilities>({toolCalls:false,imageInput:false,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'});
-    $effect(() => { override = {...(assessment?.user_override ?? {toolCalls:false,imageInput:false,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'})}; });
+    let override = $state<ExecutionCapabilities>({toolCalls:true,imageInput:true,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'});
+    $effect(() => { override = {...(assessment?.user_override ?? {toolCalls:true,imageInput:true,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'})}; });
     $effect(() => {
         if ((!override.reasoning || !override.samplingParameters) && override.samplingRequiresNoReasoning) {
             override.samplingRequiresNoReasoning = false;

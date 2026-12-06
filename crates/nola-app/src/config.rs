@@ -116,17 +116,26 @@ pub struct ConnectionConfig {
     pub models: Vec<ModelEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelEntry {
     pub id: String,
     #[serde(default)]
     pub context_window: Option<usize>,
+    #[serde(
+        default,
+        alias = "auto_compact_threshold_tokens",
+        alias = "compactThresholdTokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compact_threshold_tokens: Option<usize>,
     #[serde(default)]
     pub max_output_tokens: Option<usize>,
     #[serde(default)]
     pub temperature: Option<f64>,
     #[serde(default)]
     pub top_p: Option<f64>,
+    #[serde(default, alias = "topK", skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
@@ -922,19 +931,40 @@ pub fn resolve_fallback_routes(cfg: &AppliedConfig) -> Vec<ModelRouteConfig> {
                     .or(conn.provider.as_deref())
                     .unwrap_or("chat_completions");
                 let protocol = ModelProtocol::parse(proto_raw).unwrap_or(ModelProtocol::OpenAiChat);
+                let resolved_endpoint = fb.endpoint.clone().unwrap_or_else(|| conn.endpoint.clone());
+                let resolved_ctx = crate::model_catalog::resolve_model_context_window(
+                    entry.and_then(|e| e.context_window),
+                    &resolved_endpoint,
+                    &model_id,
+                    cfg.network_policy.as_deref() != Some("deny"),
+                );
+                let mut fb_caps = entry
+                    .and_then(|e| e.capabilities.clone())
+                    .unwrap_or_default();
+                let fb_temp = entry.and_then(|e| e.temperature);
+                let fb_top_p = entry.and_then(|e| e.top_p);
+                let fb_top_k = entry.and_then(|e| e.top_k);
+                fb_caps.sampling_parameters =
+                    crate::model_catalog::resolve_sampling_parameters_capability(
+                        entry.and_then(|e| e.capabilities.as_ref()),
+                        &resolved_endpoint,
+                        &model_id,
+                        fb_temp.is_some() || fb_top_p.is_some() || fb_top_k.is_some(),
+                        cfg.network_policy.as_deref() != Some("deny"),
+                    );
                 routes.push(ModelRouteConfig {
                     connection_id: conn.id.clone(),
-                    endpoint: fb.endpoint.clone().unwrap_or_else(|| conn.endpoint.clone()),
+                    endpoint: resolved_endpoint,
                     protocol,
                     model: model_id,
                     api_key: resolve_api_key(conn),
-                    context_window: entry.and_then(|e| e.context_window).unwrap_or(128_000),
+                    context_window: resolved_ctx,
+                    compact_threshold_tokens: entry.and_then(|e| e.compact_threshold_tokens),
                     max_output_tokens: entry.and_then(|e| e.max_output_tokens),
-                    temperature: entry.and_then(|e| e.temperature),
-                    top_p: entry.and_then(|e| e.top_p),
-                    capabilities: entry
-                        .and_then(|e| e.capabilities.clone())
-                        .unwrap_or_default(),
+                    temperature: fb_temp,
+                    top_p: fb_top_p,
+                    top_k: fb_top_k,
+                    capabilities: fb_caps,
                     reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
                     prompt_cache_key: Some(format!("nola-v2-{}", conn.id)),
                 });
@@ -965,16 +995,24 @@ pub fn resolve_fallback_routes(cfg: &AppliedConfig) -> Vec<ModelRouteConfig> {
                     })
                 })
                 .unwrap_or_default();
+            let resolved_ctx = crate::model_catalog::resolve_model_context_window(
+                None,
+                ep,
+                model_id,
+                cfg.network_policy.as_deref() != Some("deny"),
+            );
             routes.push(ModelRouteConfig {
                 connection_id: fb.connection.unwrap_or_else(|| "fallback".into()),
                 endpoint: ep.to_string(),
                 protocol,
                 model: model_id.to_string(),
                 api_key,
-                context_window: 128_000,
+                context_window: resolved_ctx,
+                compact_threshold_tokens: None,
                 max_output_tokens: None,
                 temperature: None,
                 top_p: None,
+                top_k: None,
                 capabilities: ModelCapabilities::default(),
                 reasoning_effort: None,
                 prompt_cache_key: Some("nola-v2-fallback".into()),
@@ -1093,7 +1131,11 @@ fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &st
             model: runtime["model"].as_str().unwrap_or(&model).into(),
             api_key: String::new(),
             context_window: runtime["context_window"].as_u64().unwrap_or(32768) as usize,
-            max_output_tokens: None, temperature: None, top_p: None, capabilities: ModelCapabilities::default(),
+            compact_threshold_tokens: runtime["compact_threshold_tokens"]
+                .as_u64()
+                .map(|v| v as usize)
+                .filter(|&v| v >= 1_024),
+            max_output_tokens: None, temperature: None, top_p: None, top_k: None, capabilities: ModelCapabilities::default(),
             reasoning_effort: None, prompt_cache_key: None,
         });
     }
@@ -1127,9 +1169,26 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
                 .unwrap_or("chat_completions");
             let protocol = ModelProtocol::parse(proto_raw).unwrap_or(ModelProtocol::OpenAiChat);
             let api_key = resolve_api_key(conn);
-            let caps = crate::web_api::infer_model_capabilities(
+            let mut caps = crate::web_api::infer_model_capabilities(
                 &sel.model,
                 entry.and_then(|e| e.capabilities.as_ref()),
+            );
+            let temp = entry.and_then(|e| e.temperature);
+            let top_p = entry.and_then(|e| e.top_p);
+            let top_k = entry.and_then(|e| e.top_k);
+            caps.sampling_parameters =
+                crate::model_catalog::resolve_sampling_parameters_capability(
+                    entry.and_then(|e| e.capabilities.as_ref()),
+                    &conn.endpoint,
+                    &sel.model,
+                    temp.is_some() || top_p.is_some() || top_k.is_some(),
+                    cfg.network_policy.as_deref() != Some("deny"),
+                );
+            let resolved_ctx = crate::model_catalog::resolve_model_context_window(
+                entry.and_then(|e| e.context_window),
+                &conn.endpoint,
+                &sel.model,
+                cfg.network_policy.as_deref() != Some("deny"),
             );
             return Ok(ModelRouteConfig {
                 connection_id: conn.id.clone(),
@@ -1137,10 +1196,12 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
                 protocol,
                 model: sel.model.clone(),
                 api_key,
-                context_window: entry.and_then(|e| e.context_window).unwrap_or(128_000),
+                context_window: resolved_ctx,
+                compact_threshold_tokens: entry.and_then(|e| e.compact_threshold_tokens),
                 max_output_tokens: entry.and_then(|e| e.max_output_tokens),
-                temperature: entry.and_then(|e| e.temperature),
-                top_p: entry.and_then(|e| e.top_p),
+                temperature: temp,
+                top_p,
+                top_k,
                 capabilities: caps,
                 reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
                 prompt_cache_key: Some(format!("nola-v2-{}", conn.id)),
@@ -1157,6 +1218,14 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
             .ok()
             .and_then(|s| ModelProtocol::parse(&s))
             .unwrap_or(ModelProtocol::OpenAiChat);
+        let resolved_ctx = crate::model_catalog::resolve_model_context_window(
+            std::env::var("NOLA_LLM_CONTEXT_WINDOW")
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok()),
+            &endpoint,
+            &model,
+            cfg.network_policy.as_deref() != Some("deny"),
+        );
         return Ok(ModelRouteConfig {
             connection_id: "env".into(),
             endpoint,
@@ -1165,10 +1234,15 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
             api_key: std::env::var("NOLA_API_KEY")
                 .or_else(|_| std::env::var("OPENAI_API_KEY"))
                 .unwrap_or_default(),
-            context_window: 128_000,
+            context_window: resolved_ctx,
+            compact_threshold_tokens: std::env::var("NOLA_LLM_COMPACT_THRESHOLD_TOKENS")
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&v| v >= 1_024),
             max_output_tokens: None,
             temperature: None,
             top_p: None,
+            top_k: None,
             capabilities: ModelCapabilities::default(),
             reasoning_effort: None,
             prompt_cache_key: Some("nola-v2-env".into()),
@@ -1278,9 +1352,11 @@ mod tests {
                     models: vec![ModelEntry {
                         id: "gpt-4o".into(),
                         context_window: Some(128_000),
+                        compact_threshold_tokens: None,
                         max_output_tokens: None,
                         temperature: None,
                         top_p: None,
+                        top_k: None,
                         reasoning_effort: None,
                         capabilities: None,
                     }],

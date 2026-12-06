@@ -42,7 +42,9 @@ fn validate_workspace_path(
 ) -> Result<(), ToolExecutionResult> {
     reject_flag_injection(raw, param_name)?;
     let resolved = resolve_path(&ctx.workspace_root, raw);
-    if !path_within_workspace(&ctx.workspace_root, &resolved) {
+    if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+        && !path_within_workspace(&ctx.workspace_root, &resolved)
+    {
         return Err(ToolExecutionResult::err_structured(
             "path_outside_workspace",
             format!("path '{}' escapes workspace root", resolved.display()),
@@ -59,7 +61,7 @@ impl ToolHandler for GitTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "git".into(),
-                description: "Inspect repository status/diff/log/show/blame or create commits/worktrees and integrate worktrees safely.".into(),
+                description: "Git status/diff/log/show/blame/add/commit and worktree management.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -80,29 +82,21 @@ impl ToolHandler for GitTool {
                                 "worktree_integrate"
                             ]
                         },
-                        "message": { "type": "string", "description": "Commit message (for action=commit)" },
-                        "author": { "type": "string", "description": "Optional commit author 'Name <email>' (for action=commit)" },
-                        "target": { "type": "string", "description": "Commit ref (show), file path (blame), or worktree path (worktree_create/remove/integrate)" },
-                        "worktree_path": { "type": "string", "description": "Alias for target worktree path in worktree_create/remove/integrate" },
-                        "path": { "type": "string", "description": "Optional file/directory filter for diff, log, blame, or add/stage" },
-                        "paths": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "File paths to stage for action=add/stage"
-                        },
-                        "all": { "type": "boolean", "description": "Stage all modified/untracked files within workspace (-A -- .) for action=add/stage" },
-                        "staged": { "type": "boolean", "description": "Diff staged changes (--cached) for action=diff" },
-                        "stat_only": { "type": "boolean", "description": "Return compact --stat summary for action=diff (default false) or action=show (default true)" },
-                        "branch": { "type": "string", "description": "Optional branch name for worktree_create or worktree_integrate" },
-                        "force": { "type": "boolean", "description": "Force removal of dirty worktree for action=worktree_remove (default false)" },
-                        "strategy": {
-                            "type": "string",
-                            "enum": ["merge", "cherry_pick"],
-                            "description": "Integration strategy for worktree_integrate (default 'merge')"
-                        },
-                        "start_line": { "type": "integer", "description": "Optional 1-based start line for action=blame (default 1)" },
-                        "end_line": { "type": "integer", "description": "Optional 1-based inclusive end line for action=blame (default start_line + 119, max 500 lines)" },
-                        "limit": { "type": "integer", "description": "Log entry count (default 10)" }
+                        "message": { "type": "string", "description": "Commit message" },
+                        "author": { "type": "string", "description": "Optional 'Name <email>'" },
+                        "target": { "type": "string", "description": "Ref (show), file (blame), or worktree path" },
+                        "worktree_path": { "type": "string", "description": "Worktree path alias" },
+                        "path": { "type": "string", "description": "Path filter or repo dir (status)" },
+                        "paths": { "type": "array", "items": { "type": "string" } },
+                        "all": { "type": "boolean", "description": "Stage all (-A) for add/stage" },
+                        "staged": { "type": "boolean", "description": "Diff --cached" },
+                        "stat_only": { "type": "boolean", "description": "Return --stat summary" },
+                        "branch": { "type": "string" },
+                        "force": { "type": "boolean" },
+                        "strategy": { "type": "string", "enum": ["merge", "cherry_pick"] },
+                        "start_line": { "type": "integer" },
+                        "end_line": { "type": "integer" },
+                        "limit": { "type": "integer" }
                     },
                     "required": ["action"]
                 }),
@@ -129,7 +123,9 @@ impl ToolHandler for GitTool {
                         return e;
                     }
                     let resolved = resolve_path(&ctx.workspace_root, p);
-                    if !path_within_workspace(&ctx.workspace_root, &resolved) {
+                    if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+                        && !path_within_workspace(&ctx.workspace_root, &resolved)
+                    {
                         return ToolExecutionResult::err_structured(
                             "path_outside_workspace",
                             format!("path '{}' escapes workspace root", resolved.display()),

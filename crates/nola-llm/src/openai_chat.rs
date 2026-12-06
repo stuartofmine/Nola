@@ -289,7 +289,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             if let Some(seed) = params.seed {
                 body.insert("seed".into(), json!(seed));
             }
-            if let Some(tk) = params.top_k {
+            if let Some(tk) = params.top_k.or(route.top_k) {
                 body.insert("top_k".into(), json!(tk));
             }
             if let Some(rp) = params.repetition_penalty {

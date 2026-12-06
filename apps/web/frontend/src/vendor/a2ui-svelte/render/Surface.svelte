@@ -33,9 +33,13 @@
     let previewFailure = $state('');
     const hasDrafts = $derived(Object.keys(drafts).length > 0);
     const staleDraft = $derived(hasDrafts && draftRevision !== snapshot.revision);
-    const previewReady = () => !readOnly && snapshot.phase === 'ready' && (!hasDrafts || validatedGeneration === draftGeneration
-        && previewSnapshot?.revision === snapshot.revision && draftRevision === snapshot.revision);
-    const renderedSnapshot = () => hasDrafts && previewReady() && previewSnapshot ? previewSnapshot : snapshot;
+    const previewReady = () => !readOnly && snapshot.phase === 'ready' && (!hasDrafts || (
+        draftRevision === snapshot.revision && (
+            Boolean(previewFailure) ||
+            (validatedGeneration === draftGeneration && previewSnapshot?.revision === snapshot.revision)
+        )
+    ));
+    const renderedSnapshot = () => hasDrafts && !previewFailure && validatedGeneration === draftGeneration && previewSnapshot?.revision === snapshot.revision && draftRevision === snapshot.revision && previewSnapshot ? previewSnapshot : snapshot;
     const renderedRootId = $derived(renderedSnapshot().root_instance_id);
     // Drafts remain local. Only Core evaluates checks; no action or edit is
     // committed by this cancellable projection request.
@@ -252,5 +256,20 @@
         --a2ui-color-accent: var(--accent);
         --a2ui-color-border: var(--border);
         --a2ui-color-danger: var(--danger);
+    }
+    .nola-generative-surface [role="alert"] {
+        margin: 8px 0 0;
+        padding: 8px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--danger-border, color-mix(in srgb, var(--danger) 30%, transparent));
+        background: var(--danger-bg, color-mix(in srgb, var(--danger) 10%, transparent));
+        color: var(--a2ui-color-danger, var(--danger));
+        font-size: 0.875rem;
+    }
+    .recovery-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 8px;
     }
 </style>

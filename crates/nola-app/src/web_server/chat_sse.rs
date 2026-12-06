@@ -496,6 +496,7 @@ pub(super) fn handle_sse_chat_turn(
         Some(profile),
         true,
     );
+    crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
     let enable_local_dev_tools = settings
         .get("enable_local_dev_tools")
         .and_then(|v| v.as_bool())
@@ -782,10 +783,17 @@ pub(super) fn handle_sse_chat_turn(
     let approval_workspace = effective_workspace_root.clone();
     let approval_cb: ApprovalCallback = Arc::new(move |spec, args, reason| {
         let tool_name = spec.schema.name.clone();
+        let live_workspace = approval_store
+            .get_session(&conv_id_for_approval)
+            .ok()
+            .flatten()
+            .map(|s| PathBuf::from(&s.workspace_root))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| approval_workspace.clone());
         let target_key = nola_engine::approval_target_key_for_workspace(
             &tool_name,
             args,
-            &approval_workspace,
+            &live_workspace,
         );
         let approval_meta = nola_engine::classify_approval_metadata(&tool_name, args, reason);
         if approval_meta.allow_session_grant
@@ -841,23 +849,27 @@ pub(super) fn handle_sse_chat_turn(
             }
         };
         pending_approval.remove_interaction(&conv_id_for_approval, &req_id);
-        if timed_out_or_cancelled {
-            let resolved_frame = json!({
-                "type": "permission_resolved",
-                "request_id": req_id,
-                "tool": tool_name,
-                "allowed": false,
-                "reason": if cancel_approval.load(Ordering::SeqCst) {
+        let resolved_frame = json!({
+            "type": "permission_resolved",
+            "request_id": req_id,
+            "tool": tool_name,
+            "allowed": decision,
+            "reason": if timed_out_or_cancelled {
+                if cancel_approval.load(Ordering::SeqCst) {
                     "cancelled"
                 } else {
                     "timeout"
                 }
-            });
-            let _ = tx_approval.send(encode_sse_frame(
-                &resolved_frame,
-                crypto_for_approval.as_deref(),
-            ));
-        }
+            } else if decision {
+                "approved"
+            } else {
+                "denied"
+            }
+        });
+        let _ = tx_approval.send(encode_sse_frame(
+            &resolved_frame,
+            crypto_for_approval.as_deref(),
+        ));
         if decision
             && approval_meta.allow_session_grant
             && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
@@ -865,7 +877,7 @@ pub(super) fn handle_sse_chat_turn(
             let _ = nola_engine::policy::persist_session_target_approval(
                 &approval_store,
                 &conv_id_for_approval,
-                &approval_workspace,
+                &live_workspace,
                 &tool_name,
                 args,
             );
@@ -895,21 +907,47 @@ pub(super) fn handle_sse_chat_turn(
         });
         let _ = tx_question.send(encode_sse_frame(&frame, crypto_for_question.as_deref()));
         let deadline = Instant::now() + Duration::from_secs(120);
+        let mut timed_out_or_cancelled = false;
         let answer = loop {
             if cancel_question.load(Ordering::SeqCst) {
+                timed_out_or_cancelled = true;
                 break None;
             }
             match resp_rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(ans) => break ans,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if Instant::now() >= deadline {
+                        timed_out_or_cancelled = true;
                         break None;
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    timed_out_or_cancelled = true;
+                    break None;
+                }
             }
         };
         pending_question.remove_interaction(&conv_id_for_question, &req_id);
+        let resolved_frame = json!({
+            "type": "user_question_resolved",
+            "request_id": req_id,
+            "answered": answer.is_some(),
+            "reason": if timed_out_or_cancelled {
+                if cancel_question.load(Ordering::SeqCst) {
+                    "cancelled"
+                } else {
+                    "timeout"
+                }
+            } else if answer.is_some() {
+                "answered"
+            } else {
+                "dismissed"
+            }
+        });
+        let _ = tx_question.send(encode_sse_frame(
+            &resolved_frame,
+            crypto_for_question.as_deref(),
+        ));
         answer
     });
 

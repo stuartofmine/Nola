@@ -37,7 +37,7 @@
             <button
                 type="button"
                 class="suggestion-card"
-
+                disabled={showConfigureModel}
                 onclick={() => onselectPrompt?.(prompt)}
             >
                 <span class="suggestion-text">{prompt}</span>
@@ -117,14 +117,20 @@
             background-color 160ms ease,
             box-shadow 180ms ease;
     }
-    .suggestion-card:hover {
+    .suggestion-card:hover:not(:disabled) {
         transform: translateY(-2px);
         border-color: var(--outline, var(--glass-rim));
         background: var(--surface-elevated, var(--surface));
         box-shadow: var(--shadow-float);
     }
-    .suggestion-card:active {
+    .suggestion-card:active:not(:disabled) {
         transform: translateY(0) scale(0.985);
+    }
+    .suggestion-card:disabled {
+        opacity: 0.48;
+        cursor: not-allowed;
+        transform: none;
+        box-shadow: none;
     }
     .suggestion-text {
         display: block;
@@ -134,7 +140,7 @@
         align-self: flex-end;
         transition: transform 160ms ease, color 160ms ease;
     }
-    .suggestion-card:hover .suggestion-arrow {
+    .suggestion-card:hover:not(:disabled) .suggestion-arrow {
         color: var(--content);
         transform: translateX(2px);
     }

@@ -335,7 +335,7 @@ impl ProviderWireAdapter for GeminiAdapter {
             if let Some(tp) = route.top_p {
                 gen_cfg.insert("topP".into(), json!(tp));
             }
-            if let Some(tk) = params.top_k {
+            if let Some(tk) = params.top_k.or(route.top_k) {
                 gen_cfg.insert("topK".into(), json!(tk));
             }
             if let Some(seed) = params.seed {

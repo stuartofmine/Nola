@@ -631,9 +631,11 @@ pub(super) fn commit_import_candidates(
             .map(|s| ModelEntry {
                 id: s.clone(),
                 context_window: None,
+                compact_threshold_tokens: None,
                 max_output_tokens: None,
                 temperature: None,
                 top_p: None,
+                top_k: None,
                 reasoning_effort: None,
                 capabilities: None,
             })
@@ -1603,7 +1605,7 @@ pub(super) fn handle_model_import_bridge_cmd(
                                         "model_id": model_id,
                                         "display_name": model_id,
                                         "protocol": proto,
-                                        "context_window": 128000,
+                                        "context_window": Value::Null,
                                         "output_limit": 16384,
                                         "modalities": ["text"],
                                         "reasoning_levels": [],

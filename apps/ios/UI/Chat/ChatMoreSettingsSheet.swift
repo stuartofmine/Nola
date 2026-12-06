@@ -623,9 +623,9 @@ private struct IOSConversationGenerationSettingsView: View {
         _editorActive = editorActive
         let defaults = ModelParameters.defaults(isLocal: false)
         let initial = IOSConversationGenerationDraft(
-            contextEnabled: initialOverride.maxContextLength != nil,
+            contextEnabled: false,
             outputEnabled: initialOverride.maxOutputTokens != nil,
-            contextText: String(initialOverride.maxContextLength ?? defaults.maxContextLength),
+            contextText: String(defaults.maxContextLength),
             outputText: String(initialOverride.maxOutputTokens ?? defaults.maxOutputTokens)
         )
         _initialDraft = State(initialValue: initial)
@@ -638,13 +638,6 @@ private struct IOSConversationGenerationSettingsView: View {
         Form {
             Group {
             Section {
-                Toggle(NSLocalizedString("model.parameters.max_context_length", value: "Context window", comment: "Context window parameter"), isOn: $editor.contextEnabled)
-                if editor.contextEnabled {
-                    TextField("512–4,000,000", text: $editor.contextText)
-                        .keyboardType(.numberPad)
-                        .focused($limitField, equals: .context)
-                        .accessibilityIdentifier("conversation-context-limit")
-                }
                 Toggle(NSLocalizedString("model.parameters.max_output_tokens", value: "Output token limit", comment: "Output token parameter"), isOn: $editor.outputEnabled)
                 if editor.outputEnabled {
                     TextField("64–1,000,000", text: $editor.outputText)
@@ -655,7 +648,7 @@ private struct IOSConversationGenerationSettingsView: View {
                 if hasChanges && editor.value == nil {
                     Text(NSLocalizedString(
                         "chat.more_settings.conversation_model_limits.invalid",
-                        value: "Enter valid token limits within the allowed range (context: 512–4,000,000, output: 64–1,000,000).",
+                        value: "Enter a valid output token limit within the allowed range (64–1,000,000).",
                         comment: "Inline validation error for per-conversation model limits"
                     ))
                     .font(.caption)
@@ -694,9 +687,9 @@ private struct IOSConversationGenerationSettingsView: View {
             }.value
             guard !Task.isCancelled, !hasChanges else { return }
             let loaded = IOSConversationGenerationDraft(
-                contextEnabled: initialOverride.maxContextLength != nil,
+                contextEnabled: false,
                 outputEnabled: initialOverride.maxOutputTokens != nil,
-                contextText: String(initialOverride.maxContextLength ?? defaults.maxContextLength),
+                contextText: String(defaults.maxContextLength),
                 outputText: String(initialOverride.maxOutputTokens ?? defaults.maxOutputTokens)
             )
             initialDraft = loaded

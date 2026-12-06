@@ -1196,7 +1196,7 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
     }
     assert_eq!(got_final, "Part 1 Part 2");
 
-    // Permission resolution parser handles allow_once / allow_conversation / deny
+    // Permission resolution parser handles allow_once / allow_conversation / allow_session / deny
     assert!(parse_child_permission_decision(&json!({
         "response": {"type": "permission_resolved", "resolution": {"decision": "allow_once"}}
     })));
@@ -1206,6 +1206,24 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
     assert!(!parse_child_permission_decision(&json!({
         "response": {"type": "permission_resolved", "resolution": {"decision": "deny"}}
     })));
+    assert_eq!(
+        parse_child_permission_resolution(&json!({
+            "response": {"type": "permission_resolved", "resolution": {"decision": "allow_conversation"}}
+        })),
+        nola_engine::runtime::ApprovalResolution::AllowSession
+    );
+    assert_eq!(
+        parse_child_permission_resolution(&json!({
+            "response": {"type": "permission_resolved", "resolution": {"decision": "allow_session"}}
+        })),
+        nola_engine::runtime::ApprovalResolution::AllowSession
+    );
+    assert_eq!(
+        parse_child_permission_resolution(&json!({
+            "response": {"type": "permission_resolved", "resolution": {"decision": "allow_once"}}
+        })),
+        nola_engine::runtime::ApprovalResolution::AllowOnce
+    );
 
     unsafe {
         nola_core_child_pump_close(pump);
@@ -1340,4 +1358,271 @@ fn daemon_error_envelope_includes_top_level_error_detail_preserved_through_ffi()
     assert_eq!(enriched_conflict["error_detail"]["schema_version"], 1);
     assert_eq!(enriched_conflict["error_detail"]["code"], "revision_conflict");
     assert_eq!(enriched_conflict["error_detail"]["category"], "conflict");
+}
+
+#[test]
+fn core_consolidation_ffi_tool_metadata_catalog_defaults_and_encrypted_context_prepare() {
+    // 1. Core tool presentation metadata
+    let name = b"tool_output";
+    let meta_ptr = unsafe { nola_core_tool_metadata_json(name.as_ptr(), name.len()) };
+    assert!(!meta_ptr.is_null());
+    let meta: Value = serde_json::from_str(unsafe { CStr::from_ptr(meta_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(meta_ptr) };
+    assert_eq!(meta["display_category"], "read_output");
+    assert_eq!(meta["is_plumbing"], true);
+
+    // 2. Core default capabilities (optimistic imageInput & toolCalls)
+    let def_ptr = nola_core_default_capabilities_json();
+    assert!(!def_ptr.is_null());
+    let defs: Value = serde_json::from_str(unsafe { CStr::from_ptr(def_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(def_ptr) };
+    assert_eq!(defs["toolCalls"], true);
+    assert_eq!(defs["imageInput"], true);
+
+    // 3. Core catalog parse & /props enrich across C-ABI
+    let parse_req = json!({
+        "wire_protocol": "openai_responses",
+        "raw_json": r#"{"data":[{"id":"gpt-6-luna","supported_parameters":["tools","reasoning"]}]}"#
+    }).to_string();
+    let parse_ptr = unsafe { nola_core_model_catalog_parse_json(parse_req.as_ptr(), parse_req.len()) };
+    assert!(!parse_ptr.is_null());
+    let parsed: Value = serde_json::from_str(unsafe { CStr::from_ptr(parse_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(parse_ptr) };
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["models"][0]["execution_capabilities"]["imageInput"], true);
+
+    // 4. nola_core_context_prepare ignores 400KB opaque encrypted_content (zero false compaction)
+    let huge_enc = "gAAAAAB".to_string() + &"A".repeat(400_000);
+    let cp_req = json!({
+        "budget": { "context_window_tokens": 128_000, "reserved_output_tokens": 16_000, "prompt_token_limit": 100_000, "keep_recent_messages": 2 },
+        "messages": [
+            { "id": "m1", "role": "user", "content": "solve this" },
+            { "id": "m2", "role": "assistant", "content": "working", "continuation": { "items": [{ "type": "reasoning", "encrypted_content": huge_enc }] } },
+            { "id": "m3", "role": "user", "content": "continue" }
+        ],
+        "tools": []
+    }).to_string();
+    let cp_ptr = unsafe { nola_core_context_prepare(cp_req.as_ptr(), cp_req.len()) };
+    assert!(!cp_ptr.is_null());
+    let cp: Value = serde_json::from_str(unsafe { CStr::from_ptr(cp_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(cp_ptr) };
+    assert_eq!(cp["metrics"]["archive_message_count"], 0, "400KB encrypted_content must not trigger compaction: {cp}");
+    assert!(cp["metrics"]["before_tokens"].as_u64().unwrap() < 1000, "token estimate must ignore encrypted_content: {cp}");
+
+    // 5. Core LLM stream ABI version check
+    assert_eq!(nola_core_llm_stream_abi_version(), 1);
+
+    // 6. Core remote endpoint validation across C-ABI
+    let ok_url = b"https://api.openai.com/v1/";
+    let url_ptr = unsafe { nola_core_validate_remote_endpoint_url_json(ok_url.as_ptr(), ok_url.len()) };
+    let url_val: Value = serde_json::from_str(unsafe { CStr::from_ptr(url_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(url_ptr) };
+    assert_eq!(url_val["valid"], true);
+    assert_eq!(url_val["normalized"], "https://api.openai.com/v1");
+
+    // 7. Core context budget across C-ABI
+    let bud_req = json!({"context_window_tokens": 272_000, "reasoning_enabled": true}).to_string();
+    let bud_ptr = unsafe { nola_core_context_budget_json(bud_req.as_ptr(), bud_req.len()) };
+    let bud_val: Value = serde_json::from_str(unsafe { CStr::from_ptr(bud_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(bud_ptr) };
+    assert_eq!(bud_val["reserved_output_tokens"], 32_768);
+    assert!(bud_val["auto_compact_threshold"].as_u64().unwrap() > 150_000);
+
+    // 8. Core error classifier across C-ABI
+    let err_req = json!({"status_code": 400, "body": r#"{"error":{"message":"model does not support image_url"}}"#}).to_string();
+    let err_ptr = unsafe { nola_core_classify_error_json(err_req.as_ptr(), err_req.len()) };
+    let err_val: Value = serde_json::from_str(unsafe { CStr::from_ptr(err_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(err_ptr) };
+    assert_eq!(err_val["is_image_input_unsupported"], true);
+    assert_eq!(err_val["retryable"], false);
+
+    // 9. Core encrypted-safe JSON token estimator across C-ABI
+    let enc_json = json!({"type": "reasoning", "encrypted_content": huge_enc}).to_string();
+    let est_tok = unsafe { nola_core_estimate_json_tokens(enc_json.as_ptr(), enc_json.len()) };
+    assert!(est_tok < 100, "encrypted_content must not inflate C-ABI json token estimate: {est_tok}");
+
+    // 10. Core web tool execution enforces SSRF guard on loopback across C-ABI
+    let ssrf_req = json!({"tool": "web_fetch", "arguments": {"url": "http://127.0.0.1:8080/secret"}}).to_string();
+    let web_ptr = unsafe { nola_core_web_tool_execute_json(ssrf_req.as_ptr(), ssrf_req.len()) };
+    let web_val: Value = serde_json::from_str(unsafe { CStr::from_ptr(web_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(web_ptr) };
+    assert_eq!(web_val["ok"], false, "SSRF loopback URL must be blocked by Core web_fetch: {web_val}");
+
+    // 11. Core AgentEngine turn pump across C-ABI (local_host callback round-trip)
+    assert_eq!(nola_core_agent_turn_abi_version(), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let db_str = dir.path().join("agent_turn_ffi.db").display().to_string();
+    let app = unsafe { nola_core_application_open(db_str.as_ptr(), db_str.len()) };
+    assert!(!app.is_null());
+    let turn_req = json!({
+        "conversation_id": "conv-ffi-turn-1",
+        "prompt": "Ping",
+        "mobile_safe_builtins": true,
+        "route": { "mode": "local_host", "model": "mlx-ffi" }
+    })
+    .to_string();
+    let mut err_ptr: *mut c_char = std::ptr::null_mut();
+    let turn = unsafe {
+        nola_core_agent_turn_start(app, turn_req.as_ptr(), turn_req.len(), &mut err_ptr)
+    };
+    assert!(!turn.is_null(), "agent turn start must succeed");
+    let mut completed_final = String::new();
+    for _ in 0..40 {
+        let ev_ptr = unsafe { nola_core_agent_turn_poll(turn, 400) };
+        let ev: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(ev_ptr) }.to_str().unwrap()).unwrap();
+        unsafe { nola_core_free_c_string(ev_ptr) };
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                let resp = json!({
+                    "request_id": ev["request_id"],
+                    "kind": "completed",
+                    "content": "Pong from FFI!",
+                    "stop_reason": "end_turn"
+                })
+                .to_string();
+                let r_ptr = unsafe { nola_core_agent_turn_respond(turn, resp.as_ptr(), resp.len()) };
+                let r_val: Value =
+                    serde_json::from_str(unsafe { CStr::from_ptr(r_ptr) }.to_str().unwrap()).unwrap();
+                unsafe { nola_core_free_c_string(r_ptr) };
+                assert_eq!(r_val["ok"], true);
+            }
+            "turn_completed" => {
+                completed_final = ev["final_text"].as_str().unwrap_or("").to_string();
+                break;
+            }
+            "eof" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(completed_final, "Pong from FFI!");
+    unsafe { nola_core_agent_turn_free(turn) };
+    unsafe { nola_core_application_free(app) };
+
+    // 12. Core remote host ABI version, automation planner, and LAN discovery across C-ABI
+    assert_eq!(nola_core_remote_host_abi_version(), 1);
+    let auto_req = json!({
+        "frequency": "daily",
+        "time": "08:30",
+        "now_ms": 1_767_603_600_000i64,
+        "timezone_offset_secs": 0,
+        "count": 2
+    })
+    .to_string();
+    let auto_ptr = unsafe { nola_core_automation_plan_json(auto_req.as_ptr(), auto_req.len()) };
+    let auto_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(auto_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(auto_ptr) };
+    assert_eq!(auto_val["ok"], true);
+    assert_eq!(auto_val["schedule"], "30 8 * * *");
+    assert_eq!(auto_val["upcoming_runs_ms"].as_array().unwrap().len(), 2);
+
+    let bad_req = json!({"base_url": "ftp://invalid.local", "path": "/api/health"}).to_string();
+    let rh_ptr = unsafe { nola_core_remote_host_request_json(bad_req.as_ptr(), bad_req.len()) };
+    let rh_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(rh_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(rh_ptr) };
+    assert_eq!(rh_val["ok"], false);
+
+    // 13. nola_core_context_prepare applies Tier-1 micro-compaction to older oversized tool results
+    //     BEFORE dropping any messages, preserving output_id and keeping archive_message_count == 0!
+    let big_tool_body = json!({
+        "output_id": "out-ffi-99",
+        "path": "src/big.rs",
+        "content": "line_of_code ".repeat(400)
+    })
+    .to_string();
+    let mut mc_msgs = vec![
+        json!({"id": "u0", "role": "user", "content": "Inspect big file"}),
+        json!({"id": "a0", "role": "assistant", "content": "", "tool_calls": [{"id": "c0", "name": "read_file", "arguments": {}}]}),
+        json!({"id": "t0", "role": "tool", "tool_call_id": "c0", "content": big_tool_body}),
+    ];
+    for i in 1..=4 {
+        mc_msgs.push(json!({"id": format!("a{i}"), "role": "assistant", "content": "", "tool_calls": [{"id": format!("c{i}"), "name": "read_file", "arguments": {}}]}));
+        mc_msgs.push(json!({"id": format!("t{i}"), "role": "tool", "tool_call_id": format!("c{i}"), "content": "ok"}));
+    }
+    let mc_req = json!({
+        "messages": mc_msgs,
+        "tools": [],
+        "budget": { "prompt_token_limit": 600, "keep_recent_messages": 4 }
+    })
+    .to_string();
+    let mc_ptr = unsafe { nola_core_context_prepare(mc_req.as_ptr(), mc_req.len()) };
+    let mc_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(mc_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(mc_ptr) };
+    assert_eq!(mc_val["reason"], "micro_compacted_to_budget");
+    assert_eq!(mc_val["metrics"]["micro_compacted_tools"], 1);
+    assert_eq!(mc_val["metrics"]["archive_message_count"], 0);
+    let t0_content = mc_val["messages"][2]["content"].as_str().unwrap();
+    assert!(t0_content.contains("out-ffi-99"), "micro-compacted tool must preserve output_id: {t0_content}");
+
+    // 14. Core context budget defaults to 256K (262_144), honors explicit model window, and
+    //     dynamically halves (/2) on overflow via both context_budget_json and classify_error_json.
+    let def_req = json!({"reasoning_enabled": false}).to_string();
+    let def_ptr = unsafe { nola_core_context_budget_json(def_req.as_ptr(), def_req.len()) };
+    let def_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(def_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(def_ptr) };
+    assert_eq!(def_val["context_window_tokens"], 262_144);
+    assert_eq!(def_val["default_context_window_tokens"], 262_144);
+    assert!(def_val["halved_from"].is_null());
+
+    let halve_req = json!({
+        "context_window_tokens": 262_144,
+        "reasoning_enabled": true,
+        "overflow_occurred": true
+    })
+    .to_string();
+    let halve_ptr = unsafe { nola_core_context_budget_json(halve_req.as_ptr(), halve_req.len()) };
+    let halve_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(halve_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(halve_ptr) };
+    assert_eq!(halve_val["context_window_tokens"], 131_072);
+    assert_eq!(halve_val["halved_from"], 262_144);
+
+    let err_req = json!({
+        "status_code": 400,
+        "body": r#"{"error":{"code":"context_length_exceeded","message":"Prompt is too long"}}"#,
+        "current_context_window": 131_072
+    })
+    .to_string();
+    let err_ptr = unsafe { nola_core_classify_error_json(err_req.as_ptr(), err_req.len()) };
+    let err_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(err_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(err_ptr) };
+    assert_eq!(err_val["is_context_overflow"], true);
+    assert_eq!(err_val["recommended_context_window"], 65_536);
+
+    // Exact provider-reported maximum context length converges directly in one shot.
+    let exact_err_req = json!({
+        "status_code": 400,
+        "body": r#"{"error":{"code":"context_length_exceeded","message":"This model's maximum context length is 65536 tokens. However, your messages resulted in 91000 tokens."}}"#,
+        "current_context_window": 262_144
+    })
+    .to_string();
+    let exact_err_ptr =
+        unsafe { nola_core_classify_error_json(exact_err_req.as_ptr(), exact_err_req.len()) };
+    let exact_err_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(exact_err_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(exact_err_ptr) };
+    assert_eq!(exact_err_val["is_context_overflow"], true);
+    assert_eq!(exact_err_val["recommended_context_window"], 65_536);
+
+    // 15. Per-model explicit compaction threshold is independent of context window and clamps on /2.
+    let custom_compact_req = json!({
+        "context_window_tokens": 1_000_000,
+        "reasoning_enabled": true,
+        "compact_threshold_tokens": 128_000
+    })
+    .to_string();
+    let cc_ptr =
+        unsafe { nola_core_context_budget_json(custom_compact_req.as_ptr(), custom_compact_req.len()) };
+    let cc_val: Value =
+        serde_json::from_str(unsafe { CStr::from_ptr(cc_ptr) }.to_str().unwrap()).unwrap();
+    unsafe { nola_core_free_c_string(cc_ptr) };
+    assert_eq!(cc_val["context_window_tokens"], 1_000_000);
+    assert_eq!(cc_val["compact_threshold_tokens"], 128_000);
+    assert_eq!(cc_val["auto_compact_threshold"], 128_000);
+    assert!(cc_val["compact_target_tokens"].as_u64().unwrap() < 128_000);
 }

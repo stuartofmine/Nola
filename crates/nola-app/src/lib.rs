@@ -3,10 +3,14 @@
 
 pub mod cli;
 pub mod config;
+pub mod core_agent_turn;
+pub mod core_llm_bridge;
 pub mod daemon;
 mod execution_backends;
 pub mod ffi;
 pub mod lan_discovery;
+pub mod model_catalog;
+pub mod remote_host_client;
 pub mod runtime_state;
 pub mod tui;
 pub mod web_api;

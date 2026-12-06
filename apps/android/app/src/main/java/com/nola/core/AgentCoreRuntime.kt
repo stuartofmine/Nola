@@ -4,18 +4,25 @@ package com.nola.core
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 internal object AgentCoreNative {
     private val loaded: Boolean = runCatching {
         System.loadLibrary("nola_core_jni")
     }.isSuccess
+
+    val isLoaded: Boolean
+        get() = loaded
 
     val isIntelligenceAvailable: Boolean
         get() = loaded && runCatching { nativeIntelligenceAbiVersion() == 1 }.getOrDefault(false)
@@ -33,6 +40,15 @@ internal object AgentCoreNative {
         get() = loaded && runCatching {
             supportsApplicationContract(nativeApplicationAbiVersion(), nativeApplicationProtocolVersion())
         }.getOrDefault(false)
+
+    val isLlmStreamAvailable: Boolean
+        get() = loaded && runCatching { nativeLlmStreamAbiVersion() == 1 }.getOrDefault(false)
+
+    val isAgentTurnAvailable: Boolean
+        get() = loaded && runCatching { nativeAgentTurnAbiVersion() == 1 }.getOrDefault(false)
+
+    val isRemoteHostAvailable: Boolean
+        get() = loaded && runCatching { nativeRemoteHostAbiVersion() == 1 }.getOrDefault(false)
 
     // Match the single shipped Application command contract, never a raw Core ABI.
     internal fun supportsApplicationContract(abi: Int, protocol: Int): Boolean = abi == 1 && protocol == 1
@@ -71,6 +87,36 @@ internal object AgentCoreNative {
     external fun nativeChildPumpClose(handle: Long)
     external fun nativeChildPumpFree(handle: Long)
     external fun nativeApplicationFree(handle: Long)
+    external fun nativeLlmStreamAbiVersion(): Int
+    external fun nativeLlmStreamStart(input: ByteArray): Long
+    external fun nativeLlmStreamPoll(handle: Long, waitMs: Int): ByteArray?
+    external fun nativeLlmStreamCancel(handle: Long)
+    external fun nativeLlmStreamFree(handle: Long)
+    external fun nativeToolMetadata(name: ByteArray): ByteArray?
+    external fun nativeDefaultCapabilities(): ByteArray?
+    external fun nativeModelCatalogParse(input: ByteArray): ByteArray?
+    external fun nativeModelCatalogEnrichProps(input: ByteArray): ByteArray?
+    external fun nativeModelCatalogDiscover(input: ByteArray): ByteArray?
+    external fun nativeValidateRemoteEndpointUrl(url: ByteArray): ByteArray?
+    external fun nativeContextBudget(input: ByteArray): ByteArray?
+    external fun nativeClassifyError(input: ByteArray): ByteArray?
+    external fun nativeWebToolExecute(input: ByteArray): ByteArray?
+    external fun nativeEstimateTokens(text: ByteArray): Long
+    external fun nativeEstimateJsonTokens(jsonBytes: ByteArray): Long
+    external fun nativeAgentTurnAbiVersion(): Int
+    external fun nativeAgentTurnStart(application: Long, input: ByteArray): Long
+    external fun nativeAgentTurnPoll(handle: Long, waitMs: Int): ByteArray?
+    external fun nativeAgentTurnRespond(handle: Long, input: ByteArray): ByteArray?
+    external fun nativeAgentTurnCancel(handle: Long)
+    external fun nativeAgentTurnFree(handle: Long)
+    external fun nativeRemoteHostAbiVersion(): Int
+    external fun nativeRemoteHostRequest(input: ByteArray): ByteArray?
+    external fun nativeRemoteHostStreamStart(input: ByteArray): Long
+    external fun nativeRemoteHostStreamPoll(handle: Long, waitMs: Int): ByteArray?
+    external fun nativeRemoteHostStreamCancel(handle: Long)
+    external fun nativeRemoteHostStreamFree(handle: Long)
+    external fun nativeLanDiscover(input: ByteArray): ByteArray?
+    external fun nativeAutomationPlan(input: ByteArray): ByteArray?
 }
 
 interface AgentCoreTransitionRuntime {
@@ -86,6 +132,48 @@ object AgentCoreToolPolicyEvaluator {
         val bytes = AgentCoreNative.nativeToolPolicy(AgentCoreToolPolicyCodec.encode(input))
             ?: return null
         return AgentCoreToolPolicyCodec.decode(bytes)
+    }
+}
+
+/** Authoritative Core context-window resolution (configured -> else 256K; overflow -> /2). */
+object AgentCoreContextPolicy {
+    const val DEFAULT_CONTEXT_WINDOW_TOKENS: Int = 262_144
+    const val MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS: Int = 4_096
+
+    fun resolveContextWindow(
+        configured: Int?,
+        reasoningEnabled: Boolean = false,
+        overflowOccurred: Boolean = false,
+    ): Int {
+        if (AgentCoreNative.isLoaded) {
+            val payload = buildJsonObject {
+                if (configured != null && configured >= 512) {
+                    put("context_window_tokens", configured)
+                }
+                put("reasoning_enabled", reasoningEnabled)
+                if (overflowOccurred) {
+                    put("overflow_occurred", true)
+                }
+            }.toString().toByteArray(Charsets.UTF_8)
+            val resolved = runCatching {
+                AgentCoreNative.nativeContextBudget(payload)
+                    ?.toString(Charsets.UTF_8)
+                    ?.let { Json.parseToJsonElement(it).jsonObject["context_window_tokens"]?.jsonPrimitive?.intOrNull }
+            }.getOrNull()
+            if (resolved != null && resolved >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS) {
+                return resolved
+            }
+        }
+        val base = if (configured != null && configured >= 512) {
+            configured.coerceAtMost(4_000_000)
+        } else {
+            DEFAULT_CONTEXT_WINDOW_TOKENS
+        }
+        return if (overflowOccurred) {
+            (base / 2).coerceAtLeast(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS)
+        } else {
+            base
+        }
     }
 }
 
@@ -140,6 +228,7 @@ data class AgentCoreRuntimeConfig(
     @SerialName("stable_prompt_fragment_digests") val stablePromptFragmentDigests: Map<String, String> = emptyMap(),
     @SerialName("max_iterations") val maxIterations: Int = 0,
     @SerialName("context_window_tokens") val contextWindowTokens: Int? = null,
+    @SerialName("compact_threshold_tokens") val compactThresholdTokens: Int? = null,
     @SerialName("reserved_output_tokens") val reservedOutputTokens: Int = 16_384,
     @SerialName("discloses_to_cloud") val disclosesToCloud: Boolean = true,
     @SerialName("granted_capabilities") val grantedCapabilities: List<String> = listOf("network")

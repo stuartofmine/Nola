@@ -124,10 +124,25 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
             "time": .string(String(format: "%02d:%02d", hour, minute)), "weekday": .signedInteger(Int64((weekday + 6) % 7 + 1)),
             "once_at_ms": .null, "after_ms": .signedInteger(Int64(now.timeIntervalSince1970 * 1000)),
             "through_ms": .signedInteger(Int64(now.addingTimeInterval(8 * 86400).timeIntervalSince1970 * 1000)), "limit": .signedInteger(1)])
-        guard let value = try? port.executeAgentRoomEnvelope(.object(["type": .string("query_automation_occurrences"), "input": input])) else { return nil }
-        struct Page: Decodable { struct Item: Decodable { let scheduled_for_ms: Int64 }; let occurrences: [Item] }
-        guard let page = try? JSONDecoder().decode(Page.self, from: JSONEncoder().encode(value)), let item = page.occurrences.first else { return nil }
-        return Date(timeIntervalSince1970: Double(item.scheduled_for_ms) / 1000)
+        if let value = try? port.executeAgentRoomEnvelope(.object(["type": .string("query_automation_occurrences"), "input": input])) {
+            struct Page: Decodable { struct Item: Decodable { let scheduled_for_ms: Int64 }; let occurrences: [Item] }
+            if let page = try? JSONDecoder().decode(Page.self, from: JSONEncoder().encode(value)), let item = page.occurrences.first {
+                return Date(timeIntervalSince1970: Double(item.scheduled_for_ms) / 1000)
+            }
+        }
+        // Fallback directly to Core's 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
+        let corePlan = appleCorePlanAutomation([
+            "frequency": frequency.rawValue,
+            "time": String(format: "%02d:%02d", hour, minute),
+            "weekday": (weekday + 6) % 7 + 1,
+            "now_ms": Int64(now.timeIntervalSince1970 * 1000),
+            "timezone_offset_secs": TimeZone.current.secondsFromGMT(for: now),
+            "count": 1
+        ])
+        if let nextMs = (corePlan?["next_run_ms"] as? NSNumber)?.doubleValue {
+            return Date(timeIntervalSince1970: nextMs / 1000.0)
+        }
+        return nil
     }
 
     static var weekdayNames: [String] {

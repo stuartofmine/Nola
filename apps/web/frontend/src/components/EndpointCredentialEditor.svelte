@@ -10,6 +10,7 @@
     import { api as unscopedApi, ApiError } from '../lib/api';
     import { credentialPath, credentialRequest, credentialSnapshot, isValidCredentialToken } from '../lib/endpointCredentials';
     import type { EndpointCredential } from '../lib/endpointCredentials';
+    import { protocolTitle } from '../lib/modelEndpoints';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
@@ -20,6 +21,7 @@
     let name = $state('');
     let snapshot = $state<EndpointCredential>();
     let secret = $state('');
+    let showSecret = $state(false);
     let busy = $state(false);
     let loading = $state(false);
     let error = $state('');
@@ -31,7 +33,7 @@
         if (busy) return;
         generation += 1;
         controller?.abort();
-        id = endpointID; name = endpointName; snapshot = undefined; secret = ''; error = ''; notice = '';
+        id = endpointID; name = endpointName; snapshot = undefined; secret = ''; showSecret = false; error = ''; notice = '';
         dialog.showModal(); void load();
     }
     async function load() {
@@ -74,15 +76,15 @@
         try { body = JSON.stringify(credentialRequest(baseline, action, action === 'replace' ? secret : '')); }
         catch { error = 'credential.loadFailed'; return; }
         busy = true; onBusyChange(true); error = ''; notice = '';
-        // Do not preserve passwords across retries, failures or successful saves.
-        secret = '';
         try {
             const result = await api<EndpointCredential>(credentialPath(endpointID), { method: 'POST', body });
             snapshot = credentialSnapshot(result, endpointID);
+            secret = '';
+            showSecret = false;
             onChanged(endpointID);
             notice = action === 'replace' ? 'credential.saved' : 'credential.cleared';
         } catch (cause) {
-            snapshot = undefined;
+            // Keep snapshot so the user can retry or reload without losing context.
             // Do not render arbitrary server error bodies on a credential surface.
             error = cause instanceof ApiError && cause.status === 409
                 ? 'credential.conflict'
@@ -103,15 +105,21 @@
         {#if error}<p class="notice error" role="alert">{t($locale, error)}</p><button type="button" onclick={load} disabled={busy || loading}>{t($locale, 'credential.reload')}</button>{/if}
         {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
         {#if snapshot}
-            <dl><dt>{t($locale, 'credential.address')}</dt><dd>{snapshot.baseURL}</dd><dt>{t($locale, 'credential.protocol')}</dt><dd>{snapshot.wireProtocol}</dd><dt>{t($locale, 'credential.endpointCredential')}</dt><dd>{t($locale, snapshot.hasCredential ? 'credential.configured' : 'credential.notConfigured')}</dd></dl>
-            <label>{t($locale, 'credential.newKey')}<input type="password" bind:value={secret} autocomplete="new-password" autocapitalize="none" spellcheck="false" disabled={busy} placeholder={t($locale, snapshot.hasCredential ? 'credential.replacePlaceholder' : 'credential.keyPlaceholder')} /></label>
+            <dl><dt>{t($locale, 'credential.address')}</dt><dd>{snapshot.baseURL}</dd><dt>{t($locale, 'credential.protocol')}</dt><dd>{protocolTitle(snapshot.wireProtocol)}</dd><dt>{t($locale, 'credential.endpointCredential')}</dt><dd>{t($locale, snapshot.hasCredential ? 'credential.configured' : 'credential.notConfigured')}</dd></dl>
+            <label>
+                {t($locale, 'credential.newKey')}
+                <div class="secret-row">
+                    <input type={showSecret ? 'text' : 'password'} bind:value={secret} autocomplete="new-password" autocapitalize="none" spellcheck="false" disabled={busy} placeholder={t($locale, snapshot.hasCredential ? 'credential.replacePlaceholder' : 'credential.keyPlaceholder')} />
+                    <button type="button" class="toggle-secret" disabled={busy} onclick={() => (showSecret = !showSecret)}>{t($locale, showSecret ? 'shell.login.hide' : 'shell.login.show')}</button>
+                </div>
+            </label>
             <p class="muted">{t($locale, 'credential.bindingHint')}</p>
         {/if}
         <div class="actions">
-            {#if snapshot}<button type="button" class="danger" disabled={busy || loading} onclick={() => write('clear')}>{t($locale, 'credential.clear')}</button>{/if}
+            {#if snapshot}<button type="button" class="danger" disabled={busy || loading || !snapshot.hasCredential} onclick={() => write('clear')}>{t($locale, 'credential.clear')}</button>{/if}
             <button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'credential.close')}</button>
             <button class="primary" disabled={busy || loading || !snapshot || !secret.trim()}>{t($locale, busy ? 'credential.submitting' : 'credential.save')}</button>
         </div>
     </form>
 </dialog>
-<style>dd { overflow-wrap: anywhere; } header p { margin-top: 8px; }</style>
+<style>dd { overflow-wrap: anywhere; } header p { margin-top: 8px; } .secret-row { display: flex; align-items: center; gap: 8px; } .secret-row input { flex: 1; min-width: 0; } .toggle-secret { flex: none; white-space: nowrap; }</style>

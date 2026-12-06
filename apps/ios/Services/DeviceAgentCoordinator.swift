@@ -1115,8 +1115,7 @@ public actor DeviceAgentCoordinator {
         let tools = modelSupportsToolCalls ? (payload.array("tools") ?? []) : []
         let settings = payload.object("settings") ?? [:]
         let contextWindow = settings.int("context_window_tokens")
-            ?? activeConfig?.contextWindowTokens
-            ?? 128_000
+            ?? appleCoreResolveContextWindow(activeConfig?.contextWindowTokens)
         let promptLimit = settings.int("prompt_token_limit")
             ?? max(1, contextWindow - (activeConfig?.reservedOutputTokens ?? 4_096))
         // Only Core's complete model-prefix identity is valid here. Falling
@@ -2177,7 +2176,7 @@ public actor DeviceAgentCoordinator {
             ),
             "tools": .array(modelSupportsToolCalls ? toolPlan.schemas + mcpTools : []),
             "context_window": .object([
-                "context_window_tokens": .number(Double(config.contextWindowTokens ?? 128_000)),
+                "context_window_tokens": .number(Double(appleCoreResolveContextWindow(config.contextWindowTokens))),
                 "reserved_output_tokens": .number(Double(config.reservedOutputTokens)),
             ]),
             "host_catalog": .object([
@@ -2657,7 +2656,7 @@ public actor DeviceAgentCoordinator {
             "iteration": .number(Double(modelIteration)),
             "message_count": snapshot["history_item_count"] ?? .number(0),
             "estimated_context_tokens": snapshot["context_used_tokens"] ?? .number(0),
-            "context_window_tokens": snapshot["context_window_tokens"] ?? .number(128_000),
+            "context_window_tokens": snapshot["context_window_tokens"] ?? .number(Double(appleCoreDefaultContextWindowTokens)),
             "context_usage_percent": snapshot["context_usage_percent"] ?? .number(0),
             "pending_tool_count": snapshot["active_tool_count"] ?? .number(0),
             "session_closing": snapshot["session_closing"] ?? .bool(false),

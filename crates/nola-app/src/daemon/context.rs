@@ -32,6 +32,20 @@ pub(super) fn dispatch_context_command(
             let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
             let usage = load_session_usage(store, conv_id);
             let settings = load_conversation_settings_str(store, conv_id).unwrap_or_default();
+            let ctx_window = nola_types::resolve_context_window(
+                input
+                    .pointer("/budget/context_window_tokens")
+                    .or_else(|| input.get("context_window_tokens"))
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize),
+            );
+            let budget = nola_types::ContextBudget::for_window(ctx_window, false);
+            let estimated_tokens: usize = msgs
+                .iter()
+                .map(nola_types::estimate_continuation_item_tokens)
+                .sum();
+            let trigger_tokens = budget.auto_compact_threshold();
+            let target_tokens = budget.compact_target_tokens();
             let src_fp = sha256_hex(
                 json!({"conversation_id": conv_id, "messages": &msgs})
                     .to_string()
@@ -44,8 +58,11 @@ pub(super) fn dispatch_context_command(
             );
             Ok(json!({
                 "conversation_id": conv_id,
-                "needed": msgs.len() > 20,
+                "needed": estimated_tokens > trigger_tokens,
                 "message_count": msgs.len(),
+                "estimated_tokens": estimated_tokens,
+                "trigger_tokens": trigger_tokens,
+                "target_tokens": target_tokens,
                 "source_fingerprint": src_fp,
                 "context_fingerprint": ctx_fp,
                 "usage": usage
@@ -79,10 +96,12 @@ pub(super) fn dispatch_context_command(
                 .pointer("/budget/keep_recent_messages")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(4) as usize;
-            let ctx_window = prep_in
-                .pointer("/budget/context_window_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(128_000);
+            let ctx_window = nola_types::resolve_context_window(
+                prep_in
+                    .pointer("/budget/context_window_tokens")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize),
+            ) as u64;
             let reserved_output = prep_in
                 .pointer("/budget/reserved_output_tokens")
                 .and_then(|v| v.as_u64())
@@ -131,14 +150,18 @@ pub(super) fn dispatch_context_command(
                 crate::ffi::insert_context_components(&mut in_msgs, prep_in.get("components"));
             let msg_tokens: u64 = in_msgs
                 .iter()
-                .map(|m| nola_types::estimate_text_tokens(&m.to_string()) as u64)
+                .map(|m| nola_types::estimate_continuation_item_tokens(m) as u64)
                 .sum();
             let tool_tokens: u64 = tools
                 .iter()
-                .map(|t| nola_types::estimate_text_tokens(&t.to_string()) as u64)
+                .map(|t| nola_types::estimate_json_tokens(t) as u64)
                 .sum();
             let total_tokens = msg_tokens + tool_tokens;
-            let need_archive = mode == "force_summary" && unarchived.len() > keep_recent;
+            let trigger_tokens = (prompt_limit as f64 * 0.85) as u64;
+            let target_tokens = (prompt_limit as f64 * 0.65) as u64;
+            let exceeded_budget = total_tokens > trigger_tokens;
+            let need_archive =
+                unarchived.len() > keep_recent && (mode == "force_summary" || exceeded_budget);
             let insufficient_budget =
                 ctx_window.saturating_sub(reserved_output) < 4_096 || prompt_limit < 4_096;
             let (action, reason, changed, archive_request) = if need_archive && insufficient_budget
@@ -174,7 +197,11 @@ pub(super) fn dispatch_context_command(
                     .map(ToString::to_string);
                 (
                     "summary_required",
-                    "force_summary",
+                    if mode == "force_summary" {
+                        "force_summary"
+                    } else {
+                        "exceeded_budget_threshold"
+                    },
                     true,
                     json!({
                         "archive_id": new_id(),
@@ -194,8 +221,6 @@ pub(super) fn dispatch_context_command(
                     .to_string()
                     .as_bytes(),
             );
-            let trigger_tokens = (prompt_limit as f64 * 0.85) as u64;
-            let target_tokens = (prompt_limit as f64 * 0.65) as u64;
             let archive_msg_count = archive_request
                 .get("message_ids")
                 .and_then(|v| v.as_array())
@@ -403,11 +428,11 @@ pub(super) fn dispatch_context_command(
                 .unwrap_or_default();
             let tool_tokens: u64 = tools
                 .iter()
-                .map(|t| nola_types::estimate_text_tokens(&t.to_string()) as u64)
+                .map(|t| nola_types::estimate_json_tokens(t) as u64)
                 .sum();
             let msg_tokens: u64 = msgs
                 .iter()
-                .map(|m| nola_types::estimate_text_tokens(&m.to_string()) as u64)
+                .map(|m| nola_types::estimate_continuation_item_tokens(m) as u64)
                 .sum();
             let payload_digest = sha256_hex(
                 json!({"messages": &msgs, "summary": summary})
@@ -566,13 +591,53 @@ pub(super) fn load_conversation_settings_str(store: &Store, id: &str) -> Option<
 
 pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -> Value {
     let usage = load_session_usage(store, conv_id);
-    let cfg = crate::config::load_active_config(store);
-    let context_window_tokens = crate::config::resolve_model_route(&cfg)
-        .map(|r| r.context_window as u64)
-        .unwrap_or(128_000)
-        .max(1);
+    let mut cfg = crate::config::load_active_config(store);
+    if let Ok(Some(sess)) = store.get_session(conv_id) {
+        if let (Some(conn), Some(model)) = (sess.model_connection, sess.model_id) {
+            if !conn.trim().is_empty() && !model.trim().is_empty() {
+                cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
+                    connection: conn,
+                    model,
+                });
+            }
+        }
+    }
+    let route = crate::config::resolve_model_route(&cfg).ok();
+    let configured_window = route
+        .as_ref()
+        .map(|r| nola_types::resolve_context_window((r.context_window >= 512).then_some(r.context_window)))
+        .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS);
+    // Honor dynamically halved effective_context_window if persisted for this conversation & model
+    let effective_window = store
+        .get_kv(&format!("session_state:{conv_id}"))
+        .ok()
+        .flatten()
+        .and_then(|state| {
+            let saved_win = state
+                .get("effective_context_window")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)?;
+            if saved_win < nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS || saved_win >= configured_window {
+                return None;
+            }
+            let saved_model = state.get("effective_context_model").and_then(|v| v.as_str());
+            let matches_model = match (saved_model, route.as_ref()) {
+                (Some(sm), Some(r)) => sm == r.model,
+                _ => true,
+            };
+            matches_model.then_some(saved_win)
+        })
+        .unwrap_or(configured_window);
+    let budget = nola_types::ContextBudget::for_window(
+        effective_window,
+        route.as_ref().is_some_and(|r| r.capabilities.reasoning),
+    )
+    .with_explicit_output_limit(route.as_ref().and_then(|r| r.max_output_tokens))
+    .with_explicit_compact_threshold(route.as_ref().and_then(|r| r.compact_threshold_tokens));
+    let context_window_tokens = (budget.context_window_tokens as u64).max(1);
+    let prompt_token_limit = (budget.prompt_token_limit() as u64).max(1);
+    let auto_compact_threshold = budget.auto_compact_threshold() as u64;
     let used_tokens = usage.input_tokens;
-    let prompt_token_limit = context_window_tokens;
     let usage_percent = ((used_tokens as f64 / context_window_tokens as f64) * 100.0).min(100.0);
     let estimated = !usage.usage_reported;
     let usage_val = serde_json::to_value(&usage).unwrap_or_else(|_| json!({}));
@@ -583,6 +648,10 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         obj.insert("used_tokens".into(), json!(used_tokens));
         obj.insert("context_window_tokens".into(), json!(context_window_tokens));
         obj.insert("prompt_token_limit".into(), json!(prompt_token_limit));
+        obj.insert("auto_compact_threshold".into(), json!(auto_compact_threshold));
+        if let Some(ct) = budget.explicit_compact_threshold_tokens {
+            obj.insert("compact_threshold_tokens".into(), json!(ct));
+        }
         obj.insert("usage_percent".into(), json!(usage_percent));
         obj.insert("usage_is_estimated".into(), json!(estimated));
         obj.insert("estimated".into(), json!(estimated));

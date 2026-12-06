@@ -219,8 +219,11 @@ extension ChatManager {
 
 
     public func setPermissionModeForCurrentConversation(_ mode: IOSPermissionMode) async throws {
+        guard let conversationID = currentConversationId else {
+            draftPermissionMode = mode
+            return
+        }
         guard let store = container.conversationStore,
-              let conversationID = currentConversationId,
               let conversation = try store.getConversation(conversationId: conversationID) else {
             throw IOSApplicationRuntimeError.rejected("Select a conversation before editing permissions")
         }
@@ -251,7 +254,7 @@ extension ChatManager {
                     provider: provider, identity: identity, saved: saved, mode: mode)
         } else if let provider = (execution.remoteSubmissionProviders[conversationID.uuidString]
             ?? (execution.effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider) {
-            _ = try? await provider.patchConversationControlState(
+            _ = try await provider.patchConversationControlState(
                 conversationID: conversationID.uuidString,
                 patch: AppleConversationControlPatch(permissionProfile: mode.rawValue)
             )

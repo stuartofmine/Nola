@@ -647,6 +647,27 @@ impl SubagentManager {
         let ev_task_id = task_id.clone();
         let persist_store = self.store.clone();
         let persist_task_id = task_id.clone();
+        let mut policy = policy;
+        let parent_sid_trimmed = ctx.session_id.trim();
+        if !parent_sid_trimmed.is_empty() {
+            for meta_key in [
+                format!("conv_meta:{parent_sid_trimmed}"),
+                format!("session_meta:{parent_sid_trimmed}"),
+            ] {
+                if let Ok(Some(meta)) = self.store.get_kv(&meta_key) {
+                    if let Some(raw_prof) = meta
+                        .get("permissionProfile")
+                        .or_else(|| meta.get("permission_profile"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if let Ok(p) = nola_types::PermissionProfile::parse_strict(raw_prof) {
+                            policy.profile = p;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         let child_ctx = if let Some(ref wt_path) = worktree_path {
             let mut isolated = ToolContext::new(wt_path).with_session_id(session_id.clone());
             isolated.network_allowed = ctx.network_allowed;
@@ -660,6 +681,9 @@ impl SubagentManager {
             inherited.permission_profile = policy.profile;
             inherited
         };
+        if !parent_sid_trimmed.is_empty() {
+            policy.apply_durable_grants(&self.store, parent_sid_trimmed, &child_ctx.workspace_root);
+        }
         let child_entry = Arc::clone(&entry);
         let panic_entry = Arc::clone(&entry);
         let ev_last_activity = Arc::clone(&last_activity);
@@ -2327,9 +2351,11 @@ mod tests {
             model: "mock-model".into(),
             api_key: String::new(),
             context_window: 128_000,
+            compact_threshold_tokens: None,
             max_output_tokens: Some(4_096),
             temperature: Some(0.1),
             top_p: None,
+            top_k: None,
             capabilities: ModelCapabilities::default(),
             reasoning_effort: None,
             prompt_cache_key: None,

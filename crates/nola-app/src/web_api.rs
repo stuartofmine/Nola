@@ -73,6 +73,122 @@ pub fn normalize_permission_profile(raw: Option<&str>) -> &'static str {
         .as_canonical_str()
 }
 
+/// Read the host-wide default permission profile from KV `"agent_settings"`, falling back to
+/// `PermissionProfile::Cautious` when absent or invalid.
+pub(crate) fn global_default_permission_profile(store: &Store) -> PermissionProfile {
+    store
+        .get_kv("agent_settings")
+        .ok()
+        .flatten()
+        .and_then(|v| {
+            v.get("permission_profile")
+                .or_else(|| v.get("permissionProfile"))
+                .and_then(|p| p.as_str())
+                .and_then(|s| PermissionProfile::parse_strict(s).ok())
+        })
+        .unwrap_or(PermissionProfile::Cautious)
+}
+
+/// Hydrate user-level permission rules from SQLite KV (`"agent_settings".bash_prefixes` and
+/// `"permission_rules"`) into `policy` at `RuleScope::User`.
+pub(crate) fn apply_store_user_permission_rules(
+    store: &Store,
+    policy: &mut nola_engine::EffectivePolicy,
+) {
+    use nola_types::{PermissionAction, PermissionRule, RuleScope};
+
+    if let Ok(Some(settings)) = store.get_kv("agent_settings") {
+        if let Some(prefixes) = settings.get("bash_prefixes").and_then(|v| v.as_array()) {
+            for item in prefixes {
+                if let Some(raw) = item.as_str() {
+                    let prefix = raw.trim();
+                    if prefix.is_empty()
+                        || prefix.contains('\n')
+                        || prefix.contains('\r')
+                        || prefix.contains(';')
+                        || prefix.contains('|')
+                        || prefix.contains('&')
+                        || prefix.contains('>')
+                        || prefix.contains('<')
+                        || prefix.contains('`')
+                        || prefix.contains("$(")
+                        || nola_engine::policy::dangerous_shell_command_reason(prefix).is_some()
+                        || nola_engine::policy::bash_command_sensitive_reason(prefix).is_some()
+                    {
+                        continue;
+                    }
+                    let rule = PermissionRule {
+                        scope: RuleScope::User,
+                        action: PermissionAction::Allow,
+                        tool_pattern: "bash".into(),
+                        resource_pattern: Some(format!("bash_prefix:{prefix}")),
+                    };
+                    if !policy.rules.contains(&rule) {
+                        policy.rules.push(rule);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(Some(raw_rules)) = store.get_kv("permission_rules") {
+        let items = raw_rules
+            .as_array()
+            .or_else(|| raw_rules.get("rules").and_then(|v| v.as_array()));
+        if let Some(arr) = items {
+            for item in arr {
+                if item.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                    continue;
+                }
+                let Some(tool_pattern) = item
+                    .get("tool_pattern")
+                    .or_else(|| item.get("tool"))
+                    .or_else(|| item.get("tool_name"))
+                    .or_else(|| item.get("capability_pattern"))
+                    .or_else(|| item.get("capability_id"))
+                    .or_else(|| item.get("matcher"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let action_str = item
+                    .get("action")
+                    .or_else(|| item.get("decision"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let action = match action_str.as_str() {
+                    "allow" | "allow_once" | "allow_session" | "allow_conversation"
+                    | "allow_always" | "approve" | "approved" => PermissionAction::Allow,
+                    "ask" | "prompt" => PermissionAction::Ask,
+                    "deny" | "block" | "reject" => PermissionAction::Deny,
+                    _ => continue,
+                };
+                let resource_pattern = item
+                    .get("resource_pattern")
+                    .or_else(|| item.get("resource"))
+                    .or_else(|| item.get("pattern"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "*")
+                    .map(ToString::to_string);
+                let rule = PermissionRule {
+                    scope: RuleScope::User,
+                    action,
+                    tool_pattern: tool_pattern.to_string(),
+                    resource_pattern,
+                };
+                if !policy.rules.contains(&rule) {
+                    policy.rules.push(rule);
+                }
+            }
+        }
+    }
+}
+
 /// Load a conversation's persisted knowledge document from `conv_knowledge:{id}`,
 /// returning a valid schema-complete object (never missing/null) so `InformationKnowledge.svelte`
 /// (`chatKnowledge.ts`) never throws `Missing knowledge document`.
@@ -126,8 +242,11 @@ pub fn session_usage_json(store: &Store, session_id: &str) -> Value {
     })
 }
 
-/// Conservatively infer model capabilities when not explicitly declared.
-/// Unknown models NEVER default to `image_input: true` or `reasoning: true`.
+/// Infer default model capabilities when not explicitly declared.
+/// Multimodal `image_input` is NOT gated on a preset model-name allowlist: undeclared
+/// models default to `image_input: true` (matching `tool_calls: true`), explicit
+/// `image_input: false` declarations are honored, and `AgentEngine` automatically
+/// downgrades and retries without images if the provider rejects image input at runtime.
 pub fn infer_model_capabilities(
     model_id: &str,
     declared: Option<&ModelCapabilities>,
@@ -138,22 +257,6 @@ pub fn infer_model_capabilities(
     let lower = model_id.trim().to_ascii_lowercase();
     let base_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
 
-    let image_input = base_name.starts_with("gpt-4o")
-        || base_name.starts_with("gpt-4.1")
-        || base_name.starts_with("gpt-4.5")
-        || base_name.starts_with("gpt-5")
-        || base_name.starts_with("claude-3")
-        || base_name.starts_with("claude-4")
-        || base_name.starts_with("claude-opus-4")
-        || base_name.starts_with("claude-sonnet-4")
-        || base_name.starts_with("claude-haiku-4")
-        || base_name.starts_with("gemini-1.5")
-        || base_name.starts_with("gemini-2")
-        || base_name.starts_with("gemini-3")
-        || base_name.contains("-vl")
-        || base_name.contains("vision")
-        || base_name.starts_with("pixtral");
-
     let reasoning = base_name == "o1"
         || base_name.starts_with("o1-")
         || base_name == "o3"
@@ -161,6 +264,7 @@ pub fn infer_model_capabilities(
         || base_name == "o4"
         || base_name.starts_with("o4-")
         || base_name.starts_with("gpt-5")
+        || base_name.starts_with("gpt-6")
         || base_name.contains("deepseek-r1")
         || base_name.contains("deepseek-reasoner")
         || base_name.starts_with("qwq")
@@ -170,11 +274,12 @@ pub fn infer_model_capabilities(
         || base_name.starts_with("claude-4")
         || base_name.starts_with("claude-opus-4")
         || base_name.starts_with("claude-sonnet-4")
-        || base_name.starts_with("gemini-2.5");
+        || base_name.starts_with("gemini-2.5")
+        || base_name.starts_with("gemini-3");
 
     ModelCapabilities {
         tool_calls: true,
-        image_input,
+        image_input: true,
         native_pdf_input: false,
         reasoning,
         // Optional sampling controls require an explicit capability declaration.
@@ -209,8 +314,15 @@ pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
         .and_then(|v| v.as_i64())
         .unwrap_or(1)
         .max(1);
-    let permission_profile =
-        normalize_permission_profile(meta.get("permissionProfile").and_then(|v| v.as_str()));
+    let explicit_perm = meta
+        .get("permissionProfile")
+        .or_else(|| meta.get("permission_profile"));
+    let permission_profile = match explicit_perm {
+        Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => {
+            normalize_permission_profile(v.as_str())
+        }
+        _ => global_default_permission_profile(store).as_canonical_str(),
+    };
     let reasoning_effort = meta
         .get("reasoningEffort")
         .and_then(|v| v.as_str())
@@ -1586,7 +1698,14 @@ fn project_connection_model_profile(
     let selected = default_sel
         .map(|d| d.connection == conn.id && d.model == m.id)
         .unwrap_or(false);
-    let caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
+    let mut caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
+    caps.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
+        m.capabilities.as_ref(),
+        &conn.endpoint,
+        &m.id,
+        m.temperature.is_some() || m.top_p.is_some() || m.top_k.is_some(),
+        false,
+    );
     let capabilities = vec!["chat".to_string()];
     let exec_caps = json!({
         "toolCalls": caps.tool_calls,
@@ -1603,11 +1722,17 @@ fn project_connection_model_profile(
     if let Some(p) = m.top_p {
         params.insert("topP".into(), json!(p));
     }
+    if let Some(k) = m.top_k {
+        params.insert("topK".into(), json!(k));
+    }
     if let Some(max_out) = m.max_output_tokens {
         params.insert("maxOutputTokens".into(), json!(max_out));
     }
     if let Some(ctx) = m.context_window {
         params.insert("maxContextLength".into(), json!(ctx));
+    }
+    if let Some(ct) = m.compact_threshold_tokens {
+        params.insert("compactThresholdTokens".into(), json!(ct));
     }
     let reasoning_obj = if caps.reasoning {
         json!({
@@ -1883,9 +2008,21 @@ fn build_merged_model_profiles(
                     .get("context_window")
                     .and_then(|v| v.as_u64())
                     .map(|n| n as usize),
+                compact_threshold_tokens: m_val
+                    .get("compact_threshold_tokens")
+                    .or_else(|| m_val.get("compactThresholdTokens"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .filter(|&n| n >= 1_024),
                 max_output_tokens: None,
                 temperature: None,
                 top_p: None,
+                top_k: m_val
+                    .get("top_k")
+                    .or_else(|| m_val.get("topK"))
+                    .and_then(|v| v.as_u64())
+                    .filter(|&n| n >= 1)
+                    .and_then(|n| u32::try_from(n).ok()),
                 reasoning_effort: None,
                 capabilities: None,
             };
@@ -2650,9 +2787,11 @@ mod tests {
                     models: vec![ModelEntry {
                         id: "my-local-7b".into(),
                         context_window: Some(32_768),
+                        compact_threshold_tokens: None,
                         max_output_tokens: None,
                         temperature: None,
                         top_p: None,
+                        top_k: None,
                         reasoning_effort: None,
                         capabilities: None,
                     }],
@@ -2668,7 +2807,7 @@ mod tests {
         assert_eq!(resp["llm"]["connections"][0]["hasApiKey"], true);
         assert_eq!(
             resp["profiles"][0]["executionCapabilities"]["imageInput"],
-            false
+            true
         );
         assert_eq!(
             resp["profiles"][0]["executionCapabilities"]["reasoning"],
@@ -2867,9 +3006,11 @@ mod tests {
                         models: vec![ModelEntry {
                             id: "gpt-4o".into(),
                             context_window: Some(128_000),
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         }],
@@ -3151,9 +3292,11 @@ mod tests {
                         models: vec![crate::config::ModelEntry {
                             id: "gpt-4o".into(),
                             context_window: None,
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         }],
@@ -3168,9 +3311,11 @@ mod tests {
                         models: vec![crate::config::ModelEntry {
                             id: "claude-sonnet-4".into(),
                             context_window: Some(200_000),
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         }],
@@ -3548,5 +3693,99 @@ mod tests {
         let custom_default = host_effective_default_workspace(&store, &suite);
         assert_eq!(custom_default, std::fs::canonicalize(&child_repo).unwrap());
         assert!(!is_scratch_workspace_path(&custom_default));
+    }
+
+    #[test]
+    fn batch1_global_permission_profile_fallback_and_store_user_rules_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let sess = Session {
+            id: "conv-global-fallback".into(),
+            title: "Test".into(),
+            workspace_root: dir.path().display().to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        store.upsert_session(&sess).unwrap();
+
+        // Global agent_settings.permission_profile = "allow_all" is honored when conv_meta has none.
+        store
+            .set_kv(
+                "agent_settings",
+                &json!({
+                    "permission_profile": "allow_all",
+                    "bash_prefixes": ["cargo test", "rm -rf /"]
+                }),
+            )
+            .unwrap();
+        let conv = session_to_conversation_json(&store, &sess);
+        assert_eq!(conv["permissionProfile"], "allow_all");
+
+        // Explicit conv_meta overrides global default; invalid explicit falls back to cautious.
+        store
+            .set_kv(
+                &session_meta_key(&sess.id),
+                &json!({"permissionProfile": "cautious"}),
+            )
+            .unwrap();
+        assert_eq!(
+            session_to_conversation_json(&store, &sess)["permissionProfile"],
+            "cautious"
+        );
+        store
+            .set_kv(
+                &session_meta_key(&sess.id),
+                &json!({"permissionProfile": "legacy_invalid"}),
+            )
+            .unwrap();
+        assert_eq!(
+            session_to_conversation_json(&store, &sess)["permissionProfile"],
+            "cautious"
+        );
+
+        // apply_store_user_permission_rules hydrates bash_prefixes (safely) + KV permission_rules.
+        store
+            .set_kv(
+                "permission_rules",
+                &json!({
+                    "rules": [
+                        {"tool_pattern": "web_fetch", "action": "deny"},
+                        {"tool": "edit_file", "decision": "allow", "resource_pattern": "*.rs"},
+                        {"tool": "bash", "action": "allow", "enabled": false}
+                    ]
+                }),
+            )
+            .unwrap();
+        let mut policy = nola_engine::EffectivePolicy::default();
+        apply_store_user_permission_rules(&store, &mut policy);
+        let reg = nola_tools::ToolRegistry::with_builtin_tools();
+        let bash_spec = reg.get("bash").unwrap().spec();
+        let fetch_spec = reg.get("web_fetch").unwrap().spec();
+        assert_eq!(
+            policy
+                .evaluate(&bash_spec, &json!({"command": "cargo test --lib"}), dir.path())
+                .action,
+            nola_types::PermissionAction::Allow
+        );
+        assert_eq!(
+            policy
+                .evaluate(&bash_spec, &json!({"command": "cargo test && id"}), dir.path())
+                .action,
+            nola_types::PermissionAction::Ask
+        );
+        assert_eq!(
+            policy
+                .evaluate(&bash_spec, &json!({"command": "rm -rf /"}), dir.path())
+                .action,
+            nola_types::PermissionAction::Ask
+        );
+        assert_eq!(
+            policy
+                .evaluate(&fetch_spec, &json!({"url": "https://example.com"}), dir.path())
+                .action,
+            nola_types::PermissionAction::Deny
+        );
     }
 }

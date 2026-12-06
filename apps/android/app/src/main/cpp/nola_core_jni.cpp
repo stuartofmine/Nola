@@ -409,3 +409,274 @@ Java_com_nola_core_AgentCoreNative_nativeSoftwareUpdate(JNIEnv* env, jobject, jb
     release_bytes(env, input, pinned);
     return consume_json(env, result);
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nola_core_AgentCoreNative_nativeLlmStreamAbiVersion(JNIEnv*, jobject) {
+    return static_cast<jint>(nola_core_llm_stream_abi_version());
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nola_core_AgentCoreNative_nativeLlmStreamStart(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* error = nullptr;
+    NolaCoreLlmStream* stream = nola_core_llm_stream_start(bytes, static_cast<size_t>(length), &error);
+    release_bytes(env, input, pinned);
+    if (error != nullptr) {
+        nola_core_free_c_string(error);
+    }
+    return static_cast<jlong>(reinterpret_cast<std::intptr_t>(stream));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeLlmStreamPoll(JNIEnv* env, jobject, jlong handle, jint wait_ms) {
+    auto* stream = reinterpret_cast<NolaCoreLlmStream*>(static_cast<std::intptr_t>(handle));
+    if (stream == nullptr) return nullptr;
+    const uint32_t clamped = wait_ms > 0 ? static_cast<uint32_t>(wait_ms) : 0u;
+    return consume_json(env, nola_core_llm_stream_poll(stream, clamped));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nola_core_AgentCoreNative_nativeLlmStreamCancel(JNIEnv*, jobject, jlong handle) {
+    auto* stream = reinterpret_cast<NolaCoreLlmStream*>(static_cast<std::intptr_t>(handle));
+    if (stream != nullptr) nola_core_llm_stream_cancel(stream);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nola_core_AgentCoreNative_nativeLlmStreamFree(JNIEnv*, jobject, jlong handle) {
+    auto* stream = reinterpret_cast<NolaCoreLlmStream*>(static_cast<std::intptr_t>(handle));
+    if (stream != nullptr) nola_core_llm_stream_free(stream);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeToolMetadata(JNIEnv* env, jobject, jbyteArray name) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, name, &pinned, &length);
+    char* result = nola_core_tool_metadata_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, name, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeDefaultCapabilities(JNIEnv* env, jobject) {
+    return consume_json(env, nola_core_default_capabilities_json());
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeModelCatalogParse(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_model_catalog_parse_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeModelCatalogEnrichProps(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_model_catalog_enrich_props_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeModelCatalogDiscover(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_model_catalog_discover_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeValidateRemoteEndpointUrl(JNIEnv* env, jobject, jbyteArray url) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, url, &pinned, &length);
+    char* result = nola_core_validate_remote_endpoint_url_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, url, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeContextBudget(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_context_budget_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeClassifyError(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_classify_error_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeWebToolExecute(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_web_tool_execute_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nola_core_AgentCoreNative_nativeEstimateTokens(JNIEnv* env, jobject, jbyteArray text) {
+    if (text == nullptr) return 0;
+    const jsize length = env->GetArrayLength(text);
+    std::string buf(static_cast<size_t>(length), '\0');
+    if (length > 0) {
+        env->GetByteArrayRegion(text, 0, length, reinterpret_cast<jbyte*>(buf.data()));
+    }
+    return static_cast<jlong>(nola_v2_estimate_tokens(buf.c_str()));
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nola_core_AgentCoreNative_nativeEstimateJsonTokens(JNIEnv* env, jobject, jbyteArray jsonBytes) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, jsonBytes, &pinned, &length);
+    const size_t result = nola_core_estimate_json_tokens(bytes, static_cast<size_t>(length));
+    release_bytes(env, jsonBytes, pinned);
+    return static_cast<jlong>(result);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAgentTurnAbiVersion(JNIEnv*, jobject) {
+    return static_cast<jint>(nola_core_agent_turn_abi_version());
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAgentTurnStart(
+    JNIEnv* env, jobject, jlong application, jbyteArray input
+) {
+    auto* app = reinterpret_cast<NolaCoreApplication*>(static_cast<std::intptr_t>(application));
+    if (app == nullptr) return 0;
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* error = nullptr;
+    NolaCoreAgentTurn* turn = nola_core_agent_turn_start(app, bytes, static_cast<size_t>(length), &error);
+    release_bytes(env, input, pinned);
+    if (error != nullptr) {
+        nola_core_free_c_string(error);
+    }
+    return static_cast<jlong>(reinterpret_cast<std::intptr_t>(turn));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAgentTurnPoll(JNIEnv* env, jobject, jlong handle, jint wait_ms) {
+    auto* turn = reinterpret_cast<NolaCoreAgentTurn*>(static_cast<std::intptr_t>(handle));
+    if (turn == nullptr) return nullptr;
+    const uint32_t clamped = wait_ms > 0 ? static_cast<uint32_t>(wait_ms) : 0u;
+    return consume_json(env, nola_core_agent_turn_poll(turn, clamped));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAgentTurnRespond(
+    JNIEnv* env, jobject, jlong handle, jbyteArray input
+) {
+    auto* turn = reinterpret_cast<NolaCoreAgentTurn*>(static_cast<std::intptr_t>(handle));
+    if (turn == nullptr) return nullptr;
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_agent_turn_respond(turn, bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAgentTurnCancel(JNIEnv*, jobject, jlong handle) {
+    auto* turn = reinterpret_cast<NolaCoreAgentTurn*>(static_cast<std::intptr_t>(handle));
+    if (turn != nullptr) nola_core_agent_turn_cancel(turn);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAgentTurnFree(JNIEnv*, jobject, jlong handle) {
+    auto* turn = reinterpret_cast<NolaCoreAgentTurn*>(static_cast<std::intptr_t>(handle));
+    if (turn != nullptr) nola_core_agent_turn_free(turn);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nola_core_AgentCoreNative_nativeRemoteHostAbiVersion(JNIEnv*, jobject) {
+    return static_cast<jint>(nola_core_remote_host_abi_version());
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeRemoteHostRequest(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_remote_host_request_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_nola_core_AgentCoreNative_nativeRemoteHostStreamStart(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* error = nullptr;
+    NolaCoreRemoteHostStream* stream = nola_core_remote_host_stream_start(bytes, static_cast<size_t>(length), &error);
+    release_bytes(env, input, pinned);
+    if (error != nullptr) {
+        nola_core_free_c_string(error);
+    }
+    return static_cast<jlong>(reinterpret_cast<std::intptr_t>(stream));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeRemoteHostStreamPoll(JNIEnv* env, jobject, jlong handle, jint wait_ms) {
+    auto* stream = reinterpret_cast<NolaCoreRemoteHostStream*>(static_cast<std::intptr_t>(handle));
+    if (stream == nullptr) return nullptr;
+    const uint32_t clamped = wait_ms > 0 ? static_cast<uint32_t>(wait_ms) : 0u;
+    return consume_json(env, nola_core_remote_host_stream_poll(stream, clamped));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nola_core_AgentCoreNative_nativeRemoteHostStreamCancel(JNIEnv*, jobject, jlong handle) {
+    auto* stream = reinterpret_cast<NolaCoreRemoteHostStream*>(static_cast<std::intptr_t>(handle));
+    if (stream != nullptr) nola_core_remote_host_stream_cancel(stream);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nola_core_AgentCoreNative_nativeRemoteHostStreamFree(JNIEnv*, jobject, jlong handle) {
+    auto* stream = reinterpret_cast<NolaCoreRemoteHostStream*>(static_cast<std::intptr_t>(handle));
+    if (stream != nullptr) nola_core_remote_host_stream_free(stream);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeLanDiscover(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_lan_discover_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeAutomationPlan(JNIEnv* env, jobject, jbyteArray input) {
+    jbyte* pinned = nullptr;
+    jsize length = 0;
+    const unsigned char* bytes = pin_bytes(env, input, &pinned, &length);
+    char* result = nola_core_automation_plan_json(bytes, static_cast<size_t>(length));
+    release_bytes(env, input, pinned);
+    return consume_json(env, result);
+}

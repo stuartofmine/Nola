@@ -1,10 +1,13 @@
 <script lang="ts">
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
+    const ownDialog = workspaceDialog();
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { onMount } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
+    import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
     import {
         agentAccessSnapshot,
@@ -33,10 +36,12 @@
     let notice = $state('');
     let pendingConfirmation = $state(false);
     let newRootDir = $state('');
+    let newRootCompositionEndMs = 0;
     let controller: AbortController | undefined;
     let disposed = false;
 
     // Directory browser modal state
+    let pickerDialog = $state<HTMLDialogElement>();
     let pickerTarget = $state<'default' | 'shared_root' | null>(null);
     let pickerListing = $state<V2WorkspaceDirectoryListing | null>(null);
     let pickerLoading = $state(false);
@@ -94,7 +99,18 @@
     function closeDirectoryPicker() {
         pickerTarget = null;
         pickerError = '';
+        if (pickerDialog?.open) pickerDialog.close();
     }
+
+    $effect(() => {
+        const dlg = pickerDialog;
+        if (!dlg) return;
+        if (pickerTarget !== null && !dlg.open) {
+            dlg.showModal();
+        } else if (pickerTarget === null && dlg.open) {
+            dlg.close();
+        }
+    });
 
     function applyPickedDirectory(selectedPath: string) {
         const trimmed = selectedPath.trim();
@@ -142,7 +158,7 @@
 
     async function save(event: SubmitEvent) {
         event.preventDefault();
-        if (busy || uncertain || !snapshot || !draft || !dirty || !knownPermissionProfile(draft.permissionProfile)) return;
+        if (busy || !snapshot || !draft || !dirty || !knownPermissionProfile(draft.permissionProfile)) return;
         // Capture the exact draft being approved; fields stay locked during confirmation.
         const baseline = snapshot;
         const submitted = { ...draft };
@@ -173,6 +189,7 @@
             if (disposed) return;
             snapshot = next;
             draft = agentAccessDraft(next);
+            uncertain = false;
             notice = 'agentAccess.saved';
         } catch (cause) {
             if (!disposed) {
@@ -200,13 +217,6 @@
         }
     }
 
-    function handleWindowKeydown(event: KeyboardEvent) {
-        if (event.key === 'Escape' && pickerTarget !== null) {
-            event.preventDefault();
-            closeDirectoryPicker();
-        }
-    }
-
     onMount(() => {
         void load();
         return () => {
@@ -216,7 +226,7 @@
     });
 </script>
 
-<svelte:window onbeforeunload={beforeUnload} onkeydown={handleWindowKeydown} />
+<svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
 <section class="card agent-access" id="agent" aria-labelledby="agent-access-title" aria-busy={busy}>
     <header>
@@ -238,7 +248,7 @@
     {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
     {#if draft}
         <form onsubmit={save}>
-            <fieldset disabled={busy || uncertain}>
+            <fieldset disabled={busy}>
                 <label>
                     {t($locale, 'agentAccess.profile')}
                     <select bind:value={draft.permissionProfile} aria-describedby="agent-access-profile-description">
@@ -328,8 +338,13 @@
                             bind:value={newRootDir}
                             placeholder={t($locale, 'agentAccess.addDirectoryPlaceholder')}
                             spellcheck="false"
+                            oncompositionend={() => (newRootCompositionEndMs = Date.now())}
                             onkeydown={e => {
                                 if (e.key === 'Enter') {
+                                    if (isImeComposingKeyEvent(e, newRootCompositionEndMs)) {
+                                        e.preventDefault();
+                                        return;
+                                    }
                                     e.preventDefault();
                                     addSharedRoot(newRootDir);
                                 }
@@ -364,7 +379,7 @@
                 <button type="button" disabled={busy} onclick={load}>{t($locale, 'agentAccess.reload')}</button>
                 <button
                     class="primary"
-                    disabled={busy || uncertain || !dirty || !knownPermissionProfile(draft.permissionProfile)}
+                    disabled={busy || !dirty || !knownPermissionProfile(draft.permissionProfile)}
                 >
                     {t($locale, saving ? 'agentAccess.saving' : 'agentAccess.save')}
                 </button>
@@ -375,25 +390,26 @@
     {/if}
 </section>
 
-{#if pickerTarget !== null}
-    <div class="dir-modal-backdrop" role="presentation" onclick={closeDirectoryPicker}>
-        <div
-            class="dir-picker-modal"
-            role="dialog"
-            tabindex="-1"
-            aria-modal="true"
-            aria-label={t($locale, 'agentAccess.browseModalTitle')}
-            onclick={e => e.stopPropagation()}
-            onkeydown={e => {
-                if (e.key === 'Escape') {
-                    e.stopPropagation();
-                    closeDirectoryPicker();
-                }
-            }}
-        >
+<dialog
+    bind:this={pickerDialog}
+    use:ownDialog
+    use:dialogBackdropDismiss={closeDirectoryPicker}
+    class="dir-picker-dialog"
+    aria-label={t($locale, 'agentAccess.browseModalTitle')}
+    oncancel={e => {
+        e.preventDefault();
+        closeDirectoryPicker();
+    }}
+    onclose={() => {
+        pickerTarget = null;
+        pickerError = '';
+    }}
+>
+    {#if pickerTarget !== null}
+        <div class="dir-picker-modal">
             <header class="dir-picker-header">
                 <h3>{t($locale, 'agentAccess.browseModalTitle')}</h3>
-                <button type="button" class="ghost" onclick={closeDirectoryPicker}>
+                <button type="button" class="dir-action-btn" onclick={closeDirectoryPicker}>
                     {t($locale, 'chatWorkspace.close')}
                 </button>
             </header>
@@ -407,7 +423,7 @@
                 <div class="dir-picker-nav">
                     <button
                         type="button"
-                        class="ghost"
+                        class="dir-action-btn"
                         disabled={pickerLoading}
                         onclick={() => void loadDirectoryPicker(null)}
                     >
@@ -416,7 +432,7 @@
                     {#if pickerListing.parent}
                         <button
                             type="button"
-                            class="ghost"
+                            class="dir-action-btn"
                             disabled={pickerLoading}
                             onclick={() => void loadDirectoryPicker(pickerListing?.parent)}
                         >
@@ -450,7 +466,7 @@
                                 </button>
                                 <button
                                     type="button"
-                                    class="ghost"
+                                    class="dir-action-btn"
                                     onclick={() => applyPickedDirectory(entry.path)}
                                 >
                                     {t($locale, 'agentAccess.selectDirectory')}
@@ -463,8 +479,8 @@
                 <p class="muted">…</p>
             {/if}
         </div>
-    </div>
-{/if}
+    {/if}
+</dialog>
 
 <style>
     .agent-access, form, fieldset { display: grid; gap: 16px; min-width: 0; }
@@ -545,30 +561,20 @@
     .dir-empty-hint {
         font-size: 0.85rem;
     }
-    .dir-modal-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: 95;
-        background: rgb(0 0 0 / 0.48);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
-    }
-    .dir-picker-modal {
-        width: min(560px, 100%);
+    .dir-picker-dialog {
+        width: min(560px, calc(100vw - 32px));
         max-height: 78vh;
-        overflow-y: auto;
-        display: grid;
-        gap: 14px;
         padding: 20px;
         border-radius: var(--radius-card);
         background: var(--dialog-bg, var(--surface));
         border: 1px solid var(--glass-rim);
         box-shadow: var(--dialog-shadow);
         color: var(--content);
+        overflow-y: auto;
+    }
+    .dir-picker-modal {
+        display: grid;
+        gap: 14px;
     }
     .dir-picker-header {
         display: flex;

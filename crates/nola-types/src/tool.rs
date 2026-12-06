@@ -259,3 +259,57 @@ impl Default for HostCapabilities {
         }
     }
 }
+
+/// Core-owned UI presentation classification for built-in and protocol tools so
+/// native clients (macOS, iOS, Android, Web) localize by `display_category` and
+/// fold by `is_plumbing` instead of maintaining brittle hardcoded tool-name lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPresentationMeta {
+    pub display_category: &'static str,
+    pub is_plumbing: bool,
+}
+
+pub fn tool_presentation_meta(raw_name: &str) -> ToolPresentationMeta {
+    let normalized = raw_name
+        .trim()
+        .replace(['-', ' '], "_")
+        .to_ascii_lowercase();
+    let (display_category, is_plumbing) = match normalized.as_str() {
+        "tool_search" => ("search_tools", true),
+        "tool_output"
+        | "tool_output_list"
+        | "tool_output_read"
+        | "tool_output_search"
+        | "tool_output_find" => ("read_output", true),
+        n if n.starts_with("tool_output_") => ("read_output", true),
+        "read_file" | "read_many_files" | "notebook_read" | "file_outline" | "read_symbol" => {
+            ("read_file", false)
+        }
+        "write_file" | "edit_file" | "multi_edit_file" | "apply_patch" | "delete_file"
+        | "move_file" | "notebook_edit" | "replace_in_files" | "replace_symbol_body"
+        | "rename_symbol" => ("edit_file", false),
+        "list_dir" | "glob" | "grep" | "symbol_search" | "repo_map" | "project_overview"
+        | "workspace_status" | "workspace_symbols" => ("workspace", false),
+        "bash" | "bash_control" | "pty_exec" | "pty_write" | "pty_close" | "pty_screenshot"
+        | "terminal_input" => ("shell", false),
+        "git" | "git_diff" | "change_review" | "diff_review" | "changed_symbols"
+        | "git_history" | "git_blame" | "git_show" | "git_commit" => ("changes", false),
+        "web_search" => ("web_search", false),
+        "web_fetch" | "fetch_url" => ("web_read", false),
+        "memory_save" | "memory_search" => ("memory", false),
+        "spawn_agent" | "delegate_expert" | "nola_orchestrate" | "task_create"
+        | "task_update" | "task_list" | "task_get" | "task_watch" | "task_control" => {
+            ("subtask", false)
+        }
+        "skill" | "skill_load" | "skill_list" => ("skill", false),
+        "sop" | "sop_invoke" | "sop_run_update" => ("sop", false),
+        "goal_complete" => ("goal_complete", false),
+        "request_user_input" | "ask_user_question" => ("ask_user", false),
+        "render_ui_surface" | "delete_ui_surface" => ("ui_surface", false),
+        _ => ("generic", false),
+    };
+    ToolPresentationMeta {
+        display_category,
+        is_plumbing,
+    }
+}

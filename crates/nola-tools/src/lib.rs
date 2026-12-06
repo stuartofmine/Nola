@@ -245,27 +245,64 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// Search registered tool specs by keyword, ranking exact and strong token
+    /// matches first while filtering weak single-substring description noise on
+    /// multi-term queries so `tool_search` never activates unrelated schemas.
     pub fn search_specs(&self, query: &str) -> Vec<ToolSpec> {
         let q_raw = query.trim().to_ascii_lowercase();
-        let q_norm = q_raw.replace(['_', '-'], " ");
-        let terms: Vec<&str> = q_norm.split_whitespace().collect();
-        if terms.is_empty() {
+        if q_raw.is_empty() {
             return self.all_specs();
         }
+        const GENERIC_META_TERMS: &[&str] = &[
+            "file", "files", "tool", "tools", "inspect", "view", "show", "check", "get", "run",
+            "make", "use", "data", "text", "info", "content", "item", "help", "find",
+        ];
+        let q_norm = q_raw.replace(['_', '-'], " ");
+        let mut all_terms: Vec<&str> = Vec::new();
+        for tok in q_norm.split_whitespace() {
+            if tok.len() >= 2 && !all_terms.contains(&tok) {
+                all_terms.push(tok);
+            }
+        }
+        if all_terms.is_empty() {
+            all_terms = q_norm.split_whitespace().collect();
+        }
+        if all_terms.is_empty() {
+            return self.all_specs();
+        }
+        // Prefer substantive domain terms over generic meta words ("file", "tool", "inspect")
+        // so queries like "inspect image visual file" never activate unrelated file tools.
+        let substantive: Vec<&str> = all_terms
+            .iter()
+            .copied()
+            .filter(|t| !GENERIC_META_TERMS.contains(t))
+            .collect();
+        let terms = if !substantive.is_empty() {
+            substantive
+        } else {
+            all_terms
+        };
         let q_underscored = terms.join("_");
         let mut scored: Vec<(i32, usize, ToolSpec)> = Vec::new();
         for (idx, spec) in self.all_specs().into_iter().enumerate() {
             let name_lower = spec.schema.name.to_ascii_lowercase();
             let name_spaced = name_lower.replace(['_', '-'], " ");
             let desc_lower = spec.schema.description.to_ascii_lowercase();
-            let desc_spaced = desc_lower.replace(['_', '-'], " ");
+            let desc_words: Vec<&str> = desc_lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
 
             let mut name_hits = 0i32;
             let mut desc_hits = 0i32;
             let mut matched_terms = 0usize;
             for t in &terms {
                 let in_name = name_lower.contains(t) || name_spaced.contains(t);
-                let in_desc = desc_lower.contains(t) || desc_spaced.contains(t);
+                // Match whole-word prefixes in descriptions so unrelated substrings
+                // never trigger spurious tool activations and KV-cache invalidation.
+                let in_desc = desc_words
+                    .iter()
+                    .any(|w| *w == *t || (t.len() >= 4 && w.starts_with(t)));
                 if in_name {
                     name_hits += 1;
                 } else if in_desc {
@@ -276,6 +313,12 @@ impl ToolRegistry {
                 }
             }
             if matched_terms == 0 {
+                continue;
+            }
+            // For multi-term queries (3+ unique terms), require either a name hit or
+            // at least 2 matched description terms so one incidental word never floods
+            // `prefix_stable_tools` with unrelated schemas.
+            if terms.len() >= 3 && name_hits == 0 && matched_terms < 2 {
                 continue;
             }
             let mut score = 0i32;

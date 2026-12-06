@@ -35,8 +35,10 @@ struct ModelParametersView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var maxContextLength: Int
+    @State private var compactThresholdText: String
     @State private var maxOutputTokens: Int
     @State private var topK: Double
+    @State private var remoteTopKText: String
     @State private var topP: Double
     @State private var temperature: Double
     @State private var presencePenalty: Double
@@ -56,8 +58,9 @@ struct ModelParametersView: View {
     @State private var editingSnapshot: ModelParametersStore.ParameterSnapshot?
     @State private var numericText: [NumericField: String] = [:]
     @State private var reloadAfterDiscard = false
+    @State private var showAdvanced = false
     private enum InputField: Hashable {
-        case systemPrompt, seed, stopSequences
+        case systemPrompt, seed, stopSequences, compactThreshold, remoteTopK
         case numeric(NumericField)
     }
     @FocusState private var inputField: InputField?
@@ -68,12 +71,16 @@ struct ModelParametersView: View {
         self.isLocal = isLocal
         let params = ModelParameters.defaults(isLocal: isLocal)
         let topKValue = Double(LocalSamplingSettings(parameters: params).topK)
+        let remoteTopKValue = params.topK.map(String.init) ?? ""
         let repetitionValue = LocalSamplingSettings(parameters: params).repetitionPenalty
         let seedValue = params.seed.map(String.init) ?? ""
+        let compactThresholdValue = params.compactThresholdTokens.map(String.init) ?? ""
         let reasoningValue = params.effectiveReasoningDisplayPreference
         _maxContextLength = State(initialValue: params.maxContextLength)
+        _compactThresholdText = State(initialValue: compactThresholdValue)
         _maxOutputTokens = State(initialValue: params.maxOutputTokens)
         _topK = State(initialValue: topKValue)
+        _remoteTopKText = State(initialValue: remoteTopKValue)
         _topP = State(initialValue: params.topP)
         _temperature = State(initialValue: params.temperature)
         _presencePenalty = State(initialValue: params.presencePenalty)
@@ -118,9 +125,21 @@ struct ModelParametersView: View {
                 }
                 Group {
                     limitsCard
-                    samplingCard
-                    behaviorCard
                     outputCard
+                    NolaCard {
+                        DisclosureGroup(isExpanded: $showAdvanced) {
+                            VStack(alignment: .leading, spacing: DesignTokens.spacing_lg) {
+                                samplingCard
+                                behaviorCard
+                            }
+                            .padding(.top, DesignTokens.spacing_sm)
+                        } label: {
+                            NolaSectionTitle(
+                                icon: "slider.horizontal.3",
+                                title: NSLocalizedString("model.parameters.advanced", value: "Advanced", comment: "Advanced model parameters section")
+                            )
+                        }
+                    }
                 }.disabled(editingSnapshot == nil)
             }
             .padding(.horizontal, DesignTokens.spacing_lg)
@@ -209,6 +228,32 @@ struct ModelParametersView: View {
                 .foregroundStyle(.secondary)
             }
             integerFieldRow(field: .output, title: NSLocalizedString("model.parameters.max_output", value: "Max Output", comment: "Max output tokens"), value: $maxOutputTokens, range: ModelParameterLimits.outputTokens, unit: "tokens")
+            VStack(alignment: .leading, spacing: 6) {
+                let trimmedCompact = compactThresholdText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let parsedCompact = ModelParameterNumberParser.integer(trimmedCompact)
+                let compactRange = 1_024...(isLocal ? 262_144 : ModelParameterLimits.remoteContextTokens.upperBound)
+                let compactValid = trimmedCompact.isEmpty || parsedCompact.map(compactRange.contains) == true
+                parameterRowLayout {
+                    Text(NSLocalizedString("model.parameters.compact_threshold", value: "Compaction Threshold", comment: "Per-model context compaction threshold"))
+                        .font(.subheadline)
+                        .foregroundColor(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    TextField(
+                        NSLocalizedString("model.parameters.compact_threshold_placeholder", value: "Auto (75%)", comment: "Automatic compaction threshold placeholder"),
+                        text: $compactThresholdText
+                    )
+                    .keyboardType(.numberPad)
+                    .focused($inputField, equals: .compactThreshold)
+                    .multilineTextAlignment(.trailing)
+                    .nolaInputFieldSurface()
+                    .frame(width: 112)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("model-parameter-compact-threshold")
+                }
+                Text("\(compactRange.lowerBound) ... \(compactRange.upperBound) tokens")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(compactValid ? Color.secondary : DesignTokens.dangerColor)
+            }
         }
     }
 
@@ -219,6 +264,32 @@ struct ModelParametersView: View {
             decimalFieldRow(field: .topP, title: L10n.modelParametersTopP, value: $topP, range: 0.0...1.0, decimals: 2, hint: NSLocalizedString("chat.more_settings.top_p.hint", value: "Controls the cumulative probability mass of candidate tokens.", comment: "Top P hint"))
             if isLocal {
                 decimalFieldRow(field: .topK, title: L10n.modelParametersTopK, value: $topK, range: 1...100, decimals: 0, hint: NSLocalizedString("model.parameters.top_k.hint", value: "Limits sampling to the most likely candidate tokens.", comment: "Top K hint"))
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    let trimmedTopK = remoteTopKText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let parsedTopK = ModelParameterNumberParser.integer(trimmedTopK)
+                    let topKValid = trimmedTopK.isEmpty || parsedTopK.map((1...1_000).contains) == true
+                    parameterRowLayout {
+                        Text(L10n.modelParametersTopK)
+                            .font(.subheadline)
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        TextField(
+                            NSLocalizedString("model.parameters.optional", value: "Optional", comment: "Optional parameter placeholder"),
+                            text: $remoteTopKText
+                        )
+                        .keyboardType(.numberPad)
+                        .focused($inputField, equals: .remoteTopK)
+                        .multilineTextAlignment(.trailing)
+                        .nolaInputFieldSurface()
+                        .frame(width: 112)
+                        .monospacedDigit()
+                        .accessibilityIdentifier("model-parameter-remote-top-k")
+                    }
+                    Text("1 ... 1000")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(topKValid ? Color.secondary : DesignTokens.dangerColor)
+                }
             }
         }
     }
@@ -442,8 +513,15 @@ struct ModelParametersView: View {
 
     private var hasValidParameters: Bool {
         let contextRange = isLocal ? 65_536...262_144 : ModelParameterLimits.remoteContextTokens
+        let compactRange = 1_024...(isLocal ? 262_144 : ModelParameterLimits.remoteContextTokens.upperBound)
         let normalizedSeed = seedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedCompact = compactThresholdText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let compactValid = normalizedCompact.isEmpty || ModelParameterNumberParser.integer(normalizedCompact).map(compactRange.contains) == true
+        let normalizedRemoteTopK = remoteTopKText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteTopKValid = isLocal || normalizedRemoteTopK.isEmpty || ModelParameterNumberParser.integer(normalizedRemoteTopK).map((1...1_000).contains) == true
         return !hasUnparsedNumericInput && contextRange.contains(maxContextLength)
+            && compactValid
+            && remoteTopKValid
             && ModelParameterLimits.outputTokens.contains(maxOutputTokens)
             && (0...2).contains(temperature) && (0...1).contains(topP)
             && (-2...2).contains(presencePenalty) && (-2...2).contains(frequencyPenalty)
@@ -466,8 +544,15 @@ struct ModelParametersView: View {
         }
         var params = editingSnapshot?.parameters ?? ModelParameters.defaults(isLocal: isLocal)
         params.maxContextLength = maxContextLength
+        let normalizedCompact = compactThresholdText.trimmingCharacters(in: .whitespacesAndNewlines)
+        params.compactThresholdTokens = normalizedCompact.isEmpty ? nil : ModelParameterNumberParser.integer(normalizedCompact)
         params.maxOutputTokens = maxOutputTokens
-        if isLocal { params.topK = Int(topK) }
+        if isLocal {
+            params.topK = Int(topK)
+        } else {
+            let normalizedTopK = remoteTopKText.trimmingCharacters(in: .whitespacesAndNewlines)
+            params.topK = normalizedTopK.isEmpty ? nil : ModelParameterNumberParser.integer(normalizedTopK)
+        }
         params.topP = topP
         params.temperature = temperature
         params.presencePenalty = presencePenalty
@@ -527,8 +612,10 @@ struct ModelParametersView: View {
     private func apply(_ params: ModelParameters) {
         numericText = [:]
         maxContextLength = params.maxContextLength
+        compactThresholdText = params.compactThresholdTokens.map(String.init) ?? ""
         maxOutputTokens = params.maxOutputTokens
         topK = Double(LocalSamplingSettings(parameters: params).topK)
+        remoteTopKText = params.topK.map(String.init) ?? ""
         topP = params.topP
         temperature = params.temperature
         presencePenalty = params.presencePenalty
@@ -550,8 +637,10 @@ struct ModelParametersView: View {
     private var parameterSignature: ModelParameterDraftFingerprint {
         Self.signature(
             maxContextLength: maxContextLength,
+            compactThresholdText: compactThresholdText,
             maxOutputTokens: maxOutputTokens,
             topK: topK,
+            remoteTopKText: remoteTopKText,
             topP: topP,
             temperature: temperature,
             presencePenalty: presencePenalty,
@@ -570,8 +659,10 @@ struct ModelParametersView: View {
 
     private static func signature(
         maxContextLength: Int,
+        compactThresholdText: String,
         maxOutputTokens: Int,
         topK: Double,
+        remoteTopKText: String,
         topP: Double,
         temperature: Double,
         presencePenalty: Double,
@@ -588,8 +679,10 @@ struct ModelParametersView: View {
     ) -> ModelParameterDraftFingerprint {
         ModelParameterDraftFingerprint(values: [
             String(maxContextLength),
+            compactThresholdText,
             String(maxOutputTokens),
             String(topK),
+            remoteTopKText,
             String(topP),
             String(temperature),
             String(presencePenalty),

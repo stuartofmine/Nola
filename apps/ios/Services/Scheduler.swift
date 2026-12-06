@@ -1253,16 +1253,38 @@ public final class Scheduler {
     /// - Always fetch scheduled URL sources when due (so summary can include the events).
     /// - Generate report + notify + history best-effort (skips on quiet hours / failures).
     private func canonicalOccurrenceDates(_ source:URLDataSource,after:Date,through:Date,limit:Int) throws -> [Date] {
-        guard let runtime=IOSApplicationRuntime.shared else {throw IOSApplicationRuntimeError.invalidResponse}
         let weekday=source.scheduledWeekday ?? Calendar.current.component(.weekday,from:Date())
         let time=source.scheduledTimeISO.flatMap(ScheduledTimeParser.parseHourMinute).map {String(format:"%02d:%02d",$0.hour,$0.minute)}
-        let result=try runtime.executeAgentCommand(.object(["type":.string("query_automation_occurrences"),"input":.object([
+        if let runtime=IOSApplicationRuntime.shared,
+           let result=try? runtime.executeAgentCommand(.object(["type":.string("query_automation_occurrences"),"input":.object([
             "automation_id":.string(source.id.uuidString),"timezone":.string(TimeZone.current.identifier),
             "frequency":.string(source.scheduleFrequency ?? "daily"),"time":time.map(AgentCoreJSONValue.string) ?? .null,
             "weekday":.signedInteger(Int64((weekday+5)%7+1)),"once_at_ms":source.scheduledDate.map { .signedInteger(epochMilliseconds($0)) } ?? .null,
-            "after_ms":.signedInteger(epochMilliseconds(after)),"through_ms":.signedInteger(epochMilliseconds(through)),"limit":.signedInteger(Int64(limit))])]))
-        struct Page:Decodable {struct Item:Decodable {let scheduled_for_ms:Int64};let occurrences:[Item]}
-        return try JSONDecoder().decode(Page.self,from:JSONEncoder().encode(result)).occurrences.map {Date(timeIntervalSince1970:Double($0.scheduled_for_ms)/1000)}
+            "after_ms":.signedInteger(epochMilliseconds(after)),"through_ms":.signedInteger(epochMilliseconds(through)),"limit":.signedInteger(Int64(limit))])])) {
+            struct Page:Decodable {struct Item:Decodable {let scheduled_for_ms:Int64};let occurrences:[Item]}
+            if let page = try? JSONDecoder().decode(Page.self,from:JSONEncoder().encode(result)) {
+                return page.occurrences.map {Date(timeIntervalSince1970:Double($0.scheduled_for_ms)/1000)}
+            }
+        }
+        // Fallback directly to Rust Core's 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
+        var coreReq: [String: Any] = [
+            "frequency": source.scheduleFrequency ?? "daily",
+            "weekday": (weekday + 5) % 7 + 1,
+            "now_ms": epochMilliseconds(after),
+            "timezone_offset_secs": TimeZone.current.secondsFromGMT(for: after),
+            "count": max(1, min(limit, 20))
+        ]
+        if let time { coreReq["time"] = time }
+        if let plan = appleCorePlanAutomation(coreReq),
+           let runs = plan["upcoming_runs_ms"] as? [NSNumber] {
+            let throughMs = epochMilliseconds(through)
+            return runs.compactMap { num -> Date? in
+                let ms = num.int64Value
+                guard ms <= throughMs else { return nil }
+                return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+            }
+        }
+        throw IOSApplicationRuntimeError.invalidResponse
     }
 
     private func executeScheduledURLActions(

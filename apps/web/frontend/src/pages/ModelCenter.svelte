@@ -31,7 +31,7 @@
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
     let confirmation: ConfirmationHandle;
 
-    type Parameters = { contextTokens: number; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number; flashAttention: boolean };
+    type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number; flashAttention: boolean };
     type Model = { id: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: { status: string; downloadedBytes: number; totalBytes: number; error?: string } };
     type Catalog = { acquisition?: ModelDownload | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
     const initialParameters = untrack(() => pageLocation.read().searchParams);
@@ -101,7 +101,7 @@
         if (!value || !Number.isFinite(value)) return t($locale, 'local.unavailable');
         return value >= 1024 && value % 1024 === 0 ? `${value / 1024}K` : new Intl.NumberFormat($locale).format(value);
     }
-    const numericFields: { key: Exclude<keyof Parameters, 'flashAttention'>; label: string; min: number; max: number; step: number }[] = [
+    const numericFields: { key: Exclude<keyof Parameters, 'flashAttention' | 'compactThresholdTokens'>; label: string; min: number; max: number; step: number }[] = [
         { key: 'contextTokens', label: 'models.context', min: 2048, max: 4000000, step: 1 },
         { key: 'temperature', label: 'models.temperature', min: 0, max: 2, step: 0.05 },
         { key: 'topP', label: 'modelDisplay.topP', min: 0, max: 1, step: 0.01 },
@@ -361,11 +361,20 @@
             <div><h2>{editing.displayName || editing.name || editing.id}</h2><p class="muted">{t($locale, 'models.nextStart')}</p></div>
             {#if editorError}<div class="notice error" role="alert">{modelValidationText($locale, editorError)} <button type="button" onclick={reloadEditor} disabled={!!busy}>{t($locale, 'models.reload')}</button></div>{/if}
             <div class="fields">
-                {#each numericFields.filter(field => editing?.runtime !== 'vllm' || !['batchSize', 'gpuLayers', 'threads'].includes(field.key)) as field}
-                    <label>{t($locale, field.label)}<input type="number" bind:value={draft[field.key]} min={field.key === 'contextTokens' ? editing.minimumContextWindowTokens ?? field.min : field.min} max={field.key === 'contextTokens' ? editing.nativeContextTokens || editing.contextWindowTokens || field.max : field.max} step={field.step < 1 ? 'any' : field.step} disabled={!!busy} required /></label>
+                {#each numericFields.filter(field => field.key === 'contextTokens') as field}
+                    <label>{t($locale, field.label)}<input type="number" bind:value={draft[field.key]} min={editing.minimumContextWindowTokens ?? field.min} max={editing.nativeContextTokens || editing.contextWindowTokens || field.max} step={field.step} disabled={!!busy} required /></label>
                 {/each}
+                <label>{t($locale, 'models.compactThreshold')}<input type="number" value={draft.compactThresholdTokens == null ? '' : Number(draft.compactThresholdTokens)} placeholder={t($locale, 'models.compactThresholdPlaceholder')} oninput={event => { if (draft) draft.compactThresholdTokens = event.currentTarget.value === '' ? null : event.currentTarget.valueAsNumber; }} min="1024" max={editing.nativeContextTokens || editing.contextWindowTokens || 4000000} step="1" disabled={!!busy} /></label>
             </div>
-            {#if editing.runtime !== 'vllm'}<label class="row"><input class="check" type="checkbox" role="switch" bind:checked={draft.flashAttention} disabled={!!busy} />{t($locale, 'modelDisplay.flashAttention')}</label>{/if}
+            <details class="disclosure">
+                <summary>{t($locale, 'models.advanced')}</summary>
+                <div class="fields" style="padding-top: 10px;">
+                    {#each numericFields.filter(field => field.key !== 'contextTokens' && (editing?.runtime !== 'vllm' || !['batchSize', 'gpuLayers', 'threads'].includes(field.key))) as field}
+                        <label>{t($locale, field.label)}<input type="number" bind:value={draft[field.key]} min={field.min} max={field.max} step={field.step < 1 ? 'any' : field.step} disabled={!!busy} required /></label>
+                    {/each}
+                </div>
+                {#if editing.runtime !== 'vllm'}<label class="row" style="margin-top: 10px;"><input class="check" type="checkbox" role="switch" bind:checked={draft.flashAttention} disabled={!!busy} />{t($locale, 'modelDisplay.flashAttention')}</label>{/if}
+            </details>
             <div class="actions"><button type="button" onclick={() => closeEditor()} disabled={!!busy}>{t($locale, 'models.cancel')}</button><button class="primary" disabled={!!busy || !dirty}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div>
         </form>
     {/if}

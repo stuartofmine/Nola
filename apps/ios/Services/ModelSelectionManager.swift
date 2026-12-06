@@ -18,6 +18,9 @@ import Foundation
 
 nonisolated enum RemoteModelEndpointURL {
     static func isValid(_ value: String) -> Bool {
+        if let coreValid = appleCoreValidateRemoteEndpointURL(value) {
+            return coreValid
+        }
         guard let components = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = components.scheme?.lowercased(),
               ["http", "https"].contains(scheme),

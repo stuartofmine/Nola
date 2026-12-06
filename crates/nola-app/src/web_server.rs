@@ -1927,16 +1927,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 created_at_ms: ts,
                 updated_at_ms: ts,
             };
-            if let Some(perm) = perm_opt {
-                let _ = store.set_kv(
-                    &session_meta_key(&id),
-                    &json!({
-                        "isPinned": false,
-                        "revision": 1,
-                        "configurationRevision": 1,
-                        "permissionProfile": perm.trim()
-                    }),
-                );
+            let reasoning_opt = body
+                .get("reasoningEffort")
+                .or_else(|| body.get("reasoning_effort"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if perm_opt.is_some() || reasoning_opt.is_some() {
+                let mut meta = json!({
+                    "isPinned": false,
+                    "revision": 1,
+                    "configurationRevision": 1
+                });
+                if let Some(perm) = perm_opt {
+                    meta["permissionProfile"] = json!(perm.trim());
+                }
+                if let Some(effort) = reasoning_opt {
+                    meta["reasoningEffort"] = json!(effort);
+                }
+                let _ = store.set_kv(&session_meta_key(&id), &meta);
             }
             match store.upsert_session(&sess) {
                 Ok(()) => {
@@ -3419,7 +3428,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let context_window_tokens = route
                         .as_ref()
                         .map(|r| r.context_window as u64)
-                        .unwrap_or(128_000)
+                        .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS as u64)
                         .max(1);
                     let usage_percent = ((used_tokens as f64 / context_window_tokens as f64)
                         * 100.0)
@@ -4581,9 +4590,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         existing.models.push(ModelEntry {
                             id: m.clone(),
                             context_window: None,
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         });
@@ -4596,9 +4607,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         vec![ModelEntry {
                             id: m.clone(),
                             context_window: None,
+                            compact_threshold_tokens: None,
                             max_output_tokens: None,
                             temperature: None,
                             top_p: None,
+                            top_k: None,
                             reasoning_effort: None,
                             capabilities: None,
                         }]
@@ -4836,13 +4849,29 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 context_window: params
                                     .get("maxContextLength")
                                     .and_then(|v| v.as_u64())
-                                    .map(|n| n as usize),
+                                    .map(|n| n as usize)
+                                    .filter(|&n| n >= 512),
+                                compact_threshold_tokens: params
+                                    .get("compactThresholdTokens")
+                                    .or_else(|| params.get("compact_threshold_tokens"))
+                                    .and_then(|v| v.as_u64())
+                                    .map(|n| n as usize)
+                                    .filter(|&n| n >= 1_024),
                                 max_output_tokens: params
                                     .get("maxOutputTokens")
                                     .and_then(|v| v.as_u64())
                                     .map(|n| n as usize),
                                 temperature: params.get("temperature").and_then(|v| v.as_f64()),
-                                top_p: params.get("topP").and_then(|v| v.as_f64()),
+                                top_p: params
+                                    .get("topP")
+                                    .or_else(|| params.get("top_p"))
+                                    .and_then(|v| v.as_f64()),
+                                top_k: params
+                                    .get("topK")
+                                    .or_else(|| params.get("top_k"))
+                                    .and_then(|v| v.as_u64())
+                                    .filter(|&n| n >= 1)
+                                    .and_then(|n| u32::try_from(n).ok()),
                                 reasoning_effort: None,
                                 capabilities: persisted_caps,
                             });
@@ -5639,9 +5668,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     existing.models.push(ModelEntry {
                         id: model_name.clone(),
                         context_window: None,
+                        compact_threshold_tokens: None,
                         max_output_tokens: None,
                         temperature: None,
                         top_p: None,
+                        top_k: None,
                         reasoning_effort: None,
                         capabilities: None,
                     });
@@ -5657,9 +5688,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     models: vec![ModelEntry {
                         id: model_name.clone(),
                         context_window: None,
+                        compact_threshold_tokens: None,
                         max_output_tokens: None,
                         temperature: None,
                         top_p: None,
+                        top_k: None,
                         reasoning_effort: None,
                         capabilities: None,
                     }],
@@ -5735,17 +5768,40 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let mut cfg = load_active_config(&store);
+            let allow_meta_refresh = cfg.network_policy.as_deref() != Some("deny");
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                 match discover_endpoint_models(conn) {
                     Ok(models) => {
                         for mid in &models {
-                            if !conn.models.iter().any(|m| m.id == *mid) {
+                            let known = crate::model_catalog::lookup_known_model_metadata(
+                                &conn.endpoint,
+                                mid,
+                                allow_meta_refresh,
+                            );
+                            let known_ctx = known
+                                .as_ref()
+                                .and_then(|m| m.context_window)
+                                .filter(|&n| n >= 512);
+                            let known_out = known
+                                .as_ref()
+                                .and_then(|m| m.output_limit)
+                                .filter(|&n| n > 0);
+                            if let Some(existing) = conn.models.iter_mut().find(|m| m.id == *mid) {
+                                if existing.context_window.is_none() {
+                                    existing.context_window = known_ctx;
+                                }
+                                if existing.max_output_tokens.is_none() {
+                                    existing.max_output_tokens = known_out;
+                                }
+                            } else {
                                 conn.models.push(ModelEntry {
                                     id: mid.clone(),
-                                    context_window: None,
-                                    max_output_tokens: None,
+                                    context_window: known_ctx,
+                                    compact_threshold_tokens: None,
+                                    max_output_tokens: known_out,
                                     temperature: None,
                                     top_p: None,
+                                    top_k: None,
                                     reasoning_effort: None,
                                     capabilities: None,
                                 });
@@ -5857,9 +5913,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             conn.models.push(ModelEntry {
                                 id: model_id.to_string(),
                                 context_window: None,
+                                compact_threshold_tokens: None,
                                 max_output_tokens: None,
                                 temperature: None,
                                 top_p: None,
+                                top_k: None,
                                 reasoning_effort: None,
                                 capabilities: None,
                             });
@@ -6318,9 +6376,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                         .get("context_window")
                                         .and_then(|v| v.as_u64())
                                         .map(|n| n as usize),
+                                    compact_threshold_tokens: None,
                                     max_output_tokens: None,
                                     temperature: None,
                                     top_p: None,
+                                    top_k: None,
                                     reasoning_effort: None,
                                     capabilities: None,
                                 })

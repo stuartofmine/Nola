@@ -78,7 +78,8 @@ private struct MacRoomOwnerControls: View {
                     allowConversation: { model.resolvePermission(allow: true, scope: .conversation, requestID: request.id, expectedRequest: request) },
                     deny: { model.resolvePermission(allow: false, requestID: request.id, expectedRequest: request) },
                     isResolving: model.isResolvingPermission,
-                    provideInstruction: { try await model.providePermissionInstruction($0, requestID: request.id, expectedRequest: request) })
+                    provideInstruction: { try await model.providePermissionInstruction($0, requestID: request.id, expectedRequest: request) },
+                    availableHeight: 280)
                     .id(request.presentationIdentity)
             }
             if let request = model.selectedPendingUserInputRequest {

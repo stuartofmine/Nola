@@ -6,6 +6,7 @@
     import { api } from '../lib/api';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { locale, t } from '../lib/i18n';
+    import { isImeComposingKeyEvent } from '../lib/ime';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import ConversationRowDetails from './ConversationRowDetails.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -24,12 +25,14 @@
     let loading = $state(false);
     let query = $state('');
     let error = $state('');
+    let renameError = $state('');
     let loadError = $state('');
     let title = $state('');
     let editingTarget = $state<{ id: string; baseline: string; expectedRevision: number } | null>(null);
     const editing = $derived(editingTarget?.id ?? null);
     let renameInput = $state<HTMLInputElement>();
     let renameOpener: HTMLElement | undefined;
+    let renameCompositionEndMs = 0;
     let listElement: HTMLDivElement;
     async function rename(conversation: ChatConversation, opener?: HTMLElement) {
         if (rowLocked(conversation)) return;
@@ -39,11 +42,12 @@
         const menu = opener?.closest('details'); if (menu) menu.open = false;
         renameOpener = menu?.querySelector('summary') ?? undefined;
         title = conversation.title;
+        renameError = '';
         editingTarget = { id: conversation.conversationId, baseline: conversation.title, expectedRevision: conversation.revision };
         await tick(); renameInput?.focus(); renameInput?.select();
     }
     async function closeRename() {
-        editingTarget = null; await tick();
+        editingTarget = null; renameError = ''; await tick();
         if (renameOpener?.isConnected) renameOpener.focus();
         renameOpener = undefined;
     }
@@ -220,8 +224,14 @@
         const renameExpectedRevision = explicitRevision ?? (editingTarget?.id === target?.conversationId ? editingTarget?.expectedRevision : undefined) ?? target?.revision ?? 0;
         let body: unknown;
         try { body = operation === 'create' ? {} : operation === 'rename' ? conversationTitleRequest(renameTitle, renameExpectedRevision) : operation === 'branch' ? conversationBranchRequest(messageId) : operation === 'truncate' ? conversationTruncateRequest(messageId!) : undefined; }
-        catch { error = 'chatConversations.invalidTitle'; return error; }
-        writing = true; error = '';
+        catch {
+            if (operation === 'rename') renameError = 'chatConversations.invalidTitle';
+            else error = 'chatConversations.invalidTitle';
+            return 'chatConversations.invalidTitle';
+        }
+        writing = true;
+        if (operation === 'rename') renameError = '';
+        else error = '';
         try {
             if (operation === 'delete' || operation === 'truncate' || operation === 'branch') {
                 const descriptionKey = operation === 'branch' && !messageId ? 'chatConversations.branchWholeBody' : `chatConversations.${operation}Body`;
@@ -245,7 +255,7 @@
                 if ((operation === 'create' || operation === 'branch') && conversation) onselect(conversation);
             }
             await refresh();
-        } catch (cause) { if (current(captured)) { error = conversationErrorKey(cause, operation === 'create' ? 'create' : 'write'); return error; } }
+        } catch (cause) { if (current(captured)) { const key = conversationErrorKey(cause, operation === 'create' ? 'create' : 'write'); if (operation === 'rename') renameError = key; else error = key; return key; } }
         finally { if (!disposed) writing = false; }
     }
     async function download(format: 'markdown' | 'json', target = active) {
@@ -286,7 +296,12 @@
         <div class="conversation-row" data-conversation-id={conversation.conversationId}>
             <button type="button" class="conversation" aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>
                 <span class="sr-only">{t($locale, 'chatConversations.open')} </span>
-                <span class="conversation-heading"><span>{labelFor(conversation)}</span>{#if layout === 'page'}<small title={new Date(conversation.updatedAt).toLocaleString($locale)}>{conversationTime(conversation.updatedAt)}</small>{/if}</span>
+                <span class="conversation-heading">
+                    {#if query.trim() && conversation.isPinned}
+                        <svg class="pin-indicator" aria-label={t($locale, 'chatConversations.pinned')} viewBox="0 0 16 16"><path d="M9.8 2.2 13.8 6.2 11.5 8.5l.8 2.2-1.1 1.1-3-3-3.4 3.4-.8-.8 3.4-3.4-3-3 1.1-1.1 2.2.8z" /></svg>
+                    {/if}
+                    <span>{labelFor(conversation)}</span>{#if layout === 'page'}<small title={new Date(conversation.updatedAt).toLocaleString($locale)}>{conversationTime(conversation.updatedAt)}</small>{/if}
+                </span>
                 {#if layout === 'page'}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
             </button>
             <details class="row-actions" use:dismissibleDisclosure>
@@ -312,7 +327,28 @@
             </details>
             {#if editing === conversation.conversationId}
                 <form class="row rename-form" onsubmit={event => { event.preventDefault(); void mutate('rename', undefined, conversation); }}>
-                    <label>{t($locale, 'chatConversations.titleField')}<input bind:this={renameInput} bind:value={title} disabled={rowLocked(conversation)} required onkeydown={event => { if (event.key === 'Escape' && !rowLocked(conversation)) { event.preventDefault(); void closeRename(); } }} /></label>
+                    <label>
+                        {t($locale, 'chatConversations.titleField')}
+                        <input
+                            bind:this={renameInput}
+                            bind:value={title}
+                            disabled={rowLocked(conversation)}
+                            required
+                            oninput={() => { if (renameError) renameError = ''; }}
+                            oncompositionend={() => (renameCompositionEndMs = Date.now())}
+                            onkeydown={event => {
+                                if (isImeComposingKeyEvent(event, renameCompositionEndMs)) {
+                                    if (event.key === 'Enter') event.preventDefault();
+                                    return;
+                                }
+                                if (event.key === 'Escape' && !rowLocked(conversation)) {
+                                    event.preventDefault();
+                                    void closeRename();
+                                }
+                            }}
+                        />
+                    </label>
+                    {#if renameError}<p class="error rename-error" role="alert">{t($locale, renameError)}</p>{/if}
                     <button type="submit" class="primary" disabled={rowLocked(conversation)}>{t($locale, writing ? 'models.saving' : 'chatConversations.save')}</button>
                     <button type="button" disabled={rowLocked(conversation)} onclick={closeRename}>{t($locale, 'chatConversations.cancel')}</button>
                 </form>
@@ -329,13 +365,16 @@
     .new-conversation { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 44px; max-width: 100%; flex-shrink: 0; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); text-align: start; }
     .new-conversation span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
-    .search-row { position: relative; display: flex; min-width: 0; }
-    .conversation-search { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; padding-left: 14px; padding-right: 44px; background: var(--glass-bg); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease; }
+    .search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .conversation-search { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 14px; padding-right: 10px; background: var(--glass-bg); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease; }
     .conversation-search:focus-within { border-color: var(--input-focus-border); }
     .conversation-search input { min-height: 44px; padding: 8px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 15px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; }
-    .refresh-list { position: absolute; inset: 0 0 0 auto; display: grid; place-items: center; padding: 0; width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--muted); }
+    .refresh-list { flex: none; display: grid; place-items: center; padding: 0; width: 38px; min-width: 38px; min-height: 38px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-bg); color: var(--muted); }
+    .refresh-list:hover:not(:disabled) { color: var(--content); background: var(--composer-pill-hover-bg); }
     .refresh-list svg { width: 16px; height: 16px; }
+    .pin-indicator { width: 13px; height: 13px; flex: none; color: var(--muted); align-self: center; }
+    .rename-error { flex-basis: 100%; margin: 0; font-size: 12px; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 500; }
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }

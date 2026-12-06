@@ -108,8 +108,12 @@ enum MacToolPresentationPolicy {
             presentation = ("chat.host_tool.name.web_read", "Read webpage", true)
         case "tool_search":
             presentation = ("chat.host_tool.name.search_tools", "Search tools", false)
-        case "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find":
+        case "tool_output", "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find":
             presentation = ("chat.host_tool.name.read_output", "Read tool output", false)
+        case _ where appleCoreToolPresentationMeta(normalized)?.displayCategory == "read_output":
+            presentation = ("chat.host_tool.name.read_output", "Read tool output", false)
+        case _ where appleCoreToolPresentationMeta(normalized)?.displayCategory == "search_tools":
+            presentation = ("chat.host_tool.name.search_tools", "Search tools", false)
         case "skill":
             presentation = ("chat.host_tool.name.skill", "Use skill", false)
         case "sop", "sop_invoke", "sop_run_update":

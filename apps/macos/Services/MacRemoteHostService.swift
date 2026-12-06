@@ -762,7 +762,7 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         self.toolName = toolName
         self.arguments = arguments
         self.permissionInstructions = permissionInstructions
-        self.allowsIntervention = !nonce.hasPrefix("v2-") && supportsIntervention != false
+        self.allowsIntervention = !nonce.hasPrefix("v2-") && supportsIntervention == true
         self.callID = callID
         self.reason = reason
         self.message = message

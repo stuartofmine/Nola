@@ -5,9 +5,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 /** Schema version for [CanonicalError] wire payloads. */
 const val CANONICAL_ERROR_SCHEMA_VERSION: Int = 1
@@ -105,17 +107,46 @@ object CanonicalErrorParser {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
+     * Authoritative Rust Core error classification via `nola_core_classify_error_json`.
+     * Returns `null` when running in host JVM unit tests without native `nola_core_jni`.
+     */
+    fun classifyWithCore(
+        statusCode: Int?,
+        rawBody: String,
+        code: String? = null,
+    ): CanonicalError? {
+        if (!AgentCoreNative.isApplicationAvailable) return null
+        val req = buildJsonObject {
+            if (statusCode != null) put("status_code", statusCode)
+            put("body", rawBody)
+            if (!code.isNullOrBlank()) put("code", code)
+        }
+        val bytes = runCatching {
+            AgentCoreNative.nativeClassifyError(req.toString().toByteArray(Charsets.UTF_8))
+        }.getOrNull() ?: return null
+        val obj = runCatching {
+            json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? JsonObject
+        }.getOrNull() ?: return null
+        return decodeObject(obj, statusCode, null, null)
+    }
+
+    /**
      * Parses a raw response body for a canonical error payload.
      * Prefers `error_detail` object first, then structured `error` object,
-     * then a top-level canonical error object. Returns `null` on non-JSON or
-     * unrecognized bodies without throwing.
+     * then a top-level canonical error object, and finally Core classification
+     * when `httpStatus` is provided. Returns `null` on non-JSON or unrecognized bodies without throwing.
      */
     fun parseFromJson(rawBody: String, httpStatus: Int? = null): CanonicalError? {
         val trimmed = rawBody.trim()
         if (trimmed.isEmpty()) return null
         val root = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
-            ?: return null
-        return parseFromJsonObject(root, httpStatus)
+        if (root != null) {
+            parseFromJsonObject(root, httpStatus)?.let { return it }
+        }
+        if (httpStatus != null) {
+            classifyWithCore(httpStatus, trimmed)?.let { return it }
+        }
+        return null
     }
 
     /** Parses a decoded [JsonObject] for `error_detail`, structured `error`, or flat canonical fields. */

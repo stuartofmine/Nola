@@ -297,7 +297,7 @@ struct HostPermissionDecisionCard: View {
                         icon: "arrow.left.arrow.right",
                         title: NSLocalizedString("chat.permission.data_boundary", value: "Data boundary", comment: "Permission data boundary"),
                         value: isMcp ? String(localized: "mcp.permission.server_and_model") : request.deviceBridge == true
-                            ? NSLocalizedString("chat.permission.current_session", value: "This host session only", comment: "Hybrid session boundary")
+                            ? NSLocalizedString("chat.permission.hybrid_session", value: "This host session only", comment: "Hybrid session boundary")
                             : isHost
                             ? NSLocalizedString("chat.permission.current_session", value: "This conversation only", comment: "Current session permission boundary")
                             : NSLocalizedString("chat.permission.device_only", value: "This device only", comment: "Device only permission boundary")
@@ -356,38 +356,6 @@ struct HostPermissionDecisionCard: View {
             RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
                 .strokeBorder(tint.opacity(0.28), lineWidth: 1)
         )
-    }
-
-    @ViewBuilder
-    private func primaryPermissionActions(_ request: HostAgentPermissionRequest) -> some View {
-        Button {
-            NolaHaptics.primaryAction()
-            onPermissionDecision(request.id, .allowOnce)
-        } label: {
-            HStack(spacing: 6) {
-                if submittingRequestID == request.id {
-                    ProgressView().tint(DesignTokens.onAccentColor)
-                }
-                Text(permissionAllowTitle(for: request))
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_sm))
-        .frame(maxWidth: .infinity)
-        .disabled(!request.canApprove)
-        .accessibilityIdentifier("chat.permission.allow_once")
-
-        Button(role: .cancel) {
-            NolaHaptics.warning()
-            onPermissionDecision(request.id, .deny)
-        } label: {
-            Text(NSLocalizedString("chat.host_tool.permission.reject", value: "Deny", comment: "Reject host tool permission"))
-                .font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: DesignTokens.radius_sm))
-        .frame(maxWidth: .infinity)
-        .accessibilityIdentifier("chat.permission.deny")
     }
 
     private func permissionDetail(icon: String, title: String, value: String) -> some View {

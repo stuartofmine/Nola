@@ -165,9 +165,27 @@ public actor IOSAgentHostExecutor {
             case .network:
                 switch toolName {
                 case "web_search":
-                    output = try await webSearch(request)
+                    if let argsData = try? JSONEncoder().encode(request.arguments),
+                       let argsObj = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any],
+                       let coreRes = appleCoreExecuteWebTool(tool: "web_search", arguments: argsObj),
+                       coreRes.ok,
+                       let payloadData = try? JSONSerialization.data(withJSONObject: coreRes.payload),
+                       let decoded = try? JSONDecoder().decode(AgentCoreJSONValue.self, from: payloadData) {
+                        output = decoded
+                    } else {
+                        output = try await webSearch(request)
+                    }
                 case "web_fetch":
-                    output = try await fetchNetworkResource(request)
+                    if let argsData = try? JSONEncoder().encode(request.arguments),
+                       let argsObj = try? JSONSerialization.jsonObject(with: argsData) as? [String: Any],
+                       let coreRes = appleCoreExecuteWebTool(tool: "web_fetch", arguments: argsObj),
+                       coreRes.ok,
+                       let payloadData = try? JSONSerialization.data(withJSONObject: coreRes.payload),
+                       let decoded = try? JSONDecoder().decode(AgentCoreJSONValue.self, from: payloadData) {
+                        output = decoded
+                    } else {
+                        output = try await fetchNetworkResource(request)
+                    }
                 case "device_github_skill_find":
                     guard let query = request.arguments.objectValue?["query"]?.stringValue else {
                         throw HostExecutorError.missingArgument("query")

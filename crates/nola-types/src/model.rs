@@ -60,7 +60,7 @@ impl ModelProtocol {
 pub struct ModelCapabilities {
     #[serde(default = "default_true", alias = "tool_calls")]
     pub tool_calls: bool,
-    #[serde(default, alias = "image_input")]
+    #[serde(default = "default_true", alias = "image_input")]
     pub image_input: bool,
     #[serde(default, alias = "native_pdf_input")]
     pub native_pdf_input: bool,
@@ -84,7 +84,7 @@ impl Default for ModelCapabilities {
     fn default() -> Self {
         Self {
             tool_calls: true,
-            image_input: false,
+            image_input: true,
             native_pdf_input: false,
             reasoning: false,
             sampling_parameters: false,
@@ -169,9 +169,13 @@ pub struct ModelRouteConfig {
     #[serde(default)]
     pub api_key: String,
     pub context_window: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_threshold_tokens: Option<usize>,
     pub max_output_tokens: Option<usize>,
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
     #[serde(default)]
     pub capabilities: ModelCapabilities,
     pub reasoning_effort: Option<String>,

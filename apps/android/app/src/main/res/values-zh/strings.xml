@@ -446,6 +446,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">最大输出</string>
     <string name="models_max_context">最大上下文</string>
+    <string name="models_compact_threshold">压缩上下文阈值</string>
+    <string name="models_compact_threshold_hint">可选（1,024–4,000,000 tokens；留空默认约 75%）</string>
+    <string name="models_compact_threshold_placeholder">自动（约 75%）</string>
     <string name="models_show_thinking">显示 thinking</string>
     <string name="models_show_thinking_desc">显示可用的推理摘要，不改变推理强度。</string>
     <string name="models_custom_system_prompt">自定义系统提示词</string>

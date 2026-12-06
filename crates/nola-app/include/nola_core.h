@@ -15,6 +15,9 @@ extern "C" {
 
 typedef struct NolaCoreApplication NolaCoreApplication;
 typedef struct NolaCoreChildPump NolaCoreChildPump;
+typedef struct NolaCoreLlmStream NolaCoreLlmStream;
+typedef struct NolaCoreAgentTurn NolaCoreAgentTurn;
+typedef struct NolaCoreRemoteHostStream NolaCoreRemoteHostStream;
 
 /* Memory management */
 void nola_core_free_c_string(char *ptr);
@@ -125,6 +128,62 @@ char *nola_core_redact_model_request_for_endpoint(
 
 /* Software update manifest check */
 char *nola_core_software_update_json(const uint8_t *input, size_t size);
+
+/* Core-owned tool metadata, capability defaults & provider model catalog parsing */
+char *nola_core_tool_metadata_json(const uint8_t *name_ptr, size_t name_len);
+char *nola_core_default_capabilities_json(void);
+char *nola_core_model_catalog_parse_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_model_catalog_enrich_props_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_model_catalog_discover_json(const uint8_t *json_ptr, size_t json_len);
+
+/* Core-owned endpoint validation, context budget, error classification & SSRF-safe web tools */
+char *nola_core_validate_remote_endpoint_url_json(const uint8_t *url_ptr, size_t url_len);
+char *nola_core_context_budget_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_classify_error_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_web_tool_execute_json(const uint8_t *json_ptr, size_t json_len);
+size_t nola_core_estimate_json_tokens(const uint8_t *json_ptr, size_t json_len);
+
+/* Core-owned remote LLM streaming transport (OpenAI Chat/Responses, Anthropic, Gemini) */
+uint32_t nola_core_llm_stream_abi_version(void);
+NolaCoreLlmStream *nola_core_llm_stream_start(
+    const uint8_t *json_ptr,
+    size_t json_len,
+    char **error_out
+);
+char *nola_core_llm_stream_poll(NolaCoreLlmStream *stream, uint32_t wait_ms);
+void nola_core_llm_stream_cancel(NolaCoreLlmStream *stream);
+void nola_core_llm_stream_free(NolaCoreLlmStream *stream);
+
+/* Core-owned unified AgentEngine multi-step turn pump (remote & local_host + device tools) */
+uint32_t nola_core_agent_turn_abi_version(void);
+NolaCoreAgentTurn *nola_core_agent_turn_start(
+    NolaCoreApplication *app,
+    const uint8_t *json_ptr,
+    size_t json_len,
+    char **error_out
+);
+char *nola_core_agent_turn_poll(NolaCoreAgentTurn *turn, uint32_t wait_ms);
+char *nola_core_agent_turn_respond(
+    NolaCoreAgentTurn *turn,
+    const uint8_t *json_ptr,
+    size_t json_len
+);
+void nola_core_agent_turn_cancel(NolaCoreAgentTurn *turn);
+void nola_core_agent_turn_free(NolaCoreAgentTurn *turn);
+
+/* Core-owned Paired/Remote Host HTTP + SSE client, LAN discovery & Automation scheduler */
+uint32_t nola_core_remote_host_abi_version(void);
+char *nola_core_remote_host_request_json(const uint8_t *json_ptr, size_t json_len);
+NolaCoreRemoteHostStream *nola_core_remote_host_stream_start(
+    const uint8_t *json_ptr,
+    size_t json_len,
+    char **error_out
+);
+char *nola_core_remote_host_stream_poll(NolaCoreRemoteHostStream *stream, uint32_t wait_ms);
+void nola_core_remote_host_stream_cancel(NolaCoreRemoteHostStream *stream);
+void nola_core_remote_host_stream_free(NolaCoreRemoteHostStream *stream);
+char *nola_core_lan_discover_json(const uint8_t *json_ptr, size_t json_len);
+char *nola_core_automation_plan_json(const uint8_t *json_ptr, size_t json_len);
 
 /* Token estimation */
 size_t nola_v2_estimate_tokens(const char *text);

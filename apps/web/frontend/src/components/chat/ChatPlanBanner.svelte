@@ -1,6 +1,7 @@
 <script lang="ts">
     import { locale, t } from '../../lib/i18n';
     import type { V2ConversationPlan } from '../../lib/v2Chat';
+    import Markdown from '../Markdown.svelte';
 
     let {
         plan,
@@ -11,6 +12,12 @@
         busy: boolean;
         ondecision: (action: 'approve' | 'reject') => void;
     } = $props();
+
+    let expanded = $state(false);
+    const hasHiddenSteps = $derived(plan.steps.length > 6);
+    const hasLongMarkdown = $derived(Boolean(plan.markdown && plan.markdown.length > 260));
+    const canExpand = $derived(hasHiddenSteps || Boolean(plan.markdown && (plan.steps.length > 0 || hasLongMarkdown)));
+    const visibleSteps = $derived(expanded ? plan.steps : plan.steps.slice(0, 6));
 </script>
 
 <div class="plan-approval-banner" role="region" aria-label={t($locale, 'chatInspector.planMode')}>
@@ -23,6 +30,20 @@
                 : plan.summary || t($locale, 'chatInspector.planActive')}
         </strong>
         <div class="plan-banner-actions">
+            {#if canExpand}
+                <button
+                    type="button"
+                    class="compact-action"
+                    aria-expanded={expanded}
+                    onclick={() => (expanded = !expanded)}
+                >
+                    {expanded
+                        ? t($locale, 'chatInspector.planCollapse')
+                        : hasHiddenSteps
+                          ? t($locale, 'chatInspector.planShowMore', { count: plan.steps.length - 6 })
+                          : t($locale, 'chatInspector.planExpand')}
+                </button>
+            {/if}
             <button
                 type="button"
                 class="primary compact-action"
@@ -42,13 +63,23 @@
         </div>
     </div>
     {#if plan.steps.length}
-        <ol class="plan-banner-steps">
-            {#each plan.steps.slice(0, 6) as step, sIdx (step.id ?? sIdx)}
+        <ol class="plan-banner-steps" class:expanded>
+            {#each visibleSteps as step, sIdx (step.id ?? sIdx)}
                 <li>{step.title}</li>
             {/each}
         </ol>
+        {#if !expanded && hasHiddenSteps}
+            <p class="plan-more-hint">{t($locale, 'chatInspector.planShowMore', { count: plan.steps.length - 6 })}</p>
+        {/if}
+        {#if expanded && plan.markdown}
+            <div class="plan-banner-markdown">
+                <Markdown source={plan.markdown} />
+            </div>
+        {/if}
     {:else if plan.markdown}
-        <p class="plan-banner-summary">{plan.markdown.slice(0, 260)}</p>
+        <div class="plan-banner-markdown" class:collapsed={!expanded && hasLongMarkdown}>
+            <Markdown source={expanded || !hasLongMarkdown ? plan.markdown : `${plan.markdown.slice(0, 260)}…`} />
+        </div>
     {/if}
 </div>
 
@@ -73,6 +104,7 @@
     }
     .plan-banner-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 6px;
     }
@@ -88,9 +120,30 @@
         padding-inline-start: 18px;
         color: var(--muted);
     }
-    .plan-banner-summary {
+    .plan-banner-steps.expanded {
+        max-height: 220px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .plan-more-hint {
         margin: 0;
+        font-size: 12px;
         color: var(--muted);
-        white-space: pre-wrap;
+    }
+    .plan-banner-markdown {
+        color: var(--muted);
+        max-height: 260px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .plan-banner-markdown.collapsed {
+        max-height: 120px;
+        overflow: hidden;
+    }
+    @media (max-width: 760px), (pointer: coarse) {
+        .compact-action {
+            min-height: 44px;
+            padding: 6px 14px;
+        }
     }
 </style>

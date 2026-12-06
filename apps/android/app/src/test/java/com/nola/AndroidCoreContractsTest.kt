@@ -42,6 +42,7 @@ import com.nola.ui.screen.chat.CanonicalMessageBlock
 import com.nola.ui.screen.chat.canonicalMessageBlocks
 import com.nola.ui.screen.chat.isActivityBlockLive
 import com.nola.ui.theme.DarkColors
+import com.nola.core.AgentCoreContextPolicy
 import com.nola.core.AgentModelCompletion
 import com.nola.core.AgentModelEvent
 import com.nola.core.AndroidAgentToolRegistry
@@ -1027,5 +1028,15 @@ class AndroidCoreContractsTest {
         assertEquals("Hello Android!", text)
         assertTrue(events.last() is AgentModelEvent.Completed)
         assertTrue("Expected burst deltas to coalesce (got $deltaCount)", deltaCount < 7)
+    }
+
+    @Test
+    fun coreContextPolicyDefaultsTo256KAndHalvesOnOverflow() {
+        assertEquals(262_144, AgentCoreContextPolicy.resolveContextWindow(null))
+        assertEquals(262_144, AgentCoreContextPolicy.resolveContextWindow(0))
+        assertEquals(65_536, AgentCoreContextPolicy.resolveContextWindow(65_536))
+        assertEquals(131_072, AgentCoreContextPolicy.resolveContextWindow(null, overflowOccurred = true))
+        assertEquals(32_768, AgentCoreContextPolicy.resolveContextWindow(65_536, overflowOccurred = true))
+        assertEquals(4_096, AgentCoreContextPolicy.resolveContextWindow(6_000, overflowOccurred = true))
     }
 }

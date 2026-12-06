@@ -455,6 +455,9 @@
     <string name="models_top_p">Top P</string>
     <string name="models_max_output">Max Output</string>
     <string name="models_max_context">Max Context</string>
+    <string name="models_compact_threshold">Compaction Threshold</string>
+    <string name="models_compact_threshold_hint">Optional (1,024–4,000,000 tokens; blank = Auto 75%)</string>
+    <string name="models_compact_threshold_placeholder">Auto (75%)</string>
     <string name="models_show_thinking">Show thinking</string>
     <string name="models_show_thinking_desc">Show available reasoning summaries. This does not change reasoning effort.</string>
     <string name="models_custom_system_prompt">Custom system prompt</string>

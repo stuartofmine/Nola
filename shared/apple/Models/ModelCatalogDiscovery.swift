@@ -1,6 +1,365 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 import CoreFoundation
+#if canImport(NolaCore)
+import NolaCore
+#endif
+
+/// Shared Apple bridge to Core-owned tool presentation metadata (`display_category`, `is_plumbing`).
+nonisolated func appleCoreToolPresentationMeta(_ rawName: String) -> (displayCategory: String, isPlumbing: Bool)? {
+    #if canImport(NolaCore)
+    let bytes = Data(rawName.utf8)
+    let ptr = bytes.withUnsafeBytes { buf in
+        nola_core_tool_metadata_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    guard let obj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+          let category = obj["display_category"] as? String else { return nil }
+    return (category, (obj["is_plumbing"] as? Bool) ?? false)
+    #else
+    return nil
+    #endif
+}
+
+/// Shared Apple bridge to Core-owned remote endpoint URL validation.
+nonisolated func appleCoreValidateRemoteEndpointURL(_ raw: String) -> Bool? {
+    #if canImport(NolaCore)
+    let bytes = Data(raw.utf8)
+    let ptr = bytes.withUnsafeBytes { buf in
+        nola_core_validate_remote_endpoint_url_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    guard let obj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+          let valid = obj["valid"] as? Bool else { return nil }
+    return valid
+    #else
+    return nil
+    #endif
+}
+
+/// Shared Apple bridge to Core-owned UTF-8/CJK token estimator (`nola_v2_estimate_tokens`).
+nonisolated func appleCoreEstimateTokens(_ text: String) -> Int? {
+    #if canImport(NolaCore)
+    return text.withCString { cstr in
+        Int(nola_v2_estimate_tokens(cstr))
+    }
+    #else
+    return nil
+    #endif
+}
+
+/// Shared Apple bridge to Core-owned DNS-pinned SSRF-safe `web_fetch` / `web_search`.
+nonisolated func appleCoreExecuteWebTool(tool: String, arguments: [String: Any]) -> (ok: Bool, payload: Any)? {
+    #if canImport(NolaCore)
+    guard let reqData = try? JSONSerialization.data(withJSONObject: ["tool": tool, "arguments": arguments]) else {
+        return nil
+    }
+    let ptr = reqData.withUnsafeBytes { buf in
+        nola_core_web_tool_execute_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    guard let obj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+          let ok = obj["ok"] as? Bool,
+          let payload = obj["payload"] else { return nil }
+    return (ok, payload)
+    #else
+    return nil
+    #endif
+}
+
+/// Shared Apple bridge to Core-owned HTTP/provider error classification (`nola_core_classify_error_json`).
+nonisolated func appleCoreClassifyProviderError(
+    statusCode: Int?,
+    body: String,
+    code: String? = nil,
+    currentContextWindow: Int? = nil
+) -> [String: Any]? {
+    #if canImport(NolaCore)
+    var payload: [String: Any] = ["body": body]
+    if let statusCode { payload["status_code"] = statusCode }
+    if let code, !code.isEmpty { payload["code"] = code }
+    if let currentContextWindow, currentContextWindow >= 512 {
+        payload["current_context_window"] = currentContextWindow
+    }
+    guard let reqData = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+    let ptr = reqData.withUnsafeBytes { buf in
+        nola_core_classify_error_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+    #else
+    return nil
+    #endif
+}
+
+/// Authoritative Core default context window when a model does not declare one (256K tokens).
+nonisolated let appleCoreDefaultContextWindowTokens: Int = 262_144
+
+/// Shared Apple bridge to Core-owned authoritative `ContextBudget` calculation (`nola_core_context_budget_json`).
+nonisolated func appleCoreContextBudget(
+    contextWindowTokens: Int? = nil,
+    reasoningEnabled: Bool = false,
+    maxOutputTokens: Int? = nil,
+    compactThresholdTokens: Int? = nil,
+    overflowOccurred: Bool = false
+) -> [String: Any]? {
+    #if canImport(NolaCore)
+    var payload: [String: Any] = [
+        "reasoning_enabled": reasoningEnabled
+    ]
+    if let contextWindowTokens, contextWindowTokens >= 512 {
+        payload["context_window_tokens"] = contextWindowTokens
+    }
+    if let maxOutputTokens { payload["max_output_tokens"] = maxOutputTokens }
+    if let compactThresholdTokens, compactThresholdTokens >= 1_024 {
+        payload["compact_threshold_tokens"] = compactThresholdTokens
+    }
+    if overflowOccurred { payload["overflow_occurred"] = true }
+    guard let reqData = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+    let ptr = reqData.withUnsafeBytes { buf in
+        nola_core_context_budget_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+    #else
+    return nil
+    #endif
+}
+
+/// Resolve effective context window via Core policy: explicit model window when >= 512, else 256K;
+/// halves dynamically (`/ 2`, floored at 4,096) when `overflowOccurred` is true.
+nonisolated func appleCoreResolveContextWindow(
+    _ configured: Int?,
+    reasoningEnabled: Bool = false,
+    overflowOccurred: Bool = false
+) -> Int {
+    if let budget = appleCoreContextBudget(
+        contextWindowTokens: configured,
+        reasoningEnabled: reasoningEnabled,
+        overflowOccurred: overflowOccurred
+    ), let resolved = budget["context_window_tokens"] as? Int, resolved >= 4_096 {
+        return resolved
+    }
+    let base: Int
+    if let configured, configured >= 512 {
+        base = min(configured, 4_000_000)
+    } else {
+        base = appleCoreDefaultContextWindowTokens
+    }
+    return overflowOccurred ? max(base / 2, 4_096) : base
+}
+
+/// Shared Apple bridge to Core-owned UDP LAN host discovery (`nola_core_lan_discover_json`).
+nonisolated func appleCoreDiscoverLanHosts(timeoutMs: Int = 900) -> [[String: Any]] {
+    #if canImport(NolaCore)
+    guard let reqData = try? JSONSerialization.data(withJSONObject: ["timeout_ms": timeoutMs]) else { return [] }
+    let ptr = reqData.withUnsafeBytes { buf in
+        nola_core_lan_discover_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return [] }
+    defer { nola_core_free_c_string(ptr) }
+    guard let obj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+          let hosts = obj["hosts"] as? [[String: Any]] else { return [] }
+    return hosts
+    #else
+    return []
+    #endif
+}
+
+/// Shared Apple bridge to Core-owned Automation 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
+nonisolated func appleCorePlanAutomation(_ request: [String: Any]) -> [String: Any]? {
+    #if canImport(NolaCore)
+    guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+    let ptr = reqData.withUnsafeBytes { buf in
+        nola_core_automation_plan_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+    #else
+    return nil
+    #endif
+}
+
+/// Shared Apple bridge to Core-owned authenticated Paired/Remote Host HTTP JSON requests (`nola_core_remote_host_request_json`).
+nonisolated func appleCoreRemoteHostRequest(_ request: [String: Any]) -> [String: Any]? {
+    #if canImport(NolaCore)
+    guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+    let ptr = reqData.withUnsafeBytes { buf in
+        nola_core_remote_host_request_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+    }
+    guard let ptr else { return nil }
+    defer { nola_core_free_c_string(ptr) }
+    return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+    #else
+    return nil
+    #endif
+}
+
+/// Shared Apple handle wrapping Core's Paired/Remote Host SSE stream (`nola_core_remote_host_stream_*`).
+nonisolated final class AppleCoreRemoteHostStream: @unchecked Sendable {
+    #if canImport(NolaCore)
+    private var handle: OpaquePointer?
+    #endif
+    private let lock = NSLock()
+
+    static var isAvailable: Bool {
+        #if canImport(NolaCore)
+        return nola_core_remote_host_abi_version() == 1
+        #else
+        return false
+        #endif
+    }
+
+    init?(request: [String: Any]) {
+        #if canImport(NolaCore)
+        guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+        var errPtr: UnsafeMutablePointer<CChar>? = nil
+        let raw = reqData.withUnsafeBytes { buf in
+            nola_core_remote_host_stream_start(buf.bindMemory(to: UInt8.self).baseAddress, buf.count, &errPtr)
+        }
+        if let errPtr { nola_core_free_c_string(errPtr) }
+        guard let raw else { return nil }
+        self.handle = raw
+        #else
+        return nil
+        #endif
+    }
+
+    func poll(waitMs: UInt32 = 200) -> [String: Any]? {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        lock.unlock()
+        guard let current else { return ["kind": "eof"] }
+        guard let ptr = nola_core_remote_host_stream_poll(current, waitMs) else { return nil }
+        defer { nola_core_free_c_string(ptr) }
+        return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+        #else
+        return ["kind": "eof"]
+        #endif
+    }
+
+    func cancel() {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        lock.unlock()
+        if let current { nola_core_remote_host_stream_cancel(current) }
+        #endif
+    }
+
+    func close() {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        handle = nil
+        lock.unlock()
+        if let current {
+            nola_core_remote_host_stream_cancel(current)
+            nola_core_remote_host_stream_free(current)
+        }
+        #endif
+    }
+
+    deinit {
+        close()
+    }
+}
+
+/// Shared Apple handle wrapping Core's unified `AgentEngine` multi-step turn pump (`nola_core_agent_turn_*`).
+nonisolated final class AppleCoreAgentTurnPump: @unchecked Sendable {
+    #if canImport(NolaCore)
+    private var handle: OpaquePointer?
+    #endif
+    private let lock = NSLock()
+
+    static var isAvailable: Bool {
+        #if canImport(NolaCore)
+        return nola_core_agent_turn_abi_version() == 1
+        #else
+        return false
+        #endif
+    }
+
+    #if canImport(NolaCore)
+    init?(application: OpaquePointer, request: [String: Any]) {
+        guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+        var errPtr: UnsafeMutablePointer<CChar>? = nil
+        let raw = reqData.withUnsafeBytes { buf in
+            nola_core_agent_turn_start(application, buf.bindMemory(to: UInt8.self).baseAddress, buf.count, &errPtr)
+        }
+        if let errPtr { nola_core_free_c_string(errPtr) }
+        guard let raw else { return nil }
+        self.handle = raw
+    }
+    #endif
+
+    func poll(waitMs: UInt32 = 200) -> [String: Any]? {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        lock.unlock()
+        guard let current else { return ["kind": "eof"] }
+        guard let ptr = nola_core_agent_turn_poll(current, waitMs) else { return nil }
+        defer { nola_core_free_c_string(ptr) }
+        return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+        #else
+        return ["kind": "eof"]
+        #endif
+    }
+
+    @discardableResult
+    func respond(_ payload: [String: Any]) -> Bool {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        lock.unlock()
+        guard let current,
+              let data = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        let ptr = data.withUnsafeBytes { buf in
+            nola_core_agent_turn_respond(current, buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+        }
+        guard let ptr else { return false }
+        defer { nola_core_free_c_string(ptr) }
+        let obj = (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
+        return (obj?["ok"] as? Bool) == true
+        #else
+        return false
+        #endif
+    }
+
+    func cancel() {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        lock.unlock()
+        if let current { nola_core_agent_turn_cancel(current) }
+        #endif
+    }
+
+    func close() {
+        #if canImport(NolaCore)
+        lock.lock()
+        let current = handle
+        handle = nil
+        lock.unlock()
+        if let current {
+            nola_core_agent_turn_cancel(current)
+            nola_core_agent_turn_free(current)
+        }
+        #endif
+    }
+
+    deinit {
+        close()
+    }
+}
 
 /// Directory reads never follow redirects or accumulate an unbounded response.
 nonisolated final class AppleModelCatalogTransport: NSObject, URLSessionDataDelegate, @unchecked Sendable {
@@ -156,8 +515,11 @@ nonisolated enum AppleModelCatalogDiscovery {
                 "execution_capabilities": NSNull()
             ]
             if reasoningSupported != nil || !reasoningLevels.isEmpty || toolCalls != nil || samplingParameters != nil {
+                // Only treat image input as unsupported when the catalog explicitly declares
+                // non-empty modalities omitting "image"; absent modality metadata stays optimistic.
                 entry["execution_capabilities"] = [
-                    "toolCalls": toolCalls ?? true, "imageInput": modalities.contains("image"),
+                    "toolCalls": toolCalls ?? true,
+                    "imageInput": modalities.isEmpty ? true : modalities.contains("image"),
                     "reasoning": reasoningSupported ?? !reasoningLevels.isEmpty,
                     "samplingParameters": samplingParameters ?? false
                 ]
@@ -230,6 +592,37 @@ nonisolated enum AppleModelCatalogDiscovery {
               let models = object["data"] as? [[String: Any]] else {
             throw DiscoveryError.invalidPayload
         }
+        #if canImport(NolaCore)
+        if let rawString = String(data: data, encoding: .utf8),
+           let reqData = try? JSONSerialization.data(withJSONObject: ["wire_protocol": "chat_completions", "raw_json": rawString]) {
+            let ptr = reqData.withUnsafeBytes { buf in
+                nola_core_model_catalog_parse_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+            }
+            if let ptr {
+                defer { nola_core_free_c_string(ptr) }
+                if let respObj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+                   respObj["ok"] as? Bool == true,
+                   let coreModels = respObj["models"] as? [[String: Any]] {
+                    return coreModels.compactMap { entry -> Model? in
+                        guard let id = entry["model_id"] as? String, !id.isEmpty else { return nil }
+                        let caps = entry["execution_capabilities"] as? [String: Any]
+                        return Model(
+                            id: id,
+                            displayName: (entry["display_name"] as? String) ?? id,
+                            reasoningLevels: (entry["reasoning_levels"] as? [String]) ?? [],
+                            contextWindow: (entry["context_window"] as? NSNumber)?.int64Value,
+                            outputLimit: (entry["output_limit"] as? NSNumber)?.int64Value,
+                            modalities: (entry["modalities"] as? [String]) ?? [],
+                            reasoningSupported: caps?["reasoning"] as? Bool,
+                            summarySupported: entry["summary_supported"] as? Bool,
+                            toolCalls: caps?["toolCalls"] as? Bool,
+                            samplingParameters: caps?["samplingParameters"] as? Bool
+                        )
+                    }
+                }
+            }
+        }
+        #endif
         return models.compactMap {
             guard let id = $0["id"] as? String, !id.isEmpty else { return nil }
             let entry = $0
@@ -344,6 +737,44 @@ nonisolated enum AppleModelCatalogDiscovery {
         let genSettings = object["default_generation_settings"] as? [String: Any] ?? [:]
         let genParams = genSettings["params"] as? [String: Any] ?? [:]
         let chatTemplate = object["chat_template"] as? String ?? ""
+        #if canImport(NolaCore)
+        if let propsStr = String(data: data, encoding: .utf8) {
+            let coreIn: [[String: Any]] = models.compactMap { m in
+                guard let d = try? m.catalogData(wireProtocol: "chat_completions"),
+                      let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
+                return o
+            }
+            if let reqData = try? JSONSerialization.data(withJSONObject: ["models": coreIn, "props_json": propsStr]) {
+                let ptr = reqData.withUnsafeBytes { buf in
+                    nola_core_model_catalog_enrich_props_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+                }
+                if let ptr {
+                    defer { nola_core_free_c_string(ptr) }
+                    if let respObj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any],
+                       respObj["ok"] as? Bool == true,
+                       let enriched = respObj["models"] as? [[String: Any]],
+                       enriched.count == models.count {
+                        return enriched.enumerated().map { idx, entry in
+                            let orig = models[idx]
+                            let caps = entry["execution_capabilities"] as? [String: Any]
+                            return Model(
+                                id: (entry["model_id"] as? String) ?? orig.id,
+                                displayName: (entry["display_name"] as? String) ?? orig.displayName,
+                                reasoningLevels: (entry["reasoning_levels"] as? [String]) ?? orig.reasoningLevels,
+                                contextWindow: (entry["context_window"] as? NSNumber)?.int64Value ?? orig.contextWindow,
+                                outputLimit: (entry["output_limit"] as? NSNumber)?.int64Value ?? orig.outputLimit,
+                                modalities: (entry["modalities"] as? [String]) ?? orig.modalities,
+                                reasoningSupported: (caps?["reasoning"] as? Bool) ?? orig.reasoningSupported,
+                                summarySupported: (entry["summary_supported"] as? Bool) ?? orig.summarySupported,
+                                toolCalls: (caps?["toolCalls"] as? Bool) ?? orig.toolCalls,
+                                samplingParameters: (caps?["samplingParameters"] as? Bool) ?? orig.samplingParameters
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        #endif
         let modelAlias = (object["model_alias"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 

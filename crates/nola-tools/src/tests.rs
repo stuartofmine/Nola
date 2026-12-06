@@ -2426,6 +2426,18 @@ fn tool_search_ranks_exact_and_normalized_names_highest() {
     let git_res = reg.search_specs("git");
     assert!(!git_res.is_empty());
     assert_eq!(git_res[0].schema.name, "git");
+
+    // Multi-term unmatched query must NOT activate unrelated deferred tools from 1 incidental word
+    let noisy = reg.search_specs("image vision inspect understand music score sheet music");
+    let noisy_deferred: Vec<&str> = noisy
+        .iter()
+        .filter(|s| s.tier == nola_types::ToolTier::Deferred)
+        .map(|s| s.schema.name.as_str())
+        .collect();
+    assert!(
+        noisy_deferred.is_empty(),
+        "unrelated multi-term vision query should not activate deferred tools: {noisy_deferred:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -3049,4 +3061,122 @@ fn p1_27_bash_does_not_kill_after_reap() {
     let val = res.payload.to_model_value();
     assert_eq!(val["exit_code"], 0);
     assert!(val["stdout"].as_str().unwrap_or("").contains("done"));
+}
+
+#[test]
+fn trajectory_tool_optimizations_tool_search_batch_edit_closest_match_and_git_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(dir.path());
+
+    // 1. tool_search("inspect image visual image file") must ignore generic meta-word "file"
+    //    and activate ZERO unrelated deferred tools (preserving KV cache!)
+    let ts = reg.execute(
+        "tool_search",
+        &ctx,
+        json!({"query": "inspect image visual image file"}),
+    );
+    assert!(!ts.is_error);
+    let ts_val = ts.payload.to_model_value();
+    let activated = ts_val["activate_names"].as_array().unwrap();
+    assert!(
+        activated.is_empty(),
+        "generic word 'file' must NOT activate unrelated deferred tools: {ts_val}"
+    );
+    let matched_names: Vec<&str> = ts_val["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        matched_names.contains(&"read_file"),
+        "read_file should match image query: {matched_names:?}"
+    );
+
+    // 2. edit_file supports atomic batch `edits: [...]` and aborts cleanly without writing on error
+    let sample_path = dir.path().join("dispatch.py");
+    let mut lines = Vec::new();
+    for i in 1..=20 {
+        lines.push(format!("def helper_{i}(r, v): return str(r.get('x', ''))"));
+    }
+    lines.push("capmatch=re.search(r'(\\d+(?:\\.\\d+)?)\\s*l',str(v.get('capacity_detail','')))".into());
+    lines.push("alpha = 1".into());
+    lines.push("beta = 2".into());
+    std::fs::write(&sample_path, lines.join("\n") + "\n").unwrap();
+    let _ = reg.execute("read_file", &ctx, json!({"path": "dispatch.py"}));
+
+    // Atomic batch success
+    let batch_ok = reg.execute(
+        "edit_file",
+        &ctx,
+        json!({
+            "path": "dispatch.py",
+            "edits": [
+                {"old_text": "alpha = 1", "new_text": "alpha = 10"},
+                {"old_text": "beta = 2", "new_text": "beta = 20"}
+            ]
+        }),
+    );
+    assert!(!batch_ok.is_error, "batch edit failed: {:?}", batch_ok.payload);
+    let after_ok = std::fs::read_to_string(&sample_path).unwrap();
+    assert!(after_ok.contains("alpha = 10") && after_ok.contains("beta = 20"));
+
+    // Atomic batch abort: 2nd edit fails -> 1st edit must NOT be written!
+    let batch_fail = reg.execute(
+        "edit_file",
+        &ctx,
+        json!({
+            "path": "dispatch.py",
+            "edits": [
+                {"old_text": "alpha = 10", "new_text": "alpha = 999"},
+                {"old_text": "nonexistent_symbol_xyz", "new_text": "nope"}
+            ]
+        }),
+    );
+    assert!(batch_fail.is_error);
+    assert_eq!(batch_fail.payload.to_model_value()["failed_edit_index"], 1);
+    assert!(
+        std::fs::read_to_string(&sample_path).unwrap().contains("alpha = 10"),
+        "failed batch edit must not partially mutate file"
+    );
+
+    // 3. closest_match accurately finds compressed regex line (line 21), NOT generic earlier helper!
+    let miss = reg.execute(
+        "edit_file",
+        &ctx,
+        json!({
+            "path": "dispatch.py",
+            "old_text": r"capmatch=re.search(r'(\\d+(?:\\.\\d+)?)\\s*l',str(v.get('capacity_detail','')))",
+            "new_text": "capmatch=None"
+        }),
+    );
+    assert!(miss.is_error);
+    let snippet = miss.payload.to_model_value()["closest_match"]["snippet"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        snippet.contains("capmatch=re.search"),
+        "identifier-weighted closest_match must pinpoint line 21, got:\n{snippet}"
+    );
+
+    // 4. git status on external dir: blocked under Cautious, allowed under AllowAll
+    let ext_path = other_dir.path().display().to_string();
+    let git_cautious = reg.execute("git", &ctx, json!({"action": "status", "path": ext_path}));
+    assert!(git_cautious.is_error);
+    assert_eq!(
+        git_cautious.payload.to_model_value()["error"],
+        "path_outside_workspace"
+    );
+    let mut ctx_allow = ctx.clone();
+    ctx_allow.permission_profile = nola_types::PermissionProfile::AllowAll;
+    let git_allow = reg.execute("git", &ctx_allow, json!({"action": "status", "path": ext_path}));
+    assert_ne!(
+        git_allow.payload.to_model_value()["error"],
+        "path_outside_workspace",
+        "AllowAll should not reject external path with path_outside_workspace: {:?}",
+        git_allow.payload
+    );
 }

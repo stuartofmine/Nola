@@ -69,7 +69,18 @@ struct MacConversationModelSettingsView: View {
             ("automatic", String(localized: "Automatic"))
         ]
         for value in draftReasoning.options {
-            options.append((value, value))
+            let label: String
+            if Int(value) != nil {
+                label = value + " " + String(localized: "Tokens")
+            } else {
+                label = NSLocalizedString(
+                    "reasoning.effort." + value,
+                    tableName: "Reasoning",
+                    value: value,
+                    comment: "Thinking effort"
+                )
+            }
+            options.append((value, label))
         }
         return options
     }
@@ -182,7 +193,6 @@ struct MacConversationModelSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 integerParameter("Output token limit", value: $draft.maxOutputTokens, fallback: inheritedParameters.maxOutputTokens, range: ModelParameterLimits.outputTokens)
-                integerParameter("Context window", value: $draft.maxContextLength, fallback: inheritedParameters.maxContextLength, range: ModelParameterLimits.remoteContextTokens)
                 Group {
                     parameter("Presence penalty", value: $draft.presencePenalty, fallback: inheritedParameters.presencePenalty, range: -2...2)
                     parameter("Frequency penalty", value: $draft.frequencyPenalty, fallback: inheritedParameters.frequencyPenalty, range: -2...2)
@@ -257,11 +267,12 @@ struct MacConversationModelSettingsView: View {
                 Button(String(localized: "Save")) {
                     guard !isSaving, invalidNumericFields.isEmpty else { return }
                     let resolved = draft.applying(to: inheritedParameters)
+                    let isLocalModel = model.selectedModelOption?.isLocal == true
                     if let error = MacModelParameterValidation.message(
                         parameters: resolved,
                         seedText: resolved.seed.map(String.init) ?? "",
-                        isLocal: model.selectedModelOption?.isLocal == true,
-                        contextRange: ModelParameterLimits.remoteContextTokens
+                        isLocal: isLocalModel,
+                        contextRange: isLocalModel ? ModelParameterLimits.localContextTokens : ModelParameterLimits.remoteContextTokens
                     ) {
                         validationError = error
                         return

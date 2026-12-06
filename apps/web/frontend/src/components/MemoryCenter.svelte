@@ -51,7 +51,7 @@
         }
     }
     async function remove(id: string, opener: HTMLButtonElement) {
-        if (removing || promoting || loading || !records.some(record => record.id === id)) return;
+        if (removing || promoting || loading || editing || !records.some(record => record.id === id)) return;
         removing = true; deletionFailed = false;
         try {
             const approved = await confirmation.ask({title: t($locale, 'memoryCenter.delete'), description: t($locale, 'memoryCenter.deleteBody'), confirmLabel: t($locale, 'memoryCenter.delete'), destructive: true});
@@ -104,10 +104,19 @@
                         <button type="button" disabled={loading || removing || promoting || editing} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>
                     {/if}
                     <button type="button" disabled={loading || removing || promoting || editing} onclick={event => edit(record, event.currentTarget)}>{t($locale, 'memoryCenter.revise')}</button>
-                    <button type="button" class="danger" disabled={loading || removing || promoting} onclick={event => remove(record.id, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
+                    <button type="button" class="danger" disabled={loading || removing || promoting || editing} onclick={event => remove(record.id, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
                 </div>
             </article>
-        {:else}<p role="status">{t($locale, 'memoryCenter.empty')}</p>{/each}
+        {:else}
+            {#if query.trim() && records.length > 0}
+                <div class="empty-search">
+                    <p role="status">{t($locale, 'memoryCenter.empty')}</p>
+                    <button type="button" onclick={() => (query = '')}>{t($locale, 'memoryCenter.clearSearch')}</button>
+                </div>
+            {:else}
+                <p role="status" class="muted">{t($locale, 'memoryCenter.noMemories')}</p>
+            {/if}
+        {/each}
     {/if}
 </section>
 <style>
@@ -121,4 +130,5 @@
     article { border-top: 1px solid var(--border); padding-top: 16px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; } p { margin: 0; }
     .superseded .memory-content { color: var(--muted); }
+    .empty-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 </style>

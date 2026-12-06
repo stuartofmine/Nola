@@ -1,6 +1,9 @@
 <script lang="ts">
+    import { onDestroy } from 'svelte';
     import { locale, localizedToolName, t } from '../../lib/i18n';
     import { formatToolArguments, formatToolInlinePreview } from '../../lib/chatHelpers';
+    import { copyTextToClipboard } from '../../lib/clipboard';
+    import { pushToast } from '../../lib/toast';
     import type { V2ToolCall } from '../../lib/v2Chat';
 
     let {
@@ -10,6 +13,25 @@
     } = $props();
 
     const runningTools = $derived(toolCalls.filter(tc => tc.status === 'running'));
+    let copiedKey = $state<string | null>(null);
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+    async function copyToolPayload(key: string, text: string) {
+        const ok = await copyTextToClipboard(text);
+        if (!ok) {
+            pushToast(t($locale, 'chatPage.copyFailed'), 'error');
+            return;
+        }
+        clearTimeout(copyTimer);
+        copiedKey = key;
+        copyTimer = setTimeout(() => {
+            if (copiedKey === key) copiedKey = null;
+        }, 1800);
+    }
+
+    onDestroy(() => {
+        clearTimeout(copyTimer);
+    });
 </script>
 
 <details class="tool-history">
@@ -18,6 +40,9 @@
         {#if runningTools.length}
             <span class="tool-current">{localizedToolName($locale, runningTools[runningTools.length - 1].name)} · {t($locale, 'chatPage.toolRunning')}</span>
         {/if}
+        <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 6l4 4 4-4" />
+        </svg>
     </summary>
     <div class="tool-calls">
         {#each toolCalls as tc (tc.callId)}
@@ -50,12 +75,37 @@
                     </svg>
                 </summary>
                 {#if formattedArgs}
+                    {@const inputKey = `${tc.callId}:in`}
                     <div class="tool-detail-section">
-                        <span class="tool-detail-label">{t($locale, 'chatPage.toolInput')}</span>
+                        <div class="tool-detail-head">
+                            <span class="tool-detail-label">{t($locale, 'chatPage.toolInput')}</span>
+                            <button
+                                type="button"
+                                class="tool-copy-btn"
+                                onclick={() => void copyToolPayload(inputKey, formattedArgs)}
+                            >
+                                {t($locale, copiedKey === inputKey ? 'chatInspector.copied' : 'chatInspector.copy')}
+                            </button>
+                        </div>
                         <pre class="interactive-args">{formattedArgs}</pre>
                     </div>
                 {/if}
-                {#if summary}<pre class="tool-summary">{summary}</pre>{/if}
+                {#if summary}
+                    {@const outputKey = `${tc.callId}:out`}
+                    <div class="tool-detail-section">
+                        <div class="tool-detail-head">
+                            <span class="tool-detail-label">{t($locale, 'chatPage.toolPreview')}</span>
+                            <button
+                                type="button"
+                                class="tool-copy-btn"
+                                onclick={() => void copyToolPayload(outputKey, summary)}
+                            >
+                                {t($locale, copiedKey === outputKey ? 'chatInspector.copied' : 'chatInspector.copy')}
+                            </button>
+                        </div>
+                        <pre class="tool-summary">{summary}</pre>
+                    </div>
+                {/if}
             </details>
         {/each}
     </div>
@@ -63,8 +113,9 @@
 
 <style>
     .tool-history-heading {
+        list-style: none;
         display: flex;
-        align-items: baseline;
+        align-items: center;
         gap: 6px;
         min-width: 0;
         cursor: pointer;
@@ -72,6 +123,16 @@
         font-size: 13px;
         line-height: 1.5;
         padding-block: 8px;
+    }
+    .tool-history-heading::-webkit-details-marker {
+        display: none;
+    }
+    .tool-history-heading .disclosure-chevron {
+        margin-inline-start: auto;
+    }
+    .tool-history[open] > .tool-history-heading .disclosure-chevron {
+        transform: rotate(180deg);
+        opacity: 0.9;
     }
     .tool-current {
         min-width: 0;
@@ -90,6 +151,10 @@
         padding: 6px 12px;
         background: var(--surface-subtle);
         font-size: 13px;
+    }
+    .subagent-tool-card {
+        border-inline-start: 3px solid var(--info);
+        background: color-mix(in srgb, var(--info) 6%, var(--surface-subtle));
     }
     .tool-card summary {
         list-style: none;
@@ -136,12 +201,33 @@
     .tool-detail-section {
         margin-top: 6px;
     }
+    .tool-detail-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 2px;
+    }
     .tool-detail-label {
         display: block;
         font-size: 11px;
         font-weight: 600;
         color: var(--muted);
-        margin-bottom: 2px;
+    }
+    .tool-copy-btn {
+        min-height: 24px;
+        min-width: 0;
+        padding: 2px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--hairline);
+        background: transparent;
+        color: var(--muted);
+        font-size: 11px;
+        cursor: pointer;
+    }
+    .tool-copy-btn:hover {
+        color: var(--content);
+        background: var(--composer-pill-hover-bg);
     }
     .tool-name {
         overflow-wrap: anywhere;

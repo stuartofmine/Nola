@@ -47,6 +47,8 @@
     let busy = $state(false);
     let error = $state('');
     let errorDetail = $state('');
+    let dialogError = $state('');
+    let dialogErrorDetail = $state('');
     let notice = $state('');
     let noticeParams = $state<Record<string, string | number>>({});
     let original = $state<Capability>();
@@ -110,11 +112,17 @@
         })).filter(group => group.entries.length > 0);
     });
     function displayName(item: Capability) { return capabilityName(item, t($locale, 'capability.unnamed')); }
-    function showError(cause: unknown) {
+    function showError(cause: unknown, inDialog = false) {
         if (disposed) return;
-        errorDetail = '';
-        if (cause instanceof CapabilityValidationError) error = cause.key;
-        else { error = 'capability.requestFailed'; errorDetail = errorMessage(cause); }
+        const nextError = cause instanceof CapabilityValidationError ? cause.key : 'capability.requestFailed';
+        const nextDetail = cause instanceof CapabilityValidationError ? '' : errorMessage(cause);
+        if (inDialog) {
+            dialogError = nextError;
+            dialogErrorDetail = nextDetail;
+        } else {
+            error = nextError;
+            errorDetail = nextDetail;
+        }
     }
     async function load() {
         if (busy) return;
@@ -154,6 +162,12 @@
         if (githubInstallingSource !== null) return;
         githubSearchRead?.abort();
         githubSearching = false;
+        githubQuery = '';
+        githubResults = [];
+        githubSearched = false;
+        githubError = '';
+        githubSource = '';
+        githubSkillPath = '';
         githubDialog.close();
     }
     async function searchGithubSkills(event: SubmitEvent) {
@@ -229,7 +243,7 @@
         try {
             const next = item ?? { name: t($locale, mode === 'skills' ? 'capability.newSkill' : 'capability.newMcp'), enabled: mode === 'skills', ...(mode === 'skills' ? { id: randomId(), category_id: 'custom' } : { server_id: randomId() }) };
             selected = index; original = next;
-            draft = capabilityDraft(original); error = ''; notice = ''; dialog.showModal();
+            draft = capabilityDraft(original); dialogError = ''; dialogErrorDetail = ''; notice = ''; dialog.showModal();
         } catch (cause) { showError(cause); }
     }
     function addLocalMcp() {
@@ -265,20 +279,20 @@
     async function close(event?: Event) {
         event?.preventDefault(); if (busy) return;
         if (dirty && !await confirmation.ask({ title: t($locale, 'capability.discardTitle'), description: t($locale, 'capability.discardBody'), confirmLabel: t($locale, 'capability.discard'), cancelLabel: t($locale, 'capability.keepEditing'), destructive: true })) return;
-        if (!disposed) { dialog.close(); original = undefined; }
+        if (!disposed) { dialog.close(); original = undefined; dialogError = ''; dialogErrorDetail = ''; }
     }
     async function persist(replacement?: Capability) {
         if (disposed || busy || !settings) return;
-        busy = true; error = ''; notice = '';
+        busy = true; dialogError = ''; dialogErrorDetail = ''; notice = '';
         try {
             const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { method: 'POST', body: JSON.stringify(capabilityMutation(settings, mode, selected, replacement)) }));
             if (disposed) return;
             settings = result;
             executionBackends = result.execution_backends;
-            dialog.close(); original = undefined; notice = replacement ? 'capability.saved' : 'capability.deleted';
+            dialog.close(); original = undefined; dialogError = ''; dialogErrorDetail = ''; notice = replacement ? 'capability.saved' : 'capability.deleted';
         } catch (cause) {
             showError(cause instanceof CapabilityValidationError && cause.key === 'capability.loadFailed'
-                ? new CapabilityValidationError('capability.requestFailed') : cause);
+                ? new CapabilityValidationError('capability.requestFailed') : cause, true);
         } finally { busy = false; }
     }
     async function toggleInline(item: Capability, index: number, enabled: boolean) {
@@ -298,20 +312,20 @@
     }
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!original || busy) return;
-        try { await persist(updatedCapability(original, draft, mode)); } catch (cause) { showError(cause); }
+        try { await persist(updatedCapability(original, draft, mode)); } catch (cause) { showError(cause, true); }
     }
     async function remove() {
         if (busy || !original || (mode === 'skills' && isBuiltIn(original))) return;
         if (!await confirmation.ask({ title: t($locale, 'capability.deleteTitle'), description: t($locale, 'capability.deleteBody'), confirmLabel: t($locale, 'capability.delete'), destructive: true })) return;
         if (disposed) return;
-        if (selected === null) { dialog.close(); original = undefined; return; }
+        if (selected === null) { dialog.close(); original = undefined; dialogError = ''; dialogErrorDetail = ''; return; }
         await persist();
     }
     async function restore() {
         if (busy || !original || mode !== 'skills') return;
         if (!await confirmation.ask({ title: t($locale, 'capability.restoreTitle'), description: t($locale, 'capability.restoreBody'), confirmLabel: t($locale, 'capability.restore') })) return;
         if (disposed || !original) return;
-        try { await persist(restoredSkill(original)); } catch (cause) { showError(cause); }
+        try { await persist(restoredSkill(original)); } catch (cause) { showError(cause, true); }
     }
     const allTabs = ['skills', 'mcp', 'plugins'] as const;
     function switchTab(next: typeof allTabs[number]) {
@@ -366,8 +380,8 @@
     <div class="retained-settings">{#if skillReview?.pending || settings?.skill_settings_backup_key}<button type="button" disabled={busy || reviewLoading} aria-busy={reviewLoading} onclick={openSkillReview}>{t($locale, 'capability.reviewTitle')}</button>{/if}</div>
     {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
 
-    <div class="fields"><label>{t($locale, 'capability.search')}<input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label><label>{t($locale, 'capability.source')}<select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label></div>
-    {#if error && !original}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={busy}>{t($locale, 'capability.reload')}</button></div>{/if}
+    <div class="fields"><label>{t($locale, 'capability.search')}<input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label>{#if mode === 'skills'}<label>{t($locale, 'capability.source')}<select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}</div>
+    {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={busy}>{t($locale, 'capability.reload')}</button></div>{/if}
     {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-{mode}" aria-busy={busy}>
         {#if !settings && busy}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
@@ -403,14 +417,14 @@
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, mode === 'skills' ? 'capability.skillSettings' : 'capability.mcpSettings')}>
     {#if original}<form onsubmit={save} aria-busy={busy}>
         <h2>{displayName(original)}</h2>
-        {#if error}<p class="error" role="alert">{t($locale, error, { detail: errorDetail })}</p>{/if}
+        {#if dialogError}<p class="error" role="alert">{t($locale, dialogError, { detail: dialogErrorDetail })}</p>{/if}
         <fieldset disabled={busy}>
             <label class="row"><input class="check" type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'capability.enable')}</label>
             <p class="muted">{t($locale, 'capability.permissionHint')}</p>
             <label>{t($locale, 'capability.name')}<input bind:value={draft.name} readonly={mode === 'skills' && isBuiltIn(original)} required /></label>
             <label>{t($locale, 'capability.description')}<textarea bind:value={draft.description} required={mode === 'skills'} rows="3" readonly={mode === 'skills' && isBuiltIn(original)}></textarea></label>
             {#if mode === 'skills'}<label>{t($locale, 'capability.content')}<textarea class="instructions" required bind:value={draft.primary} rows="12"></textarea></label><small>{t($locale, 'capability.characterCount', { count: draft.primary.length.toLocaleString($locale) })}</small>
-            {:else if stdioMcp(original)}<label>{t($locale, 'capability.launch')}<textarea class="instructions" bind:value={draft.primary} required rows="7"></textarea></label>
+            {:else if stdioMcp(original)}<label>{t($locale, 'capability.launch')}<textarea class="instructions" bind:value={draft.primary} placeholder={'{"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path"]}'} required rows="7"></textarea></label>
             {:else}<label>{t($locale, 'capability.endpoint')}<input type="url" bind:value={draft.primary} required /></label><p class="muted">{t($locale, 'capability.discoveryHint')}</p>{/if}
         </fieldset>
         {#if mode === 'mcp'}

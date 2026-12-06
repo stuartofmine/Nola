@@ -468,8 +468,11 @@ public final class PromptTemplateService: ObservableObject {
         return warnings
     }
     
-    /// Estimate token count (approximate)
+    /// Estimate token count via Core's unified UTF-8/CJK estimator.
     public func estimateTokenCount(_ text: String) -> Int {
+        if let coreTokens = appleCoreEstimateTokens(text) {
+            return max(1, coreTokens)
+        }
         let length = text.count
         let chineseCharCount = text.filter { "\u{4E00}"..."\u{9FFF}" ~= $0 }.count
         

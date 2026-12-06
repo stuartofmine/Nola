@@ -97,78 +97,82 @@ struct ModelsView: View {
             .overlay(alignment: .bottom) {
                 Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5)
             }
-            TabView(selection: $sourceTab) {
-                apiContent.tag(0)
-                ModelDownloadView(embedded: true) { model in
-                    select(model)
-                    reloadModels()
-                }.environmentObject(container).tag(1)
-                WebHostConfigurationView(
-                    existingModel: hostModels.first, embedded: true, presentsPasteControl: sourceTab == 2,
-                    activeHostSettings: hostAgentSettings,
-                    onDraftChanged: { hostHasDraft = $0 },
-                    onVerificationChanged: { hostVerificationTask = $0 },
-                    onPairingForgotten: { forgottenURL in
-                        IOSPairedHostRoster.removeHost(forBaseURL: forgottenURL, forgetCredentials: false)
-                        hostAgentSettings = nil
-                        hostPairingRevision += 1
-                        NolaTailcatTransport.unregister(baseURL: forgottenURL)
-                        NolaTailcatTransport.unregisterTransient(origin: forgottenURL)
-                        let normalizedTarget = forgottenURL.absoluteString
-                            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                            .lowercased()
-                        let matchingModels = models.filter { model in
-                            guard model.isWebBackend, let raw = model.baseURL else { return false }
-                            return raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() == normalizedTarget
-                        }
-                        for model in matchingModels {
-                            ModelSelectionManager.removeModel(model)
-                        }
-                        if let current = container.chatManager.selectedModelInfo,
-                           current.isWebBackend,
-                           let raw = current.baseURL,
-                           raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() == normalizedTarget {
-                            container.chatManager.selectedModelInfo = nil
-                            container.configurationModel = nil
-                            ModelSelectionManager.clearSelectedModel()
-                            selectedModel = nil
-                            container.reconfigureIfPossible(selectedModel: nil)
-                        } else if !matchingModels.isEmpty {
-                            container.reconfigureIfPossible(selectedModel: nil)
-                        }
+            Group {
+                switch sourceTab {
+                case 0:
+                    apiContent
+                case 1:
+                    ModelDownloadView(embedded: true) { model in
+                        select(model)
                         reloadModels()
-                    },
-                    onSwitchHost: { profile in
-                        guard IOSPairedHostRoster.hasCredentials(for: profile) else {
-                            statusIsError = true
-                            statusMessage = NSLocalizedString(
-                                "model.host.roster.missing_credentials",
-                                value: "Saved credentials for this host were not found. Re-enter its access token to reconnect.",
-                                comment: "Missing host roster credentials"
+                    }.environmentObject(container)
+                default:
+                    WebHostConfigurationView(
+                        existingModel: hostModels.first, embedded: true, presentsPasteControl: sourceTab == 2,
+                        activeHostSettings: hostAgentSettings,
+                        onDraftChanged: { hostHasDraft = $0 },
+                        onVerificationChanged: { hostVerificationTask = $0 },
+                        onPairingForgotten: { forgottenURL in
+                            IOSPairedHostRoster.removeHost(forBaseURL: forgottenURL, forgetCredentials: false)
+                            hostAgentSettings = nil
+                            hostPairingRevision += 1
+                            NolaTailcatTransport.unregister(baseURL: forgottenURL)
+                            NolaTailcatTransport.unregisterTransient(origin: forgottenURL)
+                            let normalizedTarget = forgottenURL.absoluteString
+                                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                                .lowercased()
+                            let matchingModels = models.filter { model in
+                                guard model.isWebBackend, let raw = model.baseURL else { return false }
+                                return raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() == normalizedTarget
+                            }
+                            for model in matchingModels {
+                                ModelSelectionManager.removeModel(model)
+                            }
+                            if let current = container.chatManager.selectedModelInfo,
+                               current.isWebBackend,
+                               let raw = current.baseURL,
+                               raw.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased() == normalizedTarget {
+                                container.chatManager.selectedModelInfo = nil
+                                container.configurationModel = nil
+                                ModelSelectionManager.clearSelectedModel()
+                                selectedModel = nil
+                                container.reconfigureIfPossible(selectedModel: nil)
+                            } else if !matchingModels.isEmpty {
+                                container.reconfigureIfPossible(selectedModel: nil)
+                            }
+                            reloadModels()
+                        },
+                        onSwitchHost: { profile in
+                            guard IOSPairedHostRoster.hasCredentials(for: profile) else {
+                                statusIsError = true
+                                statusMessage = NSLocalizedString(
+                                    "model.host.roster.missing_credentials",
+                                    value: "Saved credentials for this host were not found. Re-enter its access token to reconnect.",
+                                    comment: "Missing host roster credentials"
+                                )
+                                return
+                            }
+                            _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
+                            let switchedModel = ModelSelectionManager.webBackendModel(
+                                baseURL: profile.baseURLString,
+                                pinnedCertificateSHA256: profile.tlsCertificateSHA256
                             )
-                            return
+                            hostAgentSettings = nil
+                            hostPairingRevision += 1
+                            select(switchedModel)
+                            reloadModels()
+                        },
+                        onOpenHostSheet: { tab in
+                            hostSheetInitialTab = tab
                         }
-                        _ = IOSPairedHostRoster.setActiveHost(id: profile.id)
-                        let switchedModel = ModelSelectionManager.webBackendModel(
-                            baseURL: profile.baseURLString,
-                            pinnedCertificateSHA256: profile.tlsCertificateSHA256
-                        )
+                    ) { configured, _ in
                         hostAgentSettings = nil
                         hostPairingRevision += 1
-                        select(switchedModel)
+                        select(configured)
                         reloadModels()
-                    },
-                    onOpenHostSheet: { tab in
-                        hostSheetInitialTab = tab
                     }
-                ) { configured, _ in
-                    hostAgentSettings = nil
-                    hostPairingRevision += 1
-                    select(configured)
-                    reloadModels()
-                }.tag(2)
+                }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DesignTokens.backgroundColor.ignoresSafeArea())

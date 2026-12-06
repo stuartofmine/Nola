@@ -422,6 +422,11 @@ impl LiveJournalPublisher {
                     "artifacts": "tool_artifacts",
                     "affected_resources": {"kind": "inline", "value": affected_resources}
                 });
+                let tool_meta = nola_types::tool_presentation_meta(&stored_name);
+                tool_data["display_category"] =
+                    json!({"kind": "inline", "value": tool_meta.display_category});
+                tool_data["is_plumbing"] =
+                    json!({"kind": "inline", "value": tool_meta.is_plumbing});
                 if !summary.is_empty() {
                     tool_data["summary"] = json!({"kind": "inline", "value": summary});
                 }

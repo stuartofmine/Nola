@@ -10,6 +10,8 @@
         ownerKey,
         conversationId = null,
         canRename = false,
+        onselect,
+        onclose,
         onrename,
     }: {
         state: ConversationContentTabs;
@@ -29,12 +31,16 @@
     let renameInput = $state<HTMLInputElement>();
 
     const isConversationSelected = $derived(tabsState.selected === conversationTabKey);
+    const hasExtraTabs = $derived(tabsState.items.length > 0);
     const activeItem = $derived(tabsState.items.find(item => item.key === tabsState.selected));
+    function labelForTab(item: ConversationContentTabs['items'][number]): string {
+        return item.kind === 'pdf'
+            ? item.resource.displayName
+            : pageTitles[item.path] ?? t($locale, item.titleKey);
+    }
     const displayTitle = $derived.by(() => {
         if (isConversationSelected || !activeItem) return title;
-        return activeItem.kind === 'pdf'
-            ? activeItem.resource.displayName
-            : pageTitles[activeItem.path] ?? t($locale, activeItem.titleKey);
+        return labelForTab(activeItem);
     });
     const activeDomKey = $derived(activeItem ? activeItem.key : conversationTabKey);
 
@@ -70,7 +76,7 @@
     }
 </script>
 
-<div class="topbar-title-bar">
+<div class="topbar-title-bar" class:has-tabs={hasExtraTabs}>
     {#if isConversationSelected && renameTarget && conversationId === renameTarget.id && canRename}
         <form class="title-rename" onsubmit={event => { event.preventDefault(); void commitRename(); }}>
             <input
@@ -93,6 +99,70 @@
                 }}
             />
         </form>
+    {:else if hasExtraTabs}
+        {#if !isConversationSelected}
+            <button
+                type="button"
+                class="back-to-chat-btn"
+                title={t($locale, 'chatPage.backToChat')}
+                aria-label={t($locale, 'chatPage.backToChat')}
+                onclick={() => onselect?.(conversationTabKey)}
+            >
+                <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+                <span>{t($locale, 'chatPage.backToChat')}</span>
+            </button>
+        {/if}
+        <div class="content-tab-strip" role="tablist" aria-label={t($locale, 'shell.workspace')}>
+            <div class="content-tab-pill" class:active={isConversationSelected}>
+                <button
+                    type="button"
+                    role="tab"
+                    id={contentTabDomId('tab', ownerKey, conversationTabKey)}
+                    class="content-tab-btn"
+                    aria-selected={isConversationSelected}
+                    title={title}
+                    onclick={() => onselect?.(conversationTabKey)}
+                    ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}
+                >
+                    <span class="content-tab-label">{title}</span>
+                </button>
+                {#if isConversationSelected && canRename}
+                    <button
+                        type="button"
+                        class="edit-hint tab-edit-hint"
+                        title={t($locale, 'chatConversations.rename')}
+                        aria-label={t($locale, 'chatConversations.rename')}
+                        onclick={() => void beginRename()}
+                    >
+                        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" /></svg>
+                    </button>
+                {/if}
+            </div>
+            {#each tabsState.items as item (item.key)}
+                {@const tabLabel = labelForTab(item)}
+                {@const isSelected = tabsState.selected === item.key}
+                <div class="content-tab-pill" class:active={isSelected}>
+                    <button
+                        type="button"
+                        role="tab"
+                        id={contentTabDomId('tab', ownerKey, item.key)}
+                        class="content-tab-btn"
+                        aria-selected={isSelected}
+                        title={tabLabel}
+                        onclick={() => onselect?.(item.key)}
+                    >
+                        <span class="content-tab-label">{tabLabel}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="tab-close-btn"
+                        title={t($locale, 'chatPage.closeTab')}
+                        aria-label={`${t($locale, 'chatPage.closeTab')}: ${tabLabel}`}
+                        onclick={() => void onclose?.(item.key)}
+                    >×</button>
+                </div>
+            {/each}
+        </div>
     {:else}
         <div class="title-group">
             <h1
@@ -119,9 +189,131 @@
     .topbar-title-bar {
         display: flex;
         align-items: center;
+        gap: 8px;
         flex: 1;
         min-width: 0;
         padding-inline: 4px;
+    }
+    .back-to-chat-btn {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 30px;
+        min-height: 30px;
+        min-width: 0;
+        padding: 0 10px 0 8px;
+        border: 1px solid var(--glass-rim);
+        border-radius: 999px;
+        background: var(--glass-bg);
+        color: var(--content);
+        font-size: 12.5px;
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: pointer;
+    }
+    .back-to-chat-btn:hover {
+        background: var(--composer-pill-hover-bg);
+    }
+    .back-to-chat-btn svg {
+        width: 14px;
+        height: 14px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+    .content-tab-strip {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex: 1;
+        min-width: 0;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .content-tab-strip::-webkit-scrollbar {
+        display: none;
+    }
+    .content-tab-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        max-width: 220px;
+        min-width: 0;
+        height: 30px;
+        padding: 0 4px 0 10px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--muted);
+        flex: 0 0 auto;
+        transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .content-tab-pill:hover {
+        background: var(--composer-pill-hover-bg);
+        color: var(--content);
+    }
+    .content-tab-pill.active {
+        background: var(--accent-subtle);
+        border-color: var(--hairline);
+        color: var(--content);
+        font-weight: 600;
+    }
+    .content-tab-btn {
+        display: inline-flex;
+        align-items: center;
+        min-width: 0;
+        min-height: 26px;
+        height: 26px;
+        padding: 0 4px 0 0;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-size: 12.5px;
+        cursor: pointer;
+    }
+    .content-tab-btn:hover {
+        background: transparent;
+        border-color: transparent;
+    }
+    .content-tab-label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .tab-close-btn {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        min-width: 22px;
+        min-height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+    }
+    .tab-close-btn:hover {
+        background: var(--control-hover-bg);
+        color: var(--content);
+    }
+    .content-tab-pill .tab-edit-hint {
+        opacity: 0.72;
+        width: 22px;
+        height: 22px;
+        min-width: 22px;
+        min-height: 22px;
     }
     .title-group {
         display: inline-flex;

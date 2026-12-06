@@ -38,7 +38,9 @@ impl ApprovalResolution {
     pub fn from_allow_and_scope(allow: bool, scope: &str) -> Self {
         if !allow {
             Self::Deny
-        } else if scope.eq_ignore_ascii_case("session") {
+        } else if scope.eq_ignore_ascii_case("session")
+            || scope.eq_ignore_ascii_case("conversation")
+        {
             Self::AllowSession
         } else {
             Self::AllowOnce
@@ -477,9 +479,79 @@ impl InteractionHub {
             return false;
         }
         if resolution == ApprovalResolution::AllowSession {
-            st.session_grants.insert((conversation_id.to_owned(), tool_name, target_key));
+            st.session_grants.insert((
+                conversation_id.to_owned(),
+                tool_name.clone(),
+                target_key.clone(),
+            ));
+            // Also drain & auto-approve any other queued parallel approvals in the same
+            // conversation with matching `(tool_name, target_key)` and `allow_session_grant == true`.
+            let mut matching_txs = Vec::new();
+            if let Some(queue) = st.queues.get_mut(conversation_id) {
+                let mut kept = VecDeque::with_capacity(queue.len());
+                while let Some(rec) = queue.pop_front() {
+                    let matches_grant = matches!(
+                        &rec.view,
+                        PendingInteractionView::Approval {
+                            allow_session_grant: true,
+                            tool_name: ref tn,
+                            target_key: ref tk,
+                            ..
+                        } if tn == &tool_name && tk == &target_key
+                    );
+                    if matches_grant {
+                        if let InteractionResponder::Approval { tx: peer_tx, .. } = rec.responder {
+                            matching_txs.push(peer_tx);
+                        }
+                    } else {
+                        kept.push_back(rec);
+                    }
+                }
+                *queue = kept;
+                if queue.is_empty() {
+                    st.queues.remove(conversation_id);
+                }
+            }
+            drop(st);
+            for peer_tx in matching_txs {
+                let _ = peer_tx.send(true);
+            }
         }
         true
+    }
+
+    /// Approve and unblock ALL currently queued pending approval requests for `conversation_id`
+    /// (e.g. when the user switches the conversation permission profile to `allow_all` mid-turn).
+    /// Non-approval interactions (user questions, device tools) are left untouched.
+    pub fn approve_all_pending(&self, conversation_id: &str) -> usize {
+        let now = now_ms();
+        let approved_txs = {
+            let mut st = self.state.lock().unwrap();
+            Self::prune_expired_locked(&mut st, now);
+            let mut txs = Vec::new();
+            if let Some(queue) = st.queues.get_mut(conversation_id) {
+                let mut kept = VecDeque::with_capacity(queue.len());
+                while let Some(rec) = queue.pop_front() {
+                    if matches!(rec.responder, InteractionResponder::Approval { .. }) {
+                        if let InteractionResponder::Approval { tx, .. } = rec.responder {
+                            txs.push(tx);
+                        }
+                    } else {
+                        kept.push_back(rec);
+                    }
+                }
+                *queue = kept;
+                if queue.is_empty() {
+                    st.queues.remove(conversation_id);
+                }
+            }
+            txs
+        };
+        let count = approved_txs.len();
+        for tx in approved_txs {
+            let _ = tx.send(true);
+        }
+        count
     }
 
     /// Resolve a user question strictly matching `request_id` (and optional `conversation_id`).
@@ -1901,5 +1973,76 @@ mod tests {
                 "woken worker MUST observe cancel_flag == true immediately after unblock (iter {iter})"
             );
         }
+    }
+
+    #[test]
+    fn interaction_hub_allow_session_auto_approves_matching_peers_and_approve_all_pending_works() {
+        let hub = InteractionHub::new();
+        let conv = "conv-parallel-approvals";
+        let exp = now_ms() + 60_000;
+
+        // Register 2 identical non-sensitive approvals, 1 different approval, 1 sensitive approval, and 1 question.
+        let rx1 = hub.register_approval(
+            "req-1".into(),
+            conv.into(),
+            "bash".into(),
+            "cwd:/ws|command:cargo test".into(),
+            "cautious".into(),
+            json!({"command": "cargo test"}),
+            exp,
+        );
+        let rx2 = hub.register_approval(
+            "req-2".into(),
+            conv.into(),
+            "bash".into(),
+            "cwd:/ws|command:cargo test".into(),
+            "cautious".into(),
+            json!({"command": "cargo test"}),
+            exp,
+        );
+        let rx_other = hub.register_approval(
+            "req-other".into(),
+            conv.into(),
+            "bash".into(),
+            "cwd:/ws|command:cargo clippy".into(),
+            "cautious".into(),
+            json!({"command": "cargo clippy"}),
+            exp,
+        );
+        let rx_sensitive = hub.register_approval(
+            "req-sens".into(),
+            conv.into(),
+            "read_file".into(),
+            "path:/ws/.env".into(),
+            "sensitive file read requires confirmation: .env".into(),
+            json!({"path": ".env"}),
+            exp,
+        );
+        let rx_q = hub.register_question(
+            "q-1".into(),
+            conv.into(),
+            "Continue?".into(),
+            vec!["Yes".into()],
+            Some(exp),
+        );
+
+        // Resolving req-1 with AllowSession must auto-approve matching req-2 too!
+        assert!(hub.resolve_approval(conv, "req-1", ApprovalResolution::AllowSession));
+        assert_eq!(rx1.try_recv().unwrap(), true);
+        assert_eq!(rx2.try_recv().unwrap(), true);
+        // Non-matching approval and question remain pending.
+        assert!(rx_other.try_recv().is_err());
+        assert!(rx_sensitive.try_recv().is_err());
+        assert!(rx_q.try_recv().is_err());
+
+        // Switching to allow_all calls approve_all_pending -> unblocks remaining approvals, keeps question!
+        let approved_count = hub.approve_all_pending(conv);
+        assert_eq!(approved_count, 2);
+        assert_eq!(rx_other.try_recv().unwrap(), true);
+        assert_eq!(rx_sensitive.try_recv().unwrap(), true);
+        assert!(rx_q.try_recv().is_err());
+        let remaining = hub.pending_for_conversation(conv);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].request_id(), "q-1");
     }
 }

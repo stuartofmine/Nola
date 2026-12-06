@@ -221,9 +221,6 @@ fun ChatMoreSettingsScreen(
     var showConversationLimits by rememberSaveable(conversationId, selectedModel?.selectionId) { mutableStateOf(false) }
     var conversationLimitsSaving by remember(conversationId, selectedModel?.selectionId) { mutableStateOf(false) }
     var conversationLimitsError by rememberSaveable(conversationId, selectedModel?.selectionId) { mutableStateOf<String?>(null) }
-    var contextLimitText by rememberSaveable(conversationId, selectedModel?.selectionId, generationOverride.maxContextLength) {
-        mutableStateOf(generationOverride.maxContextLength?.toString().orEmpty())
-    }
     var outputLimitText by rememberSaveable(conversationId, selectedModel?.selectionId, generationOverride.maxOutputTokens) {
         mutableStateOf(generationOverride.maxOutputTokens?.toString().orEmpty())
     }
@@ -309,9 +306,7 @@ fun ChatMoreSettingsScreen(
     }
 
     if (showConversationLimits) {
-        val parsedContext = contextLimitText.trim().takeIf(String::isNotEmpty)?.toIntOrNull()
         val parsedOutput = outputLimitText.trim().takeIf(String::isNotEmpty)?.toIntOrNull()
-        val contextValid = contextLimitText.isBlank() || parsedContext in ModelParameterLimits.remoteContextTokens
         val outputValid = outputLimitText.isBlank() || parsedOutput in ModelParameterLimits.outputTokens
         com.nola.ui.components.NolaAlertDialog(
             modifier = Modifier.dismissImeOnBlankTap().imePadding(),
@@ -321,17 +316,6 @@ fun ChatMoreSettingsScreen(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.chat_conversation_limits_hint), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(NolaSpacing.xs))
-                    OutlinedTextField(
-                        value = contextLimitText,
-                        onValueChange = { contextLimitText = it },
-                        label = { Text(stringResource(R.string.models_max_context)) },
-                        placeholder = { Text(draftParameters.maxContextTokens.toString()) },
-                        isError = !contextValid,
-                        enabled = !conversationLimitsSaving,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth().testTag("conversation-context-limit"),
-                    )
                     OutlinedTextField(
                         value = outputLimitText,
                         onValueChange = { outputLimitText = it },
@@ -353,13 +337,13 @@ fun ChatMoreSettingsScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = contextValid && outputValid && !conversationLimitsSaving,
+                    enabled = outputValid && !conversationLimitsSaving,
                     onClick = {
                         conversationLimitsSaving = true
                         conversationLimitsError = null
                         scope.launch {
                             try {
-                                onSaveGenerationOverride(ConversationGenerationOverride(parsedContext, parsedOutput))
+                                onSaveGenerationOverride(ConversationGenerationOverride(null, parsedOutput))
                                 showConversationLimits = false
                             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                 throw cancelled

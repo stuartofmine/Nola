@@ -94,8 +94,7 @@ fn is_env_template_filename(comp: &str) -> bool {
     )
 }
 
-/// Returns a concise reason if `path` targets a sensitive credential, key, or secret path.
-pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
+fn is_hard_sensitive_path(path: &str) -> Option<&'static str> {
     let normalized = path.trim().replace('\\', "/").to_ascii_lowercase();
     if normalized.is_empty() {
         return None;
@@ -107,9 +106,7 @@ pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
         return Some("keychain");
     }
     let comps: Vec<&str> = normalized.split('/').filter(|c| !c.is_empty()).collect();
-    let final_is_source_or_doc = comps.last().is_some_and(|c| is_source_or_doc_filename(c));
-    for (idx, &comp) in comps.iter().enumerate() {
-        let is_last = idx + 1 == comps.len();
+    for &comp in &comps {
         if comp == ".ssh" {
             return Some(".ssh");
         }
@@ -134,13 +131,6 @@ pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
         if comp.ends_with(".key") {
             return Some(".key");
         }
-        let exempt_source_name = is_source_or_doc_filename(comp) || (!is_last && final_is_source_or_doc);
-        if !exempt_source_name && (comp == "credentials" || comp.contains("credentials")) {
-            return Some("credentials");
-        }
-        if !exempt_source_name && (comp == "secrets" || comp.contains("secrets")) {
-            return Some("secrets");
-        }
         if comp.contains("mobile-access-token") {
             return Some("mobile-access-token");
         }
@@ -150,11 +140,10 @@ pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
         if comp == ".nola" {
             return Some(".nola");
         }
-        if comp.starts_with("nola") && (comp.ends_with(".db") || comp.ends_with(".db-wal") || comp.ends_with(".db-shm")) {
+        if comp.starts_with("nola")
+            && (comp.ends_with(".db") || comp.ends_with(".db-wal") || comp.ends_with(".db-shm"))
+        {
             return Some("nola_database");
-        }
-        if !exempt_source_name && comp.contains("keychain") {
-            return Some("keychain");
         }
     }
     if normalized.contains("application support/nola/state")
@@ -163,6 +152,91 @@ pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
         return Some("nola_internal_state");
     }
     None
+}
+
+fn is_generic_sensitive_name(path: &str) -> Option<&'static str> {
+    let normalized = path.trim().replace('\\', "/").to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let comps: Vec<&str> = normalized.split('/').filter(|c| !c.is_empty()).collect();
+    let final_is_source_or_doc = comps.last().is_some_and(|c| is_source_or_doc_filename(c));
+    for (idx, &comp) in comps.iter().enumerate() {
+        let is_last = idx + 1 == comps.len();
+        let exempt_source_name =
+            is_source_or_doc_filename(comp) || (!is_last && final_is_source_or_doc);
+        if !exempt_source_name && (comp == "credentials" || comp.contains("credentials")) {
+            return Some("credentials");
+        }
+        if !exempt_source_name && (comp == "secrets" || comp.contains("secrets")) {
+            return Some("secrets");
+        }
+        if !exempt_source_name && comp.contains("keychain") {
+            return Some("keychain");
+        }
+    }
+    None
+}
+
+/// Returns a concise reason if `path` targets a sensitive credential, key, or secret path.
+pub fn is_sensitive_path(path: &str) -> Option<&'static str> {
+    is_hard_sensitive_path(path).or_else(|| is_generic_sensitive_name(path))
+}
+
+/// Workspace-aware sensitivity check:
+/// - True system/secret markers (`.ssh`, `.env`, `.aws`, `.gnupg`, `id_rsa`, `.pem`, `.key`,
+///   `vault.enc`, `.nola`, `/etc/shadow`, `Library/Keychains`, Nola DB/state) are ALWAYS checked
+///   on the full path.
+/// - Generic directory/file names (`credentials`, `secrets`, `keychain`) are checked ONLY on the
+///   path relative to `workspace_root` when the target is inside the workspace (so an ancestor
+///   directory like `/work/secrets-service/` never triggers false high-risk prompts on every file
+///   read), and in-workspace directories are exempted for directory listing/search tools
+///   (`list_dir`, `glob`, `grep`).
+fn is_sensitive_path_in_workspace(
+    path: &str,
+    workspace_root: &Path,
+    tool_name: &str,
+) -> Option<&'static str> {
+    if let Some(reason) = is_hard_sensitive_path(path) {
+        return Some(reason);
+    }
+    let raw = path.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let ws_canon = canonicalize_nearest_ancestor(workspace_root);
+    let p = Path::new(raw);
+    let resolved = resolve_canonical_path(workspace_root, raw);
+    let in_workspace = path_within_workspace(workspace_root, &resolved);
+    let check_generic_target = if in_workspace {
+        if let Ok(rel) = resolved.strip_prefix(&ws_canon) {
+            if matches!(tool_name, "list_dir" | "glob" | "grep")
+                && (rel.as_os_str().is_empty()
+                    || resolved.is_dir()
+                    || (tool_name == "list_dir" && !p.is_file()))
+            {
+                return None;
+            }
+            rel.to_string_lossy().into_owned()
+        } else if let Ok(rel) = p.strip_prefix(workspace_root) {
+            if matches!(tool_name, "list_dir" | "glob" | "grep")
+                && (rel.as_os_str().is_empty() || resolved.is_dir() || tool_name == "list_dir")
+            {
+                return None;
+            }
+            rel.to_string_lossy().into_owned()
+        } else {
+            if matches!(tool_name, "list_dir" | "glob" | "grep")
+                && (resolved.is_dir() || tool_name == "list_dir")
+            {
+                return None;
+            }
+            raw.to_string()
+        }
+    } else {
+        raw.to_string()
+    };
+    is_generic_sensitive_name(&check_generic_target)
 }
 
 /// Inspect a shell command string for tokens targeting sensitive paths or Nola's own internal DB/state.
@@ -715,6 +789,90 @@ fn is_benign_readonly_env_assignment(token: &str) -> bool {
     }
 }
 
+fn split_readonly_logical_lines(script: &str) -> Option<Vec<String>> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = script.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                }
+                current.push(ch);
+            }
+            Some('"') => {
+                if ch == '\\' {
+                    match chars.peek() {
+                        Some('\n') => {
+                            chars.next();
+                        }
+                        Some('\r') => {
+                            chars.next();
+                            if chars.peek() == Some(&'\n') {
+                                chars.next();
+                            }
+                        }
+                        Some(_) => {
+                            current.push(ch);
+                            if let Some(next) = chars.next() {
+                                current.push(next);
+                            }
+                        }
+                        None => return None,
+                    }
+                } else {
+                    if ch == '"' {
+                        quote = None;
+                    }
+                    current.push(ch);
+                }
+            }
+            Some(_) => unreachable!(),
+            None => match ch {
+                '\'' | '"' => {
+                    quote = Some(ch);
+                    current.push(ch);
+                }
+                '\\' => match chars.peek() {
+                    Some('\n') => {
+                        chars.next();
+                    }
+                    Some('\r') => {
+                        chars.next();
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                    }
+                    Some(_) => {
+                        current.push(ch);
+                        if let Some(next) = chars.next() {
+                            current.push(next);
+                        }
+                    }
+                    None => return None,
+                },
+                '\n' => {
+                    lines.push(std::mem::take(&mut current));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    lines.push(std::mem::take(&mut current));
+                }
+                other => current.push(other),
+            },
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    lines.push(current);
+    Some(lines)
+}
+
 fn is_readonly_safe_shell_command_with_depth(
     cmd: &str,
     workspace_root: &Path,
@@ -732,8 +890,11 @@ fn is_readonly_safe_shell_command_with_depth(
     {
         return false;
     }
+    let Some(logical_lines) = split_readonly_logical_lines(trimmed) else {
+        return false;
+    };
     let mut saw_command_line = false;
-    for raw_line in trimmed.lines() {
+    for raw_line in logical_lines {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -1060,14 +1221,21 @@ fn is_readonly_safe_segment(
     match base {
         "ls" | "pwd" | "wc" | "head" | "tail" | "cat" | "stat" | "file" | "which" | "type"
         | "echo" | "printf" | "true" | ":" | "false" | "uname" | "whoami" | "id" | "uniq"
-        | "cut" | "tr" | "grep" | "egrep" | "fgrep" | "dirname" | "basename" | "realpath"
-        | "readlink" | "du" | "df" | "free" | "cal" | "sw_vers" | "system_profiler" | "arch"
-        | "nproc" | "hostname" | "nl" | "column" | "eza" | "exa" | "tree" | "pt" | "rga"
-        | "ripgrep-all" | "diff" | "cmp" | "comm" | "paste" | "fold" | "rev" | "tac" | "od"
-        | "hexdump" | "xxd" | "strings" | "shasum" | "sha256sum" | "sha1sum" | "md5"
-        | "md5sum" | "cksum" | "seq" | "test" | "[" | "expr" | "uptime" | "ps" | "vm_stat"
-        | "lsof" | "mdls" | "mdfind" | "otool" | "nm" | "size" | "zcat" | "gzcat" | "bzcat"
-        | "xzcat" | "zipinfo" => true,
+        | "cut" | "tr" | "grep" | "egrep" | "fgrep" | "ggrep" | "dirname" | "basename"
+        | "realpath" | "readlink" | "du" | "df" | "free" | "cal" | "sw_vers"
+        | "system_profiler" | "arch" | "nproc" | "hostname" | "nl" | "column" | "eza" | "exa"
+        | "tree" | "pt" | "rga" | "ripgrep-all" | "diff" | "cmp" | "comm" | "paste" | "fold"
+        | "rev" | "tac" | "od" | "hexdump" | "xxd" | "strings" | "shasum" | "sha256sum"
+        | "sha1sum" | "md5" | "md5sum" | "cksum" | "seq" | "test" | "[" | "expr" | "uptime"
+        | "ps" | "vm_stat" | "lsof" | "mdls" | "mdfind" | "otool" | "nm" | "size" | "zcat"
+        | "gzcat" | "bzcat" | "xzcat" | "zipinfo" | "printenv" | "readelf" | "objdump" | "ldd"
+        | "pgrep" | "pstree" | "ss" => true,
+        "base64" => !args.iter().any(|a| {
+            a == "-o"
+                || a == "--output"
+                || a.starts_with("--output=")
+                || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('o'))
+        }),
         "jq" => true,
         "top" => {
             let has_macos_samples = args.iter().any(|a| a == "-l" || a.starts_with("-l"));
@@ -1187,13 +1355,13 @@ fn is_readonly_safe_segment(
         }
         "cd" => is_readonly_safe_cd_args(args, workspace_root),
         // Strictly allow read-only line-range printing (`sed -n '1,12p' [file]`), never `-i`/`-f`/`w`/`e`.
-        "sed" => is_readonly_safe_sed_args(args),
+        "sed" | "gsed" => is_readonly_safe_sed_args(args),
         // Strictly allow side-effect-free inline `awk` printing/filtering (no `system()`, `>`, `|`, `getline`, `-f`, `-i`).
-        "awk" => is_readonly_safe_awk_args(args),
+        "awk" | "gawk" => is_readonly_safe_awk_args(args),
         "date" => !args
             .iter()
             .any(|a| a == "-s" || a == "--set" || a.starts_with("--set=")),
-        "env" => args.is_empty(),
+        "env" => is_readonly_safe_env_args(args, workspace_root, depth),
         "sort" => !args.iter().any(|a| {
             a == "-o"
                 || a == "--output"
@@ -1208,7 +1376,7 @@ fn is_readonly_safe_segment(
                 || a.starts_with("--pre=")
                 || a.starts_with("--pre-glob=")
         }),
-        "fd" => !args.iter().any(|a| {
+        "fd" | "fdfind" => !args.iter().any(|a| {
             a == "-x"
                 || a == "-X"
                 || a == "--exec"
@@ -1216,7 +1384,7 @@ fn is_readonly_safe_segment(
                 || a.starts_with("--exec=")
                 || a.starts_with("--exec-batch=")
         }),
-        "find" => !args.iter().any(|a| {
+        "find" | "gfind" => !args.iter().any(|a| {
             matches!(
                 a.as_str(),
                 "-exec"
@@ -1386,14 +1554,222 @@ fn is_readonly_safe_cd_args(args: &[String], workspace_root: &Path) -> bool {
     })
 }
 
-fn is_safe_sed_expr(expr: &str) -> bool {
+fn is_readonly_safe_env_args(args: &[String], workspace_root: &Path, depth: usize) -> bool {
+    if args.is_empty() {
+        return true;
+    }
+    if depth >= MAX_READONLY_SHELL_DEPTH {
+        return false;
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        if is_benign_readonly_env_assignment(a) {
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') || a.contains('=') {
+            return false;
+        }
+        break;
+    }
+    let Some(target_cmd) = args.get(i).map(String::as_str) else {
+        return false;
+    };
+    let Some(base) = normalize_readonly_executable(target_cmd) else {
+        return false;
+    };
+    if matches!(base, "env" | "sudo") {
+        return false;
+    }
+    is_readonly_safe_segment(target_cmd, &args[i + 1..], workspace_root, depth + 1)
+}
+
+fn is_safe_sed_single_address(addr: &str) -> bool {
+    let a = addr.trim();
+    if a.is_empty() {
+        return false;
+    }
+    if a == "$" {
+        return true;
+    }
+    if let Some(rest) = a.strip_prefix('+') {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
+    }
+    if let Some((lhs, rhs)) = a.split_once('~') {
+        return !lhs.is_empty()
+            && !rhs.is_empty()
+            && lhs.chars().all(|c| c.is_ascii_digit())
+            && rhs.chars().all(|c| c.is_ascii_digit());
+    }
+    if a.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    if a.len() >= 2 && a.starts_with('/') && a.ends_with('/') {
+        let inner = &a[1..a.len() - 1];
+        let mut escaped = false;
+        for ch in inner.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == '/' {
+                return false;
+            }
+        }
+        return !escaped;
+    }
+    false
+}
+
+fn is_safe_sed_address_prefix(prefix: &str) -> bool {
+    let mut p = prefix.trim();
+    if p.is_empty() {
+        return true;
+    }
+    if let Some(stripped) = p.strip_suffix('!') {
+        p = stripped.trim();
+        if p.is_empty() {
+            return false;
+        }
+    }
+    // Split on top-level `,` outside `/.../` regex patterns.
+    let mut in_regex = false;
+    let mut escaped = false;
+    let mut comma_pos: Option<usize> = None;
+    for (idx, ch) in p.char_indices() {
+        if in_regex {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == '/' {
+                in_regex = false;
+            }
+        } else if ch == '/' {
+            in_regex = true;
+        } else if ch == ',' {
+            if comma_pos.is_some() {
+                return false;
+            }
+            comma_pos = Some(idx);
+        }
+    }
+    if in_regex {
+        return false;
+    }
+    match comma_pos {
+        None => is_safe_sed_single_address(p),
+        Some(pos) => {
+            is_safe_sed_single_address(&p[..pos]) && is_safe_sed_single_address(&p[pos + 1..])
+        }
+    }
+}
+
+fn split_sed_expressions(expr: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let bytes = expr.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // Advance through one sed sub-expression until an unquoted `;` or `\n`.
+        let mut in_regex = false;
+        let mut escaped = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_regex {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'/' {
+                    in_regex = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' {
+                in_regex = true;
+                i += 1;
+                continue;
+            }
+            // Detect `s<delim>...<delim>...<delim>` substitution command outside regex addresses.
+            if b == b's' && i + 1 < bytes.len() {
+                let prev_ok = i == start
+                    || matches!(
+                        bytes[i - 1],
+                        b' ' | b'\t' | b'/' | b'$' | b'!' | b'0'..=b'9'
+                    );
+                let delim = bytes[i + 1];
+                if prev_ok && !delim.is_ascii_whitespace() && delim != b'\\' && delim != b';' {
+                    i += 2;
+                    let mut delim_count = 0usize;
+                    let mut sub_esc = false;
+                    while i < bytes.len() && delim_count < 2 {
+                        let cb = bytes[i];
+                        if sub_esc {
+                            sub_esc = false;
+                        } else if cb == b'\\' {
+                            sub_esc = true;
+                        } else if cb == delim {
+                            delim_count += 1;
+                        }
+                        i += 1;
+                    }
+                    if delim_count != 2 {
+                        return None;
+                    }
+                    continue;
+                }
+            }
+            if b == b';' || b == b'\n' {
+                let seg = expr[start..i].trim();
+                if !seg.is_empty() {
+                    out.push(seg);
+                }
+                i += 1;
+                start = i;
+                break;
+            }
+            i += 1;
+        }
+        if in_regex {
+            return None;
+        }
+    }
+    let tail = expr[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+fn is_safe_sed_single_expr(expr: &str) -> bool {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
         return false;
     }
-    // Check `s<delim><pattern><delim><replacement><delim><flags>` form safely:
-    if let Some(rest) = trimmed.strip_prefix('s') {
-        let mut chars = rest.chars();
+    // Check `[<address>]s<delim><pattern><delim><replacement><delim><flags>` form safely:
+    if let Some((addr_prefix, sub_rest)) = split_sed_substitution(trimmed) {
+        if !is_safe_sed_address_prefix(addr_prefix) {
+            return false;
+        }
+        let mut chars = sub_rest.chars();
         let Some(delim) = chars.next() else {
             return false;
         };
@@ -1428,29 +1804,57 @@ fn is_safe_sed_expr(expr: &str) -> bool {
             .chars()
             .all(|c| matches!(c, 'g' | 'i' | 'I' | 'p' | '0'..='9'));
     }
-    // Allow range/pattern print, delete, quit filters (e.g. `1,20p`, `/start/,/end/p`, `/^#/d`, `10q`),
-    // while strictly rejecting write/exec/file-read commands (`w`, `W`, `e`, `r`, `R`) and `;` chains.
-    if trimmed.contains(';') {
-        return false;
-    }
+    // Allow range/pattern print, delete, quit filters (e.g. `1,20p`, `/start/,$p`, `/foo/,+5p`, `/^#/d`, `10q`),
+    // while strictly rejecting write/exec/file-read commands (`w`, `W`, `e`, `r`, `R`).
     let last = trimmed.chars().last().unwrap_or('\0');
     if !matches!(last, 'p' | 'd' | 'q') {
         return false;
     }
-    // Ensure the address prefix before the final command does not hide unquoted write/exec commands.
     let prefix = &trimmed[..trimmed.len() - last.len_utf8()];
-    if prefix.is_empty() {
-        return true;
+    is_safe_sed_address_prefix(prefix)
+}
+
+fn split_sed_substitution(expr: &str) -> Option<(&str, &str)> {
+    if let Some(rest) = expr.strip_prefix('s') {
+        return Some(("", rest));
     }
-    // Pure numeric/range address (`1,20p`, `$d`, `1~2p`)
-    if prefix
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$' | '+' | '~' | '!' | ' '))
-    {
-        return true;
+    let mut in_regex = false;
+    let mut escaped = false;
+    for (idx, ch) in expr.char_indices() {
+        if in_regex {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == '/' {
+                in_regex = false;
+            }
+            continue;
+        }
+        if ch == '/' {
+            in_regex = true;
+            continue;
+        }
+        if ch == 's' {
+            let prefix = &expr[..idx];
+            if is_safe_sed_address_prefix(prefix) {
+                return Some((prefix, &expr[idx + 1..]));
+            }
+            return None;
+        }
     }
-    // Pattern address (`/foo/p`, `/start/,/end/p`, `/^#/d`)
-    prefix.starts_with('/') && prefix.ends_with('/')
+    None
+}
+
+fn is_safe_sed_expr(expr: &str) -> bool {
+    let Some(parts) = split_sed_expressions(expr) else {
+        return false;
+    };
+    parts.into_iter().all(is_safe_sed_single_expr)
 }
 
 fn is_readonly_safe_sed_args(args: &[String]) -> bool {
@@ -1564,44 +1968,161 @@ fn is_readonly_safe_awk_args(args: &[String]) -> bool {
     if prog.trim().is_empty() {
         return false;
     }
-    // Reject append redirection (`>>`), backticks, network paths, and single-`|` coprocess/pipe
-    // while allowing logical `||` and comparison operators (`>`, `<`, `>=`, `<=`).
-    if prog.contains(">>") || prog.contains('`') {
-        return false;
+    let lower_full = prog.to_ascii_lowercase();
+    for forbidden in ["@load", "@include", "/dev/tcp", "/dev/udp", "/inet/"] {
+        if lower_full.contains(forbidden) {
+            return false;
+        }
     }
-    let bytes = prog.as_bytes();
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'|' {
-            if idx + 1 < bytes.len() && bytes[idx + 1] == b'|' {
+    // Build a quote- and regex-stripped view of `prog` so string literals (e.g. `" -> "`, `"|"`)
+    // and regex patterns (e.g. `/foo|bar/`) do not cause false positives, while actual awk `|`,
+    // `>>`, backticks, `print ... > ...`, and `system()` / `getline` / `close` / `fflush` are
+    // strictly rejected.
+    let chars: Vec<char> = prog.chars().collect();
+    let mut stripped = String::with_capacity(prog.len());
+    let mut idx = 0usize;
+    let mut prev_sig: Option<char> = None;
+    while idx < chars.len() {
+        let ch = chars[idx];
+        // Skip comments `# ... \n`
+        if ch == '#' {
+            while idx < chars.len() && chars[idx] != '\n' {
+                idx += 1;
+            }
+            continue;
+        }
+        // Double-quoted string literal: preserve placeholder space and check closure.
+        if ch == '"' {
+            idx += 1;
+            let mut closed = false;
+            while idx < chars.len() {
+                if chars[idx] == '\\' {
+                    idx += 2;
+                    continue;
+                }
+                if chars[idx] == '"' {
+                    idx += 1;
+                    closed = true;
+                    break;
+                }
+                idx += 1;
+            }
+            if !closed {
+                return false;
+            }
+            stripped.push(' ');
+            prev_sig = Some('"');
+            continue;
+        }
+        // Regex literal `/.../` when `/` appears in expression-start/operator position.
+        if ch == '/'
+            && prev_sig.is_none_or(|p| {
+                matches!(
+                    p,
+                    '(' | '{' | ';' | ',' | '~' | '!' | '&' | '|' | '?' | ':' | '=' | '\n'
+                )
+            })
+        {
+            idx += 1;
+            let mut closed = false;
+            let mut in_bracket = false;
+            while idx < chars.len() {
+                let c = chars[idx];
+                if c == '\\' {
+                    idx += 2;
+                    continue;
+                }
+                if c == '[' && !in_bracket {
+                    in_bracket = true;
+                } else if c == ']' && in_bracket {
+                    in_bracket = false;
+                } else if c == '/' && !in_bracket {
+                    idx += 1;
+                    closed = true;
+                    break;
+                }
+                idx += 1;
+            }
+            if !closed {
+                return false;
+            }
+            stripped.push(' ');
+            prev_sig = Some('/');
+            continue;
+        }
+        if ch == '`' {
+            return false;
+        }
+        if ch == '>' && chars.get(idx + 1) == Some(&'>') {
+            return false;
+        }
+        if ch == '|' {
+            if chars.get(idx + 1) == Some(&'|') {
+                stripped.push_str("||");
+                prev_sig = Some('|');
                 idx += 2;
                 continue;
             }
             return false;
         }
+        stripped.push(ch);
+        if !ch.is_whitespace() || ch == '\n' {
+            prev_sig = Some(ch);
+        }
         idx += 1;
     }
-    let lower = prog.to_ascii_lowercase();
-    for forbidden in ["@load", "@include", "/dev/tcp", "/dev/udp", "/inet/"] {
-        if lower.contains(forbidden) {
-            return false;
-        }
-    }
+    let lower = stripped.to_ascii_lowercase();
     for ident in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
         if matches!(ident, "system" | "getline" | "close" | "fflush") {
             return false;
         }
     }
-    // Reject `print` / `printf` statements containing `>` (which is file output redirection in awk).
+    // Reject `print` / `printf` statements containing unquoted top-level `>` (file output redirection in awk).
     for stmt in lower.split(|c| matches!(c, ';' | '\n' | '{' | '}')) {
         let s = stmt.trim();
-        if (s.starts_with("print ") || s.starts_with("printf ") || s.starts_with("printf("))
-            && s.contains('>')
-        {
+        let is_print = s == "print"
+            || s.starts_with("print ")
+            || s.starts_with("print\t")
+            || s.starts_with("print(")
+            || s.starts_with("printf ")
+            || s.starts_with("printf\t")
+            || s.starts_with("printf(");
+        if is_print && has_top_level_gt(s) {
             return false;
         }
     }
     true
+}
+
+fn has_top_level_gt(stmt: &str) -> bool {
+    let mut paren_depth = 0usize;
+    for ch in stmt.chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '>' if paren_depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn is_safe_git_config_override(kv: &str) -> bool {
+    let Some((raw_k, raw_v)) = kv.split_once('=') else {
+        return false;
+    };
+    let key = raw_k.trim().to_ascii_lowercase();
+    let val = raw_v.trim();
+    if key.starts_with("color.") && !key.contains(' ') && !val.contains('`') && !val.contains("$(") {
+        return true;
+    }
+    if key == "core.quotepath" {
+        return matches!(val.to_ascii_lowercase().as_str(), "true" | "false" | "on" | "off" | "0" | "1");
+    }
+    if key == "core.pager" {
+        return matches!(val, "cat" | "" | "/bin/cat");
+    }
+    false
 }
 
 fn is_readonly_safe_git_args(args: &[String], workspace_root: &Path) -> bool {
@@ -1614,9 +2135,24 @@ fn is_readonly_safe_git_args(args: &[String], workspace_root: &Path) -> bool {
         if !arg.starts_with('-') {
             break;
         }
-        if arg == "-c"
-            || arg.starts_with("-c")
-            || arg == "--config-env"
+        if arg == "-c" {
+            let Some(kv) = args.get(i + 1) else {
+                return false;
+            };
+            if !is_safe_git_config_override(kv) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(kv) = arg.strip_prefix("-c") {
+            if !is_safe_git_config_override(kv) {
+                return false;
+            }
+            i += 1;
+            continue;
+        }
+        if arg == "--config-env"
             || arg.starts_with("--config-env=")
             || arg == "--git-dir"
             || arg.starts_with("--git-dir=")
@@ -1737,7 +2273,28 @@ fn is_readonly_safe_git_args(args: &[String], workspace_root: &Path) -> bool {
                         | "edit"
                 )
             });
-            has_read && !has_write
+            if has_write {
+                return false;
+            }
+            if has_read {
+                return true;
+            }
+            // Allow bare read-only `git config [<scope-flags>] <key>` (strictly 1 positional arg).
+            let mut positional = 0usize;
+            let mut skip_next = false;
+            for a in sub_args {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                let s = a.as_str();
+                if matches!(s, "-f" | "--file" | "--blob" | "--type" | "--default") {
+                    skip_next = true;
+                } else if !s.starts_with('-') {
+                    positional += 1;
+                }
+            }
+            positional == 1
         }
         "branch" => {
             let mut has_list_flag = false;
@@ -2025,7 +2582,11 @@ pub fn primary_resource_pattern(tool_name: &str, args: &Value, workspace_root: &
 
 /// Persist an explicitly approved session target only when the policy can match it exactly.
 pub fn persist_session_target_approval(
-    store: &Store, session_id: &str, workspace: &Path, tool: &str, args: &Value,
+    store: &Store,
+    session_id: &str,
+    workspace: &Path,
+    tool: &str,
+    args: &Value,
 ) -> Result<(), StoreError> {
     if matches!(tool, "bash" | "pty_exec")
         && args["command"].as_str().is_some_and(|cmd| {
@@ -2037,31 +2598,49 @@ pub fn persist_session_target_approval(
     }
     if extract_file_paths(tool, args, workspace)
         .iter()
-        .any(|p| is_sensitive_path(p).is_some())
+        .any(|p| is_sensitive_path_in_workspace(p, workspace, tool).is_some())
     {
         return Ok(());
     }
     if let Some(resource) = primary_resource_pattern(tool, args, workspace) {
         let grant = DurablePermissionGrant::for_approval(
-            Some(session_id.to_owned()), workspace, tool, Some(resource),
+            Some(session_id.to_owned()),
+            workspace,
+            tool,
+            Some(resource),
         );
         persist_permission_grant(store, &grant)?;
+    } else if matches!(tool, "apply_patch" | "move_file") {
+        let resources = extract_resources(tool, args, workspace);
+        let mut seen = std::collections::HashSet::new();
+        for res in resources {
+            if res == tool || !seen.insert(res.clone()) {
+                continue;
+            }
+            let grant = DurablePermissionGrant::for_approval(
+                Some(session_id.to_owned()),
+                workspace,
+                tool,
+                Some(escape_glob_literal(&res)),
+            );
+            persist_permission_grant(store, &grant)?;
+        }
     }
     Ok(())
 }
 
 fn escape_glob_literal(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if matches!(ch, '*' | '?' | '[' | ']' | '{' | '}') {
-            out.push('[');
-            out.push(ch);
-            out.push(']');
-        } else {
-            out.push(ch);
-        }
+    let needs_exact = raw.len() > MAX_GLOB_PATTERN_BYTES
+        || raw.starts_with("exact:")
+        || raw.starts_with("bash_prefix:")
+        || raw
+            .chars()
+            .any(|ch| matches!(ch, '\\' | '*' | '?' | '[' | ']' | '{' | '}'));
+    if needs_exact {
+        format!("exact:{raw}")
+    } else {
+        raw.to_string()
     }
-    out
 }
 
 /// Authoritative merged permission policy for a session (serializable for `--resume`).
@@ -2241,11 +2820,17 @@ impl EffectivePolicy {
         let is_read_only_action = is_read_only_multi_action_tool(tool_name, args);
         let is_reversible_coordination = is_reversible_internal_action(tool_name, args);
 
+        let is_dry_run_preview = matches!(tool_name, "write_file" | "edit_file")
+            && args
+                .get("dry_run")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
         let resources = extract_resources(tool_name, args, workspace_root);
         let file_paths = extract_file_paths(tool_name, args, workspace_root);
         let sensitive_reason = file_paths
             .iter()
-            .find_map(|p| is_sensitive_path(p))
+            .find_map(|p| is_sensitive_path_in_workspace(p, workspace_root, tool_name))
             .or_else(|| {
                 if matches!(tool_name, "bash" | "pty_exec") {
                     args.get("command")
@@ -2281,6 +2866,7 @@ impl EffectivePolicy {
         let is_plan_mode_allowed = spec.read_only
             || is_git_read_only
             || is_read_only_action
+            || is_dry_run_preview
             || is_readonly_safe_shell
             || is_safe_subagent_delegation
             || matches!(
@@ -2324,6 +2910,15 @@ impl EffectivePolicy {
             match nola_tools::resolve_and_validate_workspace_path(raw, workspace_root) {
                 Ok(target) => {
                     let target_display = target.display().to_string();
+                    if path_within_workspace(workspace_root, &target) {
+                        return PermissionDecision {
+                            action: PermissionAction::Allow,
+                            reason: format!(
+                                "target workspace '{target_display}' is already within the active workspace"
+                            ),
+                            domain,
+                        };
+                    }
                     if self.profile == PermissionProfile::AllowAll {
                         return PermissionDecision {
                             action: PermissionAction::Allow,
@@ -2353,8 +2948,20 @@ impl EffectivePolicy {
 
         // Explicit rules: highest scope wins; within same scope Deny > Ask > Allow!
         // For Allow rules with a resource_pattern, EVERY extracted resource MUST match
-        // (so multi-target tools like move_file / read_many_files cannot smuggle an unallowed path).
+        // (or every resource must be covered by an Allow rule at that scope, with no equal/higher
+        // scope Deny/Ask rule matching any resource).
         // For Ask/Deny rules, ANY matching resource triggers the restriction.
+        let rule_matches_resource = |rule: &PermissionRule, rp: &str, res: &str| -> bool {
+            if let Some(prefix) = rp.strip_prefix("bash_prefix:") {
+                rule.action == PermissionAction::Allow
+                    && is_pty_exec_action
+                    && sensitive_reason.is_none()
+                    && cwd_within_workspace
+                    && bash_prefix_matches(prefix, res)
+            } else {
+                glob_matches(rp, res)
+            }
+        };
         let mut matched: Option<&PermissionRule> = None;
         for rule in &self.rules {
             if !tool_matches(&rule.tool_pattern, tool_name, domain) {
@@ -2363,10 +2970,11 @@ impl EffectivePolicy {
             if let Some(rp) = &rule.resource_pattern {
                 let res_matches = match rule.action {
                     PermissionAction::Allow => {
-                        !resources.is_empty() && resources.iter().all(|res| glob_matches(rp, res))
+                        !resources.is_empty()
+                            && resources.iter().all(|res| rule_matches_resource(rule, rp, res))
                     }
                     PermissionAction::Ask | PermissionAction::Deny => {
-                        resources.iter().any(|res| glob_matches(rp, res))
+                        resources.iter().any(|res| rule_matches_resource(rule, rp, res))
                     }
                 };
                 if !res_matches {
@@ -2387,6 +2995,54 @@ impl EffectivePolicy {
                 }
             };
         }
+        // Multi-resource Allow coverage (e.g., per-path durable session grants for multi-file
+        // `apply_patch` or `move_file`): allow only if EVERY resource is covered by a matching
+        // Allow rule and no equal/higher-scope Deny/Ask rule matched above.
+        let mut multi_resource_allow: Option<(RuleScope, &str)> = None;
+        if resources.len() > 1 {
+            let mut min_scope: Option<RuleScope> = None;
+            let mut covered_all = true;
+            let mut sample_pat = tool_name;
+            for res in &resources {
+                let best_for_res = self
+                    .rules
+                    .iter()
+                    .filter(|r| {
+                        r.action == PermissionAction::Allow
+                            && tool_matches(&r.tool_pattern, tool_name, domain)
+                            && r.resource_pattern
+                                .as_deref()
+                                .is_none_or(|rp| rule_matches_resource(r, rp, res))
+                    })
+                    .max_by_key(|r| r.scope);
+                match best_for_res {
+                    Some(r) => {
+                        sample_pat = r.tool_pattern.as_str();
+                        min_scope = Some(match min_scope {
+                            None => r.scope,
+                            Some(prev) => prev.min(r.scope),
+                        });
+                    }
+                    None => {
+                        covered_all = false;
+                        break;
+                    }
+                }
+            }
+            if covered_all {
+                if let Some(scope) = min_scope {
+                    let dominated = matched.is_some_and(|prev| {
+                        prev.scope > scope
+                            || (prev.scope == scope
+                                && action_strictness(prev.action)
+                                    >= action_strictness(PermissionAction::Allow))
+                    });
+                    if !dominated {
+                        multi_resource_allow = Some((scope, sample_pat));
+                    }
+                }
+            }
+        }
 
         // Security invariant: for FilesWrite & git worktree mutations, enforce workspace boundary
         // BEFORE Project/ProjectLocal Allow rules! Only AllowAll profile or an explicit
@@ -2404,6 +3060,8 @@ impl EffectivePolicy {
                     let explicit_user_override = matched.is_some_and(|r| {
                         r.action == PermissionAction::Allow
                             && matches!(r.scope, RuleScope::User | RuleScope::CliOverride)
+                    }) || multi_resource_allow.is_some_and(|(s, _)| {
+                        matches!(s, RuleScope::User | RuleScope::CliOverride)
                     });
                     let explicit_deny = matched.is_some_and(|r| r.action == PermissionAction::Deny);
                     if explicit_deny {
@@ -2420,6 +3078,19 @@ impl EffectivePolicy {
                         };
                     }
                 }
+            }
+        }
+
+        if let Some((scope, pat)) = multi_resource_allow {
+            let project_allow_blocked_by_guard = !matches!(scope, RuleScope::User | RuleScope::CliOverride)
+                && self.profile != PermissionProfile::AllowAll
+                && (sensitive_reason.is_some() || external_send);
+            if !project_allow_blocked_by_guard {
+                return PermissionDecision {
+                    action: PermissionAction::Allow,
+                    reason: format!("matched {:?} rule for '{}'", scope, pat),
+                    domain,
+                };
             }
         }
 
@@ -2472,6 +3143,7 @@ impl EffectivePolicy {
         if spec.read_only
             || is_git_read_only
             || is_read_only_action
+            || is_dry_run_preview
             || is_readonly_safe_shell
             || is_safe_subagent_delegation
             || is_reversible_coordination
@@ -2496,7 +3168,15 @@ impl EffectivePolicy {
         // Under `cautious`, creating a brand-new non-sensitive file inside the workspace is allowed
         // without prompting, while overwriting/modifying an existing file or deleting requires approval.
         // Using `symlink_metadata().is_err()` ensures even a broken symlink is treated as existing.
-        if matches!(tool_name, "write_file" | "append_file")
+        let is_pure_new_file_write = match tool_name {
+            "write_file" | "append_file" => true,
+            "apply_patch" => args
+                .get("patch")
+                .and_then(|v| v.as_str())
+                .is_some_and(is_apply_patch_pure_creation),
+            _ => false,
+        };
+        if is_pure_new_file_write
             && !write_paths.is_empty()
             && write_paths
                 .iter()
@@ -2548,7 +3228,7 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         "pty_exec" => matches!(action.as_str(), "list" | "read" | "screenshot"),
         "workspace_checkpoint" => matches!(action.as_str(), "list" | "diff"),
         "task_control" => matches!(action.as_str(), "" | "list" | "read" | "status" | "get" | "wait"),
-        "bash_control" => matches!(action.as_str(), "status" | "wait"),
+        "bash_control" => matches!(action.as_str(), "" | "status" | "wait"),
         "goal_manage" | "sop_manage" | "automation_manage" | "messaging_manage" => matches!(
             action.as_str(),
             "list" | "ls" | "get" | "read" | "show" | "status" | "inspect" | "history" | "logs"
@@ -2648,6 +3328,29 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "memory_save" | "codebase_index" | "code_memory_snapshot" | "skill_skip"
         | "goal_complete" | "sop_run_update" => true,
         "workspace_checkpoint" => action == "create",
+        "bash_control" => {
+            action == "stop"
+                && args
+                    .get("job_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| !id.trim().is_empty())
+        }
+        "pty_exec" => {
+            action == "close"
+                && args
+                    .get("session_id")
+                    .or_else(|| args.get("id"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| !id.trim().is_empty())
+        }
+        "task_control" => {
+            matches!(action.as_str(), "stop" | "send_message")
+                && args
+                    .get("task_id")
+                    .or_else(|| args.get("id"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| !id.trim().is_empty())
+        }
         "goal_manage" => matches!(
             action.as_str(),
             "create" | "add" | "new" | "update" | "edit" | "resume"
@@ -2742,6 +3445,9 @@ const MAX_GLOB_PATTERN_BYTES: usize = 512;
 const MAX_GLOB_WILDCARDS: usize = 8;
 
 fn glob_matches(pattern: &str, candidate: &str) -> bool {
+    if let Some(exact) = pattern.strip_prefix("exact:") {
+        return candidate == exact;
+    }
     if pattern.len() > MAX_GLOB_PATTERN_BYTES
         || pattern.bytes().filter(|&b| b == b'*').count() > MAX_GLOB_WILDCARDS
     {
@@ -2750,6 +3456,109 @@ fn glob_matches(pattern: &str, candidate: &str) -> bool {
     Glob::new(pattern)
         .map(|g| g.compile_matcher().is_match(candidate))
         .unwrap_or_else(|_| pattern == candidate)
+}
+
+/// Safely match a user-configured non-chaining bash prefix rule (e.g. `"cargo test"`).
+/// Rejects shell chaining (`;`, `&&`, `||`, `|`, `&`, `\n`), redirections (`<`, `>`), subshells,
+/// command substitutions, dangerous commands, and sensitive paths so `"cargo test"` can never
+/// match `"cargo test && rm -rf /"` or `"cargo test-evil"`.
+fn bash_prefix_matches(raw_prefix: &str, candidate: &str) -> bool {
+    let prefix = raw_prefix.trim();
+    let cmd = candidate.trim();
+    if prefix.is_empty() || cmd.is_empty() || cmd.contains('\0') {
+        return false;
+    }
+    if dangerous_shell_command_reason(cmd).is_some()
+        || bash_command_sensitive_reason(cmd).is_some()
+    {
+        return false;
+    }
+    // Reject unquoted chaining/redirection/subshell/substitution/newline metacharacters.
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                }
+            }
+            Some('"') => {
+                if ch == '\\' {
+                    if chars.next().is_none() {
+                        return false;
+                    }
+                } else if ch == '"' {
+                    quote = None;
+                } else if ch == '`' || (ch == '$' && chars.peek() == Some(&'(')) {
+                    return false;
+                }
+            }
+            Some(_) => unreachable!(),
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '\\' => {
+                    if chars.next().is_none() {
+                        return false;
+                    }
+                }
+                ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`' | '\n' | '\r' => return false,
+                '$' if chars.peek() == Some(&'(') => return false,
+                _ => {}
+            },
+        }
+    }
+    if quote.is_some() {
+        return false;
+    }
+    cmd == prefix
+        || cmd
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+fn is_apply_patch_pure_creation(patch: &str) -> bool {
+    let mut saw_create = false;
+    let mut saw_non_create = false;
+    let mut prev_was_dev_null = false;
+    for line in patch.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("*** Add File: ") {
+            saw_create = true;
+            prev_was_dev_null = false;
+            continue;
+        }
+        if trimmed.starts_with("*** Update File: ")
+            || trimmed.starts_with("*** Delete File: ")
+            || trimmed.starts_with("*** Move to: ")
+        {
+            saw_non_create = true;
+            prev_was_dev_null = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("--- ") {
+            let raw_tab = rest.split('\t').next().unwrap_or(rest).trim();
+            let unquoted = unquote_diff_path(raw_tab);
+            if unquoted == "/dev/null" {
+                prev_was_dev_null = true;
+            } else {
+                saw_non_create = true;
+                prev_was_dev_null = false;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            let raw_tab = rest.split('\t').next().unwrap_or(rest).trim();
+            let unquoted = unquote_diff_path(raw_tab);
+            if prev_was_dev_null && !unquoted.is_empty() && unquoted != "/dev/null" {
+                saw_create = true;
+            } else {
+                saw_non_create = true;
+            }
+            prev_was_dev_null = false;
+        }
+    }
+    saw_create && !saw_non_create
 }
 
 fn resolve_canonical_path(workspace_root: &Path, raw: &str) -> PathBuf {
@@ -2850,6 +3659,7 @@ fn tokenize_shell_command(cmd: &str) -> Vec<String> {
 
 fn extract_patch_raw_paths(patch: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for line in patch.lines() {
         let trimmed = line.trim();
         // Codex / Nola structured patch format (`*** Update File: path`, etc.),
@@ -2861,7 +3671,7 @@ fn extract_patch_raw_paths(patch: &str) -> Vec<String> {
             .or_else(|| trimmed.strip_prefix("*** Move to: "))
         {
             let cleaned = unquote_diff_path(rest.trim());
-            if !cleaned.is_empty() && cleaned != "/dev/null" {
+            if !cleaned.is_empty() && cleaned != "/dev/null" && seen.insert(cleaned.clone()) {
                 out.push(cleaned);
             }
             continue;
@@ -2883,7 +3693,7 @@ fn extract_patch_raw_paths(patch: &str) -> Vec<String> {
             .strip_prefix("a/")
             .or_else(|| unquoted.strip_prefix("b/"))
             .unwrap_or(&unquoted);
-        if !cleaned.is_empty() {
+        if !cleaned.is_empty() && seen.insert(cleaned.to_string()) {
             out.push(cleaned.to_string());
         }
     }
@@ -3010,6 +3820,12 @@ fn extract_file_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> V
 
 fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Vec<String> {
     let mut out = Vec::new();
+    let has_command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
     if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
         out.push(cmd.trim().to_string());
     }
@@ -3031,7 +3847,18 @@ fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Ve
     for key in ["path", "source", "destination", "target", "cwd", "worktree_path"] {
         if let Some(p) = args.get(key).and_then(|v| v.as_str()) {
             if !p.trim().is_empty() {
-                out.push(resolve_canonical_path(workspace_root, p).display().to_string());
+                let resolved = resolve_canonical_path(workspace_root, p);
+                // For `bash`/`pty_exec`, an in-workspace `cwd` should not turn a single-command
+                // invocation into a 2-resource list that breaks `primary_resource_pattern` and
+                // `resources.iter().all(...)` matching for session grants and prefix rules.
+                if key == "cwd"
+                    && matches!(tool_name, "bash" | "pty_exec")
+                    && has_command
+                    && path_within_workspace(workspace_root, &resolved)
+                {
+                    continue;
+                }
+                out.push(resolved.display().to_string());
             }
         }
     }
@@ -3102,6 +3929,20 @@ pub fn approval_target_key_for_workspace(
             .filter(|s| !s.is_empty())
         {
             return format!("cwd:{cwd}|command:{cmd}");
+        }
+    }
+
+    if tool_name == "apply_patch" {
+        if let Some(patch) = args.get("patch").and_then(|v| v.as_str()) {
+            let mut paths: Vec<String> = extract_patch_target_paths(patch, workspace_root)
+                .into_iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            paths.sort();
+            paths.dedup();
+            if !paths.is_empty() {
+                return format!("patch:{}", paths.join("|"));
+            }
         }
     }
 
@@ -3205,6 +4046,15 @@ pub fn classify_approval_metadata(
     let tool_lc = tool_name.trim().to_ascii_lowercase();
     let reason_lc = reason.to_ascii_lowercase();
 
+    let patch_paths = if tool_lc == "apply_patch" {
+        args.get("patch")
+            .and_then(|v| v.as_str())
+            .map(extract_patch_raw_paths)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let target_preview = [
         "command",
         "path",
@@ -3222,11 +4072,21 @@ pub fn classify_approval_metadata(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.chars().take(240).collect::<String>())
+    })
+    .or_else(|| {
+        if patch_paths.is_empty() {
+            None
+        } else {
+            Some(patch_paths.join(", ").chars().take(240).collect::<String>())
+        }
     });
 
-    let target_is_sensitive = target_preview
-        .as_deref()
-        .is_some_and(|p| is_sensitive_path(p).is_some())
+    let target_is_sensitive = patch_paths
+        .iter()
+        .any(|p| is_sensitive_path(p).is_some())
+        || target_preview
+            .as_deref()
+            .is_some_and(|p| patch_paths.is_empty() && is_sensitive_path(p).is_some())
         || (matches!(tool_lc.as_str(), "bash" | "pty_exec")
             && args
                 .get("command")

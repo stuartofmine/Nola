@@ -229,12 +229,41 @@ final class IOSHostPermissionSession {
                     clear(requestID: request.id)
                     throw CancellationError()
                 }
+                if Self.isTerminalPermissionResolutionError(error) {
+                    if activeRequest?.id == request.id {
+                        activeRequest = nil
+                        activeConversationID = nil
+                    }
+                    publish(request: nil, conversationID: nil, error: error.localizedDescription)
+                    throw error
+                }
                 // Do not expose a retryable failure until the next decision
                 // receiver exists. Either callback may synchronously retry.
                 pendingFailure = error
                 submissionError = error.localizedDescription
             }
         }
+    }
+
+    private static func isTerminalPermissionResolutionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if [404, 409, 410, 422].contains(nsError.code) {
+            return true
+        }
+        let message = error.localizedDescription.lowercased()
+        return message.contains("no longer pending")
+            || message.contains("already resolved")
+            || message.contains("expired")
+            || message.contains("not pending")
+            || message.contains("http 409")
+            || message.contains("(409)")
+            || message.contains("status 409")
+            || message.contains("http 410")
+            || message.contains("(410)")
+            || message.contains("http 404")
+            || message.contains("(404)")
+            || message.contains("http 422")
+            || message.contains("(422)")
     }
 
     func waitForDecision(

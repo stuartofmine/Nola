@@ -546,7 +546,7 @@ impl ToolHandler for ReadFileTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "read_file".into(),
-                description: "Read a UTF-8 text file by 1-based line range (start_line/end_line) or UTF-8 safe byte range (start_byte/max_bytes), or inspect DOCX (.docx), spreadsheets (.xlsx/.xls/.ods), PDFs (.pdf), audio, and images.".into(),
+                description: "Read UTF-8 text files (1-based line or byte ranges) or natively inspect images (PNG/JPEG/WebP/GIF as visual input), PDFs (.pdf, with page rendering), DOCX, spreadsheets (.xlsx/.xls/.ods), and audio.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -946,17 +946,31 @@ impl ToolHandler for EditFileTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "edit_file".into(),
-                description: "Replace exact text (or whitespace-tolerant block) in an existing file after reading it. Optional expected_replacements and replace_all.".into(),
+                description: "Replace exact text (or whitespace-tolerant block) in an existing file after reading it. Supports single edit (old_text/new_text) or atomic batch edits via `edits: [{old_text, new_text}]`.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "path": { "type": "string" },
-                        "old_text": { "type": "string" },
-                        "new_text": { "type": "string" },
+                        "old_text": { "type": "string", "description": "Exact text to replace (single-edit mode)" },
+                        "new_text": { "type": "string", "description": "Replacement text (single-edit mode)" },
+                        "edits": {
+                            "type": "array",
+                            "description": "Optional atomic batch of sequential edits [{old_text, new_text, replace_all?, expected_replacements?}]",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "old_text": { "type": "string" },
+                                    "new_text": { "type": "string" },
+                                    "replace_all": { "type": "boolean" },
+                                    "expected_replacements": { "type": "integer" }
+                                },
+                                "required": ["old_text", "new_text"]
+                            }
+                        },
                         "replace_all": { "type": "boolean", "description": "Replace all occurrences (default false)" },
                         "expected_replacements": { "type": "integer", "description": "Optional exact expected match count" }
                     },
-                    "required": ["path", "old_text", "new_text"]
+                    "required": ["path"]
                 }),
             },
             tier: ToolTier::Core,
@@ -969,20 +983,76 @@ impl ToolHandler for EditFileTool {
         let Some(raw_path) = args.get("path").and_then(|v| v.as_str()) else {
             return ToolExecutionResult::err_structured("missing_param", "missing required 'path'", None);
         };
-        let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'old_text'", None);
-        };
-        let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing required 'new_text'", None);
-        };
-        if old_text.is_empty() {
-            return ToolExecutionResult::err_structured("invalid_param", "old_text must be non-empty", None);
+        struct PendingEdit {
+            old_text: String,
+            new_text: String,
+            replace_all: bool,
+            expected: Option<usize>,
         }
-        let replace_all = args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
-        let expected = args
+        let default_replace_all = args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
+        let default_expected = args
             .get("expected_replacements")
             .and_then(|v| v.as_u64())
             .map(|n| n as usize);
+
+        let pending_edits: Vec<PendingEdit> = if let Some(arr) = args.get("edits").and_then(|v| v.as_array()) {
+            if arr.is_empty() {
+                return ToolExecutionResult::err_structured("invalid_param", "'edits' array must be non-empty", None);
+            }
+            let mut list = Vec::with_capacity(arr.len());
+            for (idx, item) in arr.iter().enumerate() {
+                let Some(old_t) = item.get("old_text").and_then(|v| v.as_str()) else {
+                    return ToolExecutionResult::err_structured(
+                        "missing_param",
+                        format!("edits[{idx}] missing required 'old_text'"),
+                        None,
+                    );
+                };
+                let Some(new_t) = item.get("new_text").and_then(|v| v.as_str()) else {
+                    return ToolExecutionResult::err_structured(
+                        "missing_param",
+                        format!("edits[{idx}] missing required 'new_text'"),
+                        None,
+                    );
+                };
+                if old_t.is_empty() {
+                    return ToolExecutionResult::err_structured(
+                        "invalid_param",
+                        format!("edits[{idx}].old_text must be non-empty"),
+                        None,
+                    );
+                }
+                list.push(PendingEdit {
+                    old_text: old_t.to_string(),
+                    new_text: new_t.to_string(),
+                    replace_all: item
+                        .get("replace_all")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(default_replace_all),
+                    expected: item
+                        .get("expected_replacements")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize),
+                });
+            }
+            list
+        } else {
+            let Some(old_text) = args.get("old_text").and_then(|v| v.as_str()) else {
+                return ToolExecutionResult::err_structured("missing_param", "missing required 'old_text' (or 'edits' array)", None);
+            };
+            let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
+                return ToolExecutionResult::err_structured("missing_param", "missing required 'new_text'", None);
+            };
+            if old_text.is_empty() {
+                return ToolExecutionResult::err_structured("invalid_param", "old_text must be non-empty", None);
+            }
+            vec![PendingEdit {
+                old_text: old_text.to_string(),
+                new_text: new_text.to_string(),
+                replace_all: default_replace_all,
+                expected: default_expected,
+            }]
+        };
 
         let path = resolve_path(&ctx.workspace_root, raw_path);
         if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
@@ -1057,11 +1127,52 @@ impl ToolHandler for EditFileTool {
             Err(FileCoverageError::RangeNotRead { .. }) => {}
         }
 
-        let (updated, replaced_count, match_mode, line_hint) =
-            match apply_text_edit(&original, old_text, new_text, replace_all, expected) {
-                Ok(v) => v,
-                Err(err_res) => return err_res,
-            };
+        let mut updated = original.clone();
+        let mut total_replaced = 0usize;
+        let mut last_match_mode = "exact";
+        let mut last_line_hint = json!({});
+        let mut edit_ranges = Vec::with_capacity(pending_edits.len());
+        let is_batch = pending_edits.len() > 1;
+        for (idx, edit) in pending_edits.iter().enumerate() {
+            match apply_text_edit(
+                &updated,
+                &edit.old_text,
+                &edit.new_text,
+                edit.replace_all,
+                edit.expected,
+            ) {
+                Ok((next_text, count, mode, hint)) => {
+                    updated = next_text;
+                    total_replaced += count;
+                    last_match_mode = mode;
+                    last_line_hint = hint.clone();
+                    edit_ranges.push(hint);
+                }
+                Err(mut err_res) => {
+                    if is_batch {
+                        if let nola_types::ToolModelPayload::Structured {
+                            ref mut model_data,
+                            ref mut ui_summary,
+                        } = err_res.payload
+                        {
+                            if let Some(obj) = model_data.as_object_mut() {
+                                obj.insert("failed_edit_index".into(), json!(idx));
+                                obj.insert("edits_applied_before_abort".into(), json!(0));
+                            }
+                            *ui_summary = format!("edits[{idx}] failed (atomic abort): {ui_summary}");
+                        }
+                    }
+                    return err_res;
+                }
+            }
+        }
+        let replaced_count = total_replaced;
+        let match_mode = last_match_mode;
+        let line_hint = if is_batch {
+            json!(edit_ranges)
+        } else {
+            last_line_hint
+        };
 
         let existing = ExistingFile {
             permissions: metadata.permissions(),
@@ -1390,36 +1501,68 @@ fn find_closest_match_snippet(original: &str, old_text: &str) -> Option<Value> {
     if orig_lines.is_empty() || needle_lines.is_empty() {
         return None;
     }
+    let tokenize = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        for tok in s.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            let lower = tok.to_ascii_lowercase();
+            if lower.len() >= 2 && !out.contains(&lower) {
+                out.push(lower);
+            }
+        }
+        out
+    };
+    let needle_toks: Vec<Vec<String>> = needle_lines.iter().map(|l| tokenize(l)).collect();
     let win = needle_lines.len().clamp(1, 15);
     let mut best_score = 0usize;
     let mut best_start = 0usize;
     for i in 0..orig_lines.len() {
         let end = (i + win).min(orig_lines.len());
         let mut score = 0usize;
-        for nl in &needle_lines {
-            if orig_lines[i..end].iter().any(|ol| {
+        for (nl_idx, nl) in needle_lines.iter().enumerate() {
+            let mut best_line_score = 0usize;
+            for ol in &orig_lines[i..end] {
                 let ot = ol.trim();
-                !ot.is_empty() && (ot == *nl || ot.contains(nl) || nl.contains(ot))
-            }) {
-                score += 2;
-            } else {
-                // Token overlap fallback for slight typos
-                let toks: Vec<&str> = nl.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|t| t.len() >= 3).collect();
-                if !toks.is_empty()
-                    && orig_lines[i..end]
-                        .iter()
-                        .any(|ol| toks.iter().filter(|&&t| ol.contains(t)).count() * 2 >= toks.len())
-                {
-                    score += 1;
+                if ot.is_empty() {
+                    continue;
+                }
+                let ls = if ot == *nl {
+                    100
+                } else if ot.contains(nl) || nl.contains(ot) {
+                    60
+                } else {
+                    let toks = &needle_toks[nl_idx];
+                    if toks.is_empty() {
+                        0
+                    } else {
+                        let ol_lower = ot.to_ascii_lowercase();
+                        let mut matched_weight = 0usize;
+                        let mut total_weight = 0usize;
+                        for tok in toks {
+                            let w = tok.len().min(12);
+                            total_weight += w;
+                            if ol_lower.contains(tok.as_str()) {
+                                matched_weight += w;
+                            }
+                        }
+                        if matched_weight * 3 >= total_weight && total_weight > 0 {
+                            (matched_weight * 50) / total_weight
+                        } else {
+                            0
+                        }
+                    }
+                };
+                if ls > best_line_score {
+                    best_line_score = ls;
                 }
             }
+            score += best_line_score;
         }
         if score > best_score {
             best_score = score;
             best_start = i;
         }
     }
-    if best_score == 0 {
+    if best_score < 12 {
         return None;
     }
     let ctx_start = best_start.saturating_sub(2);

@@ -543,6 +543,69 @@ impl ProtocolMediaLimits {
     }
 }
 
+/// Detect provider HTTP/wire rejections indicating that the target model or endpoint
+/// does not accept multimodal image inputs, enabling seamless single-source reactive
+/// downgrade across CLI, TUI, Web, Windows, macOS, iOS, and Android.
+pub fn is_image_input_unsupported_error(err: &LlmError) -> bool {
+    let body = match err {
+        LlmError::Status {
+            status: 400 | 415 | 422,
+            body,
+        } => body.as_str(),
+        LlmError::Wire(msg) => msg.as_str(),
+        _ => return false,
+    };
+    let lower = body.to_ascii_lowercase();
+    lower.contains("does not support image")
+        || lower.contains("not support image")
+        || lower.contains("image input is not supported")
+        || lower.contains("image_url")
+        || lower.contains("input_image")
+        || lower.contains("vision is not supported")
+        || lower.contains("not a multimodal")
+        || lower.contains("does not support multimodal")
+        || lower.contains("cannot read image")
+        || lower.contains("unknown variant `image`")
+        || (lower.contains("unsupported") && lower.contains("image"))
+        || (lower.contains("invalid content type") && lower.contains("image"))
+}
+
+/// Detect provider HTTP/wire rejections indicating that the target model or endpoint
+/// does not accept explicit sampling parameters (`temperature`, `top_p`, `top_k`),
+/// allowing the engine to strip them and retry automatically without failing the turn.
+pub fn is_sampling_parameter_unsupported_error(err: &LlmError) -> bool {
+    let body = match err {
+        LlmError::Status {
+            status: 400 | 422,
+            body,
+        } => body.as_str(),
+        LlmError::Wire(msg) => msg.as_str(),
+        _ => return false,
+    };
+    let lower = body.to_ascii_lowercase();
+    let mentions_param = lower.contains("temperature")
+        || lower.contains("top_p")
+        || lower.contains("topp")
+        || lower.contains("top_k")
+        || lower.contains("topk");
+    if !mentions_param {
+        return false;
+    }
+    lower.contains("unsupported")
+        || lower.contains("not support")
+        || lower.contains("does not support")
+        || lower.contains("unknown parameter")
+        || lower.contains("unrecognized")
+        || lower.contains("not allowed")
+        || lower.contains("only the default")
+        || lower.contains("cannot be specified")
+        || lower.contains("cannot both be specified")
+        || lower.contains("must not be set")
+        || lower.contains("invalid_request")
+        || lower.contains("invalid value")
+        || lower.contains("extra_forbidden")
+}
+
 /// Uniform wire adapter implemented by all supported LLM protocols.
 pub trait ProviderWireAdapter: Send + Sync {
     fn protocol(&self) -> ModelProtocol;

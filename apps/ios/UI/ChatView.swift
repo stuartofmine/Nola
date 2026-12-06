@@ -309,6 +309,9 @@ private struct ChatStatusBannersView: View {
     let loadFailure: ChatConversationLoadRecovery.Failure?
     let v2CompactionSummary: String?
     let pendingV2UserQuestion: ChatManager.V2UserQuestionPrompt?
+    var pendingHostPermissionRequest: HostAgentPermissionRequest? = nil
+    var onReviewPendingPermission: (() -> Void)? = nil
+    var onDismissPermissionError: (() -> Void)? = nil
     let hostPermissionSubmissionError: String?
     let remoteSubmissionPending: Bool
     let remoteRunNeedsResume: Bool
@@ -328,6 +331,7 @@ private struct ChatStatusBannersView: View {
         if let failure = loadFailure, failure.conversationID == currentConversationID { return true }
         if let summary = v2CompactionSummary, !summary.isEmpty { return true }
         if hasInteractiveCard { return true }
+        if pendingHostPermissionRequest != nil { return true }
         if let message = hostPermissionSubmissionError,
            !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil { return true }
@@ -438,6 +442,55 @@ private struct ChatStatusBannersView: View {
                 .padding(.vertical, 4)
             }
 
+            if let pendingPermission = pendingHostPermissionRequest {
+                HStack(spacing: 10) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.warningColor)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(NSLocalizedString(
+                            "chat.permission.sticky_banner.title",
+                            value: "Action required — Review permission",
+                            comment: "Sticky banner shown above composer when a permission prompt is pending"
+                        ))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(1)
+                        Text(pendingPermission.toolName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    if let onReviewPendingPermission {
+                        Button(action: onReviewPendingPermission) {
+                            Text(NSLocalizedString(
+                                "chat.permission.sticky_banner.review",
+                                value: "Review",
+                                comment: "Scroll to pending permission prompt"
+                            ))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.primaryColor)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 36)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.permission.sticky_banner.review")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(DesignTokens.warningColor.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                        .strokeBorder(DesignTokens.warningColor.opacity(0.32), lineWidth: 1)
+                )
+                .padding(.horizontal, DesignTokens.spacing_lg)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("chat.permission.sticky_banner")
+            }
+
             if let message = hostPermissionSubmissionError,
                !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 8) {
@@ -448,9 +501,20 @@ private struct ChatStatusBannersView: View {
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(3)
                         .truncationMode(.tail)
                     Spacer(minLength: 4)
+                    if let onDismissPermissionError {
+                        Button(action: onDismissPermissionError) {
+                            Image(systemName: "xmark")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 36, minHeight: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+                    }
                 }
                 .padding(.horizontal, DesignTokens.spacing_lg)
                 .padding(.vertical, 6)
@@ -806,6 +870,7 @@ struct ChatView: View {
 
     @State private var enableRetrieval: Bool = false
     @State private var permissionMode: IOSPermissionMode = .cautious
+    @State private var failedPermissionMode: IOSPermissionMode? = nil
     @State private var permissionApplicationStatus = "saved"
     @State private var permissionChangeID: UUID?
     @State private var currentConversationTitle: String = L10n.chatConversationDefaultTitle
@@ -2169,6 +2234,16 @@ struct ChatView: View {
                 loadFailure: conversationLoadRecovery.failure,
                 v2CompactionSummary: v2CompactionSummary,
                 pendingV2UserQuestion: pendingV2UserQuestion,
+                pendingHostPermissionRequest: displayedPermissionRequest,
+                onReviewPendingPermission: {
+                    if let targetID = activeAssistantMessageID ?? messages.last?.id {
+                        searchScrollTargetMessageID = targetID
+                    }
+                },
+                onDismissPermissionError: {
+                    hostPermissionSubmissionError = nil
+                    container.chatManager.hostPermissionSubmissionError = nil
+                },
                 hostPermissionSubmissionError: hostPermissionSubmissionError,
                 remoteSubmissionPending: remoteSubmissionPending,
                 remoteRunNeedsResume: remoteRunNeedsResume,
@@ -2272,6 +2347,10 @@ struct ChatView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 8))
         return layout {
+            if horizontalSizeClass == .compact {
+                chatTopBar(showsHistoryToggle: false, presentation: .model)
+                    .accessibilityIdentifier("chat.host.source_switcher")
+            }
             hostComposerButton(workspace, symbol: "folder", tab: .workspace,
                                identifier: "chat.host_workspace.pill")
                 .accessibilityValue(path)
@@ -2573,9 +2652,11 @@ struct ChatView: View {
     private func applyPermissionMode(_ mode: IOSPermissionMode) {
         guard permissionChangeID == nil else { return }
         let owner = container.chatManager.currentConversationId
+        let previousMode = permissionMode
         let changeID = UUID()
         permissionChangeID = changeID
         permissionMode = mode
+        failedPermissionMode = nil
         permissionApplicationStatus = "saving"
         Task { @MainActor in
             defer { if permissionChangeID == changeID { permissionChangeID = nil } }
@@ -2585,10 +2666,13 @@ struct ChatView: View {
                 try await container.chatManager.setPermissionModeForCurrentConversation(mode)
                 guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
                     selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
+                failedPermissionMode = nil
                 permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(conversationID: owner)
             } catch {
                 guard IOSPermissionChangeFence.matches(owner: owner, changeID: changeID,
                     selectedOwner: container.chatManager.currentConversationId, currentChangeID: permissionChangeID) else { return }
+                permissionMode = previousMode
+                failedPermissionMode = mode
                 permissionApplicationStatus = "failed"
                 attachmentImportMessage = error.localizedDescription
             }
@@ -2637,18 +2721,20 @@ struct ChatView: View {
             .accessibilityValue(permissionMode.title)
             .accessibilityIdentifier("chat.controls.permission")
 
-            Text(permissionApplicationStatusText)
-                .font(.caption)
-                .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor : .secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("chat.controls.permission.status")
+            if permissionApplicationStatus != "saved" {
+                Text(permissionApplicationStatusText)
+                    .font(.caption)
+                    .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor : .secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat.controls.permission.status")
+            }
 
             Spacer(minLength: 4)
 
             if permissionApplicationStatus == "failed" {
                 Button {
-                    applyPermissionMode(permissionMode)
+                    applyPermissionMode(failedPermissionMode ?? permissionMode)
                 } label: {
                     Text(NSLocalizedString("common.retry", value: "Retry", comment: "Retry saving permission mode"))
                         .font(.caption.weight(.semibold))
@@ -2667,10 +2753,7 @@ struct ChatView: View {
         VStack(spacing: 0) {
             chatComposer
                 .frame(maxWidth: 780)
-            if permissionApplicationStatus == "saving" || permissionApplicationStatus == "failed"
-                || (permissionApplicationStatus == "pending" && processingState.blocksInput) {
-                chatInputControlBar.frame(maxWidth: 760)
-            }
+            chatInputControlBar.frame(maxWidth: 760)
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
@@ -2820,7 +2903,7 @@ struct ChatView: View {
                 attachmentMessage: composerDrafts.persistenceError ?? attachmentImportMessage,
                 isImportingAttachments: isImportingAttachments,
                 isEditable: isEditable,
-                isGenerating: processingState.blocksInput && !inputText.hasPrefix("/"),
+                isGenerating: processingState.blocksInput && ComposerCommand.parse(inputText)?.command == nil,
                 focus: $composerFocused,
                 onBeginAttachFiles: beginAttachmentImport,
                 onRemoveAttachment: { id in
@@ -4076,7 +4159,8 @@ struct ChatView: View {
     private func loadConversationState(for convId: UUID?, reloadEditor: Bool = false) {
         conversationResponseStyle = convId.flatMap { container.chatManager.conversation(for: $0)?.promptResponseStyle }
         currentExecutionBackend = container.chatManager.conversation(for: convId)?.executionBackend ?? "nola"
-        permissionMode = container.chatManager.conversation(for: convId)?.permissionMode ?? .cautious
+        permissionMode = convId.flatMap { container.chatManager.conversation(for: $0)?.permissionMode } ?? container.chatManager.draftPermissionMode
+        failedPermissionMode = nil
         permissionChangeID = nil
         permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(conversationID: convId)
         let profile = container.chatManager.chatMemoryProfile()

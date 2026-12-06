@@ -1366,9 +1366,18 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
         }
     }
 
-    // Best-effort render requested page to PNG attachment when pdftoppm is installed
+    // Best-effort render requested page (or page 1 when single-page / sparse-text PDF)
+    // to a PNG attachment using pdftoppm, gs, or python3 PyMuPDF when installed.
+    let total_extracted_chars: usize = pages_text
+        .iter()
+        .filter_map(|p| p.get("text").and_then(Value::as_str))
+        .map(|s| s.trim().chars().count())
+        .sum();
+    let render_page = page
+        .filter(|&p| p >= 1 && p <= total_pages)
+        .or_else(|| (total_pages >= 1 && (total_pages == 1 || total_extracted_chars < 120)).then_some(1));
     let mut media = Vec::new();
-    if let Some(p) = page.filter(|&p| p >= 1 && p <= total_pages) {
+    if let Some(p) = render_page {
         if let Some(att) = try_render_pdf_page_png(path, p) {
             media.push(att);
         }
@@ -1384,14 +1393,21 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
         _ => format!("{total_pages} pages"),
     };
 
+    let mut payload = json!({
+        "path": path.display().to_string(),
+        "format": "pdf",
+        "total_pages": total_pages,
+        "extracted_pages": pages_text,
+        "rendered_page_images": media.len()
+    });
+    if media.is_empty() && total_extracted_chars < 120 {
+        payload["visual_hint"] = json!(
+            "PDF has sparse/no embedded text and no system PDF renderer (pdftoppm/gs/pymupdf) was found. Render page(s) to PNG and call read_file on the PNG to inspect visually."
+        );
+    }
+
     ToolExecutionResult::ok_structured(
-        json!({
-            "path": path.display().to_string(),
-            "format": "pdf",
-            "total_pages": total_pages,
-            "extracted_pages": pages_text,
-            "rendered_page_images": media.len()
-        }),
+        payload,
         format!("Read PDF {} ({page_summary})", path.display()),
     )
     .with_media(media)
@@ -1403,7 +1419,9 @@ fn try_render_pdf_page_png(path: &Path, page: usize) -> Option<MediaAttachment> 
         nola_types::new_id()
     ));
     let prefix = tmp.to_string_lossy().into_owned();
-    let ok = Command::new("pdftoppm")
+    let png_path = format!("{prefix}.png");
+
+    let mut rendered = Command::new("pdftoppm")
         .args([
             "-png",
             "-r",
@@ -1419,10 +1437,45 @@ fn try_render_pdf_page_png(path: &Path, page: usize) -> Option<MediaAttachment> 
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
-    if !ok {
+
+    if !rendered {
+        // Fallback 1: Ghostscript (`gs`)
+        rendered = Command::new("gs")
+            .args([
+                "-q",
+                "-dSAFER",
+                "-dBATCH",
+                "-dNOPAUSE",
+                "-sDEVICE=png16m",
+                "-r144",
+                &format!("-dFirstPage={page}"),
+                &format!("-dLastPage={page}"),
+                &format!("-sOutputFile={png_path}"),
+            ])
+            .arg(path)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+
+    if !rendered {
+        // Fallback 2: Python PyMuPDF (`fitz`) if installed in the environment
+        rendered = Command::new("python3")
+            .args([
+                "-c",
+                "import sys,fitz; d=fitz.open(sys.argv[1]); d[int(sys.argv[2])-1].get_pixmap(dpi=144).save(sys.argv[3])",
+            ])
+            .arg(path)
+            .arg(page.to_string())
+            .arg(&png_path)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+
+    if !rendered {
         return None;
     }
-    let png_path = format!("{prefix}.png");
     let bytes = fs::read(&png_path).ok()?;
     let _ = fs::remove_file(&png_path);
     Some(MediaAttachment {

@@ -923,9 +923,6 @@ struct MacSettingsView: View {
     @State private var userPreferences = MacAssistantPreferences.userPreferences
     @State private var retrievalEnabled = MacAssistantPreferences.retrievalEnabled
     @State private var memoryEnabled = MacAssistantPreferences.memoryEnabled
-    @State private var contextLimit = MacAssistantPreferences.contextLimit
-    @State private var usesCustomContextLimit = ![32_768, 65_536, 131_072, 200_000].contains(MacAssistantPreferences.contextLimit)
-    @FocusState private var contextLimitFocused: Bool
     @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = false
     @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
@@ -1382,11 +1379,6 @@ struct MacSettingsView: View {
         case .failed:
             return macSettingsText("mac.settings.server.failed", "Nola Server could not start")
         }
-    }
-
-    private func commitContextLimit() {
-        contextLimit = min(max(contextLimit, 16_384), 2_000_000)
-        MacAssistantPreferences.setContextLimit(contextLimit)
     }
 
     private var managedServerControlCard: some View {
@@ -3238,53 +3230,6 @@ struct MacSettingsView: View {
                     )
                 )
                 .toggleStyle(.macSwitch)
-            }
-            Section(macSettingsText("mac.settings.section.context_window", "Context Window")) {
-                Picker(
-                    macSettingsText("mac.settings.agent.context_default", "Default context window"),
-                    selection: Binding<Int>(
-                        get: {
-                            usesCustomContextLimit ? -1 : ([32_768, 65_536, 131_072, 200_000].contains(contextLimit) ? contextLimit : -1)
-                        },
-                        set: { value in
-                            if value == -1 {
-                                usesCustomContextLimit = true
-                            } else {
-                                usesCustomContextLimit = false
-                                contextLimit = value
-                                commitContextLimit()
-                            }
-                        }
-                    )
-                ) {
-                    Text(verbatim: "32K").tag(32_768)
-                    Text(verbatim: "64K").tag(65_536)
-                    Text(verbatim: "128K").tag(131_072)
-                    Text(verbatim: "200K").tag(200_000)
-                    Text(macSettingsText("mac.settings.agent.context_custom", "Custom")).tag(-1)
-                }
-                if usesCustomContextLimit {
-                    LabeledContent(macSettingsText("mac.settings.agent.tokens", "Tokens")) {
-                        TextField(macSettingsText("mac.settings.agent.tokens", "Tokens"), value: $contextLimit, format: .number)
-                            .frame(minWidth: 100, idealWidth: 120, maxWidth: 160)
-                            .multilineTextAlignment(.trailing)
-                            .focused($contextLimitFocused)
-                            .onSubmit {
-                                commitContextLimit()
-                            }
-                            .onChange(of: contextLimitFocused) { wasFocused, isFocused in
-                                if wasFocused && !isFocused {
-                                    commitContextLimit()
-                                }
-                            }
-                            .onDisappear {
-                                commitContextLimit()
-                            }
-                    }
-                    Text(macSettingsText("mac.settings.agent.context_commit", "Press Return to save. Supported range: 16,384–2,000,000 tokens."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
             Section(macSettingsText("mac.settings.section.long_term_memory", "Long-term Memory")) {
                 VStack(alignment: .leading, spacing: 7) {
