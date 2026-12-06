@@ -54,7 +54,8 @@ internal fun decodeWebHostChatHistory(
             add(SseEvent.V2PermissionRequested(it.getValue("requestId").jsonPrimitive.content,
                 it.getValue("tool").jsonPrimitive.content, it["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(), it["arguments"],
                 it["safe_review_text"]?.jsonPrimitive?.contentOrNull,
-                allowSessionGrant = it["allow_session_grant"]?.jsonPrimitive?.contentOrNull == "true"))
+                allowSessionGrant = it["allow_session_grant"]?.jsonPrimitive?.contentOrNull == "true",
+                suggestedPrefix = it["suggested_prefix"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { prefix -> prefix.isNotEmpty() }))
         }
         (progress["pendingQuestion"] as? JsonObject)?.let {
             add(SseEvent.V2UserQuestion(it.getValue("requestId").jsonPrimitive.content,

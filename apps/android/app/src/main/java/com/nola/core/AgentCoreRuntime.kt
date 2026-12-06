@@ -338,7 +338,7 @@ data class AgentActivePermissionPolicy(
     val profile: String,
 ) {
     init {
-        require(runId.isNotBlank() && configurationRevision > 0 && profile in setOf("cautious", "allow_all")) {
+        require(runId.isNotBlank() && configurationRevision > 0 && profile in setOf("workspace_auto", "cautious", "allow_all")) {
             "Invalid active permission policy"
         }
     }

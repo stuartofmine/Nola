@@ -2024,14 +2024,17 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 3. `/status`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission: cautious", m, t);
+    pty.wait_for("Permission: workspace_auto", m, t);
 
     let m = pty.send_command("/diff");
     pty.wait_for("Open a Git working tree", m, t);
 
-    // 4. `/allow cautious` & `/allow allow_all` & reject `/allow accept_edits`
+    // 4. `/allow cautious` & `/allow workspace_auto` & `/allow allow_all` & reject `/allow accept_edits`
     let m = pty.send_command("/allow cautious");
     pty.wait_for("Switched permission profile to 'cautious'", m, t);
+
+    let m = pty.send_command("/allow workspace_auto");
+    pty.wait_for("Switched permission profile to 'workspace_auto'", m, t);
 
     let m = pty.send_command("/allow allow_all");
     pty.wait_for("Switched permission profile to 'allow_all'", m, t);

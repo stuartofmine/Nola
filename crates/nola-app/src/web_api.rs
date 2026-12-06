@@ -66,15 +66,15 @@ pub fn conversation_knowledge_key(id: &str) -> String {
 }
 
 /// Strictly normalize any persisted or caller-supplied permission profile name to
-/// `"cautious"` or `"allow_all"`, defaulting unknown/legacy values to `"cautious"`.
+/// `"workspace_auto"`, `"cautious"`, or `"allow_all"`, defaulting unknown/legacy values to `"workspace_auto"`.
 pub fn normalize_permission_profile(raw: Option<&str>) -> &'static str {
     raw.and_then(|s| PermissionProfile::parse_strict(s).ok())
-        .unwrap_or(PermissionProfile::Cautious)
+        .unwrap_or(PermissionProfile::WorkspaceAuto)
         .as_canonical_str()
 }
 
 /// Read the host-wide default permission profile from KV `"agent_settings"`, falling back to
-/// `PermissionProfile::Cautious` when absent or invalid.
+/// `PermissionProfile::WorkspaceAuto` when absent or invalid.
 pub(crate) fn global_default_permission_profile(store: &Store) -> PermissionProfile {
     store
         .get_kv("agent_settings")
@@ -86,7 +86,104 @@ pub(crate) fn global_default_permission_profile(store: &Store) -> PermissionProf
                 .and_then(|p| p.as_str())
                 .and_then(|s| PermissionProfile::parse_strict(s).ok())
         })
-        .unwrap_or(PermissionProfile::Cautious)
+        .unwrap_or(PermissionProfile::WorkspaceAuto)
+}
+
+/// Persist an "Always allow" (`allow_always`) rule into KV `"permission_rules"`:
+/// - For `bash`/`pty_exec`: persists a safe non-chaining `bash_prefix:<prefix>` rule when
+///   `suggest_command_prefix` returns `Some`, or a narrow exact command rule otherwise.
+/// - For other tools: persists a narrow single-target resource rule.
+/// - Strictly refuses to persist rules for sensitive paths, protected workspace metadata,
+///   dangerous commands, or wildcard/unscoped targets.
+pub fn persist_always_allow_rule(
+    store: &Store,
+    workspace: &Path,
+    tool_name: &str,
+    args: &Value,
+) {
+    let meta = nola_engine::classify_approval_metadata(tool_name, args, "");
+    if !meta.allow_session_grant {
+        return;
+    }
+    let (tool_pattern, resource_pattern) = if matches!(tool_name, "bash" | "pty_exec") {
+        let Some(cmd) = args.get("command").and_then(|v| v.as_str()).map(str::trim) else {
+            return;
+        };
+        if cmd.is_empty()
+            || nola_engine::policy::bash_command_sensitive_reason(cmd).is_some()
+            || nola_engine::policy::dangerous_shell_command_reason(cmd).is_some()
+        {
+            return;
+        }
+        if let Some(prefix) = nola_engine::policy::suggest_command_prefix(cmd) {
+            ("bash".to_string(), format!("bash_prefix:{prefix}"))
+        } else if let Some(res) =
+            nola_engine::policy::primary_resource_pattern(tool_name, args, workspace)
+        {
+            (tool_name.to_string(), res)
+        } else {
+            return;
+        }
+    } else {
+        let Some(res) = nola_engine::policy::primary_resource_pattern(tool_name, args, workspace)
+        else {
+            return;
+        };
+        let raw_target = res.strip_prefix("exact:").unwrap_or(&res);
+        if nola_engine::is_sensitive_path(raw_target).is_some()
+            || nola_engine::is_protected_workspace_meta_path(Path::new(raw_target), workspace)
+                .is_some()
+        {
+            return;
+        }
+        (tool_name.to_string(), res)
+    };
+
+    let entry = json!({
+        "action": "allow",
+        "tool_pattern": tool_pattern,
+        "resource_pattern": resource_pattern,
+        "enabled": true,
+        "source": "allow_always",
+        "created_at_ms": now_ms(),
+    });
+    let _ = store.with_write_tx(|tx| {
+        let existing = tx.get_kv("permission_rules")?.unwrap_or_else(|| json!([]));
+        let mut updated = existing.clone();
+        let arr_opt = if updated.is_array() {
+            updated.as_array_mut()
+        } else if updated.get("rules").is_some_and(|v| v.is_array()) {
+            updated.get_mut("rules").and_then(|v| v.as_array_mut())
+        } else {
+            updated = json!([]);
+            updated.as_array_mut()
+        };
+        if let Some(arr) = arr_opt {
+            let duplicate = arr.iter().any(|item| {
+                item.get("enabled").and_then(|v| v.as_bool()) != Some(false)
+                    && item
+                        .get("action")
+                        .or_else(|| item.get("decision"))
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|a| a.eq_ignore_ascii_case("allow"))
+                    && item
+                        .get("tool_pattern")
+                        .or_else(|| item.get("tool"))
+                        .and_then(|v| v.as_str())
+                        == entry["tool_pattern"].as_str()
+                    && item
+                        .get("resource_pattern")
+                        .or_else(|| item.get("resource"))
+                        .and_then(|v| v.as_str())
+                        == entry["resource_pattern"].as_str()
+            });
+            if !duplicate {
+                arr.push(entry);
+                tx.set_kv("permission_rules", &updated)?;
+            }
+        }
+        Ok(())
+    });
 }
 
 /// Hydrate user-level permission rules from SQLite KV (`"agent_settings".bash_prefixes` and
@@ -2738,13 +2835,13 @@ mod tests {
         store.upsert_session(&sess).unwrap();
 
         let proj = conversation_configuration_json(&store, &sess);
-        assert_eq!(proj["permissionProfile"], "cautious");
+        assert_eq!(proj["permissionProfile"], "workspace_auto");
         assert!(proj["knowledge"].is_object());
         assert_eq!(proj["knowledge"]["keyPointsMarkdown"], "");
         assert_eq!(proj["knowledge"]["wikiMarkdown"], "");
         assert!(proj["knowledge"]["entries"].is_array());
 
-        // Known profile (`allow_all`) is preserved; removed/unknown profile normalizes to cautious
+        // Known profiles (`allow_all`, `cautious`) are preserved; removed/unknown normalize to workspace_auto
         store
             .set_kv(
                 &session_meta_key("conv-1"),
@@ -2754,6 +2851,17 @@ mod tests {
         let proj2 = conversation_configuration_json(&store, &sess);
         assert_eq!(proj2["permissionProfile"], "allow_all");
 
+        store
+            .set_kv(
+                &session_meta_key("conv-1"),
+                &json!({"permissionProfile": "cautious"}),
+            )
+            .unwrap();
+        assert_eq!(
+            conversation_configuration_json(&store, &sess)["permissionProfile"],
+            "cautious"
+        );
+
         for rejected in ["accept_edits", "unknown_legacy_mode"] {
             store
                 .set_kv(
@@ -2762,7 +2870,7 @@ mod tests {
                 )
                 .unwrap();
             let proj3 = conversation_configuration_json(&store, &sess);
-            assert_eq!(proj3["permissionProfile"], "cautious");
+            assert_eq!(proj3["permissionProfile"], "workspace_auto");
         }
     }
 
@@ -3742,7 +3850,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             session_to_conversation_json(&store, &sess)["permissionProfile"],
-            "cautious"
+            "workspace_auto"
         );
 
         // apply_store_user_permission_rules hydrates bash_prefixes (safely) + KV permission_rules.
@@ -3758,7 +3866,10 @@ mod tests {
                 }),
             )
             .unwrap();
-        let mut policy = nola_engine::EffectivePolicy::default();
+        let mut policy = nola_engine::EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            ..Default::default()
+        };
         apply_store_user_permission_rules(&store, &mut policy);
         let reg = nola_tools::ToolRegistry::with_builtin_tools();
         let bash_spec = reg.get("bash").unwrap().spec();
@@ -3786,6 +3897,94 @@ mod tests {
                 .evaluate(&fetch_spec, &json!({"url": "https://example.com"}), dir.path())
                 .action,
             nola_types::PermissionAction::Deny
+        );
+    }
+
+    #[test]
+    fn allow_always_persists_bash_prefix_rule_and_auto_allows_in_new_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let store = Store::open_in_memory().unwrap();
+        let reg = nola_tools::ToolRegistry::with_builtin_tools();
+        let bash_spec = reg.get("bash").unwrap().spec();
+
+        // 1. Persist `allow_always` for `cargo test -p nola-types` -> stores `bash_prefix:cargo test`.
+        persist_always_allow_rule(
+            &store,
+            ws,
+            "bash",
+            &json!({"command": "cargo test -p nola-types --lib"}),
+        );
+        let stored_rules = store.get_kv("permission_rules").unwrap().unwrap();
+        let arr = stored_rules.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["tool_pattern"], "bash");
+        assert_eq!(arr[0]["resource_pattern"], "bash_prefix:cargo test");
+        assert_eq!(arr[0]["action"], "allow");
+
+        // Deduplicates repeated calls for same prefix
+        persist_always_allow_rule(
+            &store,
+            ws,
+            "bash",
+            &json!({"command": "cargo test -p nola-engine"}),
+        );
+        assert_eq!(
+            store
+                .get_kv("permission_rules")
+                .unwrap()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 2. Refuses to persist dangerous commands, sensitive paths, or protected meta-paths!
+        persist_always_allow_rule(&store, ws, "bash", &json!({"command": "rm -rf target"}));
+        persist_always_allow_rule(&store, ws, "bash", &json!({"command": "cat .env"}));
+        persist_always_allow_rule(
+            &store,
+            ws,
+            "write_file",
+            &json!({"path": ".git/hooks/pre-commit"}),
+        );
+        assert_eq!(
+            store
+                .get_kv("permission_rules")
+                .unwrap()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "dangerous/sensitive/protected-meta targets must never be persisted by allow_always"
+        );
+
+        // 3. A brand-new conversation (even in strict Cautious mode!) auto-allows future commands
+        //    matching the persisted prefix, while still asking on chained or different commands!
+        let mut new_conv_policy = nola_engine::EffectivePolicy {
+            profile: PermissionProfile::Cautious,
+            ..Default::default()
+        };
+        apply_store_user_permission_rules(&store, &mut new_conv_policy);
+        assert_eq!(
+            new_conv_policy
+                .evaluate(&bash_spec, &json!({"command": "cargo test --workspace"}), ws)
+                .action,
+            nola_types::PermissionAction::Allow
+        );
+        assert_eq!(
+            new_conv_policy
+                .evaluate(&bash_spec, &json!({"command": "cargo test && id"}), ws)
+                .action,
+            nola_types::PermissionAction::Ask
+        );
+        assert_eq!(
+            new_conv_policy
+                .evaluate(&bash_spec, &json!({"command": "cargo publish"}), ws)
+                .action,
+            nola_types::PermissionAction::Ask
         );
     }
 }

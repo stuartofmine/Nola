@@ -725,6 +725,7 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
     let mcpDescriptorData: Data?
     let taskID: String?
     let subagentName: String?
+    let suggestedPrefix: String?
 
     init(
         id: String,
@@ -749,7 +750,8 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         safeReviewText: String? = nil,
         mcpDescriptorData: Data? = nil,
         taskID: String? = nil,
-        subagentName: String? = nil
+        subagentName: String? = nil,
+        suggestedPrefix: String? = nil
     ) {
         self.id = id
         self.allowConversation = allowConversation
@@ -774,6 +776,7 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         self.mcpDescriptorData = mcpDescriptorData
         self.taskID = taskID
         self.subagentName = subagentName
+        self.suggestedPrefix = suggestedPrefix
     }
 
     func decision(
@@ -827,8 +830,17 @@ nonisolated enum MacPermissionResolution: Sendable {
     var payload: [String: Any] {
         switch self {
         case .authorization(let allow, let scope):
-            return ["type": "authorization", "decision": allow
-                ? (scope == .conversation ? "allow_conversation" : "allow_once") : "deny"]
+            let decision: String
+            if !allow {
+                decision = "deny"
+            } else {
+                switch scope {
+                case .once: decision = "allow_once"
+                case .conversation: decision = "allow_conversation"
+                case .always: decision = "allow_always"
+                }
+            }
+            return ["type": "authorization", "decision": decision]
         case .provideInstruction(let instruction):
             return ["type": "intervention", "intervention": [
                 "type": "provide_instruction", "instruction": instruction
@@ -895,9 +907,19 @@ nonisolated struct MacRemoteTaskProjectionEvent: Sendable {
 nonisolated enum MacPermissionGrantScope: String, Sendable {
     case once
     case conversation
+    case always
+
+    var wireScope: String {
+        switch self {
+        case .once: return "once"
+        case .conversation: return "session"
+        case .always: return "always"
+        }
+    }
 }
 
 nonisolated enum MacPermissionMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case workspaceAuto = "workspace_auto"
     case cautious
     case allowAll = "allow_all"
 
@@ -905,6 +927,7 @@ nonisolated enum MacPermissionMode: String, CaseIterable, Identifiable, Codable,
 
     var title: String {
         switch self {
+        case .workspaceAuto: return String(localized: "Workspace Auto", table: "Permissions")
         case .cautious: return String(localized: "Cautious", table: "Permissions")
         case .allowAll: return String(localized: "Allow All")
         }
@@ -912,6 +935,8 @@ nonisolated enum MacPermissionMode: String, CaseIterable, Identifiable, Codable,
 
     var detail: String {
         switch self {
+        case .workspaceAuto:
+            return String(localized: "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.", table: "Permissions")
         case .cautious:
             return String(localized: "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.", table: "Permissions")
         case .allowAll:
@@ -926,7 +951,8 @@ nonisolated enum MacPermissionMode: String, CaseIterable, Identifiable, Codable,
     private var rank: Int {
         switch self {
         case .cautious: return 0
-        case .allowAll: return 1
+        case .workspaceAuto: return 1
+        case .allowAll: return 2
         }
     }
 
@@ -940,10 +966,10 @@ nonisolated enum MacPermissionMode: String, CaseIterable, Identifiable, Codable,
     var autoApprovesReversibleWork: Bool { true }
 
     static func configured(_ value: String?) throws -> Self {
-        guard let value else { return .cautious }
+        guard let value else { return .workspaceAuto }
         guard let mode = Self(rawValue: value) else {
             throw DecodingError.dataCorrupted(.init(codingPath: [],
-                debugDescription: "Permission mode must be cautious or allow_all."))
+                debugDescription: "Permission mode must be workspace_auto, cautious, or allow_all."))
         }
         return mode
     }
@@ -3692,7 +3718,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 conversationID: permissionRequest.sessionID,
                 requestID: permissionRequest.id,
                 allow: allow,
-                scope: scope == .conversation ? "session" : "once",
+                scope: scope.wireScope,
                 configuration: configuration
             )
             return
@@ -3758,7 +3784,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         var decisionPayload = decision.payload
         if case .authorization(let allow, let scope) = decision.resolution {
             decisionPayload["allow"] = allow
-            decisionPayload["scope"] = scope == .conversation ? "session" : "once"
+            decisionPayload["scope"] = scope.wireScope
         }
         let envelope = try encrypt(
             decisionPayload,
@@ -4263,6 +4289,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         let review = text.utf8.count <= 32_768 ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let rawArgs = object["args"] as? [String: Any]
         let arguments = rawArgs.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
+        let rawPrefix = (object["suggested_prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suggestedPrefix = rawPrefix?.isEmpty == false ? rawPrefix : nil
         return MacRemotePermissionRequest(
             id: id,
             allowConversation: allowConversation,
@@ -4285,7 +4313,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             toolCatalogEvidence: toolCatalogEvidence,
             safeReviewText: review,
             taskID: (object["task_id"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-            subagentName: ((object["subagent_name"] as? String) ?? (object["agent_name"] as? String)).flatMap { $0.isEmpty ? nil : $0 }
+            subagentName: ((object["subagent_name"] as? String) ?? (object["agent_name"] as? String)).flatMap { $0.isEmpty ? nil : $0 },
+            suggestedPrefix: suggestedPrefix
         )
     }
 
@@ -4525,6 +4554,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 return text
             }()
             let clientID = (try? configurationStore.clientID()) ?? "nola-macos"
+            let rawPrefix = (object["suggested_prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let suggestedPrefix = rawPrefix?.isEmpty == false ? rawPrefix : nil
             let request = MacRemotePermissionRequest(
                 id: requestID,
                 allowConversation: object["allow_session_grant"] as? Bool == true,
@@ -4538,7 +4569,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 callID: requestID,
                 reason: reason,
                 message: reason.isEmpty ? "Allow \(tool)?" : reason,
-                expiresAt: nil
+                expiresAt: nil,
+                suggestedPrefix: suggestedPrefix
             )
             return MacLocalAgentEvent(
                 kind: .permissionRequested,

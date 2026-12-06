@@ -3243,19 +3243,15 @@ pub fn dispatch_command(
                 .get("scope")
                 .and_then(|v| v.as_str())
                 .unwrap_or_else(|| {
-                    if args
+                    match args
                         .get("decision")
                         .and_then(|v| v.as_str())
-                        .is_some_and(|d| {
-                            matches!(
-                                d.trim().to_ascii_lowercase().as_str(),
-                                "allow_conversation" | "allow_session" | "allow_always"
-                            )
-                        })
+                        .map(|d| d.trim().to_ascii_lowercase())
+                        .as_deref()
                     {
-                        "session"
-                    } else {
-                        "once"
+                        Some("allow_always") => "always",
+                        Some("allow_conversation" | "allow_session") => "session",
+                        _ => "once",
                     }
                 });
             let interactions = crate::shared_conversation_runtime().interactions();
@@ -3265,7 +3261,37 @@ pub fn dispatch_command(
                     let resolution = nola_engine::runtime::ApprovalResolution::from_allow_and_scope(
                         allow, scope,
                     );
+                    let pending_info =
+                        if resolution == nola_engine::runtime::ApprovalResolution::AllowAlways {
+                            interactions.peek_approval(conv_id, wait_id)
+                        } else {
+                            None
+                        };
                     resolved = interactions.resolve_approval(conv_id, wait_id, resolution);
+                    if resolved {
+                        if let Some((tool_name, tool_args, true)) = pending_info {
+                            let ws = store
+                                .get_session(conv_id)
+                                .ok()
+                                .flatten()
+                                .map(|s| PathBuf::from(&s.workspace_root))
+                                .filter(|p| p.is_dir())
+                                .unwrap_or_else(|| suite.workspace_root.clone());
+                            crate::web_api::persist_always_allow_rule(
+                                store,
+                                &ws,
+                                &tool_name,
+                                &tool_args,
+                            );
+                            let _ = nola_engine::policy::persist_session_target_approval(
+                                store,
+                                conv_id,
+                                &ws,
+                                &tool_name,
+                                &tool_args,
+                            );
+                        }
+                    }
                 }
                 if !resolved {
                     resolved = interactions.resolve_question(Some(conv_id), wait_id, answer);
@@ -4001,7 +4027,7 @@ pub fn dispatch_command(
                     let _ = store.set_kv(&format!("conv_perm:{id}"), &json!(canonical));
                 }
                 Some(None) => {
-                    meta["permissionProfile"] = json!("cautious");
+                    meta["permissionProfile"] = json!("workspace_auto");
                     let _ = store.set_kv(&format!("conv_perm:{id}"), &Value::Null);
                 }
                 None => {}
@@ -4163,7 +4189,7 @@ pub fn dispatch_command(
                 .map_err(|e| ("storage_error", e.to_string()))?;
             let perm_override = match validated_perm {
                 Some(Some(canonical)) => Some(canonical),
-                Some(None) => Some("cautious"),
+                Some(None) => Some("workspace_auto"),
                 None => None,
             };
             crate::runtime_state::sync_control_state_after_legacy_write(

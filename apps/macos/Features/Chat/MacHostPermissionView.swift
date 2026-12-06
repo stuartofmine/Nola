@@ -8,6 +8,7 @@ struct MacHostPermissionCard: View {
     let request: MacRemotePermissionRequest
     let allowOnce: () -> Void
     let allowConversation: () -> Void
+    var allowAlways: (() -> Void)? = nil
     let deny: () -> Void
     let isResolving: Bool
     let provideInstruction: @MainActor (String) async throws -> Void
@@ -267,6 +268,14 @@ struct MacHostPermissionCard: View {
     }
 
     @ViewBuilder
+    private var alwaysAllowTitle: String {
+        if let prefix = request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !prefix.isEmpty {
+            return String(format: String(localized: "Always Allow \"%@\"", table: "Permissions"), prefix)
+        }
+        return String(localized: "Always Allow", table: "Permissions")
+    }
+
     private var permissionActions: some View {
         if isResolving {
             HStack(spacing: 8) {
@@ -287,6 +296,16 @@ struct MacHostPermissionCard: View {
             .accessibilityIdentifier("chat.permission.allow-once")
 
             if request.allowConversation {
+                if let allowAlways {
+                    permissionOptionRow(
+                        title: alwaysAllowTitle,
+                        symbol: "checkmark.seal",
+                        isPrimary: false,
+                        isDestructive: false,
+                        action: allowAlways
+                    )
+                    .accessibilityIdentifier("chat.permission.allow-always")
+                }
                 permissionOptionRow(
                     title: String(localized: "Allow in Conversation"),
                     symbol: "checkmark.shield",

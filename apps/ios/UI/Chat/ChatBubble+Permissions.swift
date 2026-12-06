@@ -185,6 +185,41 @@ struct HostPermissionDecisionCard: View {
                 if showAllowConv {
                     Button {
                         NolaHaptics.success()
+                        onPermissionDecision(request.id, .allowAlways)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.seal")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Text(permissionAllowAlwaysTitle(for: request))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(DesignTokens.choiceFillColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.nolaTactileControl)
+                    .disabled(!request.canApprove)
+                    .accessibilityIdentifier("chat.permission.allow_always")
+
+                    Button {
+                        NolaHaptics.success()
                         onPermissionDecision(request.id, .allowConversation)
                     } label: {
                         HStack(spacing: 10) {
@@ -407,6 +442,23 @@ struct HostPermissionDecisionCard: View {
             }
 
         }
+    }
+
+    private func permissionAllowAlwaysTitle(for request: HostAgentPermissionRequest) -> String {
+        if let prefix = request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !prefix.isEmpty {
+            let format = NSLocalizedString(
+                "chat.host_tool.permission.allow_always_prefix",
+                value: "Always Allow \"%@\"",
+                comment: "Always allow matching command prefix"
+            )
+            return String(format: format, prefix)
+        }
+        return NSLocalizedString(
+            "chat.host_tool.permission.allow_always",
+            value: "Always Allow",
+            comment: "Always allow matching permission rule"
+        )
     }
 
     private func permissionAllowTitle(for request: HostAgentPermissionRequest) -> String {

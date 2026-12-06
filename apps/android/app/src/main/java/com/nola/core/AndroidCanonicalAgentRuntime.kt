@@ -822,7 +822,7 @@ internal fun validateControlPermissionProjection(response: JsonObject, conversat
         require(policy.keys == setOf("run_id", "configuration_revision", "profile") &&
             policy["run_id"] == JsonPrimitive(runId) && policy["run_id"] == owner["active_turn_id"] &&
             (policy["configuration_revision"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0) > 0 &&
-            policy["profile"]?.jsonPrimitive?.content in setOf("cautious", "allow_all")) {
+            policy["profile"]?.jsonPrimitive?.content in setOf("workspace_auto", "cautious", "allow_all")) {
             "Active permission policy belongs to another Run or invalid configuration"
         }
     }

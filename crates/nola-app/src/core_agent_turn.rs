@@ -649,7 +649,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .and_then(|v| v.as_str())
         .unwrap_or(&control_state.permission_profile);
     let permission_profile =
-        PermissionProfile::parse_strict(profile_str).unwrap_or(PermissionProfile::Cautious);
+        PermissionProfile::parse_strict(profile_str).unwrap_or(PermissionProfile::WorkspaceAuto);
 
     let max_steps = obj
         .get("max_steps")

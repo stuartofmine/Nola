@@ -29,7 +29,7 @@ struct MacComposerDisplayState: Equatable {
     let isVisiblyRunning: Bool
     var reasoningOptions: [String] = []
     var reasoningPreference: String = "automatic"
-    var permissionMode: MacPermissionMode = .cautious
+    var permissionMode: MacPermissionMode = .workspaceAuto
     var isPlanMode: Bool = false
     var permissionConfigurationState: MacPermissionConfigurationState = .draft
     var activePermissionMode: MacPermissionMode? = nil

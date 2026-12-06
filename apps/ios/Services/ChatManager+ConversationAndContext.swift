@@ -39,7 +39,7 @@ extension ChatManager {
             newlyCreatedConversationID = conv.id
             defer { newlyCreatedConversationID = nil }
             let pendingDraftMode = draftPermissionMode
-            if pendingDraftMode != .cautious {
+            if pendingDraftMode != .workspaceAuto {
                 if let expectedRevision = conv.configurationRevision,
                    let permissionStore = store as? any ConversationPermissionStore {
                     try? permissionStore.setConversationPermission(.init(
@@ -69,7 +69,7 @@ extension ChatManager {
                 session.currentExecutionBackend = conv.executionBackend
                 session.knownUnsubmittedConversationID = conv.id
                 session.currentConversationId = conv.id
-                if pendingDraftMode != .cautious {
+                if pendingDraftMode != .workspaceAuto {
                     session.permissionCommittedModes[conv.id] = pendingDraftMode
                 }
                 conversationExecutions[conv.id] = session

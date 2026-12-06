@@ -1220,6 +1220,12 @@ fn ffi_second_pass_contracts_context_expert_updater_mcp_and_child_pump() {
     );
     assert_eq!(
         parse_child_permission_resolution(&json!({
+            "response": {"type": "permission_resolved", "resolution": {"decision": "allow_always"}}
+        })),
+        nola_engine::runtime::ApprovalResolution::AllowAlways
+    );
+    assert_eq!(
+        parse_child_permission_resolution(&json!({
             "response": {"type": "permission_resolved", "resolution": {"decision": "allow_once"}}
         })),
         nola_engine::runtime::ApprovalResolution::AllowOnce

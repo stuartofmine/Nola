@@ -498,6 +498,7 @@ data class HostAgentPermissionRequest(
     val permissionInstructions: List<com.nola.core.AgentPermissionInstruction> = emptyList(),
     val safeReviewText: String? = null,
     val supportsIntervention: Boolean = false,
+    val suggestedPrefix: String? = null,
 )
 
 /** Current Core timestamp contract. Numeric historical payloads are rejected. */

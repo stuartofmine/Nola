@@ -171,7 +171,7 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         externalSessionID: String? = nil,
         inputOrigin: String = "interactive_user",
         memoryEnabled: Bool = false,
-        permissionMode: MacPermissionMode = .cautious,
+        permissionMode: MacPermissionMode = .workspaceAuto,
         isPlanMode: Bool = false,
         databaseURLOverride: URL? = nil,
         appEnvironment: MacAppEnvironment = .shared,
@@ -1609,10 +1609,22 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             switch decision.resolution {
             case .authorization(let allow, let scope):
                 v2Payload["allow"] = allow
-                v2Payload["decision"] = allow
-                    ? (scope == .conversation ? "allow_session" : "allow_once")
-                    : "deny"
-                v2Payload["scope"] = scope == .conversation ? "session" : "once"
+                if !allow {
+                    v2Payload["decision"] = "deny"
+                    v2Payload["scope"] = "once"
+                } else {
+                    switch scope {
+                    case .once:
+                        v2Payload["decision"] = "allow_once"
+                        v2Payload["scope"] = "once"
+                    case .conversation:
+                        v2Payload["decision"] = "allow_session"
+                        v2Payload["scope"] = "session"
+                    case .always:
+                        v2Payload["decision"] = "allow_always"
+                        v2Payload["scope"] = "always"
+                    }
+                }
             case .provideInstruction:
                 throw MacPermissionInstructionError.unsupported
             }
@@ -2777,7 +2789,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         if let operation = request.editedResendOperationID, let frozen = request.editedResendModel {
             guard request.submissionID == operation, request.contextComponents.allSatisfy({ $0.kind == "main_expert_selection" }),
                   request.attachmentURLs.isEmpty, request.externalSessionID == nil,
-                  request.permissionMode == .cautious,
+                  request.permissionMode != .allowAll,
                   case .object(let generation) = frozen.generation,
                   case .object(let primary) = frozen.primary else { throw MacEditedResendError.sourceUnavailable }
             payload["edited_resend_operation_id"] = operation
@@ -3018,7 +3030,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
     private func runtimeEnvironment(
         projectURL: URL,
-        permissionMode: MacPermissionMode = .cautious,
+        permissionMode: MacPermissionMode = .workspaceAuto,
         appEnvironment: MacAppEnvironment = .shared
     ) -> [String: String] {
         var environment = appEnvironment.processEnvironment(projectURL: projectURL)
@@ -3290,6 +3302,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 }
                 return text
             }()
+            let rawPrefix = (object["suggested_prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let suggestedPrefix = rawPrefix?.isEmpty == false ? rawPrefix : nil
             let request = MacRemotePermissionRequest(
                 id: requestID,
                 allowConversation: object["allow_session_grant"] as? Bool == true,
@@ -3303,7 +3317,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 callID: requestID,
                 reason: reason,
                 message: reason.isEmpty ? "Allow \(tool)?" : reason,
-                expiresAt: nil
+                expiresAt: nil,
+                suggestedPrefix: suggestedPrefix
             )
             return MacLocalAgentEvent(
                 kind: .permissionRequested,
@@ -3631,7 +3646,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
             },
             taskID: taskID,
-            subagentName: subagentName
+            subagentName: subagentName,
+            suggestedPrefix: optionalString(in: object, keys: ["suggested_prefix"])
         )
         return MacLocalAgentEvent(
             kind: .permissionRequested,

@@ -1755,6 +1755,8 @@
 "chat.host_tool.screenshot_warning" = "Screenshot warning: %@";
 "chat.host_tool.permission.allow_once" = "Allow this operation once";
 "chat.host_tool.permission.allow_conversation" = "Allow in this conversation";
+"chat.host_tool.permission.allow_always" = "Always Allow";
+"chat.host_tool.permission.allow_always_prefix" = "Always Allow \"%@\"";
 "chat.host_tool.permission.args_prefix" = "Arguments:";
 "chat.host_tool.permission.hint" = "This will run a real tool on the Web host. For sensitive actions involving login, authorization, credentials, or deletion, only one-time confirmation is allowed.";
 "chat.host_tool.permission.match_prefix" = "Match scope:";
@@ -2716,6 +2718,8 @@
 "permission.mode.cautious.detail" = "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.";
 "permission.mode.accept_edits.detail" = "Auto-allow workspace file edits. Confirm shell commands, outside-workspace writes, outgoing content, and new connections.";
 "permission.mode.allow_all.detail" = "No Nola approval prompts in this conversation. System permissions still apply.";
+"permission.mode.workspace_auto" = "Workspace Auto";
+"permission.mode.workspace_auto.detail" = "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.";
 "chat.compaction.show_sources_format" = "Show original context (%d items)";
 "chat.style.inherit_model" = "Use model default";
 "chat.more_settings.model_output.scoped_footer" = "Conversation limits affect only this conversation; advanced defaults apply to every conversation using the model.";

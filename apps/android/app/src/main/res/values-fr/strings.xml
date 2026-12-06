@@ -698,6 +698,8 @@
     <string name="permission_action_create_calendar">Créer un événement</string>
     <string name="permission_action_allow_once">Autoriser une fois</string>
     <string name="permission_action_allow_conversation">Autoriser dans cette conversation</string>
+    <string name="permission_allow_always">Toujours autoriser</string>
+    <string name="permission_allow_always_prefix">Toujours autoriser « %1$s »</string>
     <string name="chat_host_pairing_identity">Hôte associé</string>
     <string name="chat_host_pairing_forget">Oublier l’association à l’hôte</string>
     <string name="chat_host_pairing_forget_confirm_title">Oublier l’association à cet hôte ?</string>
@@ -1081,6 +1083,8 @@
     <string name="chat_permission_mode_cautious_detail">Confirmer suppressions, écrasements, accès sensibles, envois et nouvelles connexions. Les lectures ordinaires et créations continuent.</string>
     <string name="chat_permission_mode_accept_edits_detail">Autoriser automatiquement les modifications dans l’espace de travail. Confirmer les commandes shell, écritures externes, envois et nouvelles connexions.</string>
     <string name="chat_permission_mode_allow_all_detail">Aucune confirmation Nola dans cette conversation. Les autorisations système restent actives.</string>
+    <string name="permission_mode_workspace_auto">Espace auto</string>
+    <string name="permission_mode_workspace_auto_desc">Autoriser automatiquement dans le bac à sable de l\'espace de travail ; demander pour les chemins sensibles, les commandes destructrices ou les actions hors de l\'espace de travail.</string>
     <string name="models_inference_test">Tester le modèle</string>
     <string name="models_inference_test_hint">Exécuter une requête isolée avec les paramètres enregistrés de ce modèle. Le modèle actif et la conversation ne sont pas modifiés.</string>
     <string name="models_inference_test_prompt">Instruction de test</string>

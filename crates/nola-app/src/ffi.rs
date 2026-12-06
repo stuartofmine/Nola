@@ -3273,9 +3273,8 @@ fn parse_child_permission_resolution(reply: &Value) -> nola_engine::runtime::App
         .and_then(|v| v.as_str())
     {
         return match decision.trim().to_ascii_lowercase().as_str() {
-            "allow_conversation" | "allow_session" | "allow_always" => {
-                ApprovalResolution::AllowSession
-            }
+            "allow_always" => ApprovalResolution::AllowAlways,
+            "allow_conversation" | "allow_session" => ApprovalResolution::AllowSession,
             "allow_once" | "allow" | "approve" | "approved" | "yes" | "true" => {
                 ApprovalResolution::from_allow_and_scope(true, scope)
             }
@@ -3553,6 +3552,9 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                             "arguments": args,
                                             "input": args,
                                             "reason": reason,
+                                            "risk_level": approval_meta.risk_level,
+                                            "allow_session_grant": approval_meta.allow_session_grant,
+                                            "suggested_prefix": approval_meta.suggested_prefix,
                                             "allow_conversation": approval_meta.allow_session_grant
                                         }
                                     });
@@ -3589,9 +3591,11 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     if let Ok(mut map) = pending_approval.lock() {
                                         map.remove(&ticket);
                                     }
-                                    if resolution
-                                        == nola_engine::runtime::ApprovalResolution::AllowSession
-                                        && approval_meta.allow_session_grant
+                                    if matches!(
+                                        resolution,
+                                        nola_engine::runtime::ApprovalResolution::AllowSession
+                                            | nola_engine::runtime::ApprovalResolution::AllowAlways
+                                    ) && approval_meta.allow_session_grant
                                     {
                                         let live_ws = store_approval
                                             .get_session(&conv_approval)
@@ -3600,6 +3604,16 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                             .map(|s| std::path::PathBuf::from(&s.workspace_root))
                                             .filter(|p| p.is_dir())
                                             .unwrap_or_else(|| workspace_approval.clone());
+                                        if resolution
+                                            == nola_engine::runtime::ApprovalResolution::AllowAlways
+                                        {
+                                            crate::web_api::persist_always_allow_rule(
+                                                &store_approval,
+                                                &live_ws,
+                                                &spec.schema.name,
+                                                args,
+                                            );
+                                        }
                                         let _ = nola_engine::policy::persist_session_target_approval(
                                             &store_approval,
                                             &conv_approval,
@@ -3618,7 +3632,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             let perm_profile = PermissionProfile::parse_strict(
                                 &control_state.permission_profile,
                             )
-                            .unwrap_or(PermissionProfile::Cautious);
+                            .unwrap_or(PermissionProfile::WorkspaceAuto);
 
                             let mut child_policy = EffectivePolicy::load(
                                 &workspace_root,

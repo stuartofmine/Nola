@@ -8,7 +8,7 @@ object AgentCoreToolCatalog {
 
     fun plan(
         executionMode: AndroidAgentExecutionMode,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
         permissionBroker: AndroidAgentPermissionBroker,
         executor: AndroidAgentHostExecutor,
         identity: AgentCoreRuntimeIdentity,
@@ -38,7 +38,7 @@ object AgentCoreToolCatalog {
         availableCapabilities: Set<String>,
         identity: AgentCoreRuntimeIdentity,
         resultEgressAuthorized: Boolean,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
     ): List<JsonElement> {
         val capabilities = availableCapabilities.intersect(AndroidAgentToolRegistry.capabilities)
         if (capabilities.isEmpty()) return emptyList()

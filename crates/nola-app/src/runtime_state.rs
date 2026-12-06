@@ -629,7 +629,7 @@ mod tests {
 
         let initial = hydrated_conversation_snapshot(&store, &runtime, conv_id);
         assert_eq!(initial.control.draft_text, "");
-        assert_eq!(initial.control.permission_profile, "cautious");
+        assert_eq!(initial.control.permission_profile, "workspace_auto");
         assert_eq!(permission_profile_for_turn(&store, "fresh-turn", PermissionProfile::AllowAll).unwrap(), PermissionProfile::AllowAll);
         patch_conversation_control_state(&store, &runtime, "fresh-turn", &json!({"permission_profile":"cautious"})).unwrap();
         assert_eq!(permission_profile_for_turn(&store, "fresh-turn", PermissionProfile::AllowAll).unwrap(), PermissionProfile::Cautious);

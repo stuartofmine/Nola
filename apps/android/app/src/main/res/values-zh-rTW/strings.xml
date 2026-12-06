@@ -190,6 +190,8 @@
     <string name="chat_permission_mode_cautious_detail">刪除、覆寫、敏感資料存取、對外傳送內容與新連線需先確認；一般讀取與建立新檔案可直接執行。</string>
     <string name="chat_permission_mode_accept_edits_detail">自動允許工作區內的檔案編輯。Shell 指令、工作區外寫入、對外傳送內容與新連線仍需確認。</string>
     <string name="chat_permission_mode_allow_all_detail">此對話中不會顯示 Nola 核准提示，但系統權限仍會套用。</string>
+    <string name="permission_mode_workspace_auto">工作區自主</string>
+    <string name="permission_mode_workspace_auto_desc">工作區沙箱內自動放行；涉及敏感路徑、破壞性指令或工作區外操作時先確認。</string>
     <string name="chat_execution_host_footer">連線至 Web Host 時，Android 僅作為輸入與確認介面。Agent 可使用主機端的檔案、grep、bash、原生 Chrome 與桌面 computer-use 工具；截圖、滑鼠、鍵盤、剪貼簿、登入、OAuth、憑證變更、授權變更或刪除等操作皆需經你確認。</string>
     <string name="chat_steps_count">%1$d 個步驟</string>
     <string name="chat_auto_compact_trigger">自動壓縮門檻</string>
@@ -593,6 +595,8 @@
     <string name="permission_action_create_calendar">建立活動</string>
     <string name="permission_action_allow_once">僅允許一次</string>
     <string name="permission_action_allow_conversation">在此對話中允許</string>
+    <string name="permission_allow_always">始終允許</string>
+    <string name="permission_allow_always_prefix">始終允許「%1$s」</string>
     <string name="chat_host_pairing_identity">已配對主機</string>
     <string name="chat_host_pairing_forget">忘記主機配對</string>
     <string name="chat_host_pairing_forget_confirm_title">要忘記此主機配對嗎？</string>

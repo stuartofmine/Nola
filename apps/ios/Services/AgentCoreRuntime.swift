@@ -134,6 +134,7 @@ nonisolated public enum AgentCorePermissionDecision: String, Codable, Sendable {
 }
 
 nonisolated public enum IOSPermissionMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    case workspaceAuto = "workspace_auto"
     case cautious
     case allowAll = "allow_all"
 
@@ -144,6 +145,7 @@ nonisolated public enum IOSPermissionMode: String, CaseIterable, Codable, Identi
 
     public var title: String {
         switch self {
+        case .workspaceAuto: return NSLocalizedString("permission.mode.workspace_auto", value: "Workspace Auto", comment: "Workspace auto permission mode")
         case .cautious: return NSLocalizedString("permission.mode.cautious", value: "Cautious", comment: "Cautious permission mode")
         case .allowAll: return NSLocalizedString("permission.mode.allow_all", value: "Allow All", comment: "Allow all permission mode")
         }
@@ -151,6 +153,7 @@ nonisolated public enum IOSPermissionMode: String, CaseIterable, Codable, Identi
 
     public var detail: String {
         switch self {
+        case .workspaceAuto: return NSLocalizedString("permission.mode.workspace_auto.detail", value: "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.", comment: "Workspace auto permission mode detail")
         case .cautious: return NSLocalizedString("permission.mode.cautious.detail", value: "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.", comment: "Cautious permission mode detail")
         case .allowAll: return NSLocalizedString("permission.mode.allow_all.detail", value: "No Nola approval prompts in this conversation. System permissions still apply.", comment: "Allow all permission mode detail")
         }
@@ -336,7 +339,7 @@ nonisolated public struct AgentCoreRuntimeConfig: Codable, Sendable {
         contextWindowTokens: Int? = nil,
         reservedOutputTokens: Int = 4_096,
         grantedCapabilities: [AgentCoreCapability] = [.network],
-        permissionProfile: IOSPermissionMode = .cautious
+        permissionProfile: IOSPermissionMode = .workspaceAuto
     ) {
         self.platform = platform
         self.executionMode = executionMode

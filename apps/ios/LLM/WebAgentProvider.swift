@@ -371,6 +371,7 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     public let deviceBridge: Bool?
     public let taskID: String?
     public let permissionInstructions: [AgentPermissionInstruction]?
+    public let suggestedPrefix: String?
 
     public init(
         id: String,
@@ -392,7 +393,8 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
         requiresHostReview: Bool = false,
         originKind: String? = nil,
         taskID: String? = nil,
-        permissionInstructions: [AgentPermissionInstruction] = []
+        permissionInstructions: [AgentPermissionInstruction] = [],
+        suggestedPrefix: String? = nil
     ) {
         self.id = id
         self.allowConversation = allowConversation
@@ -414,6 +416,7 @@ public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
         self.originKind = originKind
         self.taskID = taskID
         self.permissionInstructions = permissionInstructions
+        self.suggestedPrefix = suggestedPrefix
     }
 }
 
@@ -421,12 +424,13 @@ public enum HostAgentPermissionDecision: Equatable, Sendable {
     case deny
     case allowOnce
     case allowConversation
+    case allowAlways
     case returnToComposer
     case provideInstruction(String)
 
     public var isAllowed: Bool {
         switch self {
-        case .allowOnce, .allowConversation: true
+        case .allowOnce, .allowConversation, .allowAlways: true
         case .deny, .returnToComposer, .provideInstruction: false
         }
     }
@@ -436,7 +440,7 @@ public enum HostAgentPermissionDecision: Equatable, Sendable {
             return ["type": "intervention", "intervention": ["type": "provide_instruction", "instruction": instruction]]
         case .returnToComposer:
             return ["type": "intervention", "intervention": ["type": "return_to_composer"]]
-        case .deny, .allowOnce, .allowConversation:
+        case .deny, .allowOnce, .allowConversation, .allowAlways:
             return ["type": "authorization", "decision": wireValue]
         }
     }
@@ -457,6 +461,7 @@ public enum HostAgentPermissionDecision: Equatable, Sendable {
         case .deny: "deny"
         case .allowOnce: "allow_once"
         case .allowConversation: "allow_conversation"
+        case .allowAlways: "allow_always"
         case .returnToComposer: "return_to_composer"
         case .provideInstruction: "provide_instruction"
         }
@@ -537,7 +542,7 @@ public enum WebAgentStreamEvent {
     case v2ToolFinished(callID: String, name: String, isError: Bool, summary: String)
     case v2Compacted(summary: String)
     case v2UiSurface(AgentCoreJSONValue)
-    case v2PermissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, preview: String, target: String)
+    case v2PermissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, preview: String, target: String, suggestedPrefix: String? = nil)
     case v2UserQuestion(requestID: String, question: String, options: [String])
     case v2TurnCompleted(sessionID: String, finalText: String)
     case error(String)
@@ -3872,13 +3877,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     return .v2UiSurface(val)
                 }
             case "permission_requested":
+                let suggestedPrefix = (object["suggested_prefix"] as? String)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : $0 }
                 return .v2PermissionRequested(
                     requestID: object["request_id"] as? String ?? "",
                     tool: object["tool"] as? String ?? "tool",
                     reason: object["reason"] as? String ?? "",
                     allowSessionGrant: object["allow_session_grant"] as? Bool == true,
                     preview: Self.reviewText(object),
-                    target: object["target_preview"] as? String ?? ""
+                    target: object["target_preview"] as? String ?? "",
+                    suggestedPrefix: suggestedPrefix
                 )
             case "user_question":
                 return .v2UserQuestion(
@@ -4046,6 +4055,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let taskID = (object["task_id"] as? String)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
+        let suggestedPrefix = (object["suggested_prefix"] as? String)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
         return HostAgentPermissionRequest(
             id: id,
             allowConversation: allowConversation,
@@ -4064,7 +4076,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             protocolVersion: (object["protocol_version"] as? NSNumber)?.intValue,
             requiresHostReview: true,
             taskID: taskID,
-            permissionInstructions: instructions
+            permissionInstructions: instructions,
+            suggestedPrefix: suggestedPrefix
         )
     }
 
