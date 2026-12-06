@@ -7,13 +7,15 @@ import kotlinx.serialization.json.put
 
 /** Canonical product modes shared with the CLI permission panel. */
 enum class AndroidAgentPermissionMode(val wireValue: String) {
+    WorkspaceAuto("workspace_auto"),
     Cautious("cautious"),
     AllowAll("allow_all");
 
     private val rank: Int
         get() = when (this) {
             Cautious -> 0
-            AllowAll -> 1
+            WorkspaceAuto -> 1
+            AllowAll -> 2
         }
 
     /** Recovery keeps the frozen Run mode; widening may resume stricter modes, while tightening blocks resume. */
@@ -22,15 +24,17 @@ enum class AndroidAgentPermissionMode(val wireValue: String) {
 
     companion object {
         fun fromWireValue(value: String?): AndroidAgentPermissionMode = when (value) {
-            null, Cautious.wireValue -> Cautious
+            null, WorkspaceAuto.wireValue -> WorkspaceAuto
+            Cautious.wireValue -> Cautious
             AllowAll.wireValue -> AllowAll
-            else -> throw IllegalArgumentException("Permission profile must be cautious or allow_all")
+            else -> throw IllegalArgumentException("Permission profile must be workspace_auto, cautious, or allow_all")
         }
     }
 }
 
 internal fun AndroidAgentPermissionMode.corePermissionRule(): JsonObject? = when (this) {
-    AndroidAgentPermissionMode.Cautious -> permissionRule(
+    AndroidAgentPermissionMode.Cautious,
+    AndroidAgentPermissionMode.WorkspaceAuto -> permissionRule(
         decision = "allow",
         source = "product_default",
     )

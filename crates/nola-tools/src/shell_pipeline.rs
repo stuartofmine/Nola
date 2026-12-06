@@ -576,6 +576,7 @@ impl ToolHandler for BashTool {
                         "cwd": { "type": "string", "description": "Optional working directory" },
                         "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120, max 1800)" },
                         "background": { "type": "boolean", "description": "Run asynchronously and return job_id" },
+                        "require_escalated": { "type": "boolean", "description": "Request running outside the workspace OS sandbox (triggers user approval)" },
                         "output_artifacts": {
                             "type": "array",
                             "items": { "type": "string" },

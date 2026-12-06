@@ -31,6 +31,7 @@ const DEFAULT_INTERACTION_TTL_MS: i64 = 120_000;
 pub enum ApprovalResolution {
     AllowOnce,
     AllowSession,
+    AllowAlways,
     Deny,
 }
 
@@ -38,6 +39,10 @@ impl ApprovalResolution {
     pub fn from_allow_and_scope(allow: bool, scope: &str) -> Self {
         if !allow {
             Self::Deny
+        } else if scope.eq_ignore_ascii_case("always")
+            || scope.eq_ignore_ascii_case("allow_always")
+        {
+            Self::AllowAlways
         } else if scope.eq_ignore_ascii_case("session")
             || scope.eq_ignore_ascii_case("conversation")
         {
@@ -48,7 +53,7 @@ impl ApprovalResolution {
     }
 
     pub fn is_allowed(self) -> bool {
-        matches!(self, Self::AllowOnce | Self::AllowSession)
+        matches!(self, Self::AllowOnce | Self::AllowSession | Self::AllowAlways)
     }
 }
 
@@ -79,6 +84,8 @@ pub enum PendingInteractionView {
         allow_session_grant: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_preview: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggested_prefix: Option<String>,
         created_at_ms: i64,
         expires_at_ms: i64,
     },
@@ -300,6 +307,7 @@ impl InteractionHub {
                 risk_level: meta.risk_level,
                 allow_session_grant: meta.allow_session_grant,
                 target_preview: meta.target_preview,
+                suggested_prefix: meta.suggested_prefix,
                 created_at_ms: now,
                 expires_at_ms,
             },
@@ -437,6 +445,30 @@ impl InteractionHub {
         true
     }
 
+    /// Inspect a pending approval without removing it so callers can persist `allow_always` rules
+    /// after `resolve_approval` succeeds. Returns `(tool_name, arguments, allow_session_grant)`.
+    pub fn peek_approval(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+    ) -> Option<(String, Value, bool)> {
+        let now = now_ms();
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now);
+        st.queues.get(conversation_id)?.iter().find_map(|rec| match &rec.view {
+            PendingInteractionView::Approval {
+                request_id: rid,
+                tool_name,
+                arguments,
+                allow_session_grant,
+                ..
+            } if rid == request_id => {
+                Some((tool_name.clone(), arguments.clone(), *allow_session_grant))
+            }
+            _ => None,
+        })
+    }
+
     /// Resolve an approval strictly matching BOTH `conversation_id` and `request_id`.
     pub fn resolve_approval(
         &self,
@@ -457,9 +489,16 @@ impl InteractionHub {
             }) else {
                 return false;
             };
-            if resolution == ApprovalResolution::AllowSession
-                && matches!(queue[pos].view, PendingInteractionView::Approval { allow_session_grant: false, .. })
-            {
+            if matches!(
+                resolution,
+                ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways
+            ) && matches!(
+                queue[pos].view,
+                PendingInteractionView::Approval {
+                    allow_session_grant: false,
+                    ..
+                }
+            ) {
                 return false;
             }
             let rec = queue.remove(pos).unwrap();
@@ -478,7 +517,10 @@ impl InteractionHub {
         if tx.send(resolution.is_allowed()).is_err() {
             return false;
         }
-        if resolution == ApprovalResolution::AllowSession {
+        if matches!(
+            resolution,
+            ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways
+        ) {
             st.session_grants.insert((
                 conversation_id.to_owned(),
                 tool_name.clone(),
@@ -812,7 +854,7 @@ pub struct LiveTurnSnapshot {
 }
 
 fn default_permission_profile() -> String {
-    "cautious".to_string()
+    "workspace_auto".to_string()
 }
 
 /// Persisted + live control plane state for a conversation (drafts, permission profile,

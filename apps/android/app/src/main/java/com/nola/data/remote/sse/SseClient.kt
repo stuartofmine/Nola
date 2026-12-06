@@ -65,6 +65,7 @@ sealed class SseEvent {
         val protocolVersion: Int? = null,
         val safeReviewText: String? = null,
         val supportsIntervention: Boolean = false,
+        val suggestedPrefix: String? = null,
     ) : SseEvent()
     data class DeviceToolRequest(
         val id: String,
@@ -95,6 +96,7 @@ sealed class SseEvent {
         val safeReviewText: String? = null,
         val supportsIntervention: Boolean = false,
         val allowSessionGrant: Boolean = false,
+        val suggestedPrefix: String? = null,
     ) : SseEvent()
     data class V2UserQuestion(
         val requestId: String,
@@ -402,6 +404,7 @@ private fun decodeV2AgentEvent(envelope: kotlinx.serialization.json.JsonObject):
             arguments = envelope["arguments"],
             safeReviewText = envelope["safe_review_text"]?.jsonPrimitive?.contentOrNull,
             allowSessionGrant = envelope["allow_session_grant"]?.jsonPrimitive?.contentOrNull == "true",
+            suggestedPrefix = envelope["suggested_prefix"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
         )
         "user_question" -> SseEvent.V2UserQuestion(
             requestId = envelope["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),

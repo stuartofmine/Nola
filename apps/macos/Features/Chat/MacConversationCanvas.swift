@@ -480,6 +480,9 @@ struct MacConversationCanvas: View {
                             allowConversation: {
                                 model.resolvePermission(allow: true, scope: .conversation, requestID: request.id, expectedRequest: request)
                             },
+                            allowAlways: {
+                                model.resolvePermission(allow: true, scope: .always, requestID: request.id, expectedRequest: request)
+                            },
                             deny: { model.resolvePermission(allow: false, requestID: request.id, expectedRequest: request) },
                             isResolving: model.isResolvingPermission,
                             provideInstruction: { text in

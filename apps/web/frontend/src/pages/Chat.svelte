@@ -98,7 +98,7 @@
         type V2ModelChoice,
         type V2PermissionProfile,
         type V2PermissionPrompt,
-        type V2PermissionScope,
+        type V2PermissionResolution,
         type V2ReasoningEffort,
         type V2StreamCallbacks,
         type V2TokenUsage,
@@ -244,13 +244,13 @@
     // Smart scroll anchor
     let isPinnedToBottom = $state(true);
 
-    // Model, strict 2-mode permission, and reasoning effort
+    // Model, 3-tier permission profile, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
     let modelChoicesLoaded = $state(false);
     let selectedModelId = $state('');
-    let defaultPermissionProfile = $state<V2PermissionProfile>('cautious');
+    let defaultPermissionProfile = $state<V2PermissionProfile>('workspace_auto');
     let newChatPermissionTouched = $state(false);
-    let permissionProfile = $state<V2PermissionProfile>('cautious');
+    let permissionProfile = $state<V2PermissionProfile>('workspace_auto');
     let permissionSaving = $state(false);
     let reasoningEffort = $state<V2ReasoningEffort>('automatic');
     let toolbarEl = $state<HTMLDivElement>();
@@ -2337,7 +2337,7 @@
         await sendPrompt(draft, attachments);
     }
 
-    async function handlePermissionDecision(allow: boolean, scope?: V2PermissionScope) {
+    async function handlePermissionDecision(decision: V2PermissionResolution) {
         const prompt = pendingPermission;
         if (!prompt || !active || permissionSubmitting) return;
         const convId = active.conversationId;
@@ -2345,7 +2345,7 @@
         permissionSubmitting = true;
         error = '';
         try {
-            await respondV2Permission(convId, prompt.requestId, allow, scope);
+            await respondV2Permission(convId, prompt.requestId, decision);
             if (serial === generation && active?.conversationId === convId) {
                 pendingPermissions = dequeueByRequestId(pendingPermissions, prompt.requestId);
             }
@@ -3128,7 +3128,7 @@
                                         summary={permissionSummary}
                                         queueCount={pendingPermissions.length}
                                         submitting={permissionSubmitting}
-                                        ondecision={(allow, scope) => void handlePermissionDecision(allow, scope)}
+                                        ondecision={decision => void handlePermissionDecision(decision)}
                                     />
                                 {/if}
 
@@ -3373,6 +3373,7 @@
                                             disabled={permissionSaving || loading}
                                             onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}
                                         >
+                                            <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
                                             <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
                                             <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
                                         </select>

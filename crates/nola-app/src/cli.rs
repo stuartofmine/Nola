@@ -574,7 +574,7 @@ fn resolve_explicit_cli_profile(opts: &CliOptions) -> Option<PermissionProfile> 
 }
 
 fn resolve_profile(opts: &CliOptions) -> PermissionProfile {
-    resolve_explicit_cli_profile(opts).unwrap_or(PermissionProfile::Cautious)
+    resolve_explicit_cli_profile(opts).unwrap_or(PermissionProfile::WorkspaceAuto)
 }
 
 fn resolve_network_allowed(opts: &CliOptions, cfg: &AppliedConfig) -> bool {

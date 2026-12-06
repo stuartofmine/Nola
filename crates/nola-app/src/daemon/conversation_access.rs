@@ -324,7 +324,16 @@ pub(super) fn prepare_delivery(
                         .as_str()
                         .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
                         .unwrap_or(nola_types::PermissionProfile::Cautious);
-                    if profile == nola_types::PermissionProfile::Cautious {
+                    let queued = request["payload"]["permission_profile"]
+                        .as_str()
+                        .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
+                        .unwrap_or(nola_types::PermissionProfile::WorkspaceAuto);
+                    let rank = |p: nola_types::PermissionProfile| match p {
+                        nola_types::PermissionProfile::Cautious => 0u8,
+                        nola_types::PermissionProfile::WorkspaceAuto => 1u8,
+                        nola_types::PermissionProfile::AllowAll => 2u8,
+                    };
+                    if rank(profile) < rank(queued) {
                         request["payload"]["permission_profile"] =
                             json!(profile.as_canonical_str());
                     }

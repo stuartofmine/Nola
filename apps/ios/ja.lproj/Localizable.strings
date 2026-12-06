@@ -1614,6 +1614,8 @@
 "chat.host_tool.screenshot_warning" = "スクリーンショットの警告: %@";
 "chat.host_tool.permission.allow_once" = "この操作を一度だけ許可";
 "chat.host_tool.permission.allow_conversation" = "この会話で許可";
+"chat.host_tool.permission.allow_always" = "常に許可";
+"chat.host_tool.permission.allow_always_prefix" = "「%@」を常に許可";
 "chat.host_tool.permission.args_prefix" = "引数:";
 "chat.host_tool.permission.hint" = "これは Web ホスト上で実際のツールを実行します。ログイン、認可、認証情報、削除に関わる操作では、1 回限りの確認だけが許可されます。";
 "chat.host_tool.permission.match_prefix" = "一致範囲:";
@@ -2558,6 +2560,8 @@
 "permission.mode.cautious.detail" = "削除、上書き、機密データへのアクセス、外部送信、新規接続を確認します。通常の読み取りと新規作成は続行します。";
 "permission.mode.accept_edits.detail" = "ワークスペース内のファイル編集を自動許可します。シェルコマンド、ワークスペース外への書き込み、外部送信、新規接続は確認します。";
 "permission.mode.allow_all.detail" = "この会話では Nola の確認を省略します。システム権限は引き続き必要です。";
+"permission.mode.workspace_auto" = "ワークスペース自動";
+"permission.mode.workspace_auto.detail" = "ワークスペースのサンドボックス内は自動許可し、機密パス、破壊的コマンド、またはワークスペース外の操作は確認します。";
 "chat.compaction.show_sources_format" = "元のコンテキストを表示（%d件）";
 "chat.style.inherit_model" = "モデルの既定値を使用";
 "chat.more_settings.model_output.scoped_footer" = "会話の上限はこの会話だけに適用されます。詳細な既定値はこのモデルを使うすべての会話に適用されます。";

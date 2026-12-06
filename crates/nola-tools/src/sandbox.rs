@@ -375,6 +375,67 @@ pub(crate) fn build_bwrap_args(
     args
 }
 
+/// Inspect lowercased command output/stderr for OS sandbox denial signatures
+/// (macOS Seatbelt, Linux bwrap, read-only filesystem, or isolated network/DNS).
+pub fn detect_sandbox_denial_hint(output: &str) -> Option<&'static str> {
+    let lower = output.to_ascii_lowercase();
+    for (needle, label) in [
+        ("read-only file system", "read-only file system"),
+        ("operation not permitted", "operation not permitted"),
+        ("sandbox-exec", "sandbox-exec"),
+        ("bwrap:", "bwrap:"),
+        (
+            "temporary failure in name resolution",
+            "temporary failure in name resolution",
+        ),
+        ("could not resolve host", "could not resolve host"),
+        ("network is unreachable", "network is unreachable"),
+        (
+            "nodename nor servname provided",
+            "nodename nor servname provided",
+        ),
+        ("eperm", "eperm"),
+        ("erofs", "erofs"),
+    ] {
+        if lower.contains(needle) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Returns `true` when `build_shell_command` / `pty_exec` will wrap execution inside the host
+/// native OS sandbox (Seatbelt on macOS, `bwrap` on Linux) for `(mode, profile)`.
+pub fn os_sandbox_would_apply(mode: SandboxMode, profile: PermissionProfile) -> bool {
+    let effective_mode = match mode {
+        SandboxMode::Auto => SandboxMode::from_env(),
+        other => other,
+    };
+    #[cfg(target_os = "macos")]
+    {
+        match effective_mode {
+            SandboxMode::Disabled => false,
+            SandboxMode::Required => probe_seatbelt_available(),
+            SandboxMode::Auto => {
+                probe_seatbelt_available() && profile != PermissionProfile::AllowAll
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match effective_mode {
+            SandboxMode::Disabled => false,
+            SandboxMode::Required => probe_bwrap_available(),
+            SandboxMode::Auto => probe_bwrap_available() && profile != PermissionProfile::AllowAll,
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (effective_mode, profile);
+        false
+    }
+}
+
 /// Build a shell `Command` wrapped in the host OS sandbox when appropriate:
 /// - Linux: `bwrap` binding ONLY `workspace_root` (never arbitrary `cwd`), isolating `/tmp` via
 ///   `--tmpfs`, and protecting `.git/hooks` + `.git/config` under non-AllowAll profiles.

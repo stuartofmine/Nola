@@ -83,6 +83,24 @@ pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
 pub(super) struct HostPermissionDecision {
     pub(super) allow: bool,
     pub(super) allow_in_session: bool,
+    pub(super) allow_always: bool,
+}
+
+pub(super) fn parse_permission_scope_is_always(msg: &Value) -> bool {
+    let scope_is_always = msg
+        .get("scope")
+        .or_else(|| msg.pointer("/resolution/scope"))
+        .or_else(|| msg.get("grant_scope"))
+        .or_else(|| msg.get("grantScope"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "always" | "allow_always"));
+    if scope_is_always {
+        return true;
+    }
+    msg.get("decision")
+        .or_else(|| msg.pointer("/resolution/decision"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|d| matches!(d.trim().to_ascii_lowercase().as_str(), "allow_always" | "always"))
 }
 
 pub(super) fn parse_permission_scope_is_session(msg: &Value) -> bool {
@@ -131,10 +149,12 @@ pub(super) fn parse_permission_scope_is_session(msg: &Value) -> bool {
 
 pub(super) fn parse_permission_decision(msg: &Value) -> Option<HostPermissionDecision> {
     let allow = parse_permission_allow(msg)?;
-    let allow_in_session = allow && parse_permission_scope_is_session(msg);
+    let allow_always = allow && parse_permission_scope_is_always(msg);
+    let allow_in_session = allow && (allow_always || parse_permission_scope_is_session(msg));
     Some(HostPermissionDecision {
         allow,
         allow_in_session,
+        allow_always,
     })
 }
 
@@ -720,7 +740,7 @@ pub(super) fn execute_agent_turn(
             None,
             network_allowed,
         );
-        let initial = if loaded.profile != PermissionProfile::Cautious {
+        let initial = if loaded.profile != PermissionProfile::default() {
             loaded.profile
         } else {
             crate::web_api::global_default_permission_profile(store)
@@ -868,7 +888,9 @@ pub(super) fn execute_agent_turn(
                         }
                     });
                     if let Some(id) = target_id {
-                        let scope = if decision.allow_in_session {
+                        let scope = if decision.allow_always {
+                            "always"
+                        } else if decision.allow_in_session {
                             "session"
                         } else {
                             "once"
@@ -877,10 +899,34 @@ pub(super) fn execute_agent_turn(
                             decision.allow,
                             scope,
                         );
+                        let pending_info =
+                            if resolution == nola_engine::ApprovalResolution::AllowAlways {
+                                hub.peek_approval(conv_id, &id)
+                            } else {
+                                None
+                            };
                         let resolved = hub.resolve_approval(conv_id, &id, resolution);
-                        if !resolved
-                            && resolution == nola_engine::ApprovalResolution::AllowSession
-                        {
+                        if resolved {
+                            if let Some((tool_name, tool_args, true)) = pending_info {
+                                let ws = store_reader
+                                    .get_session(conv_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|s| std::path::PathBuf::from(&s.workspace_root))
+                                    .filter(|p| p.is_dir())
+                                    .unwrap_or_else(|| suite_reader.workspace_root.clone());
+                                crate::web_api::persist_always_allow_rule(
+                                    &store_reader,
+                                    &ws,
+                                    &tool_name,
+                                    &tool_args,
+                                );
+                            }
+                        } else if matches!(
+                            resolution,
+                            nola_engine::ApprovalResolution::AllowSession
+                                | nola_engine::ApprovalResolution::AllowAlways
+                        ) {
                             let _ = hub.resolve_approval(
                                 conv_id,
                                 &id,
@@ -948,6 +994,7 @@ pub(super) fn execute_agent_turn(
                             parse_permission_decision(&msg).unwrap_or(HostPermissionDecision {
                                 allow: false,
                                 allow_in_session: false,
+                                allow_always: false,
                             });
                         resolve_host_approval(
                             &hub_reader,
@@ -1078,6 +1125,7 @@ pub(super) fn execute_agent_turn(
                         "risk_level": approval_meta.risk_level,
                         "allow_session_grant": approval_meta.allow_session_grant,
                         "target_preview": approval_meta.target_preview,
+                        "suggested_prefix": approval_meta.suggested_prefix,
                         "arguments": review_args,
                         "session_id": sid_ap
                     })
@@ -1355,6 +1403,7 @@ pub(super) fn execute_agent_turn(
                 "max_output_tokens": run_cfg.route.max_output_tokens
             },
             "permission_mode": match run_cfg.policy.profile {
+                PermissionProfile::WorkspaceAuto => "workspace_auto",
                 PermissionProfile::AllowAll => "allow_all",
                 PermissionProfile::Cautious => "cautious",
             },

@@ -16,12 +16,15 @@ import {
 } from './chatConversations';
 import type { UiInteraction, UiSnapshot, UiSubmissionOutcome } from './generativeUi';
 
-export type V2PermissionProfile = 'cautious' | 'allow_all';
-export type V2PermissionScope = 'once' | 'session';
+export type V2PermissionProfile = 'workspace_auto' | 'cautious' | 'allow_all';
+export type V2PermissionScope = 'once' | 'session' | 'always';
+export type V2PermissionResolution = 'allow_once' | 'allow_session' | 'allow_always' | 'deny';
 export type V2ReasoningEffort = 'automatic' | 'none' | 'low' | 'medium' | 'high';
 
 export function normalizeV2PermissionProfile(value: unknown): V2PermissionProfile {
-    return value === 'allow_all' ? 'allow_all' : 'cautious';
+    if (value === 'allow_all') return 'allow_all';
+    if (value === 'cautious') return 'cautious';
+    return 'workspace_auto';
 }
 
 export function normalizeV2ReasoningEffort(value: unknown): V2ReasoningEffort {
@@ -94,6 +97,15 @@ export interface V2PermissionPrompt {
     riskLevel?: 'normal' | 'high';
     allowSessionGrant?: boolean;
     targetPreview?: string;
+    suggestedPrefix?: string | null;
+}
+
+function parseSuggestedPrefix(raw: unknown): string | null | undefined {
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        return trimmed ? trimmed : null;
+    }
+    return raw === null ? null : undefined;
 }
 
 export interface V2UserQuestion {
@@ -1074,15 +1086,41 @@ export async function cancelV2Turn(conversationId: string): Promise<void> {
 export async function respondV2Permission(
     conversationId: string,
     requestId: string,
-    allow: boolean,
+    decisionOrAllow: V2PermissionResolution | boolean,
     scope?: V2PermissionScope,
 ): Promise<void> {
+    let allow: boolean;
+    let resolvedScope: V2PermissionScope | undefined;
+    let decision: V2PermissionResolution;
+    if (typeof decisionOrAllow === 'boolean') {
+        allow = decisionOrAllow;
+        resolvedScope = allow ? (scope ?? 'once') : undefined;
+        decision = !allow
+            ? 'deny'
+            : resolvedScope === 'always'
+              ? 'allow_always'
+              : resolvedScope === 'session'
+                ? 'allow_session'
+                : 'allow_once';
+    } else {
+        decision = decisionOrAllow;
+        allow = decision !== 'deny';
+        resolvedScope =
+            decision === 'allow_always'
+                ? 'always'
+                : decision === 'allow_session'
+                  ? 'session'
+                  : decision === 'allow_once'
+                    ? 'once'
+                    : undefined;
+    }
     await api(`${conversationUrl(conversationId)}/permission`, {
         method: 'POST',
         body: JSON.stringify({
             request_id: requestId,
             allow,
-            ...(allow && scope ? { scope } : {}),
+            decision,
+            ...(allow && resolvedScope ? { scope: resolvedScope } : {}),
         }),
     });
 }
@@ -1281,6 +1319,7 @@ export function dispatchV2StreamFrame(
                     riskLevel: ev.risk_level === 'high' ? 'high' : ev.risk_level === 'normal' ? 'normal' : undefined,
                     allowSessionGrant: typeof ev.allow_session_grant === 'boolean' ? ev.allow_session_grant : undefined,
                     targetPreview: typeof ev.target_preview === 'string' && ev.target_preview.trim() ? ev.target_preview : undefined,
+                    suggestedPrefix: parseSuggestedPrefix(ev.suggested_prefix ?? ev.suggestedPrefix),
                 });
             }
             break;
@@ -2638,8 +2677,14 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
                             : '',
                   arguments: rawPerm.arguments ?? rawPerm.args,
                   riskLevel: rawPerm.risk_level === 'high' ? 'high' : rawPerm.risk_level === 'normal' ? 'normal' : undefined,
-                  allowSessionGrant: rawPerm.allow_session_grant === true,
+                  allowSessionGrant:
+                      typeof rawPerm.allow_session_grant === 'boolean'
+                          ? rawPerm.allow_session_grant
+                          : typeof rawPerm.allowSessionGrant === 'boolean'
+                            ? rawPerm.allowSessionGrant
+                            : undefined,
                   targetPreview: typeof rawPerm.target_preview === 'string' ? rawPerm.target_preview : undefined,
+                  suggestedPrefix: parseSuggestedPrefix(rawPerm.suggested_prefix ?? rawPerm.suggestedPrefix),
               }
             : null;
     const rawQ =
@@ -2821,6 +2866,7 @@ export interface V2RuntimePendingInteraction {
     risk_level?: 'normal' | 'high';
     allow_session_grant?: boolean;
     target_preview?: string;
+    suggested_prefix?: string | null;
     arguments?: unknown;
     question?: string;
     options?: string[];
@@ -2898,6 +2944,7 @@ export function extractPendingInteractionsFromSnapshot(
                 riskLevel: item.risk_level === 'high' ? 'high' : item.risk_level === 'normal' ? 'normal' : undefined,
                 allowSessionGrant: typeof item.allow_session_grant === 'boolean' ? item.allow_session_grant : undefined,
                 targetPreview: typeof item.target_preview === 'string' && item.target_preview.trim() ? item.target_preview : undefined,
+                suggestedPrefix: parseSuggestedPrefix(item.suggested_prefix),
             });
         } else if (item.kind === 'user_question') {
             questions.push({
@@ -2973,6 +3020,7 @@ export function parseRuntimeSnapshot(
                 risk_level: o.risk_level === 'high' ? 'high' : o.risk_level === 'normal' ? 'normal' : undefined,
                 allow_session_grant: typeof o.allow_session_grant === 'boolean' ? o.allow_session_grant : undefined,
                 target_preview: typeof o.target_preview === 'string' && o.target_preview.trim() ? o.target_preview : undefined,
+                suggested_prefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix),
                 arguments: o.arguments,
                 question: typeof o.question === 'string' ? o.question : undefined,
                 options: Array.isArray(o.options) ? o.options.map(String) : undefined,

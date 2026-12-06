@@ -698,6 +698,8 @@
     <string name="permission_action_create_calendar">Создать событие</string>
     <string name="permission_action_allow_once">Разрешить один раз</string>
     <string name="permission_action_allow_conversation">Разрешить в этом разговоре</string>
+    <string name="permission_allow_always">Разрешать всегда</string>
+    <string name="permission_allow_always_prefix">Всегда разрешать «%1$s»</string>
     <string name="chat_host_pairing_identity">Сопряжённый хост</string>
     <string name="chat_host_pairing_forget">Забыть сопряжение с хостом</string>
     <string name="chat_host_pairing_forget_confirm_title">Забыть сопряжение с этим хостом?</string>
@@ -1081,6 +1083,8 @@
     <string name="chat_permission_mode_cautious_detail">Подтверждать удаление, перезапись, доступ к конфиденциальным данным, отправку и новые подключения. Обычное чтение и создание файлов разрешены.</string>
     <string name="chat_permission_mode_accept_edits_detail">Автоматически разрешать правки файлов в рабочей области. Подтверждать команды оболочки, запись вне рабочей области, отправку и новые подключения.</string>
     <string name="chat_permission_mode_allow_all_detail">Без подтверждений Nola в этой беседе. Системные разрешения остаются в силе.</string>
+    <string name="permission_mode_workspace_auto">Авто в рабочей области</string>
+    <string name="permission_mode_workspace_auto_desc">Автоматически разрешать в песочнице рабочей области; запрашивать подтверждение для конфиденциальных путей, разрушительных команд и действий вне рабочей области.</string>
     <string name="models_inference_test">Тест модели</string>
     <string name="models_inference_test_hint">Выполнить отдельный запрос с сохранёнными параметрами модели. Активная модель чата и разговор не изменятся.</string>
     <string name="models_inference_test_prompt">Тестовый запрос</string>

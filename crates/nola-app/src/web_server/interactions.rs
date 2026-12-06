@@ -239,6 +239,16 @@ impl PendingInteractions {
             .remove_interaction(conversation_id, request_id);
     }
 
+    pub(super) fn peek_approval(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+    ) -> Option<(String, Value, bool)> {
+        self.runtime
+            .interactions()
+            .peek_approval(conversation_id, request_id)
+    }
+
     pub(super) fn resolve_approval(
         &self,
         conversation_id: &str,
@@ -318,6 +328,7 @@ impl PendingInteractions {
                     reason,
                     risk_level,
                     target_preview,
+                    suggested_prefix,
                     allow_session_grant,
                     arguments,
                     ..
@@ -325,6 +336,7 @@ impl PendingInteractions {
                     "requestId": request_id,
                     "request_id": request_id,
                     "risk_level": risk_level, "target_preview": target_preview,
+                    "suggested_prefix": suggested_prefix,
                     "allow_session_grant": allow_session_grant,
                     "supports_intervention": false,
                     "safe_review_text": format!("{tool_name} {arguments}"),
@@ -356,6 +368,7 @@ impl PendingInteractions {
                     reason,
                     risk_level,
                     target_preview,
+                    suggested_prefix,
                     allow_session_grant,
                     arguments,
                     expires_at_ms,
@@ -366,6 +379,7 @@ impl PendingInteractions {
                     "host_id": host, "client_id": client, "expires_at": expires_at_ms / 1000,
                     "protocol_version": 1, "permission_instructions": [], "allow_conversation": allow_session_grant,
                     "risk_level": risk_level, "target_preview": target_preview,
+                    "suggested_prefix": suggested_prefix,
                     "allow_session_grant": allow_session_grant,
                     "supports_intervention": false, "safe_review_text": format!("{tool_name} {arguments}"),
                     "tool": tool_name, "tool_name": tool_name,

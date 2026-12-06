@@ -942,7 +942,7 @@ extension ChatManager {
                         case .v2UiSurface(let snapshot):
                             upsertV2UiSurface(snapshot)
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                        case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target):
+                        case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target, let suggestedPrefix):
                             guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
                             let id = requestID
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
@@ -966,7 +966,8 @@ extension ChatManager {
                                 message: reason.isEmpty ? tool : reason,
                                 hostId: journalProvider.journalSourceHostID,
                                 sessionId: conversationID,
-                                requiresHostReview: true
+                                requiresHostReview: true,
+                                suggestedPrefix: suggestedPrefix
                             )
                             startHostPermissionInteraction(
                                 v2Request,
@@ -980,10 +981,10 @@ extension ChatManager {
                                     let resolutionDecision = resolution?["decision"] as? String
                                     let decision = (payload["decision"] as? String) ?? resolutionDecision
                                     let allow = (payload["allow"] as? Bool)
-                                        ?? (decision == "allow_once" || decision == "allow_conversation" || decision == "allow")
+                                        ?? (decision == "allow_once" || decision == "allow_conversation" || decision == "allow_always" || decision == "allow")
                                     let rememberForConversation = (payload["remember_for_conversation"] as? Bool) == true
                                     let scope = (payload["scope"] as? String)
-                                        ?? ((decision == "allow_conversation" || rememberForConversation) ? "session" : "once")
+                                        ?? (decision == "allow_always" ? "always" : ((decision == "allow_conversation" || rememberForConversation) ? "session" : "once"))
                                     try await journalProvider.v2RespondPermission(
                                         conversationID: self.v2SessionID ?? conversationID,
                                         requestID: id,
@@ -1415,7 +1416,7 @@ extension ChatManager {
         } else { effectiveComponents = contextComponents }
         let permissionMode = conversationId.flatMap {
             try? container.conversationStore?.getConversation(conversationId: $0)?.permissionMode
-        } ?? .cautious
+        } ?? .workspaceAuto
 
         let runtimeConfig = AgentCoreRuntimeConfig(
                 platform: .ios,

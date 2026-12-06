@@ -1059,6 +1059,8 @@ fun PermissionDialog(
     allowLabel: String,
     conversationAllowLabel: String? = null,
     onAllowConversation: (() -> Unit)? = null,
+    alwaysAllowLabel: String? = null,
+    onAllowAlways: (() -> Unit)? = null,
     onAllow: () -> Unit,
     onDeny: () -> Unit,
     onProvideInstruction: ((String) -> Unit)? = null,
@@ -1210,6 +1212,7 @@ fun PermissionDialog(
             val stackPrimaryButtons = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f
             val optionShape = NolaDialogTokens.optionShape
             val allowOnceInteraction = remember { MutableInteractionSource() }
+            val allowAlwaysInteraction = remember { MutableInteractionSource() }
             val allowConversationInteraction = remember { MutableInteractionSource() }
             val denyInteraction = remember { MutableInteractionSource() }
             Column(
@@ -1237,6 +1240,30 @@ fun PermissionDialog(
                         .testTag("permission.allow-once.$permissionIdentity")
                 ) {
                     Text(allowLabel, style = MaterialTheme.typography.labelLarge)
+                }
+                if (alwaysAllowLabel != null && onAllowAlways != null) {
+                    Button(
+                        onClick = {
+                            haptics.success()
+                            onAllowAlways()
+                        },
+                        enabled = allowEnabled,
+                        interactionSource = allowAlwaysInteraction,
+                        shape = optionShape,
+                        colors = nolaOptionButtonColors(),
+                        border = nolaOptionButtonBorder(),
+                        elevation = nolaFlatButtonElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .nolaTactilePress(
+                                interactionSource = allowAlwaysInteraction,
+                                pressedScale = NolaMotion.tactileRowScale,
+                            )
+                            .heightIn(min = 46.dp)
+                            .testTag("permission.allow-always.$permissionIdentity")
+                    ) {
+                        Text(alwaysAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 if (conversationAllowLabel != null && onAllowConversation != null && !stackPrimaryButtons) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

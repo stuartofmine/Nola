@@ -1559,6 +1559,8 @@
 "chat.host_tool.screenshot_warning" = "截圖保存提示：%@";
 "chat.host_tool.permission.allow_once" = "允許本次操作";
 "chat.host_tool.permission.allow_conversation" = "本對話中允許";
+"chat.host_tool.permission.allow_always" = "始終允許";
+"chat.host_tool.permission.allow_always_prefix" = "始終允許「%@」";
 "chat.host_tool.permission.args_prefix" = "參數：";
 "chat.host_tool.permission.hint" = "這會在 Web 宿主機上執行真實工具；涉及登錄、授權、憑據或刪除等敏感動作時，只允許本次確認。";
 "chat.host_tool.permission.match_prefix" = "匹配範圍：";
@@ -2454,6 +2456,8 @@
 "permission.mode.cautious.detail" = "刪除、覆蓋、敏感數據訪問、外發內容和新連接先確認；普通讀取與新建直接執行。";
 "permission.mode.accept_edits.detail" = "工作區內文件編輯自動放行；Shell 命令、工作區外寫入、外發內容和新連接仍需確認。";
 "permission.mode.allow_all.detail" = "此會話內無需 Nola 確認，系統權限仍然生效。";
+"permission.mode.workspace_auto" = "工作區自主";
+"permission.mode.workspace_auto.detail" = "工作區沙箱內自動放行；涉及敏感路徑、破壞性指令或工作區外操作時先確認。";
 "chat.compaction.show_sources_format" = "查看原始上下文（%d 項）";
 "chat.style.inherit_model" = "繼承模型默認";
 "chat.more_settings.model_output.scoped_footer" = "會話限制僅影響當前會話；高級默認參數應用於使用此模型的所有會話。";

@@ -1559,6 +1559,8 @@
 "chat.host_tool.screenshot_warning" = "Screenshot warning: %@";
 "chat.host_tool.permission.allow_once" = "Allow this operation once";
 "chat.host_tool.permission.allow_conversation" = "Allow in this conversation";
+"chat.host_tool.permission.allow_always" = "항상 허용";
+"chat.host_tool.permission.allow_always_prefix" = "“%@” 항상 허용";
 "chat.host_tool.permission.args_prefix" = "Arguments:";
 "chat.host_tool.permission.hint" = "This will run a real tool on the Web host. For sensitive actions involving login, authorization, credentials, or deletion, only one-time confirmation is allowed.";
 "chat.host_tool.permission.match_prefix" = "Match scope:";
@@ -2454,6 +2456,8 @@
 "permission.mode.cautious.detail" = "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.";
 "permission.mode.accept_edits.detail" = "Auto-allow workspace file edits. Confirm shell commands, outside-workspace writes, outgoing content, and new connections.";
 "permission.mode.allow_all.detail" = "No Nola approval prompts in this conversation. System permissions still apply.";
+"permission.mode.workspace_auto" = "워크스페이스 자동";
+"permission.mode.workspace_auto.detail" = "워크스페이스 샌드박스 내부는 자동 허용하고, 민감한 경로, 파괴적 명령 또는 워크스페이스 외부 작업은 확인합니다.";
 "chat.compaction.show_sources_format" = "Show original context (%d items)";
 "chat.style.inherit_model" = "Use model default";
 "chat.more_settings.model_output.scoped_footer" = "Conversation limits affect only this conversation; advanced defaults apply to every conversation using the model.";

@@ -1614,6 +1614,8 @@
 "chat.host_tool.screenshot_warning" = "Aviso de captura: %@";
 "chat.host_tool.permission.allow_once" = "Permitir esta operación una vez";
 "chat.host_tool.permission.allow_conversation" = "Permitir en esta conversación";
+"chat.host_tool.permission.allow_always" = "Permitir siempre";
+"chat.host_tool.permission.allow_always_prefix" = "Permitir siempre «%@»";
 "chat.host_tool.permission.args_prefix" = "Argumentos:";
 "chat.host_tool.permission.hint" = "Esto ejecutará una herramienta real en el host web. Para acciones sensibles con inicio de sesión, autorización, credenciales o eliminación, solo se permite una confirmación única.";
 "chat.host_tool.permission.match_prefix" = "Ámbito de coincidencia:";
@@ -2558,6 +2560,8 @@
 "permission.mode.cautious.detail" = "Confirma borrados, sobrescrituras, datos sensibles, envíos y conexiones nuevas. Las lecturas normales y los archivos nuevos continúan.";
 "permission.mode.accept_edits.detail" = "Permite automáticamente ediciones en el espacio de trabajo. Confirma comandos de shell, escrituras externas, envíos y conexiones nuevas.";
 "permission.mode.allow_all.detail" = "Sin confirmaciones de Nola en esta conversación. Siguen vigentes los permisos del sistema.";
+"permission.mode.workspace_auto" = "Espacio automático";
+"permission.mode.workspace_auto.detail" = "Permitir automáticamente dentro del espacio de trabajo; preguntar ante rutas sensibles, comandos destructivos o acciones fuera del espacio de trabajo.";
 "chat.compaction.show_sources_format" = "Mostrar contexto original (%d elementos)";
 "chat.style.inherit_model" = "Usar valor predeterminado del modelo";
 "chat.more_settings.model_output.scoped_footer" = "Los límites de la conversación solo afectan a esta conversación; los valores avanzados se aplican a todas las conversaciones que usan el modelo.";

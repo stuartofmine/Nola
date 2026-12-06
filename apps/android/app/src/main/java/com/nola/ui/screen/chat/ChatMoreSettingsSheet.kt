@@ -114,11 +114,13 @@ private fun compactChatTokenCount(value: Int): String = when {
 }
 
 private fun permissionModeLabel(mode: AndroidAgentPermissionMode): Int = when (mode) {
+    AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
     AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
     AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
 }
 
 private fun permissionModeDescription(mode: AndroidAgentPermissionMode): Int = when (mode) {
+    AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto_desc
     AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious_detail
     AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all_detail
 }

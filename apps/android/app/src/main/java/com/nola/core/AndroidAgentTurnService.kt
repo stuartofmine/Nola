@@ -262,7 +262,7 @@ class AndroidAgentTurnService @Inject constructor(
     fun toolPlan(
         sessionId: String,
         resultEgressAuthorized: Boolean,
-        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.Cautious,
+        permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,
         accessConversationId: String = sessionId,
     ): AgentCoreAndroidToolPlan = AgentCoreToolCatalog.plan(
         blockedTools = applicationRuntime.conversationAccess(accessConversationId).blockedTools,
@@ -411,9 +411,11 @@ class AndroidAgentTurnService @Inject constructor(
             promptFragmentIds = promptComposition.fragmentIds,
             stablePromptFragmentDigests = promptComposition.stableFragmentSha256,
         )
-        if (frozen != null && requestedPermissionMode != AndroidAgentPermissionMode.Cautious) {
+        if (frozen != null) {
             val frozenDigest = frozen.getValue("host_invocation").jsonObject["execution_policy_sha256"]
-            val candidates = listOf(AndroidAgentPermissionMode.Cautious)
+            val candidates = AndroidAgentPermissionMode.entries.filter {
+                it != requestedPermissionMode && requestedPermissionMode.permitsResuming(it)
+            }
             for (candidateMode in candidates) {
                 val candidatePlan = toolPlan(request.sessionId, originalRequest.resultEgressAuthorized, candidateMode, application.descriptor.conversationId)
                 val candidateCoordinator = createCoordinator(candidatePlan)

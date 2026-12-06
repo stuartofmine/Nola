@@ -1,6 +1,7 @@
 import { executionConversationLink } from './results.ts';
 import { randomId } from './randomId.ts';
 export const automationFormats = ['agent', 'html', 'search', 'rss', 'json', 'icalendar', 'file', 'folder', 'script'] as const;
+export const automationPermissionProfiles = ['workspace_auto', 'cautious', 'allow_all'] as const;
 export type AutomationFormat = typeof automationFormats[number];
 export const automationDisplayFormats = [...automationFormats, 'reminder', 'prompt', 'conversation', 'assistant'] as const;
 export function automationFormatKnown(format: string): boolean {
@@ -45,7 +46,7 @@ export function isAbsoluteWorkspaceRoot(value: string): boolean {
 }
 export function automationCreateRequest(draft: AutomationDraft): Record<string, unknown> {
     if (!Array.isArray(draft.skillIds) || draft.skillIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(draft.skillIds).size !== draft.skillIds.length) throw new Error('automation.invalidDraft');
-    if (!isAbsoluteWorkspaceRoot(draft.workspaceRoot) || /[\u0000-\u001f]/.test(draft.workspaceRoot) || !draft.prompt.trim() || !['cautious', 'allow_all'].includes(draft.permissionProfile)) throw new Error('automation.invalidDraft');
+    if (!isAbsoluteWorkspaceRoot(draft.workspaceRoot) || /[\u0000-\u001f]/.test(draft.workspaceRoot) || !draft.prompt.trim() || !(automationPermissionProfiles as readonly string[]).includes(draft.permissionProfile)) throw new Error('automation.invalidDraft');
     if (!automationFormats.includes(draft.format as AutomationFormat) || !['daily', 'weekly'].includes(draft.frequency) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time) || (draft.frequency === 'weekly' && (!Number.isInteger(draft.weekday) || draft.weekday < 1 || draft.weekday > 7)) || !draft.name.trim()) throw new Error('automation.invalidDraft');
     const body: Record<string, unknown> = { name: draft.name.trim(), format: draft.format, userPrompt: draft.prompt, frequency: draft.frequency, time: draft.time, timezone: 'local' };
     body.executionSpec = { kind: 'agent', spec: { prompt: draft.prompt,
@@ -113,7 +114,7 @@ export function sameAutomationRevision(a: Automation, b: Automation | undefined)
 export function automationExecutionSpec(action: Automation): { prompt: string; root: string; permission: string } | null {
     const value = action.executionSpec as { kind?: unknown; spec?: { prompt?: unknown; execution_scope?: { kind?: unknown; root?: unknown }; permission_profile?: unknown } } | undefined;
     const spec = value?.spec;
-    if (value?.kind !== 'agent' || typeof spec?.prompt !== 'string' || spec.execution_scope?.kind !== 'local_workspace' || typeof spec.execution_scope.root !== 'string' || typeof spec.permission_profile !== 'string' || !['cautious', 'allow_all'].includes(spec.permission_profile)) return null;
+    if (value?.kind !== 'agent' || typeof spec?.prompt !== 'string' || spec.execution_scope?.kind !== 'local_workspace' || typeof spec.execution_scope.root !== 'string' || typeof spec.permission_profile !== 'string' || !(automationPermissionProfiles as readonly string[]).includes(spec.permission_profile)) return null;
     return { prompt: spec.prompt, root: spec.execution_scope.root, permission: spec.permission_profile };
 }
 export function automationKnown(action: Automation): boolean { return automationFormats.includes(action.format as AutomationFormat); }

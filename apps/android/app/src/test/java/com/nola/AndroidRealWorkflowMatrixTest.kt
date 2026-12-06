@@ -78,18 +78,24 @@ class AndroidRealWorkflowMatrixTest {
     }
 
     // -------------------------------------------------------------------------
-    // 1. Strict 2-Mode Permission Matrix
+    // 1. Strict 3-Mode Permission Matrix
     // -------------------------------------------------------------------------
 
     @Test
-    fun permissionModeEntriesAreStrictlyCautiousAndAllowAllOnly() {
+    fun permissionModeEntriesAreStrictlyThreeTier() {
         assertEquals(
-            listOf(AndroidAgentPermissionMode.Cautious, AndroidAgentPermissionMode.AllowAll),
+            listOf(
+                AndroidAgentPermissionMode.WorkspaceAuto,
+                AndroidAgentPermissionMode.Cautious,
+                AndroidAgentPermissionMode.AllowAll,
+            ),
             AndroidAgentPermissionMode.entries,
         )
+        assertEquals("workspace_auto", AndroidAgentPermissionMode.WorkspaceAuto.wireValue)
         assertEquals("cautious", AndroidAgentPermissionMode.Cautious.wireValue)
         assertEquals("allow_all", AndroidAgentPermissionMode.AllowAll.wireValue)
-        assertEquals(AndroidAgentPermissionMode.Cautious, AndroidAgentPermissionMode.fromWireValue(null))
+        assertEquals(AndroidAgentPermissionMode.WorkspaceAuto, AndroidAgentPermissionMode.fromWireValue(null))
+        assertEquals(AndroidAgentPermissionMode.WorkspaceAuto, AndroidAgentPermissionMode.fromWireValue("workspace_auto"))
         assertEquals(AndroidAgentPermissionMode.Cautious, AndroidAgentPermissionMode.fromWireValue("cautious"))
         assertEquals(AndroidAgentPermissionMode.AllowAll, AndroidAgentPermissionMode.fromWireValue("allow_all"))
     }
@@ -114,8 +120,10 @@ class AndroidRealWorkflowMatrixTest {
                 AndroidAgentPermissionMode.fromWireValue(invalid)
             }
             assertTrue(
-                "Error message should mention cautious or allow_all: ${ex.message}",
-                ex.message.orEmpty().contains("cautious") && ex.message.orEmpty().contains("allow_all"),
+                "Error message should mention workspace_auto, cautious, or allow_all: ${ex.message}",
+                ex.message.orEmpty().contains("workspace_auto") &&
+                    ex.message.orEmpty().contains("cautious") &&
+                    ex.message.orEmpty().contains("allow_all"),
             )
         }
     }
@@ -123,12 +131,20 @@ class AndroidRealWorkflowMatrixTest {
     @Test
     fun conversationPermissionModeFallsBackOnNullAndRejectsAcceptEdits() {
         assertEquals(
+            AndroidAgentPermissionMode.WorkspaceAuto,
+            conversationPermissionMode(null, AndroidAgentPermissionMode.WorkspaceAuto),
+        )
+        assertEquals(
             AndroidAgentPermissionMode.Cautious,
             conversationPermissionMode(null, AndroidAgentPermissionMode.Cautious),
         )
         assertEquals(
             AndroidAgentPermissionMode.AllowAll,
             conversationPermissionMode(null, AndroidAgentPermissionMode.AllowAll),
+        )
+        assertEquals(
+            AndroidAgentPermissionMode.WorkspaceAuto,
+            conversationPermissionMode("workspace_auto", AndroidAgentPermissionMode.Cautious),
         )
         assertEquals(
             AndroidAgentPermissionMode.Cautious,
@@ -157,13 +173,27 @@ class AndroidRealWorkflowMatrixTest {
     fun permitsResumingMatrixAllowsWideningAndBlocksTighteningAcrossAllPairs() {
         // Same mode -> allowed
         assertTrue(AndroidAgentPermissionMode.Cautious.permitsResuming(AndroidAgentPermissionMode.Cautious))
+        assertTrue(AndroidAgentPermissionMode.WorkspaceAuto.permitsResuming(AndroidAgentPermissionMode.WorkspaceAuto))
         assertTrue(AndroidAgentPermissionMode.AllowAll.permitsResuming(AndroidAgentPermissionMode.AllowAll))
-        // Widening (AllowAll resuming Cautious) -> allowed
+        // Widening (Cautious < WorkspaceAuto < AllowAll) -> allowed
+        assertTrue(AndroidAgentPermissionMode.WorkspaceAuto.permitsResuming(AndroidAgentPermissionMode.Cautious))
+        assertTrue(AndroidAgentPermissionMode.AllowAll.permitsResuming(AndroidAgentPermissionMode.WorkspaceAuto))
         assertTrue(AndroidAgentPermissionMode.AllowAll.permitsResuming(AndroidAgentPermissionMode.Cautious))
-        // Tightening (Cautious resuming AllowAll) -> blocked
+        // Tightening -> blocked
+        assertFalse(AndroidAgentPermissionMode.Cautious.permitsResuming(AndroidAgentPermissionMode.WorkspaceAuto))
         assertFalse(AndroidAgentPermissionMode.Cautious.permitsResuming(AndroidAgentPermissionMode.AllowAll))
+        assertFalse(AndroidAgentPermissionMode.WorkspaceAuto.permitsResuming(AndroidAgentPermissionMode.AllowAll))
 
-        // AndroidAutomationSpec must also enforce the strict 2-mode contract
+        // AndroidAutomationSpec must also enforce the strict 3-mode contract
+        val workspaceAutoSpec = AndroidAutomationSpec(
+            prompt = "Summarize workspace changes",
+            hostId = "android-device-1",
+            permissionProfile = "workspace_auto",
+            contextRefs = emptyList(),
+            skillRefs = emptyList(),
+        )
+        assertEquals("workspace_auto", workspaceAutoSpec.toJson()["permission_profile"]?.jsonPrimitive?.content)
+
         val cautiousSpec = AndroidAutomationSpec(
             prompt = "Summarize today's agenda",
             hostId = "android-device-1",
@@ -200,6 +230,9 @@ class AndroidRealWorkflowMatrixTest {
         assertEquals(JsonPrimitive("*"), cautiousBase["resource_pattern"])
         assertEquals(JsonPrimitive("allow"), cautiousBase["decision"])
         assertEquals(JsonPrimitive("product_default"), cautiousBase["source"])
+
+        val workspaceAutoBase = requireNotNull(AndroidAgentPermissionMode.WorkspaceAuto.corePermissionRule())
+        assertEquals(cautiousBase, workspaceAutoBase)
 
         val allowAllBase = requireNotNull(AndroidAgentPermissionMode.AllowAll.corePermissionRule())
         assertEquals(JsonPrimitive("*"), allowAllBase["capability_pattern"])

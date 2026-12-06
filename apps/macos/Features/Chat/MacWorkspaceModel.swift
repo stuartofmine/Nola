@@ -2228,7 +2228,7 @@ final class MacWorkspaceModel {
     var permissionMode: MacPermissionMode {
         get {
             selectedConversation?.permissionModeRawValue
-                .flatMap(MacPermissionMode.init(rawValue:)) ?? .cautious
+                .flatMap(MacPermissionMode.init(rawValue:)) ?? .workspaceAuto
         }
         set {
             guard let owner = selectedConversationID, let conversation = selectedConversation else { return }
@@ -2569,7 +2569,7 @@ final class MacWorkspaceModel {
                         target: remoteOwner.target, expectedRevision: nil, profile: nil, minimumPolicyRevision: nil)
                     self.remotePermissionConfigurations[owner] = current
                     self.observeRemotePermissionPolicy(identity: remoteOwner.identity, target: remoteOwner.target,
-                        profile: current.permission_profile ?? .cautious,
+                        profile: current.permission_profile ?? .workspaceAuto,
                         revision: self.remotePermissionCommitRevisions[owner] ?? current.configuration_revision)
                     // A source commit followed by a local CAS failure is reconciled by
                     // reads only. Refresh never replays either write or rebases a draft.
@@ -6626,9 +6626,14 @@ final class MacWorkspaceModel {
         guard allow else {
             return String(localized: "Deny for Run")
         }
-        return scope == .conversation
-            ? String(localized: "Allow for Conversation")
-            : String(localized: "Allow Once")
+        switch scope {
+        case .always:
+            return String(localized: "Always Allow", table: "Permissions")
+        case .conversation:
+            return String(localized: "Allow for Conversation")
+        case .once:
+            return String(localized: "Allow Once")
+        }
     }
 
     private func permissionRequestIsValid(

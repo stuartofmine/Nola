@@ -869,7 +869,7 @@ struct ChatView: View {
     @State private var hasMoreHistory = false
 
     @State private var enableRetrieval: Bool = false
-    @State private var permissionMode: IOSPermissionMode = .cautious
+    @State private var permissionMode: IOSPermissionMode = .workspaceAuto
     @State private var failedPermissionMode: IOSPermissionMode? = nil
     @State private var permissionApplicationStatus = "saved"
     @State private var permissionChangeID: UUID?

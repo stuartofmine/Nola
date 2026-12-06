@@ -2292,7 +2292,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 "isPinned": false,
                                 "revision": 1,
                                 "configurationRevision": 1,
-                                "permissionProfile": "cautious",
+                                "permissionProfile": "workspace_auto",
                                 "modelSelectionId": sel_id
                             }),
                         );
@@ -2438,7 +2438,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             let perm = conv
                                 .get("permissionProfile")
                                 .and_then(|v| v.as_str())
-                                .unwrap_or("cautious");
+                                .unwrap_or("workspace_auto");
                             let settings_snap = build_agent_settings_snapshot(&store, &suite);
                             let perm_cfg = json!({
                                 "conversation_id": id,
@@ -2468,7 +2468,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             let perm_cfg = json!({
                                 "conversation_id": id,
                                 "configuration_revision": 1,
-                                "permission_profile": "cautious",
+                                "permission_profile": "workspace_auto",
                                 "settings": settings_snap,
                                 "active_run_id": Value::Null,
                                 "active_policy": Value::Null,
@@ -2629,7 +2629,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let perm = snapshot
                             .get("permissionProfile")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("cautious");
+                            .unwrap_or("workspace_auto");
                         let settings_snap = build_agent_settings_snapshot(&store, &suite);
                         wrap_paired_result(
                             &store,
@@ -2664,7 +2664,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             .and_then(|v| v.as_i64())
                             .unwrap_or(0)
                             + 1;
-                        let perm = perm_opt.unwrap_or("cautious").trim();
+                        let perm = perm_opt.unwrap_or("workspace_auto").trim();
                         let ts = now_ms();
                         let sess = Session {
                             id: id.clone(),
@@ -3062,8 +3062,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let _ = respond_api_json(req, 409, &json!({"error":"permission_owner_mismatch"}), crypto_tok);
                 return;
             }
+            let pending_info = if allow && scope == "always" {
+                pending_interactions.peek_approval(&conversation_id, req_id)
+            } else {
+                None
+            };
             let resolved =
                 pending_interactions.resolve_approval(&conversation_id, req_id, allow, scope);
+            if resolved {
+                if let Some((tool_name, args, true)) = pending_info {
+                    let ws = store
+                        .get_session(&conversation_id)
+                        .ok()
+                        .flatten()
+                        .map(|s| PathBuf::from(&s.workspace_root))
+                        .filter(|p| p.is_dir())
+                        .unwrap_or_else(|| suite.workspace_root.clone());
+                    crate::web_api::persist_always_allow_rule(&store, &ws, &tool_name, &args);
+                    let _ = nola_engine::policy::persist_session_target_approval(
+                        &store,
+                        &conversation_id,
+                        &ws,
+                        &tool_name,
+                        &args,
+                    );
+                }
+            }
             let _ = respond_api_json(
                 req,
                 if resolved { 200 } else { 409 },
@@ -6918,7 +6942,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             400,
                             &json!({
                                 "error": "invalid_permission_profile",
-                                "message": format!("{key} must be a string ('cautious' or 'allow_all')")
+                                "message": format!("{key} must be a string ('workspace_auto', 'cautious', or 'allow_all')")
                             }),
                             crypto_tok,
                         );
@@ -8110,7 +8134,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|s| s.get("permission_profile"))
                 .and_then(|v| v.as_str())
                 .and_then(|s| PermissionProfile::parse_strict(s).ok())
-                .unwrap_or(PermissionProfile::Cautious);
+                .unwrap_or(PermissionProfile::WorkspaceAuto);
             let prompt = exec_spec
                 .and_then(|s| s.get("prompt"))
                 .and_then(|v| v.as_str())

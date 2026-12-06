@@ -1657,6 +1657,9 @@ internal fun ChatScreen(
             onResolveHostPermission = { request, allow, remember ->
                 if (hasCurrentDraftScope()) viewModel.resolvePermission(request, allow, remember)
             },
+            onAllowAlwaysHostPermission = { request ->
+                if (hasCurrentDraftScope()) viewModel.resolvePermission(request, allow = true, rememberForConversation = false, allowAlways = true)
+            },
             onResolveLocalPermission = viewModel::resolveLocalAgentPermission,
             onHostPermissionInstruction = { request, instruction ->
                 if (hasCurrentDraftScope()) viewModel.provideHostPermissionInstruction(request, instruction)
@@ -1744,6 +1747,7 @@ internal fun ChatScreen(
                         Column {
                             Text(stringResource(R.string.chat_permission_mode) + ": " + stringResource(
                                 when (state.permissionMode) {
+                                    com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
                                     com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
                                     com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
                                 }
@@ -2140,6 +2144,7 @@ internal fun ChatScreen(
                         Box {
                             val permLabel = stringResource(
                                 when (state.permissionMode) {
+                                    com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
                                     com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
                                     com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
                                 }
@@ -2196,6 +2201,7 @@ internal fun ChatScreen(
                                 )
                                 com.nola.core.AndroidAgentPermissionMode.entries.forEach { mode ->
                                     val labelRes = when (mode) {
+                                        com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
                                         com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
                                         com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
                                     }
@@ -2535,6 +2541,7 @@ internal fun ChatTranscript(
     onOpenModels: () -> Unit = {},
     onLongPress: (ConversationMessage) -> Unit = {},
     onResolveHostPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onAllowAlwaysHostPermission: ((String) -> Unit)? = null,
     onResolveLocalPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onHostPermissionInstruction: (String, String) -> Unit = { _, _ -> },
     onLocalPermissionInstruction: (String, String) -> Unit = { _, _ -> },
@@ -2919,6 +2926,7 @@ internal fun ChatTranscript(
                     if (message.role == com.nola.domain.model.ChatRole.user) {
                         expertReplies[message.id].orEmpty().forEach { reply ->
                             ConversationExpertReplyBubble(reply, Modifier.padding(top = 6.dp), onResolveHostPermission,
+                                onAllowAlwaysHostPermission,
                                 onResolveLocalPermission, onHostPermissionInstruction, onLocalPermissionInstruction,
                                 uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) })
                         }
@@ -2960,6 +2968,7 @@ internal fun ChatTranscript(
                         request = request,
                         onDecision = onResolveHostPermission,
                         onInstruction = onHostPermissionInstruction,
+                        onAllowAlways = onAllowAlwaysHostPermission,
                         taskAttribution = taskAttribution,
                         pendingCount = state.hostPermissionQueue.size,
                     )
@@ -3859,6 +3868,7 @@ private fun expertThinkingLength(reply: ChatViewModel.ConversationExpertReply): 
 @Composable
 internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpertReply, modifier: Modifier = Modifier,
     onResolveHostPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onAllowAlwaysHostPermission: ((String) -> Unit)? = null,
     onResolveLocalPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onHostPermissionInstruction: (String, String) -> Unit = { _, _ -> },
     onLocalPermissionInstruction: (String, String) -> Unit = { _, _ -> },
@@ -3906,7 +3916,7 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
                 MessageCopyAction(reply.text)
             } else Text(label, modifier = bubble, style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface)
-            reply.hostPermission?.let { HostPermissionCard(it, onResolveHostPermission, onHostPermissionInstruction) }
+            reply.hostPermission?.let { HostPermissionCard(it, onResolveHostPermission, onHostPermissionInstruction, onAllowAlways = onAllowAlwaysHostPermission) }
             reply.localPermission?.takeIf { reply.permissionAction == null }?.let {
                 LocalPermissionCard(it, onResolveLocalPermission, onLocalPermissionInstruction)
             }
@@ -3919,9 +3929,16 @@ private fun HostPermissionCard(
     request: com.nola.domain.model.HostAgentPermissionRequest,
     onDecision: (String, Boolean, Boolean) -> Unit,
     onInstruction: (String, String) -> Unit,
+    onAllowAlways: ((String) -> Unit)? = null,
     taskAttribution: String? = request.taskId,
     pendingCount: Int = 1,
 ) {
+    val canAllowAlways = !request.deviceBridge && request.allowConversation && onAllowAlways != null
+    val prefix = request.suggestedPrefix?.trim()?.takeIf { it.isNotEmpty() }
+    val alwaysAllowLabel = if (canAllowAlways) {
+        if (prefix != null) stringResource(R.string.permission_allow_always_prefix, prefix)
+        else stringResource(R.string.permission_allow_always)
+    } else null
     PermissionDialog(toolName = request.toolName,
         message = listOf(request.safeReviewText.orEmpty(), request.message, if (request.permissionInstructions.isEmpty()) "" else
             stringResource(R.string.permission_guidance_recorded) + "\n" + request.permissionInstructions.joinToString("\n") { it.instruction }
@@ -3934,6 +3951,8 @@ private fun HostPermissionCard(
         allowEnabled = request.deviceBridge || !request.safeReviewText.isNullOrBlank(),
         conversationAllowLabel = if (!request.deviceBridge && request.allowConversation) stringResource(R.string.permission_action_allow_conversation) else null,
         onAllowConversation = if (!request.deviceBridge && request.allowConversation) ({ onDecision(request.id, true, true) }) else null,
+        alwaysAllowLabel = alwaysAllowLabel,
+        onAllowAlways = if (canAllowAlways) ({ onAllowAlways?.invoke(request.id) }) else null,
         onAllow = { onDecision(request.id, true, false) }, onDeny = { onDecision(request.id, false, false) },
         permissionIdentity = request.id, permissionInstructions = request.permissionInstructions,
         taskAttribution = taskAttribution, pendingCount = pendingCount,

@@ -1614,6 +1614,8 @@
 "chat.host_tool.screenshot_warning" = "Предупреждение о скриншоте: %@";
 "chat.host_tool.permission.allow_once" = "Разрешить эту операцию один раз";
 "chat.host_tool.permission.allow_conversation" = "Разрешить в этом разговоре";
+"chat.host_tool.permission.allow_always" = "Разрешать всегда";
+"chat.host_tool.permission.allow_always_prefix" = "Всегда разрешать «%@»";
 "chat.host_tool.permission.args_prefix" = "Аргументы:";
 "chat.host_tool.permission.hint" = "Это запустит реальный инструмент на Web-хосте. Для чувствительных действий, связанных со входом, авторизацией, учетными данными или удалением, разрешается только одноразовое подтверждение.";
 "chat.host_tool.permission.match_prefix" = "Область совпадения:";
@@ -2558,6 +2560,8 @@
 "permission.mode.cautious.detail" = "Подтверждать удаление, перезапись, доступ к конфиденциальным данным, отправку и новые подключения. Обычное чтение и создание файлов разрешены.";
 "permission.mode.accept_edits.detail" = "Автоматически разрешать правки файлов в рабочей области. Подтверждать команды оболочки, запись вне рабочей области, отправку и новые подключения.";
 "permission.mode.allow_all.detail" = "Без подтверждений Nola в этой беседе. Системные разрешения остаются в силе.";
+"permission.mode.workspace_auto" = "Авто в рабочей области";
+"permission.mode.workspace_auto.detail" = "Автоматически разрешать в песочнице рабочей области; запрашивать подтверждение для конфиденциальных путей, разрушительных команд и действий вне рабочей области.";
 "chat.compaction.show_sources_format" = "Показать исходный контекст (элементов: %d)";
 "chat.style.inherit_model" = "Использовать настройку модели";
 "chat.more_settings.model_output.scoped_footer" = "Лимиты беседы действуют только здесь; расширенные настройки по умолчанию применяются ко всем беседам с этой моделью.";

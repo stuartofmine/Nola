@@ -212,7 +212,19 @@ class AndroidCoreContractsTest {
         )
         assertFalse(minimal.containsKey("custom_system_prompt"))
         assertFalse(minimal.containsKey("expected_host_id"))
-        assertEquals("cautious", minimal["permission_profile"])
+        assertEquals("workspace_auto", minimal["permission_profile"])
+
+        // 3-tier permission mode contract: workspace_auto default, Cautious < WorkspaceAuto < AllowAll.
+        assertEquals(AndroidAgentPermissionMode.WorkspaceAuto, AndroidAgentPermissionMode.fromWireValue(null))
+        assertEquals(AndroidAgentPermissionMode.WorkspaceAuto, AndroidAgentPermissionMode.fromWireValue("workspace_auto"))
+        assertEquals(AndroidAgentPermissionMode.Cautious, AndroidAgentPermissionMode.fromWireValue("cautious"))
+        assertEquals(AndroidAgentPermissionMode.AllowAll, AndroidAgentPermissionMode.fromWireValue("allow_all"))
+        assertTrue(AndroidAgentPermissionMode.WorkspaceAuto.permitsResuming(AndroidAgentPermissionMode.Cautious))
+        assertTrue(AndroidAgentPermissionMode.AllowAll.permitsResuming(AndroidAgentPermissionMode.WorkspaceAuto))
+        assertFalse(AndroidAgentPermissionMode.Cautious.permitsResuming(AndroidAgentPermissionMode.WorkspaceAuto))
+        assertFalse(AndroidAgentPermissionMode.WorkspaceAuto.permitsResuming(AndroidAgentPermissionMode.AllowAll))
+        assertTrue(runCatching { AndroidAgentPermissionMode.fromWireValue("unknown_mode") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { AndroidAgentPermissionMode.fromWireValue("accept_edits") }.exceptionOrNull() is IllegalArgumentException)
 
         assertTrue("preview" in GENERATIVE_UI_OPERATIONS)
         assertEquals(2 * 1024 * 1024, generativeUiMaxResponseBytes("preview"))

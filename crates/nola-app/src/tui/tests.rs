@@ -706,7 +706,9 @@ fn all_nine_nola_languages_have_complete_tui_localization_coverage() {
         assert_eq!(loc.format_welcome_shortcuts(true).len(), 3);
         assert_eq!(loc.format_welcome_shortcuts(false).len(), 4);
         assert!(!loc.effort_label(None).is_empty());
+        assert!(!loc.permission_label(PermissionProfile::WorkspaceAuto).is_empty());
         assert!(!loc.permission_label(PermissionProfile::Cautious).is_empty());
+        assert!(!loc.permission_label(PermissionProfile::AllowAll).is_empty());
         assert!(!loc.task_status_label(&TaskStatus::Running).is_empty());
     }
 

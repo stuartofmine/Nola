@@ -200,6 +200,17 @@ impl TuiLocale {
 
     pub(super) fn permission_label(self, profile: PermissionProfile) -> &'static str {
         match profile {
+            PermissionProfile::WorkspaceAuto => self.pick([
+                "workspace_auto",
+                "工作区自主",
+                "工作區自主",
+                "ワークスペース自律",
+                "워크스페이스 자율",
+                "workspace_auto",
+                "workspace_auto",
+                "workspace_auto",
+                "workspace_auto",
+            ]),
             PermissionProfile::Cautious => self.pick([
                 "cautious",
                 "谨慎",
@@ -996,7 +1007,7 @@ impl TuiLocale {
              /thinking [auto|none|low|medium|high]  {}\n    \
              /lang [code|system]                    {}\n    \
              /guide <text>                          {}\n    \
-             /allow [cautious|allow_all]            {}\n    \
+             /allow [workspace_auto|cautious|allow_all] {}\n    \
              /plan [on|off|show|approve]            {}\n  \
              {sec_git}\n    \
              /checkpoint [label] | /checkpoints     {}\n    \
@@ -1087,15 +1098,15 @@ pub(super) fn slash_command_description(cmd: &str, locale: TuiLocale) -> &'stati
             "Сменить язык CLI/TUI (9 языков)",
         ],
         "/allow" => [
-            "Switch permission mode (cautious / allow_all)",
-            "切换权限模式（谨慎 / 全部允许）",
-            "切換權限模式（謹慎 / 全部允許）",
-            "権限モードを切替（慎重 / すべて許可）",
-            "권한 모드 전환 (신중 / 모두 허용)",
-            "Berechtigungsmodus wechseln (vorsichtig / alle)",
-            "Cambiar modo de permisos (prudente / permitir todo)",
-            "Changer le mode de permissions (prudent / tout)",
-            "Сменить режим разрешений (осторожно / всё)",
+            "Switch permission mode (workspace_auto / cautious / allow_all)",
+            "切换权限模式（工作区自主 / 谨慎 / 全部允许）",
+            "切換權限模式（工作區自主 / 謹慎 / 全部允許）",
+            "権限モードを切替（自律 / 慎重 / すべて許可）",
+            "권한 모드 전환 (자율 / 신중 / 모두 허용)",
+            "Berechtigungsmodus wechseln (workspace_auto / vorsichtig / alle)",
+            "Cambiar modo de permisos (workspace_auto / prudente / permitir todo)",
+            "Changer le mode de permissions (workspace_auto / prudent / tout)",
+            "Сменить режим разрешений (workspace_auto / осторожно / всё)",
         ],
         "/new" => [
             "Start a fresh conversation",
@@ -1785,6 +1796,12 @@ fn lookup_catalog(en: &str, locale: TuiLocale) -> Option<&'static str> {
             "最大深度推理預算", "最大の推論予算を使用", "최대 추론 예산 사용",
             "Maximale Denktiefe", "Máximo presupuesto de razonamiento",
             "Budget maximal de réflexion", "Максимум глубины мышления",
+        ],
+        "workspace_auto" => ["工作區自主 (workspace_auto)", "ワークスペース自律 (workspace_auto)", "워크스페이스 자율 (workspace_auto)", "Workspace-Auto (workspace_auto)", "Espacio auto (workspace_auto)", "Espace auto (workspace_auto)", "Авто-рабочая (workspace_auto)"],
+        "Auto-approve in-workspace edits & sandboxed commands" => [
+            "自動放行工作區編輯與沙盒命令，高風險操作需確認", "ワークスペース内編集・サンドボックス実行を自動許可", "워크스페이스 편집 및 샌드박스 명령 자동 승인",
+            "Workspace-Bearbeitungen & Sandbox-Befehle automatisch erlauben", "Autoaprobar ediciones y comandos en sandbox del workspace",
+            "Auto-approuver éditions et commandes sandboxées du workspace", "Авторазрешение правок и песочницы в рабочей области",
         ],
         "cautious" => ["謹慎模式 (cautious)", "慎重 (cautious)", "신중 (cautious)", "Vorsichtig (cautious)", "Prudente (cautious)", "Prudent (cautious)", "Осторожный (cautious)"],
         "allow_all" => ["全部允許 (allow_all)", "すべて許可 (allow_all)", "모두 허용 (allow_all)", "Alle zulassen (allow_all)", "Permitir todo (allow_all)", "Tout autoriser (allow_all)", "Разрешить всё (allow_all)"],

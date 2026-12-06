@@ -106,7 +106,7 @@ nonisolated public struct Conversation: Identifiable, Codable {
     public var permissionMode: IOSPermissionMode
     // Raw memory snapshots captured on compact for future lookup.
     public var compactedMemoryEntries: [CompactedMemoryEntry]
-    public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, sessionMemory: String = "", knowledgePoints: String = "", wiki: String = "", lastCompactedAt: Date? = nil, selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: IOSPermissionMode = .cautious, compactedMemoryEntries: [CompactedMemoryEntry] = []) {
+    public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, sessionMemory: String = "", knowledgePoints: String = "", wiki: String = "", lastCompactedAt: Date? = nil, selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: IOSPermissionMode = .workspaceAuto, compactedMemoryEntries: [CompactedMemoryEntry] = []) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
@@ -155,7 +155,7 @@ nonisolated public struct Conversation: Identifiable, Codable {
         externalExecutionSessions = try values.decode([String: String].self, forKey: .externalExecutionSessions)
         persistenceEnabled = try values.decode(Bool.self, forKey: .persistenceEnabled)
         permissionMode = values.contains(.permissionMode)
-            ? try values.decode(IOSPermissionMode.self, forKey: .permissionMode) : .cautious
+            ? try values.decode(IOSPermissionMode.self, forKey: .permissionMode) : .workspaceAuto
         compactedMemoryEntries = try values.decode([CompactedMemoryEntry].self, forKey: .compactedMemoryEntries)
     }
 

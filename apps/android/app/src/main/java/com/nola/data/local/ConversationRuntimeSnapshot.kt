@@ -33,7 +33,7 @@ enum class ConversationPhase(val wireValue: String) {
 
 data class ConversationControlState(
     val draftText: String = "",
-    val permissionProfile: String = "cautious",
+    val permissionProfile: String = "workspace_auto",
     val planMode: Boolean = false,
     val projectionCursor: Long = 0L,
     val modelOverride: String? = null,
@@ -134,7 +134,7 @@ internal object ConversationRuntimeSnapshotDecoder {
         val controlObj = obj["control"] as? JsonObject ?: JsonObject(emptyMap())
         val control = ConversationControlState(
             draftText = controlObj.str("draft_text").orEmpty(),
-            permissionProfile = controlObj.str("permission_profile") ?: "cautious",
+            permissionProfile = controlObj.str("permission_profile") ?: "workspace_auto",
             planMode = controlObj.bool("plan_mode") ?: false,
             projectionCursor = controlObj.long("projection_cursor") ?: 0L,
             modelOverride = controlObj.str("model_override"),

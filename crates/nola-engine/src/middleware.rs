@@ -211,17 +211,90 @@ impl ToolExecutionMiddleware {
         if has_persisted_profile {
             effective_ctx.permission_profile = latest.profile;
         }
-        if (approved_decision.is_some() && matches!(tool_name, "bash" | "pty_exec"))
+        let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
+        let require_escalated = is_shell_tool
+            && args
+                .get("require_escalated")
+                .or_else(|| args.get("escalate"))
+                .and_then(|v| v.as_bool())
+                == Some(true);
+        let external_cwd = is_shell_tool
+            && args
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|cwd| {
+                    let p = std::path::Path::new(cwd);
+                    let joined = if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        ctx.workspace_root.join(p)
+                    };
+                    !nola_tools::path_within_workspace(
+                        &ctx.workspace_root,
+                        &nola_tools::canonicalize_nearest_ancestor(&joined),
+                    )
+                });
+        if (approved_decision.is_some() && is_shell_tool)
             || (decision.action == PermissionAction::Allow
                 && (decision.reason.starts_with("matched User rule")
                     || decision.reason.starts_with("matched CliOverride rule")))
         {
             effective_ctx.permission_profile = PermissionProfile::AllowAll;
+            if approved_decision.is_some() && is_shell_tool && (require_escalated || external_cwd) {
+                effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
+            }
         }
-        let result = match self.blocked_groups() {
+        let ran_sandboxed = is_shell_tool
+            && nola_tools::sandbox::os_sandbox_would_apply(
+                effective_ctx.sandbox_mode,
+                effective_ctx.permission_profile,
+            );
+        let mut result = match self.blocked_groups() {
             Ok(groups) => registry.execute_scoped(tool_name, &effective_ctx, args.clone(), &groups),
             Err(error) => error,
         };
+
+        // Sandbox-first -> Escalation on failure:
+        // Under WorkspaceAuto, if a sandboxed shell/PTY command fails with an OS sandbox denial
+        // signature, offer interactive approval to re-run once outside the workspace OS sandbox.
+        if ran_sandboxed
+            && result.is_error
+            && latest.profile == PermissionProfile::WorkspaceAuto
+            && approved_decision.is_none()
+        {
+            let err_text = extract_result_error_text(&result.payload);
+            let cmd_sensitive = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .and_then(crate::policy::bash_command_sensitive_reason)
+                .is_some();
+            if !cmd_sensitive {
+                if let (Some(hint), Some(approval_cb)) = (
+                    nola_tools::sandbox::detect_sandbox_denial_hint(&err_text),
+                    self.approval.as_ref(),
+                ) {
+                    let escalation_reason = format!(
+                        "Command failed inside workspace sandbox ({hint}). Run outside sandbox?"
+                    );
+                    if approval_cb(&spec, &args, &escalation_reason) {
+                        let mut escalated_ctx = effective_ctx.clone();
+                        escalated_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
+                        escalated_ctx.permission_profile = PermissionProfile::AllowAll;
+                        result = match self.blocked_groups() {
+                            Ok(groups) => registry.execute_scoped(
+                                tool_name,
+                                &escalated_ctx,
+                                args.clone(),
+                                &groups,
+                            ),
+                            Err(error) => error,
+                        };
+                    }
+                }
+            }
+        }
 
         // Stage 5: Trusted PostToolUse hooks
         let post_payload = json!({
@@ -436,6 +509,33 @@ impl ToolExecutionMiddleware {
                         })),
                     ))
                 }
+            }
+        }
+    }
+}
+
+fn extract_result_error_text(payload: &nola_types::ToolModelPayload) -> String {
+    match payload {
+        nola_types::ToolModelPayload::Text(text) => text.clone(),
+        nola_types::ToolModelPayload::Structured {
+            model_data,
+            ui_summary,
+        } => {
+            let mut parts = Vec::new();
+            for key in ["stderr", "stdout", "message", "output", "screen"] {
+                if let Some(s) = model_data.get(key).and_then(Value::as_str) {
+                    if !s.is_empty() {
+                        parts.push(s);
+                    }
+                }
+            }
+            if !ui_summary.is_empty() {
+                parts.push(ui_summary.as_str());
+            }
+            if parts.is_empty() {
+                payload.to_model_string()
+            } else {
+                parts.join("\n")
             }
         }
     }

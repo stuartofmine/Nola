@@ -116,7 +116,7 @@ extension ChatManager {
                self.localAgentPermissionRequest == localRequest {
                 switch decision {
                 case .allowOnce: self.resolveLocalAgentPermission(requestId: requestID, .allowOnce)
-                case .allowConversation: self.resolveLocalAgentPermission(requestId: requestID, .allowConversation)
+                case .allowConversation, .allowAlways: self.resolveLocalAgentPermission(requestId: requestID, .allowConversation)
                 case .deny, .returnToComposer: self.resolveLocalAgentPermission(requestId: requestID, .deny)
                 case .provideInstruction(let instruction):
                     self.provideLocalAgentPermissionInstruction(requestId: requestID, instruction)
