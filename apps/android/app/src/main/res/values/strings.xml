@@ -657,6 +657,7 @@
     <string name="notifications_source_web">Web</string>
     <string name="notifications_source_health">Health</string>
     <string name="notifications_source_contact">Contacts</string>
+    <string name="notifications_source_system">System</string>
     <string name="notifications_message">Message</string>
     <string name="notifications_show_technical">Show technical details</string>
     <string name="notifications_hide_technical">Hide technical details</string>
@@ -1336,4 +1337,14 @@
     <string name="activity_personal_today">Today</string>
     <string name="activity_personal_tomorrow">Tomorrow</string>
     <string name="activity_personal_in_days">In %d days</string>
+    <string name="information_hero_total">Library Items</string>
+    <string name="information_hero_not_synced">Not synced yet</string>
+    <string name="information_stat_knowledge">Knowledge</string>
+    <string name="information_stat_memory">Memories</string>
+    <string name="information_stat_sources">Sources</string>
+    <string name="information_hero_attention">Needs Attention</string>
+    <string name="information_hero_attention_sources">%d data source(s) need verification or refresh</string>
+    <string name="information_hero_attention_empty">Add local files or data sources to enrich Nola\'s context</string>
+    <string name="information_hero_attention_healthy">All synced · Your knowledge and sources are up to date</string>
+    <string name="information_section_entries">Library Entries</string>
 </resources>

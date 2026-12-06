@@ -21,28 +21,51 @@ struct IOSPersonalWorkspaceView: View {
     @Binding var destination: IOSWorkspaceDestination?
     @Binding var notificationKey: String?
 
-    private var waiting: [IOSWorkspaceConversationSummary] {
-        conversations.filter {
-            if persistedWaitingIDs.contains($0.id) { return true }
-            guard let execution = container.chatManager.executionForConversation($0.id) else { return false }
-            return execution.pendingHostPermissionRequest != nil || execution.localAgentPermissionRequest != nil
-                || execution.remoteRunNeedsResume || execution.unknownEffectRecovery != nil
+    private func groupedConversations() -> (
+        waiting: [IOSWorkspaceConversationSummary],
+        running: [IOSWorkspaceConversationSummary],
+        recent: [IOSWorkspaceConversationSummary]
+    ) {
+        var waitingList: [IOSWorkspaceConversationSummary] = []
+        var runningList: [IOSWorkspaceConversationSummary] = []
+        var priorityIDs = Set<UUID>()
+        var byID: [UUID: IOSWorkspaceConversationSummary] = [:]
+        byID.reserveCapacity(conversations.count)
+
+        for conv in conversations {
+            byID[conv.id] = conv
+            let execution = container.chatManager.executionForConversation(conv.id)
+            let isWaiting = persistedWaitingIDs.contains(conv.id) || (execution.map {
+                $0.pendingHostPermissionRequest != nil
+                    || $0.localAgentPermissionRequest != nil
+                    || $0.remoteRunNeedsResume
+                    || $0.unknownEffectRecovery != nil
+            } ?? false)
+            if isWaiting {
+                waitingList.append(conv)
+                priorityIDs.insert(conv.id)
+            } else if persistedRunningIDs.contains(conv.id) || execution?.processingState.blocksInput == true {
+                runningList.append(conv)
+                priorityIDs.insert(conv.id)
+            }
         }
-    }
-    private var running: [IOSWorkspaceConversationSummary] {
-        let waitingIDs = Set(waiting.map(\.id))
-        return conversations.filter { !waitingIDs.contains($0.id) &&
-            (persistedRunningIDs.contains($0.id) || container.chatManager.executionForConversation($0.id)?.processingState.blocksInput == true) }
-    }
-    private var recent: [IOSWorkspaceConversationSummary] {
-        let priorityIDs = Set((waiting + running).map(\.id))
-        return persistedRecentIDs.filter { !priorityIDs.contains($0) }.compactMap { id in conversations.first { $0.id == id } }
+
+        let recentList = persistedRecentIDs.compactMap { id -> IOSWorkspaceConversationSummary? in
+            guard !priorityIDs.contains(id) else { return nil }
+            return byID[id]
+        }
+        return (waitingList, runningList, recentList)
     }
     private var updates: [NotificationEntity] {
         notifications.filter { !$0.isRead && $0.status != .cancelled }.prefix(8).map { $0 }
     }
 
     var body: some View {
+        let grouped = groupedConversations()
+        let waiting = grouped.waiting
+        let running = grouped.running
+        let recent = grouped.recent
+        let currentUpdates = updates
         NavigationStack {
             List {
                 Group {
@@ -70,9 +93,9 @@ struct IOSPersonalWorkspaceView: View {
                         ForEach(running, id: \.id) { conversation in conversationRow(conversation) }
                     }
                 }
-                if !updates.isEmpty {
+                if !currentUpdates.isEmpty {
                     Section("workspace.today.updates") {
-                        ForEach(updates) { item in
+                        ForEach(currentUpdates) { item in
                             VStack(alignment: .leading, spacing: 6) {
                                 Button {
                                     notificationKey = item.dedupeKey ?? item.id
@@ -114,7 +137,7 @@ struct IOSPersonalWorkspaceView: View {
                         }
                     }
                 }
-                if hasLoadedFacts && waiting.isEmpty && running.isEmpty && updates.isEmpty && queuedPlans.isEmpty && unrepresentedExpertNames.isEmpty && error == nil {
+                if hasLoadedFacts && waiting.isEmpty && running.isEmpty && currentUpdates.isEmpty && queuedPlans.isEmpty && unrepresentedExpertNames.isEmpty && error == nil {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("workspace.today.empty").font(.headline)
@@ -214,16 +237,16 @@ struct IOSPersonalWorkspaceView: View {
                 let facts = try await withTaskCancellationHandler { try await worker.value }
                     onCancel: { worker.cancel() }
                 guard !Task.isCancelled else { return }
-                persistedWaitingIDs = facts.0
-                persistedRunningIDs = facts.1
-                queuedPlans = facts.2
-                hasMoreFacts = facts.3
-                persistedRecentIDs = facts.4
-                unrepresentedExpertNames = facts.5
-                conversations = facts.6
-                notifications = facts.7
-                hasLoadedFacts = true
-                error = nil
+                if persistedWaitingIDs != facts.0 { persistedWaitingIDs = facts.0 }
+                if persistedRunningIDs != facts.1 { persistedRunningIDs = facts.1 }
+                if !Self.areQueuedPlansEqual(queuedPlans, facts.2) { queuedPlans = facts.2 }
+                if hasMoreFacts != facts.3 { hasMoreFacts = facts.3 }
+                if persistedRecentIDs != facts.4 { persistedRecentIDs = facts.4 }
+                if unrepresentedExpertNames != facts.5 { unrepresentedExpertNames = facts.5 }
+                if conversations != facts.6 { conversations = facts.6 }
+                if !Self.areNotificationsEqual(notifications, facts.7) { notifications = facts.7 }
+                if !hasLoadedFacts { hasLoadedFacts = true }
+                if error != nil { error = nil }
             } catch is CancellationError { }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
@@ -236,9 +259,27 @@ struct IOSPersonalWorkspaceView: View {
             refresh()
         } catch { self.error = error.localizedDescription }
     }
+    private static func areQueuedPlansEqual(_ lhs: [IOSWorkspaceQueuedPlan], _ rhs: [IOSWorkspaceQueuedPlan]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.id != b.id || a.title != b.title || a.date != b.date { return false }
+        }
+        return true
+    }
+
+    private static func areNotificationsEqual(_ lhs: [NotificationEntity], _ rhs: [NotificationEntity]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.id != b.id || a.isRead != b.isRead || a.status != b.status
+                || a.title != b.title || a.body != b.body || a.createdAt != b.createdAt {
+                return false
+            }
+        }
+        return true
+    }
 }
 
-nonisolated private struct IOSWorkspaceConversationSummary: Identifiable, Sendable {
+nonisolated private struct IOSWorkspaceConversationSummary: Identifiable, Sendable, Equatable {
     let id: UUID
     let canonicalID: String
     let title: String
@@ -350,11 +391,22 @@ struct IOSInformationNavigationRequest: Identifiable, Equatable {
 }
 
 
+private struct IOSInformationSummary: Sendable {
+    var knowledgeCount: Int = 0
+    var memoryCount: Int = 0
+    var dataSourceCount: Int = 0
+    var attentionSourceCount: Int = 0
+    var lastUpdatedAt: Date?
+
+    var totalCount: Int { knowledgeCount + memoryCount + dataSourceCount }
+}
+
 struct IOSInformationView: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var directory: [IOSConversationDirectoryEntry] = []
+    @State private var summary = IOSInformationSummary()
     @State private var directoryLoadedAt: Date?
     @State private var directoryError: String?
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
@@ -366,140 +418,103 @@ struct IOSInformationView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 22) {
                     if horizontalSizeClass != .compact {
                         IOSWorkspacePageHeading(title: String(localized: "navigation.library"), titleRowHeight: 56)
                             .accessibilityIdentifier("information.heading")
                     }
 
-                    VStack(spacing: 0) {
-                        ForEach(categories) { item in
-                            Button {
-                                activeRequest = nil
-                                path.append(item)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(item.iconAsset)
-                                        .resizable()
-                                        .renderingMode(.template)
-                                        .scaledToFit()
-                                        .frame(width: 18, height: 18)
-                                        .foregroundStyle(DesignTokens.actionColor)
-                                        .frame(width: 34, height: 34)
-                                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                        .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.informationTitle)
-                                            .font(.body.weight(.medium))
-                                            .foregroundStyle(DesignTokens.contentColor)
-                                        Text(item.informationDetail)
-                                            .font(.footnote)
-                                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    Spacer(minLength: 8)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NolaPressableButtonStyle())
-                            .accessibilityIdentifier("information.\(item.rawValue)")
-
-                            if item != categories.last {
-                                Rectangle()
-                                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                                    .frame(height: 0.5)
-                                    .padding(.leading, 60)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                    }
-                    .background(
-                        NolaSurfaceBackground(
-                            fill: DesignTokens.surfaceColor,
-                            border: Color.primary.opacity(0.08),
-                            cornerRadius: DesignTokens.radius_card
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+                    // Upper Half: Sculptural Liquid Glass Overview Hero
+                    overviewHeroCard
 
                     if let directoryError {
-                        NolaCard {
-                            Text(directoryError).font(.footnote).foregroundStyle(.secondary)
-                            Button("common.retry") { Task { await loadDirectory(force: true) } }
-                                .buttonStyle(NolaSecondaryButtonStyle())
-                                .frame(minHeight: 44)
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Color("NolaDanger"))
+                            Text(directoryError)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            Spacer()
+                            Button("common.retry") { Task { await loadSummary(force: true) } }
+                                .font(.footnote.weight(.semibold))
                         }
+                        .padding(14)
+                        .glassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), strong: false, showShadow: false, borderColor: Color("NolaDanger").opacity(0.35), interactive: false)
                     }
 
-                    if !directory.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(recentKnowledge.contains(where: { !$0.knowledgePoints.isEmpty })
-                                ? String(localized: "information.recentKnowledge") : String(localized: "information.recentConversations"))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .textCase(.uppercase)
-                                .tracking(0.5)
-                                .padding(.horizontal, 4)
+                    // Lower Half: Primary Library Entries
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("information.section.entries")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .tracking(0.5)
+                            .padding(.horizontal, 4)
 
-                            let items = Array(recentKnowledge.prefix(3))
-                            VStack(spacing: 0) {
-                                ForEach(items) { item in
-                                    Button { NotificationCenter.default.post(name: .nolaOpenChatTab, object: item.canonicalID) } label: {
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                                Text(IOSConversationTitlePresentationPolicy.displayTitle(item.title,
-                                                    conversationID: item.id.uuidString, fallback: L10n.chatConversationDefaultTitle))
-                                                    .font(.body.weight(.medium))
-                                                    .foregroundStyle(DesignTokens.contentColor)
-                                                    .lineLimit(1)
-                                                Spacer(minLength: 6)
-                                                Text(item.lastActiveAt, format: .dateTime.month().day())
-                                                    .font(.caption)
-                                                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                                                    .monospacedDigit()
-                                            }
-                                            if !item.knowledgePoints.isEmpty {
-                                                Text(item.knowledgePoints)
-                                                    .font(.footnote)
-                                                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                                                    .lineLimit(2)
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 10)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(NolaPressableButtonStyle())
-
-                                    if item.id != items.last?.id {
-                                        Rectangle()
-                                            .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                                            .frame(height: 0.5)
-                                            .padding(.leading, 14)
+                        VStack(spacing: 0) {
+                            ForEach(categories) { item in
+                                Button {
+                                    activeRequest = nil
+                                    path.append(item)
+                                } label: {
+                                    HStack(spacing: 13) {
+                                        Image(item.iconAsset)
+                                            .resizable()
+                                            .renderingMode(.template)
+                                            .scaledToFit()
+                                            .frame(width: 18, height: 18)
+                                            .foregroundStyle(entryTint(for: item))
+                                            .frame(width: 38, height: 38)
+                                            .background(entryTint(for: item).opacity(0.13), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                                             .accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.informationTitle)
+                                                .font(.body.weight(.semibold))
+                                                .foregroundStyle(DesignTokens.contentColor)
+                                            Text(item.informationDetail)
+                                                .font(.footnote)
+                                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Text(entryCount(for: item), format: .number)
+                                            .font(.subheadline.weight(.medium))
+                                            .monospacedDigit()
+                                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
                                     }
+                                    .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(NolaPressableButtonStyle())
+                                .accessibilityIdentifier("information.\(item.rawValue)")
+
+                                if item != categories.last {
+                                    Rectangle()
+                                        .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 67)
+                                        .accessibilityHidden(true)
                                 }
                             }
-                            .background(
-                                NolaSurfaceBackground(
-                                    fill: DesignTokens.surfaceColor,
-                                    border: Color.primary.opacity(0.08),
-                                    cornerRadius: DesignTokens.radius_card
-                                )
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                         }
+                        .glassSurface(
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous),
+                            strong: false,
+                            showShadow: true,
+                            interactive: false
+                        )
                     }
                 }
                 .padding(.horizontal, pageInset)
-                .padding(.top, 8)
+                .padding(.top, 10)
                 .padding(.bottom, DesignTokens.pageBottomInset)
                 .frame(maxWidth: DesignTokens.pageMaxWidth)
                 .frame(maxWidth: .infinity)
@@ -523,8 +538,8 @@ struct IOSInformationView: View {
                     notificationRequestID: item == .records ? activeRequest?.id : nil)
             }
         }
-        .task { await loadDirectory(force: false) }
-        .refreshable { await loadDirectory(force: true) }
+        .task { await loadSummary(force: false) }
+        .refreshable { await loadSummary(force: true) }
         .onAppear { consumePendingRequest() }
         .onChange(of: pendingRequests) { _, _ in consumePendingRequest() }
         .onChange(of: path) { _, next in
@@ -532,18 +547,198 @@ struct IOSInformationView: View {
         }
     }
 
-    private var recentKnowledge: [IOSConversationDirectoryEntry] {
-        let saved = directory.filter { !$0.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        return saved.isEmpty ? directory : saved
+    private var overviewHeroCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("information.hero.total")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                    Text(summary.totalCount, format: .number)
+                        .font(.system(size: 38, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(DesignTokens.contentColor)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 5) {
+                    Image(systemName: "clock")
+                        .font(.caption2.weight(.semibold))
+                    if let updated = summary.lastUpdatedAt {
+                        Text(updated, format: .dateTime.month().day().hour().minute())
+                            .monospacedDigit()
+                    } else {
+                        Text("information.hero.notSynced")
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
+            }
+
+            HStack(spacing: 0) {
+                heroStatCell(titleKey: "information.stat.knowledge", count: summary.knowledgeCount, tint: Color("AccentColor"), target: .knowledge)
+                Rectangle()
+                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                    .frame(width: 0.75, height: 32)
+                heroStatCell(titleKey: "information.stat.memory", count: summary.memoryCount, tint: .purple, target: .memory)
+                Rectangle()
+                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
+                    .frame(width: 0.75, height: 32)
+                heroStatCell(titleKey: "information.stat.sources", count: summary.dataSourceCount, tint: Color("NolaSuccess"), target: .sources)
+            }
+            .padding(.vertical, 10)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            Button {
+                activeRequest = nil
+                path.append(.sources)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: attentionSymbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(attentionTint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("information.hero.attention")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(attentionTint)
+                        Text(attentionMessage)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(attentionTint.opacity(colorScheme == .dark ? 0.14 : 0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("information.hero.attention")
+        }
+        .padding(18)
+        .background {
+            RadialGradient(
+                colors: [
+                    Color("AccentColor").opacity(colorScheme == .dark ? 0.18 : 0.10),
+                    Color.clear
+                ],
+                center: .topTrailing,
+                startRadius: 10,
+                endRadius: 200
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        }
+        .glassSurface(
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous),
+            strong: false,
+            showShadow: true,
+            interactive: false
+        )
     }
 
-    private func loadDirectory(force: Bool) async {
+    private func heroStatCell(titleKey: LocalizedStringKey, count: Int, tint: Color, target: IOSWorkspaceDestination) -> some View {
+        Button {
+            activeRequest = nil
+            path.append(target)
+        } label: {
+            VStack(spacing: 3) {
+                Text(count, format: .number)
+                    .font(.headline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(DesignTokens.contentColor)
+                HStack(spacing: 4) {
+                    Circle().fill(tint).frame(width: 5, height: 5)
+                    Text(titleKey)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var attentionSymbol: String {
+        if summary.attentionSourceCount > 0 { return "exclamationmark.circle.fill" }
+        if summary.totalCount == 0 { return "sparkles" }
+        return "checkmark.seal.fill"
+    }
+
+    private var attentionTint: Color {
+        if summary.attentionSourceCount > 0 { return Color("NolaWarning") }
+        if summary.totalCount == 0 { return Color("AccentColor") }
+        return Color("NolaSuccess")
+    }
+
+    private var attentionMessage: String {
+        if summary.attentionSourceCount > 0 {
+            return String(format: String(localized: "information.hero.attentionSources"), summary.attentionSourceCount)
+        }
+        if summary.totalCount == 0 {
+            return String(localized: "information.hero.attentionEmpty")
+        }
+        return String(localized: "information.hero.attentionHealthy")
+    }
+
+    private func entryTint(for item: IOSWorkspaceDestination) -> Color {
+        switch item {
+        case .knowledge: return Color("AccentColor")
+        case .memory: return .purple
+        default: return Color("NolaSuccess")
+        }
+    }
+
+    private func entryCount(for item: IOSWorkspaceDestination) -> Int {
+        switch item {
+        case .knowledge: return summary.knowledgeCount
+        case .memory: return summary.memoryCount
+        default: return summary.dataSourceCount
+        }
+    }
+
+    private func loadSummary(force: Bool) async {
         guard force || directoryLoadedAt.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
         let runtime = container.applicationRuntime
         do {
-            let loaded = try await Task.detached { try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime) }.value
+            let result: ([IOSConversationDirectoryEntry], IOSInformationSummary) = try await Task.detached {
+                let dir = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
+                let knowledgeEntries = dir.filter { !$0.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let memories = (try? runtime.listMemories(limit: 1_000))?.filter { $0.deletedAtMs == nil } ?? []
+                let sources = (try? runtime.listDataSources()) ?? []
+                let attentionCount = sources.filter { $0.defaultEnabled && $0.lastSuccessfulReadAtMs == nil }.count
+
+                var latestDate: Date? = knowledgeEntries.map(\.lastActiveAt).max()
+                if let maxMemMs = memories.map(\.updatedAtMs).max() {
+                    let d = Date(timeIntervalSince1970: Double(maxMemMs) / 1000.0)
+                    if latestDate == nil || d > latestDate! { latestDate = d }
+                }
+                if let maxSrcMs = sources.compactMap(\.lastSuccessfulReadAtMs).max() {
+                    let d = Date(timeIntervalSince1970: Double(maxSrcMs) / 1000.0)
+                    if latestDate == nil || d > latestDate! { latestDate = d }
+                }
+
+                let snap = IOSInformationSummary(
+                    knowledgeCount: knowledgeEntries.count,
+                    memoryCount: memories.count,
+                    dataSourceCount: sources.count,
+                    attentionSourceCount: attentionCount,
+                    lastUpdatedAt: latestDate
+                )
+                return (dir, snap)
+            }.value
             try Task.checkCancellation()
-            directory = loaded; directoryLoadedAt = Date(); directoryError = nil
+            directory = result.0
+            summary = result.1
+            directoryLoadedAt = Date()
+            directoryError = nil
         } catch is CancellationError { }
         catch { directoryError = error.localizedDescription }
     }

@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { onDestroy } from 'svelte';
+
     let {
         label,
         controls,
@@ -20,9 +22,17 @@
     } = $props();
 
     let drag: { id: number; x: number; width: number } | null = null;
+    let dragging = $state(false);
     let rafId: number | null = null;
     let pendingWidth: number | null = null;
     const change = (next: number) => onchange(Math.round(Math.max(min, Math.min(max, next))));
+
+    function setResizingCursor(active: boolean) {
+        if (typeof document === 'undefined') return;
+        document.documentElement.classList.toggle('nola-resizing-panel', active);
+        document.body.style.userSelect = active ? 'none' : '';
+        document.body.style.cursor = active ? 'col-resize' : '';
+    }
 
     function flushPendingWidth() {
         if (rafId !== null) {
@@ -40,9 +50,10 @@
         if (event.button !== 0) return;
         event.preventDefault();
         const handle = event.currentTarget as HTMLElement;
-        handle.focus();
         handle.setPointerCapture(event.pointerId);
         drag = { id: event.pointerId, x: event.clientX, width: value };
+        dragging = true;
+        setResizingCursor(true);
     }
 
     function move(event: PointerEvent) {
@@ -61,15 +72,31 @@
         }
     }
 
-    function end(event: PointerEvent) {
-        if (drag?.id !== event.pointerId) return;
+    function stopDrag(handle?: HTMLElement, pointerId?: number) {
         flushPendingWidth();
         drag = null;
-        const handle = event.currentTarget as HTMLElement;
-        if (handle.hasPointerCapture(event.pointerId)) {
-            handle.releasePointerCapture(event.pointerId);
+        dragging = false;
+        setResizingCursor(false);
+        if (handle) {
+            if (pointerId !== undefined && handle.hasPointerCapture(pointerId)) {
+                handle.releasePointerCapture(pointerId);
+            }
+            if (document.activeElement === handle) {
+                handle.blur();
+            }
         }
     }
+
+    function end(event: PointerEvent) {
+        if (drag?.id !== event.pointerId) return;
+        stopDrag(event.currentTarget as HTMLElement, event.pointerId);
+    }
+
+    onDestroy(() => {
+        if (dragging || rafId !== null) {
+            stopDrag();
+        }
+    });
 
     function key(event: KeyboardEvent) {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -88,6 +115,7 @@
 <div
     class="resize-handle"
     class:reverse
+    class:dragging
     role="separator"
     tabindex="0"
     aria-label={label}
@@ -100,7 +128,7 @@
     onpointermove={move}
     onpointerup={end}
     onpointercancel={end}
-    onlostpointercapture={() => (drag = null)}
+    onlostpointercapture={event => stopDrag(event.currentTarget as HTMLElement)}
     onkeydown={key}
     ondblclick={() => change(defaultValue)}
 ></div>
@@ -115,6 +143,8 @@
         width: 14px;
         cursor: col-resize;
         touch-action: none;
+        user-select: none;
+        outline: none;
     }
     .resize-handle.reverse {
         right: auto;
@@ -132,12 +162,10 @@
         transition: background-color 120ms ease;
     }
     .resize-handle:hover::after,
-    .resize-handle:focus-visible::after {
+    .resize-handle.dragging::after {
         background: var(--outline);
     }
-    .resize-handle:focus-visible {
-        outline: 1px solid var(--primary, var(--accent));
-        outline-offset: -2px;
-        border-radius: 4px;
+    .resize-handle:focus-visible::after {
+        background: var(--primary, var(--accent));
     }
 </style>

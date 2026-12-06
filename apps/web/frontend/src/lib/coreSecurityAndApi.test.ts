@@ -274,6 +274,17 @@ test('StreamingMarkdownCache exposes split stableBlocks/tailBlocks without rebui
     assert.ok(snap2.tailText.endsWith('growing'));
     assert.deepEqual([...snap2.stableBlocks, ...snap2.tailBlocks], parseMarkdown(base + 'growing'));
     assert.ok(snap2.text.endsWith('growing'));
+
+    // Stable monotonic block IDs survive prefix freeze without shifting tail block identities
+    const tailIdsBeforeFreeze = snap2.tailBlocks.map(b => snap2.blockIdOf(b));
+    assert.ok(tailIdsBeforeFreeze.every(id => typeof id === 'string' && id.length > 0));
+    const snap3 = cache.update(base + 'growing.\n\nFifth paragraph.\n\nSixth paragraph.');
+    assert.ok(snap3.stableBlocks.length > snap2.stableBlocks.length);
+    // Earlier tail block that froze into stableBlocks keeps the exact same block ID
+    assert.equal(snap3.blockIdOf(snap3.stableBlocks[snap2.stableBlocks.length]), tailIdsBeforeFreeze[0]);
+    // Remaining tail blocks keep distinct monotonic IDs that do not collide with frozen blocks
+    const allIds = snap3.blocks.map(b => snap3.blockIdOf(b));
+    assert.equal(new Set(allIds).size, allIds.length);
 });
 
 test('mathInlineExtension bails out early when no closing $ exists before newline (#79)', () => {

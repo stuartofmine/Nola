@@ -2678,3 +2678,13 @@
 "activity.personal.today" = "Hoy";
 "activity.personal.tomorrow" = "Mañana";
 "activity.personal.inDays" = "En %d días";
+"information.hero.total" = "Total de elementos";
+"information.hero.notSynced" = "Sin actualizar";
+"information.stat.knowledge" = "Conocimiento";
+"information.stat.memory" = "Memoria";
+"information.stat.sources" = "Fuentes";
+"information.hero.attention" = "Atención";
+"information.hero.attentionSources" = "%d fuente(s) requieren verificación o sincronización";
+"information.hero.attentionEmpty" = "Añade archivos o fuentes para enriquecer el contexto de Nola";
+"information.hero.attentionHealthy" = "Todo listo · Conocimiento y fuentes al día";
+"information.section.entries" = "Accesos";

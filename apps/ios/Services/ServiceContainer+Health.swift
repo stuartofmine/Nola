@@ -31,10 +31,13 @@ extension ServiceContainer {
             logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.90b807d8", comment: "AUTOGEN"))
         }
 
-        healthDataSourceEnabled = true
         if await h.hasRequestedReadAuthorization() {
+            healthDataSourceEnabled = true
             h.startObserverQueries()
         } else {
+            if healthDataSourceEnabled {
+                healthDataSourceEnabled = false
+            }
             logger.log(.debug, "ServiceContainer", "Deferring HealthKit observer queries until read authorization is requested")
         }
         logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.5dacf1e6", comment: "AUTOGEN"))
@@ -95,7 +98,12 @@ extension ServiceContainer {
             if !dataSources.contains(where: { ($0 as AnyObject) === (h as AnyObject) }) {
                 dataSources.append(h)
             }
-            h.startObserverQueries()
+            Task { @MainActor [weak self, weak h] in
+                guard let self, let h, self.healthDataSource === h, self.healthDataSourceEnabled else { return }
+                if await h.hasRequestedReadAuthorization() {
+                    h.startObserverQueries()
+                }
+            }
             logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.8cfe8d2a", comment: "AUTOGEN"))
         } else {
             if let h = healthDataSource {

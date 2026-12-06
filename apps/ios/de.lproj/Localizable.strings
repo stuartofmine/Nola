@@ -2679,3 +2679,13 @@
 "activity.personal.today" = "Heute";
 "activity.personal.tomorrow" = "Morgen";
 "activity.personal.inDays" = "In %d Tagen";
+"information.hero.total" = "Einträge gesamt";
+"information.hero.notSynced" = "Noch nicht aktualisiert";
+"information.stat.knowledge" = "Wissen";
+"information.stat.memory" = "Erinnerungen";
+"information.stat.sources" = "Quellen";
+"information.hero.attention" = "Wichtig";
+"information.hero.attentionSources" = "%d Datenquelle(n) müssen geprüft werden";
+"information.hero.attentionEmpty" = "Dateien oder Quellen hinzufügen, um Nolas Kontext zu erweitern";
+"information.hero.attentionHealthy" = "Alles aktuell · Wissen und Quellen sind synchronisiert";
+"information.section.entries" = "Bereiche";

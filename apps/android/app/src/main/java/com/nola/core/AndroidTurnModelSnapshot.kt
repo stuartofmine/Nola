@@ -20,6 +20,7 @@ data class AndroidTurnModelSnapshot(
     internal val route: kotlinx.serialization.json.JsonObject? = null,
     internal val resolvedRuntime: kotlinx.serialization.json.JsonObject? = null,
     internal val editedResendModel: com.nola.data.local.AndroidFrozenResendModel? = null,
+    internal val openAiConfig: OpenAiProvider.Config? = null,
 )
 
 /** Tool authority remains in Core; the model sees schemas only when its route supports calls. */
@@ -44,7 +45,14 @@ internal fun cloudTurnModelSnapshot(
         topP = parameters.topP,
         maxCompletionTokens = parameters.maxCompletionTokens,
     ).withParameters(parameters).withResolvedRuntime(endpoint.resolvedRuntime)
-    return AndroidTurnModelSnapshot(model, parameters, provider.clientForTurn(config), androidHttpModelRoute(config), resolvedRuntime=endpoint.resolvedRuntime)
+    return AndroidTurnModelSnapshot(
+        model = model,
+        parameters = parameters,
+        client = provider.clientForTurn(config),
+        route = androidHttpModelRoute(config),
+        resolvedRuntime = endpoint.resolvedRuntime,
+        openAiConfig = config,
+    )
 }
 
 /** Shared on-device engines cannot silently retarget a captured turn. */

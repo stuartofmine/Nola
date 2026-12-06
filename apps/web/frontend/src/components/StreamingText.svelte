@@ -57,10 +57,19 @@
     $effect.pre(() => {
         const nextText = text, prefix = visiblePrefix, active = streaming, reduced = reducedMotion;
         untrack(() => {
-            preserveSelection?.();
-            view = reveal.update(nextText, prefix, active, performance.now(), reduced);
-            if (frame) cancelAnimationFrame(frame);
-            frame = view.pieces.length ? requestAnimationFrame(animate) : 0;
+            const next = reveal.update(nextText, prefix, active, performance.now(), reduced);
+            if (next.settled !== view.settled || next.pieces.length !== view.pieces.length) {
+                preserveSelection?.();
+                view = next;
+            }
+            if (!view.pieces.length) {
+                if (frame) {
+                    cancelAnimationFrame(frame);
+                    frame = 0;
+                }
+            } else if (!frame) {
+                frame = requestAnimationFrame(animate);
+            }
         });
     });
     $effect(() => {

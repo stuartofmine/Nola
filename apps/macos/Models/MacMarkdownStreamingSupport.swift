@@ -183,6 +183,10 @@ enum MacMarkdownInlinePreprocessor {
 
     private static let inlineCodeSpanRegex = try! NSRegularExpression(pattern: #"(`+)[\s\S]*?\1"#)
     private static let htmlBreakRegex = try! NSRegularExpression(pattern: #"(?i)<br\s*/?>"#)
+    private static let htmlInlineTagRegex = try! NSRegularExpression(
+        pattern: #"(?is)<(b|strong|i|em|code|s|del)>([\s\S]*?)</\1>"#
+    )
+    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
 
     /// Converts HTML `<br>`, `<br/>`, and `<br />` tags outside inline code
     /// spans into newlines so Markdown tables and prose render clean line breaks.
@@ -199,6 +203,76 @@ enum MacMarkdownInlinePreprocessor {
             result.replaceSubrange(range, with: "\n")
         }
         return result
+    }
+
+    /// Normalizes GFM table cell content before inline Markdown parsing:
+    /// unescapes `\|` -> `|` outside code spans, converts `<br>` to `\n`,
+    /// and converts common safe inline HTML formatting tags (`<b>`, `<strong>`,
+    /// `<i>`, `<em>`, `<code>`, `<s>`, `<del>`) to Markdown equivalents so
+    /// cell formatting renders reliably.
+    static func normalizeTableCell(_ source: String) -> String {
+        var result = replaceHTMLBreaks(source)
+        if result.contains(#"\|"#) {
+            let fullRange = NSRange(result.startIndex..<result.endIndex, in: result)
+            let protected = inlineCodeSpanRegex.matches(in: result, range: fullRange).map(\.range)
+            var cursor = result.startIndex
+            var rebuilt = ""
+            while cursor < result.endIndex {
+                let next = result.index(after: cursor)
+                if result[cursor] == "\\", next < result.endIndex, result[next] == "|" {
+                    let nsRange = NSRange(cursor..<result.index(after: next), in: result)
+                    if !protected.contains(where: { NSIntersectionRange($0, nsRange).length > 0 }) {
+                        rebuilt.append("|")
+                        cursor = result.index(after: next)
+                        continue
+                    }
+                }
+                rebuilt.append(result[cursor])
+                cursor = next
+            }
+            result = rebuilt
+        }
+        if result.contains("<") {
+            for _ in 0..<3 {
+                let fullRange = NSRange(result.startIndex..<result.endIndex, in: result)
+                let matches = htmlInlineTagRegex.matches(in: result, range: fullRange)
+                if matches.isEmpty { break }
+                let protected = inlineCodeSpanRegex.matches(in: result, range: fullRange).map(\.range)
+                var changed = false
+                for match in matches.reversed() {
+                    guard !protected.contains(where: { NSIntersectionRange($0, match.range).length > 0 }),
+                          let whole = Range(match.range, in: result),
+                          let tagRange = Range(match.range(at: 1), in: result),
+                          let bodyRange = Range(match.range(at: 2), in: result) else { continue }
+                    let tag = result[tagRange].lowercased()
+                    let inner = String(result[bodyRange])
+                    let replacement: String
+                    switch tag {
+                    case "b", "strong": replacement = "**\(inner)**"
+                    case "i", "em": replacement = "*\(inner)*"
+                    case "code": replacement = "`\(inner.replacingOccurrences(of: "`", with: ""))`"
+                    case "s", "del": replacement = "~~\(inner)~~"
+                    default: replacement = inner
+                    }
+                    result.replaceSubrange(whole, with: replacement)
+                    changed = true
+                }
+                if !changed { break }
+            }
+        }
+        return result
+    }
+
+    /// Strips Markdown syntax markers and link URLs so table column widths reflect
+    /// visible text rather than raw URLs or markup punctuation.
+    static func plainTextForWidthMeasurement(_ source: String) -> String {
+        var result = normalizeTableCell(source)
+        let fullRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = markdownLinkRegex.stringByReplacingMatches(in: result, range: fullRange, withTemplate: "$1")
+        return result
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "~~", with: "")
+            .replacingOccurrences(of: "`", with: "")
     }
 
     static func prepare(_ source: String, repairingIncompleteSyntax: Bool) -> String {

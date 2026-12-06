@@ -644,6 +644,7 @@
     <string name="notifications_source_web">웹</string>
     <string name="notifications_source_health">건강</string>
     <string name="notifications_source_contact">연락처</string>
+    <string name="notifications_source_system">시스템</string>
     <string name="notifications_message">메시지</string>
     <string name="notifications_show_technical">기술 세부 정보 표시</string>
     <string name="notifications_hide_technical">기술 세부 정보 숨기기</string>
@@ -1316,4 +1317,14 @@
     <string name="activity_personal_today">오늘</string>
     <string name="activity_personal_tomorrow">내일</string>
     <string name="activity_personal_in_days">%d일 후</string>
+    <string name="information_hero_total">전체 자료</string>
+    <string name="information_hero_not_synced">업데이트 없음</string>
+    <string name="information_stat_knowledge">지식</string>
+    <string name="information_stat_memory">기억</string>
+    <string name="information_stat_sources">데이터 소스</string>
+    <string name="information_hero_attention">확인 필요</string>
+    <string name="information_hero_attention_sources">%d개의 데이터 소스에 확인 또는 동기화가 필요합니다</string>
+    <string name="information_hero_attention_empty">파일이나 데이터 소스를 추가해 Nola의 배경 지식을 풍부하게 하세요</string>
+    <string name="information_hero_attention_healthy">모두 정상 · 지식과 데이터 소스가 최신 상태입니다</string>
+    <string name="information_section_entries">자료 바로가기</string>
 </resources>

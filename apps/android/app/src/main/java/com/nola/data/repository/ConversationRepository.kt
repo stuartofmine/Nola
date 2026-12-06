@@ -133,9 +133,36 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getAllConversations(): List<Conversation> = withContext(Dispatchers.IO) {
-        applicationRuntime
-            .listRootConversations()
-            .mapNotNull { item -> applicationRuntime.loadConversation(item.id)?.let { it.toDomain(resolveModel(it.settings().modelSelectionID, it.settings().executionHostBinding)) } }
+        val headers = applicationRuntime.listRootConversationHeaders()
+        val modelCache = HashMap<String, ModelInfo?>()
+        var cachedInstalledLocalModels: List<ModelInfo>? = null
+        headers.mapNotNull { header ->
+            val resolvedHeader = if (header.configurationRevision != null) {
+                val settingsJson = header.settingsJson
+                    ?: applicationRuntime.loadConversationSettingsJson(header.id)
+                header.copy(settingsJson = settingsJson)
+            } else {
+                applicationRuntime.loadConversation(header.id)
+            } ?: return@mapNotNull null
+            val settings = resolvedHeader.settings()
+            val binding = settings.executionHostBinding
+            val identity = settings.modelSelectionID
+            val model = when {
+                binding != null -> if (identity == null) ModelInfo("web-host", "Nola Web Host", ModelInfo.ModelSource.WebHost) else null
+                identity == null -> null
+                else -> modelCache.getOrPut(identity) {
+                    val localModels = if (identity.startsWith("local:")) {
+                        cachedInstalledLocalModels ?: deviceModelStore.installedModels().map {
+                            ModelInfo(it.id, it.displayName, ModelInfo.ModelSource.Local)
+                        }.also { cachedInstalledLocalModels = it }
+                    } else {
+                        emptyList()
+                    }
+                    resolveConversationModel(identity, applicationRuntime::modelProfile, localModels)
+                }
+            }
+            resolvedHeader.toDomain(model)
+        }
     }
 
     private suspend fun resolveModel(identity: String?, binding: com.nola.domain.model.ExecutionHostBinding? = null): ModelInfo? {

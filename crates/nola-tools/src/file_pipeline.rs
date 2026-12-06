@@ -86,9 +86,7 @@ fn bounded_read_to_result(
 }
 
 fn check_observed_regular_file(ctx: &ToolContext, path: &Path) -> ToolResult<()> {
-    ensure_regular_file(path).map_err(|e| err_res("not_regular_file", e))?;
-    let bytes = fs::read(path)
-        .map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))?;
+    let (_, bytes) = bounded_read_to_result(path, "read_error")?;
     let sha = sha256_hex(&bytes);
     ctx.file_state
         .verify_observed(path, &sha)
@@ -96,8 +94,8 @@ fn check_observed_regular_file(ctx: &ToolContext, path: &Path) -> ToolResult<()>
 }
 
 fn read_observed_regular_string(ctx: &ToolContext, path: &Path) -> ToolResult<(String, String)> {
-    ensure_regular_file(path).map_err(|e| err_res("not_regular_file", e))?;
-    let text = fs::read_to_string(path)
+    let (_, bytes) = bounded_read_to_result(path, "read_error")?;
+    let text = String::from_utf8(bytes)
         .map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))?;
     let sha = sha256_hex(text.as_bytes());
     ctx.file_state

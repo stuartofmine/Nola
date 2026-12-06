@@ -234,17 +234,33 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         Self.effectiveModel(for: config)
     }
 
+    private static let clientUUIDCacheLock = NSLock()
+    nonisolated(unsafe) private static var cachedFormattedClientUUID: String?
+
     private var formattedClientUUID: String? {
+        Self.clientUUIDCacheLock.lock()
+        if let cached = Self.cachedFormattedClientUUID {
+            Self.clientUUIDCacheLock.unlock()
+            return cached
+        }
+        Self.clientUUIDCacheLock.unlock()
+
         guard let uuid = KeychainHelper.shared.read(Self.clientUUIDKey) else { return nil }
+        let formatted: String
         if uuid.count == 32 && !uuid.contains("-") {
             let p1 = uuid.prefix(8)
             let p2 = uuid.dropFirst(8).prefix(4)
             let p3 = uuid.dropFirst(12).prefix(4)
             let p4 = uuid.dropFirst(16).prefix(4)
             let p5 = uuid.dropFirst(20)
-            return "\(p1)-\(p2)-\(p3)-\(p4)-\(p5)"
+            formatted = "\(p1)-\(p2)-\(p3)-\(p4)-\(p5)"
+        } else {
+            formatted = uuid
         }
-        return uuid
+        Self.clientUUIDCacheLock.lock()
+        Self.cachedFormattedClientUUID = formatted
+        Self.clientUUIDCacheLock.unlock()
+        return formatted
     }
 
     private var shouldSendDashScopeThinkingControl: Bool {
@@ -271,16 +287,42 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         }
         let enableThinking = input.userPrefs["enable_thinking"] != "false"
         var messages: [[String: Any]] = []
-        if !prompt.system.isEmpty {
-            messages.append(["role": "system", "content": prompt.system])
+        var preparedTools: [Any]? = nil
+        var preparedParallelToolCalls: Bool? = nil
+        var preparedToolChoice: Any? = nil
+        if input.userPrefs["prepared_core_payload"] == "true",
+           let preparedJSON = input.userPrefs["prepared_core_payload_json"],
+           let preparedData = preparedJSON.data(using: .utf8),
+           let preparedObj = try? JSONSerialization.jsonObject(with: preparedData) as? [String: Any] {
+            if let sys = preparedObj["system_prompt"] as? String,
+               !sys.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                messages.append(["role": "system", "content": sys])
+            }
+            if let envMsgs = preparedObj["messages"] as? [[String: Any]], !envMsgs.isEmpty {
+                messages.append(contentsOf: envMsgs)
+            }
+            if let envTools = preparedObj["tools"] as? [Any], !envTools.isEmpty {
+                preparedTools = envTools
+            }
+            if let parallel = preparedObj["parallel_tool_calls"] as? Bool {
+                preparedParallelToolCalls = parallel
+            }
+            if let choice = preparedObj["tool_choice"] {
+                preparedToolChoice = choice
+            }
         }
-        if let rawMsgs = input.userPrefs["messages_json"],
-           let data = rawMsgs.data(using: .utf8),
-           let parsed = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-           !parsed.isEmpty {
-            messages.append(contentsOf: parsed)
-        } else {
-            messages.append(["role": "user", "content": prompt.userContent])
+        if messages.isEmpty {
+            if !prompt.system.isEmpty {
+                messages.append(["role": "system", "content": prompt.system])
+            }
+            if let rawMsgs = input.userPrefs["messages_json"],
+               let data = rawMsgs.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+               !parsed.isEmpty {
+                messages.append(contentsOf: parsed)
+            } else {
+                messages.append(["role": "user", "content": prompt.userContent])
+            }
         }
         var payload: [String: Any] = [
             "protocol": protocolName,
@@ -303,7 +345,12 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             payload["top_p"] = config.topP
         }
         if enableThinking, config.executionCapabilities.reasoning {
-            if let sel = config.reasoningSelection, let val = sel["value"] as? String, !val.isEmpty {
+            if let sel = config.reasoningSelection,
+               case .object(let fields) = sel,
+               case .string(let val) = fields["value"],
+               !val.isEmpty {
+                payload["reasoning_effort"] = val
+            } else if case .string(let val) = config.reasoningSelection, !val.isEmpty {
                 payload["reasoning_effort"] = val
             } else {
                 payload["reasoning_effort"] = "medium"
@@ -318,11 +365,19 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 ["name": att.name, "mime_type": att.mimeType, "base64_data": att.base64Data]
             }
         }
-        if let toolsJSON = input.userPrefs["tools_json"],
+        if let preparedTools, !preparedTools.isEmpty {
+            payload["tools"] = preparedTools
+        } else if let toolsJSON = input.userPrefs["tools_json"],
            let data = toolsJSON.data(using: .utf8),
            let tools = try? JSONSerialization.jsonObject(with: data) as? [Any],
            !tools.isEmpty {
             payload["tools"] = tools
+        }
+        if let preparedParallelToolCalls {
+            payload["parallel_tool_calls"] = preparedParallelToolCalls
+        }
+        if let preparedToolChoice {
+            payload["tool_choice"] = preparedToolChoice
         }
         if let contJSON = input.providerContinuationJSON,
            let data = contJSON.data(using: .utf8),
@@ -731,7 +786,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 "model": effectiveModel,
                 "sample": SensitiveDataMasker.sanitizeMessage(sample)
             ])))
-            throw NolaError.llm(.invalidResponse(reason: "上游返回了无法解析的非 JSON 响应"))
+            throw NolaError.llm(.invalidResponse(reason: NSLocalizedString(
+                "llm.error.invalid_non_json_response",
+                value: "The upstream service returned a non-JSON response that could not be parsed.",
+                comment: "Invalid non-JSON upstream response"
+            )))
         }
 
         if let errorEnvelope = Self.providerErrorEnvelope(from: dict) {
@@ -768,8 +827,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         }
 
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let maxErrorBodyBytes = 64 * 1024
             var body = Data()
+            body.reserveCapacity(4096)
             for try await byte in bytes {
+                if body.count >= maxErrorBodyBytes { break }
                 body.append(byte)
             }
             try validateHTTP(response: http, data: body, requestId: requestId)
@@ -798,11 +860,9 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 break
             }
 
-            if Self.streamPayloadHasTerminalFinishReason(payload) {
+            if try processStreamEvent(payload: payload, state: &state, requestId: requestId, enableThinking: enableThinking, continuation: continuation) {
                 sawExplicitTerminal = true
             }
-
-            try processStreamEvent(payload: payload, state: &state, requestId: requestId, enableThinking: enableThinking, continuation: continuation)
         }
 
         guard sawExplicitTerminal else {
@@ -829,14 +889,14 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         requestId: String,
         enableThinking: Bool,
         continuation: AsyncThrowingStream<String, Error>.Continuation
-    ) throws {
+    ) throws -> Bool {
         guard let data = payload.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data, options: []),
               let dict = object as? [String: Any] else {
             logger.log(.debug, "OpenAIProvider", "Ignoring non-JSON stream payload", metadata: sanitizedMetadata(baseMetadata(requestId: requestId, extra: [
                 "preview": SensitiveDataMasker.sanitizeMessage(String(payload.prefix(200)))
             ])))
-            return
+            return false
         }
 
         if let errorEnvelope = Self.providerErrorEnvelope(from: dict) {
@@ -856,10 +916,14 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         }
 
         guard let choices = dict["choices"] as? [[String: Any]], !choices.isEmpty else {
-            return
+            return false
         }
 
+        var sawTerminalFinishReason = false
         for choice in choices {
+            if (choice["finish_reason"] as? String)?.isEmpty == false {
+                sawTerminalFinishReason = true
+            }
             if let delta = choice["delta"] as? [String: Any] {
                 let reasoning = Self.extractText(from: delta["reasoning_content"]) ?? Self.extractText(from: delta["reasoning"])
                 if enableThinking, let reasoning, !reasoning.isEmpty {
@@ -874,15 +938,6 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 if let content {
                     state.deltaCount += 1
                     let visibleContent = enableThinking ? content : Self.removingContentThinking(from: content, state: &state)
-                    if content.isEmpty {
-                        logger.log(.debug, "OpenAIProvider", "Delta content (empty)", metadata: ["deltaIndex": String(state.deltaCount)])
-                    } else {
-                        logger.log(.debug, "OpenAIProvider", "Delta content", metadata: [
-                            "preview": String(visibleContent.prefix(80)),
-                            "bytes": String(visibleContent.count),
-                            "deltaIndex": String(state.deltaCount)
-                        ])
-                    }
 
                     if !visibleContent.isEmpty {
                         if state.isThinking {
@@ -911,18 +966,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 continuation.yield(visibleContent)
             }
         }
-    }
-
-    private static func streamPayloadHasTerminalFinishReason(_ payload: String) -> Bool {
-        guard let data = payload.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let envelope = object as? [String: Any],
-              let choices = envelope["choices"] as? [[String: Any]] else {
-            return false
-        }
-        return choices.contains { choice in
-            (choice["finish_reason"] as? String)?.isEmpty == false
-        }
+        return sawTerminalFinishReason
     }
 
     private func makeRequest(
@@ -989,8 +1033,13 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
     }
 
     static func chatCompletionsURL(for configuredURL: URL) throws -> URL {
+        let invalidBaseURLError = NSLocalizedString(
+            "llm.error.invalid_api_base_url",
+            value: "Invalid API Base URL",
+            comment: "Invalid API Base URL error"
+        )
         guard var components = URLComponents(url: configuredURL, resolvingAgainstBaseURL: false) else {
-            throw NolaError.llm(.invalidInput(reason: "无效的 API Base URL"))
+            throw NolaError.llm(.invalidInput(reason: invalidBaseURLError))
         }
         let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normalizedPath = trimmedPath.isEmpty ? "" : "/\(trimmedPath)"
@@ -1003,7 +1052,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             components.path = "\(normalizedPath)/v1/chat/completions"
         }
         guard let url = components.url else {
-            throw NolaError.llm(.invalidInput(reason: "无效的 API Base URL"))
+            throw NolaError.llm(.invalidInput(reason: invalidBaseURLError))
         }
         return url
     }

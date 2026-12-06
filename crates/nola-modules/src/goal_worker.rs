@@ -116,20 +116,18 @@ impl GoalWorker {
         if q.is_empty() {
             return Err("needs_user question must not be empty".into());
         }
-        let mut goal = store
-            .get_module_record::<GoalRecord>(KIND_GOAL, goal_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("goal '{goal_id}' not found"))?;
         let ts = now_ms();
-        goal.status = GoalStatus::Paused;
-        goal.lease_until_ms = None;
-        goal.needs_user_question = Some(q.to_string());
-        goal.progress_notes.push(format!("[needs_user] {q}"));
-        goal.updated_at_ms = ts;
         store
-            .put_module_record(KIND_GOAL, &goal.id, &goal)
-            .map_err(|e| e.to_string())?;
-        Ok(goal)
+            .update_module_record(KIND_GOAL, goal_id, |goal: &mut GoalRecord| {
+                goal.status = GoalStatus::Paused;
+                goal.lease_until_ms = None;
+                goal.needs_user_question = Some(q.to_string());
+                goal.progress_notes.push(format!("[needs_user] {q}"));
+                goal.updated_at_ms = ts;
+                true
+            })
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("goal '{goal_id}' not found"))
     }
 
     /// Resume a paused/`needs_user` goal with the user's answer so the worker picks it up again.
@@ -138,24 +136,22 @@ impl GoalWorker {
         goal_id: &str,
         user_answer: &str,
     ) -> Result<GoalRecord, String> {
-        let mut goal = store
-            .get_module_record::<GoalRecord>(KIND_GOAL, goal_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("goal '{goal_id}' not found"))?;
+        let trimmed = user_answer.trim();
         let ts = now_ms();
-        if !user_answer.trim().is_empty() {
-            goal.progress_notes
-                .push(format!("[user_answer] {}", user_answer.trim()));
-        }
-        goal.needs_user_question = None;
-        goal.next_retry_at_ms = None;
-        goal.lease_until_ms = None;
-        goal.status = GoalStatus::Pending;
-        goal.updated_at_ms = ts;
         store
-            .put_module_record(KIND_GOAL, &goal.id, &goal)
-            .map_err(|e| e.to_string())?;
-        Ok(goal)
+            .update_module_record(KIND_GOAL, goal_id, |goal: &mut GoalRecord| {
+                if !trimmed.is_empty() {
+                    goal.progress_notes.push(format!("[user_answer] {trimmed}"));
+                }
+                goal.needs_user_question = None;
+                goal.next_retry_at_ms = None;
+                goal.lease_until_ms = None;
+                goal.status = GoalStatus::Pending;
+                goal.updated_at_ms = ts;
+                true
+            })
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("goal '{goal_id}' not found"))
     }
 
     /// Record a failed execution attempt and schedule exponential retry backoff (`30s * 2^attempt`, capped at `30m`).

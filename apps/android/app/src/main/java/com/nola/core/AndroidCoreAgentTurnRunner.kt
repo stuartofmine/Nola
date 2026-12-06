@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.nola.core
+
+import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.domain.model.ModelInput
+import com.nola.domain.model.ModelWireProtocol
+import com.nola.llm.LlmClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+internal class CoreTurnInteractionBridge {
+    private val pendingApprovals = ConcurrentHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
+    private val pendingQuestions = ConcurrentHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
+
+    fun registerApproval(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
+        CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingApprovals[requestId] = it }
+
+    fun registerQuestion(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
+        CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingQuestions[requestId] = it }
+
+    fun removeApproval(requestId: String) {
+        pendingApprovals.remove(requestId)
+    }
+
+    fun removeQuestion(requestId: String) {
+        pendingQuestions.remove(requestId)
+    }
+
+    fun resolve(decision: AndroidAgentPermissionDecision): Boolean {
+        pendingApprovals.remove(decision.requestId)?.let { deferred ->
+            deferred.complete(decision)
+            return true
+        }
+        pendingQuestions.remove(decision.requestId)?.let { deferred ->
+            deferred.complete(decision)
+            return true
+        }
+        return false
+    }
+
+    fun cancelAll() {
+        pendingApprovals.keys.toList().forEach { id ->
+            pendingApprovals.remove(id)?.complete(
+                AndroidAgentPermissionDecision(id, AndroidAgentPermissionUserDecision.Deny),
+            )
+        }
+        pendingQuestions.keys.toList().forEach { id ->
+            pendingQuestions.remove(id)?.complete(
+                AndroidAgentPermissionDecision(id, AndroidAgentPermissionUserDecision.Deny),
+            )
+        }
+    }
+}
+
+internal data class CoreTurnStartResult(
+    val sessionRef: AtomicReference<CoreAgentTurnSession?>,
+    val cancelledFlag: AtomicBoolean,
+    val interactionBridge: CoreTurnInteractionBridge,
+    val events: Flow<DeviceAgentCoordinatorEvent>,
+)
+
+/**
+ * Thin Android bridge onto Rust Core's unified `AgentEngine` multi-step turn pump
+ * (`nola_core_agent_turn_*`).
+ *
+ * All remote LLM protocols, inline tool-call / thinking-tag parsing, multi-step tool loops,
+ * `web_search` / `web_fetch` / `memory_*` / `skill_*`, compaction, policy, and SQLite journal
+ * persistence execute natively inside Rust Core.
+ */
+internal object AndroidCoreAgentTurnRunner {
+    private val rustNativeTools = setOf(
+        "web_search",
+        "web_fetch",
+        "memory_search",
+        "memory_store",
+        "memory_delete",
+        "skill_invoke",
+    )
+
+    fun buildRouteJson(
+        model: AndroidTurnModelSnapshot,
+        enableThinking: Boolean,
+    ): JsonObject {
+        val cfg = model.openAiConfig
+        if (cfg != null) {
+            val protocol = when (cfg.wireProtocol) {
+                ModelWireProtocol.Responses -> "openai_responses"
+                ModelWireProtocol.ChatCompletions -> "openai_chat"
+                ModelWireProtocol.Anthropic -> "anthropic"
+            }
+            val reasoningEffort = if (enableThinking && cfg.executionCapabilities.reasoning) {
+                cfg.reasoningSelection?.str("value") ?: "medium"
+            } else {
+                null
+            }
+            return buildJsonObject {
+                put("protocol", protocol)
+                put("endpoint", cfg.baseUrl)
+                put("api_key", cfg.apiKey)
+                put("model", cfg.model)
+                put("max_output_tokens", cfg.maxCompletionTokens)
+                put("context_window", model.parameters.maxContextTokens)
+                if (cfg.executionCapabilities.samplingParameters) {
+                    put("temperature", cfg.temperature.toDouble())
+                    put("top_p", cfg.topP.toDouble())
+                    cfg.topK?.let { put("top_k", it) }
+                }
+                reasoningEffort?.takeIf(String::isNotBlank)?.let { put("reasoning_effort", it) }
+                putJsonObject("capabilities") {
+                    put("toolCalls", cfg.executionCapabilities.toolCalls)
+                    put("imageInput", cfg.executionCapabilities.imageInput)
+                    put("reasoning", cfg.executionCapabilities.reasoning)
+                    put("samplingParameters", cfg.executionCapabilities.samplingParameters)
+                    put("streamReasoning", true)
+                }
+            }
+        }
+        return buildJsonObject {
+            put("mode", "local_host")
+            put("model", model.model.id.ifBlank { "local-device" })
+            put("context_window", model.parameters.maxContextTokens)
+            put("max_output_tokens", model.parameters.maxCompletionTokens)
+        }
+    }
+
+    fun buildDeviceToolsJson(toolPlan: AgentCoreAndroidToolPlan): JsonArray = buildJsonArray {
+        for (raw in toolPlan.tools) {
+            val obj = raw as? JsonObject ?: continue
+            val fn = (obj["function"] as? JsonObject) ?: obj
+            val name = fn["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (name.isEmpty() || name in rustNativeTools) continue
+            val description = fn["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val parameters = fn["parameters"] ?: obj["input_schema"] ?: buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {}
+            }
+            val effect = obj["effect"]?.jsonPrimitive?.contentOrNull ?: "read"
+            val cap = obj["capability"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val domain = when (cap) {
+                "files_read" -> "files_read"
+                "files_write" -> "files_write"
+                "network" -> "network"
+                else -> if (effect == "read") "system" else "process"
+            }
+            add(
+                buildJsonObject {
+                    put("name", name)
+                    put("description", description)
+                    put("parameters", parameters)
+                    put("read_only", effect == "read")
+                    put("domain", domain)
+                    put("tier", "core")
+                },
+            )
+        }
+    }
+
+    private fun composeEffectiveSystemPrompt(
+        baseSystemPrompt: String,
+        turnContextComponents: List<AgentCoreContextComponent>,
+        preparedReferences: List<AgentCoreMessage>,
+    ): String = buildString {
+        if (baseSystemPrompt.isNotBlank()) {
+            append(baseSystemPrompt.trim())
+        }
+        for (component in turnContextComponents) {
+            val rendered = (component.content as? JsonPrimitive)?.contentOrNull
+                ?: component.content.toString()
+            if (rendered.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                val header = component.source?.title?.takeIf { it.isNotBlank() } ?: component.kind
+                if (header.isNotBlank()) {
+                    append("[").append(header).append("]\n")
+                }
+                append(rendered.trim())
+            }
+        }
+        for (ref in preparedReferences) {
+            if (ref.content.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(ref.content.trim())
+            }
+        }
+    }
+
+    fun startTurn(
+        applicationRuntime: AndroidApplicationRuntime,
+        hostExecutor: AndroidAgentHostExecutor,
+        request: AndroidAgentTurnRequest,
+        model: AndroidTurnModelSnapshot,
+        systemPrompt: String,
+        enableThinking: Boolean,
+        turnContextComponents: List<AgentCoreContextComponent> = emptyList(),
+        preparedReferences: List<AgentCoreMessage> = emptyList(),
+    ): CoreTurnStartResult {
+        val descriptor = request.canonicalTurn
+        val permissionProfile = if (request.toolPlan.permissionMode == AndroidAgentPermissionMode.AllowAll) {
+            "allow_all"
+        } else {
+            "cautious"
+        }
+        val effectiveSystemPrompt = composeEffectiveSystemPrompt(
+            baseSystemPrompt = systemPrompt,
+            turnContextComponents = turnContextComponents,
+            preparedReferences = preparedReferences,
+        )
+        val reqJson = buildJsonObject {
+            put("conversation_id", descriptor.conversationId)
+            put("run_id", descriptor.submissionId)
+            put("user_message_id", descriptor.userMessageId)
+            put("assistant_message_id", descriptor.assistantMessageId)
+            put("prompt", request.input)
+            if (effectiveSystemPrompt.isNotBlank()) put("system_prompt", effectiveSystemPrompt)
+            put("resume", true)
+            put("mobile_safe_builtins", true)
+            put("publish_live_journal", true)
+            put("persist_user_message", true)
+            put("permission_profile", permissionProfile)
+            put("stream", true)
+            put("route", buildRouteJson(model, enableThinking))
+            put("device_tools", buildDeviceToolsJson(request.toolPlan))
+        }
+
+        val sessionRef = AtomicReference<CoreAgentTurnSession?>(null)
+        val cancelledFlag = AtomicBoolean(false)
+        val interactionBridge = CoreTurnInteractionBridge()
+        val localClient: LlmClient? = if (model.openAiConfig == null) model.client else null
+
+        val events = flow {
+            if (cancelledFlag.get()) {
+                throw CancellationException("Turn cancelled before start")
+            }
+            val session = applicationRuntime.startAgentTurn(reqJson)
+            sessionRef.set(session)
+            if (cancelledFlag.get()) {
+                session.cancel()
+            }
+            try {
+                emit(DeviceAgentCoordinatorEvent.Admitted(descriptor.conversationId, descriptor.submissionId))
+                var terminalEmitted = false
+                session.events().collect { ev ->
+                    when (ev) {
+                        is CoreAgentTurnEvent.JournalCommitted -> {
+                            val cursor = ev.frame["through"]?.jsonObject
+                            if (cursor != null) {
+                                emit(DeviceAgentCoordinatorEvent.JournalPublications(listOf(cursor)))
+                            }
+                        }
+                        is CoreAgentTurnEvent.DeviceToolRequest -> {
+                            val cap = resolveCapability(ev.toolName, request.toolPlan)
+                            val callReq = AndroidAgentHostCallRequest(
+                                callId = ev.requestId,
+                                toolName = ev.toolName,
+                                capability = cap,
+                                arguments = ev.arguments,
+                                grant = null,
+                            )
+                            val result = hostExecutor.execute(callReq, request.toolPlan)
+                            session.respondDeviceTool(
+                                requestId = ev.requestId,
+                                output = result.output,
+                                isError = result.isError,
+                            )
+                        }
+                        is CoreAgentTurnEvent.LocalModelRequest -> {
+                            handleLocalModelRequest(session, ev, localClient)
+                        }
+                        is CoreAgentTurnEvent.ApprovalRequest -> {
+                            if (request.toolPlan.permissionMode == AndroidAgentPermissionMode.AllowAll) {
+                                session.respondApproval(ev.requestId, true)
+                            } else {
+                                val deferred = interactionBridge.registerApproval(ev.requestId)
+                                val permReq = AndroidAgentPermissionRequest(
+                                    allowConversation = true,
+                                    requestId = ev.requestId,
+                                    callId = ev.requestId,
+                                    toolName = ev.tool,
+                                    capability = resolveCapability(ev.tool, request.toolPlan),
+                                    authorization = "confirm",
+                                    rationale = ev.reason.ifBlank { ev.tool },
+                                    scope = ev.arguments?.toString(),
+                                    allowsInstruction = true,
+                                )
+                                emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
+                                val decision = try {
+                                    deferred.await()
+                                } finally {
+                                    interactionBridge.removeApproval(ev.requestId)
+                                }
+                                session.respondApproval(ev.requestId, decision.isAllowed)
+                            }
+                        }
+                        is CoreAgentTurnEvent.UserQuestion -> {
+                            val deferred = interactionBridge.registerQuestion(ev.requestId)
+                            val permReq = AndroidAgentPermissionRequest(
+                                allowConversation = false,
+                                requestId = ev.requestId,
+                                callId = ev.requestId,
+                                toolName = "request_user_input",
+                                capability = "user_question",
+                                authorization = "confirm",
+                                rationale = ev.question,
+                                scope = ev.options.takeIf { it.isNotEmpty() }?.joinToString(" | "),
+                                allowsInstruction = true,
+                                originKind = "user_question",
+                            )
+                            emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
+                            val decision = try {
+                                deferred.await()
+                            } finally {
+                                interactionBridge.removeQuestion(ev.requestId)
+                            }
+                            when {
+                                decision.decision == AndroidAgentPermissionUserDecision.ProvideInstruction &&
+                                    !decision.instruction.isNullOrBlank() -> {
+                                    session.respondUserQuestion(ev.requestId, answer = decision.instruction, cancelled = false)
+                                }
+                                decision.isAllowed -> {
+                                    session.respondUserQuestion(
+                                        ev.requestId,
+                                        answer = ev.options.firstOrNull() ?: "yes",
+                                        cancelled = false,
+                                    )
+                                }
+                                else -> {
+                                    session.respondUserQuestion(ev.requestId, answer = null, cancelled = true)
+                                }
+                            }
+                        }
+                        is CoreAgentTurnEvent.TurnCompleted -> {
+                            val seal = loadAndroidCanonicalTerminalSeal(
+                                descriptor = descriptor,
+                                coreSessionId = descriptor.conversationId,
+                                execute = { applicationRuntime.executeQuery(it) },
+                            ) ?: AndroidCanonicalRunTerminalSeal(
+                                conversationId = descriptor.conversationId,
+                                runId = descriptor.submissionId,
+                                assistantMessageId = descriptor.assistantMessageId,
+                                coreSessionId = descriptor.conversationId,
+                                result = buildJsonObject {
+                                    putJsonObject("value") {
+                                        put("kind", if (ev.cancelled) "cancelled" else "answered")
+                                        put("final_text", ev.finalText)
+                                    }
+                                },
+                                resultDigest = "",
+                                sealDigest = "",
+                            )
+                            terminalEmitted = true
+                            emit(DeviceAgentCoordinatorEvent.Completed(seal))
+                        }
+                        is CoreAgentTurnEvent.TurnFailed -> {
+                            if (ev.cancelled) {
+                                throw CancellationException(ev.error)
+                            }
+                            throw IllegalStateException(ev.error)
+                        }
+                        else -> Unit
+                    }
+                }
+                if (!terminalEmitted) {
+                    val seal = loadAndroidCanonicalTerminalSeal(
+                        descriptor = descriptor,
+                        coreSessionId = descriptor.conversationId,
+                        execute = { applicationRuntime.executeQuery(it) },
+                    )
+                    if (seal != null) {
+                        emit(DeviceAgentCoordinatorEvent.Completed(seal))
+                    }
+                }
+            } finally {
+                interactionBridge.cancelAll()
+                sessionRef.compareAndSet(session, null)
+                session.close()
+            }
+        }
+        return CoreTurnStartResult(
+            sessionRef = sessionRef,
+            cancelledFlag = cancelledFlag,
+            interactionBridge = interactionBridge,
+            events = events,
+        )
+    }
+
+    private fun resolveCapability(toolName: String, toolPlan: AgentCoreAndroidToolPlan): String {
+        for (raw in toolPlan.tools) {
+            val obj = raw as? JsonObject ?: continue
+            val fn = (obj["function"] as? JsonObject) ?: obj
+            if (fn["name"]?.jsonPrimitive?.contentOrNull == toolName) {
+                return obj["capability"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+        }
+        return ""
+    }
+
+    private suspend fun handleLocalModelRequest(
+        session: CoreAgentTurnSession,
+        ev: CoreAgentTurnEvent.LocalModelRequest,
+        localClient: LlmClient?,
+    ) {
+        if (localClient == null) {
+            session.respond(
+                buildJsonObject {
+                    put("request_id", ev.requestId)
+                    put("kind", "error")
+                    put("error", "On-device local model client is unavailable")
+                },
+            )
+            return
+        }
+        val sysPrompt = ev.payload["system_prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val rawMsgs = (ev.payload["messages"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val simpleMsgs = rawMsgs.mapNotNull { msg ->
+            val role = msg["role"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val content = msg["content"]?.let { el ->
+                (el as? JsonPrimitive)?.contentOrNull ?: el.toString()
+            }.orEmpty()
+            mapOf("role" to role, "content" to content)
+        }
+        val tools = (ev.payload["tools"] as? JsonArray)?.toList().orEmpty()
+        val lastUser = simpleMsgs.lastOrNull { it["role"] == "user" }?.get("content").orEmpty()
+        try {
+            val input = ModelInput(
+                messages = simpleMsgs,
+                systemPrompt = sysPrompt.takeIf { it.isNotBlank() },
+                userPrefs = buildMap {
+                    if (lastUser.isNotBlank()) put("message", lastUser)
+                    if (sysPrompt.isNotBlank()) put("custom_system_prompt", sysPrompt)
+                },
+                canonicalMessages = rawMsgs,
+                tools = tools,
+            )
+            val out = localClient.generateSummary(input, timeout = null)
+            session.respond(
+                buildJsonObject {
+                    put("request_id", ev.requestId)
+                    put("kind", "completed")
+                    put("content", out.text)
+                    put("reasoning", out.reasoning)
+                    put("stop_reason", out.finishReason)
+                },
+            )
+        } catch (err: CancellationException) {
+            session.respond(
+                buildJsonObject {
+                    put("request_id", ev.requestId)
+                    put("kind", "error")
+                    put("cancelled", true)
+                    put("error", err.message ?: "Local model cancelled")
+                },
+            )
+            throw err
+        } catch (err: Throwable) {
+            session.respond(
+                buildJsonObject {
+                    put("request_id", ev.requestId)
+                    put("kind", "error")
+                    put("cancelled", false)
+                    put("error", err.message ?: "Local model failed")
+                },
+            )
+        }
+    }
+}

@@ -103,7 +103,8 @@
 @media (prefers-reduced-motion: reduce) {
     :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --motion-selection: 0ms; }
 }
-* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+:root { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+* { box-sizing: border-box; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }

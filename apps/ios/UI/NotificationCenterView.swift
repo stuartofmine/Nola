@@ -506,7 +506,7 @@ struct NotificationCenterView: View {
 
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(entity.title ?? L10n.notificationsTitle)
+                        Text(entity.title.map { NSLocalizedString($0, value: $0, comment: "Notification title") } ?? L10n.notificationsTitle)
                             .font(.body.weight(entity.isRead ? .medium : .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
@@ -520,7 +520,7 @@ struct NotificationCenterView: View {
                     }
 
                     if let body = entity.body, !body.isEmpty {
-                        Text(body)
+                        Text(NSLocalizedString(body, value: body, comment: "Notification body"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -583,7 +583,7 @@ struct NotificationCenterView: View {
         }
 
         private var sourceLabel: String {
-            switch entity.source?.lowercased() {
+            switch entity.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "calendar":
                 return NSLocalizedString("notifications.source.calendar", value: "Calendar", comment: "Notification source calendar")
             case "reminder":
@@ -594,9 +594,22 @@ struct NotificationCenterView: View {
                 return NSLocalizedString("notifications.source.health", value: "Health", comment: "Notification source health")
             case "contact":
                 return NSLocalizedString("notifications.source.contact", value: "Contacts", comment: "Notification source contacts")
+            case "agent", "assistant":
+                return NSLocalizedString("activity.agent", value: "Agent", comment: "Notification source agent")
+            case "automation", "scheduled", "plan":
+                return NSLocalizedString("activity.plan", value: "Scheduled", comment: "Notification source automation")
+            case "chat", "conversation":
+                return NSLocalizedString("tab.chat", value: "Chat", comment: "Notification source chat")
+            case "memory":
+                return NSLocalizedString("memory.title", value: "Memory", comment: "Notification source memory")
+            case "system", "", nil:
+                return NSLocalizedString("notifications.source.system", value: "System", comment: "Notification source system")
             default:
-                return entity.source?.takeIfNotEmpty
-                    ?? NSLocalizedString("notifications.source.system", value: "System", comment: "Notification source system")
+                let raw = entity.source ?? ""
+                let localized = NSLocalizedString(raw, value: raw, comment: "Notification source")
+                return localized.isEmpty
+                    ? NSLocalizedString("notifications.source.system", value: "System", comment: "Notification source system")
+                    : localized
             }
         }
     }

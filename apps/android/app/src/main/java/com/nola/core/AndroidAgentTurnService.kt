@@ -52,12 +52,24 @@ class AndroidAgentTurnHandle internal constructor(
     internal val coordinator: DeviceAgentCoordinator,
     internal val coreSessionId: String,
     val events: Flow<DeviceAgentCoordinatorEvent>,
+    private val coreSessionRef: java.util.concurrent.atomic.AtomicReference<CoreAgentTurnSession?>? = null,
+    private val coreCancelledFlag: java.util.concurrent.atomic.AtomicBoolean? = null,
+    private val interactionBridge: CoreTurnInteractionBridge? = null,
 ) {
-    suspend fun resolvePermission(decision: AndroidAgentPermissionDecision) =
+    suspend fun resolvePermission(decision: AndroidAgentPermissionDecision) {
+        if (interactionBridge?.resolve(decision) == true) return
         coordinator.resolvePermission(decision)
+    }
 
-    fun requestCancellation(reason: String = "user_requested"): Boolean =
-        coordinator.requestCancellation(reason)
+    fun requestCancellation(reason: String = "user_requested"): Boolean {
+        if (coreSessionRef != null || coreCancelledFlag != null || interactionBridge != null) {
+            coreCancelledFlag?.set(true)
+            interactionBridge?.cancelAll()
+            coreSessionRef?.get()?.cancel()
+            return true
+        }
+        return coordinator.requestCancellation(reason)
+    }
 }
 
 @Singleton
@@ -434,6 +446,36 @@ class AndroidAgentTurnService @Inject constructor(
             }
         }
         val coordinator = createCoordinator(request.toolPlan)
+        if (CoreAgentTurnClient.isAvailable &&
+            !request.recoverExistingRun &&
+            !scheduled &&
+            scheduledReview == null &&
+            !isEditedResend &&
+            expertDefinitions == null &&
+            request.attachments.isEmpty()
+        ) {
+            val started = AndroidCoreAgentTurnRunner.startTurn(
+                applicationRuntime = applicationRuntime,
+                hostExecutor = hostExecutor,
+                request = request,
+                model = model,
+                systemPrompt = promptComposition.rendered,
+                enableThinking = thinking,
+                turnContextComponents = turnComponents,
+                preparedReferences = request.preparedReferences,
+            )
+            return AndroidAgentTurnHandle(
+                coordinator = coordinator,
+                coreSessionId = request.canonicalTurn.conversationId,
+                events = flow {
+                    emitAll(started.events)
+                    memoryWorkerScheduler.enqueue(request.canonicalTurn.conversationId)
+                },
+                coreSessionRef = started.sessionRef,
+                coreCancelledFlag = started.cancelledFlag,
+                interactionBridge = started.interactionBridge,
+            )
+        }
         val modelFacingTools = model.modelFacingTools(if (frozen == null) request.tools else request.toolPlan.tools)
         val runtimeConfig = runtimeConfigFor(request.toolPlan)
         return AndroidAgentTurnHandle(

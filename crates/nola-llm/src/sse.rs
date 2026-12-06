@@ -69,7 +69,7 @@ impl<'a> SseReader<'a> {
         loop {
             self.check_cancelled()?;
             self.raw_buf.clear();
-            let limit = (self.max_line_bytes as u64).saturating_add(1);
+            let limit = (self.max_line_bytes as u64).saturating_add(2);
             let n = (&mut *self.inner)
                 .take(limit)
                 .read_until(b'\n', &mut self.raw_buf)?;
@@ -127,57 +127,44 @@ impl<'a> SseReader<'a> {
     }
 }
 
-/// Conservative tail repeated-block detector shared across all protocols.
-/// Detects a degenerate loop repeating a substantial block (>= 128 chars, <= 1024 chars)
-/// 3 contiguous times at the output tail once at least 1800 characters have accumulated.
-pub fn should_stop_repetitive_output(text: &str) -> bool {
-    const MIN_CHARS: usize = 1800;
-    const RECENT_CHAR_WINDOW: usize = 4096;
-    const MIN_REPEAT_BLOCK_CHARS: usize = 128;
-    const MAX_REPEAT_BLOCK_CHARS: usize = 1024;
-    const REPEAT_LIMIT: usize = 3;
-    const ANCHOR_CHARS: usize = 8;
+const REPETITIVE_MIN_CHARS: usize = 1800;
+const REPETITIVE_RECENT_CHAR_WINDOW: usize = 4096;
+const REPETITIVE_MIN_BLOCK_CHARS: usize = 128;
+const REPETITIVE_MAX_BLOCK_CHARS: usize = 1024;
+const REPETITIVE_REPEAT_LIMIT: usize = 3;
+const REPETITIVE_ANCHOR_CHARS: usize = 8;
 
-    if text.len() < MIN_CHARS {
-        return false;
-    }
-
-    let mut recent = text
-        .chars()
-        .rev()
-        .take(RECENT_CHAR_WINDOW)
-        .collect::<Vec<_>>();
-    if recent.len() < MIN_CHARS {
-        return false;
-    }
-    recent.reverse();
-
+fn should_stop_repetitive_chars(recent: &[char]) -> bool {
     let n = recent.len();
-    let max_block = MAX_REPEAT_BLOCK_CHARS.min(n / REPEAT_LIMIT);
-    if max_block < MIN_REPEAT_BLOCK_CHARS {
+    if n < REPETITIVE_MIN_CHARS {
         return false;
     }
 
-    let anchor = &recent[n - ANCHOR_CHARS..n];
-    let anchor_last = anchor[ANCHOR_CHARS - 1];
+    let max_block = REPETITIVE_MAX_BLOCK_CHARS.min(n / REPETITIVE_REPEAT_LIMIT);
+    if max_block < REPETITIVE_MIN_BLOCK_CHARS {
+        return false;
+    }
 
-    // A block of length `block_len` repeating `REPEAT_LIMIT` contiguous times at the tail
-    // must repeat the trailing `ANCHOR_CHARS` slice at every period offset. Checking the
+    let anchor = &recent[n - REPETITIVE_ANCHOR_CHARS..n];
+    let anchor_last = anchor[REPETITIVE_ANCHOR_CHARS - 1];
+
+    // A block of length `block_len` repeating `REPETITIVE_REPEAT_LIMIT` contiguous times at the tail
+    // must repeat the trailing `REPETITIVE_ANCHOR_CHARS` slice at every period offset. Checking the
     // trailing anchor first skips non-candidate periods in O(1) without scanning blocks.
-    for block_len in MIN_REPEAT_BLOCK_CHARS..=max_block {
+    for block_len in REPETITIVE_MIN_BLOCK_CHARS..=max_block {
         let prev_end = n - block_len;
         if recent[prev_end - 1] != anchor_last {
             continue;
         }
-        if &recent[prev_end - ANCHOR_CHARS..prev_end] != anchor {
+        if &recent[prev_end - REPETITIVE_ANCHOR_CHARS..prev_end] != anchor {
             continue;
         }
         let prev2_end = prev_end - block_len;
-        if &recent[prev2_end - ANCHOR_CHARS..prev2_end] != anchor {
+        if &recent[prev2_end - REPETITIVE_ANCHOR_CHARS..prev2_end] != anchor {
             continue;
         }
         let suffix = &recent[prev_end..];
-        let repeated = (1..REPEAT_LIMIT).all(|repeat_index| {
+        let repeated = (1..REPETITIVE_REPEAT_LIMIT).all(|repeat_index| {
             let start = n - block_len * (repeat_index + 1);
             &recent[start..start + block_len] == suffix
         });
@@ -189,6 +176,27 @@ pub fn should_stop_repetitive_output(text: &str) -> bool {
     false
 }
 
+/// Conservative tail repeated-block detector shared across all protocols.
+/// Detects a degenerate loop repeating a substantial block (>= 128 chars, <= 1024 chars)
+/// 3 contiguous times at the output tail once at least 1800 characters have accumulated.
+pub fn should_stop_repetitive_output(text: &str) -> bool {
+    if text.len() < REPETITIVE_MIN_CHARS {
+        return false;
+    }
+
+    let mut recent = text
+        .chars()
+        .rev()
+        .take(REPETITIVE_RECENT_CHAR_WINDOW)
+        .collect::<Vec<_>>();
+    if recent.len() < REPETITIVE_MIN_CHARS {
+        return false;
+    }
+    recent.reverse();
+
+    should_stop_repetitive_chars(&recent)
+}
+
 /// Per-physical-attempt streaming reasoning guard, independent of SSE chunk
 /// boundaries and provider protocol.
 ///
@@ -196,7 +204,7 @@ pub fn should_stop_repetitive_output(text: &str) -> bool {
 /// is never rejected by this guard.
 #[derive(Debug, Default, Clone)]
 pub struct ReasoningProgressGuard {
-    recent: String,
+    recent_chars: Vec<char>,
     unchecked_bytes: usize,
 }
 
@@ -213,16 +221,17 @@ impl ReasoningProgressGuard {
     }
 
     pub fn observe_reasoning(&mut self, delta: &str) -> Result<(), LlmError> {
-        self.recent.push_str(delta);
+        self.recent_chars.extend(delta.chars());
         self.unchecked_bytes = self.unchecked_bytes.saturating_add(delta.len());
         if self.unchecked_bytes < 128 {
             return Ok(());
         }
         self.unchecked_bytes = 0;
-        if let Some((boundary, _)) = self.recent.char_indices().rev().nth(4095) {
-            self.recent.drain(..boundary);
+        if self.recent_chars.len() > REPETITIVE_RECENT_CHAR_WINDOW {
+            let excess = self.recent_chars.len() - REPETITIVE_RECENT_CHAR_WINDOW;
+            self.recent_chars.drain(..excess);
         }
-        if should_stop_repetitive_output(&self.recent) {
+        if should_stop_repetitive_chars(&self.recent_chars) {
             return Err(LlmError::RepetitiveReasoning);
         }
         Ok(())
@@ -263,5 +272,29 @@ mod tests {
             .collect();
         let three_cjk = format!("{prefix}{block_512}{block_512}{block_512}");
         assert!(should_stop_repetitive_output(&three_cjk));
+    }
+
+    #[test]
+    fn sse_reader_allows_exact_max_line_bytes_with_crlf_and_rejects_oversize() {
+        use std::io::Cursor;
+
+        // "data: " (6 bytes) + 10 'a's = 16 bytes exact payload, followed by \r\n.
+        let exact_crlf = b"data: aaaaaaaaaa\r\n\r\n";
+        let mut cursor = Cursor::new(&exact_crlf[..]);
+        let mut reader = SseReader::new(&mut cursor).with_max_line_bytes(16);
+        let ev = reader.next_event().unwrap().unwrap();
+        assert_eq!(ev.data, "aaaaaaaaaa");
+
+        // 17 bytes payload + \r\n exceeds max_line_bytes=16 and must error.
+        let over_crlf = b"data: aaaaaaaaaaa\r\n\r\n";
+        let mut cursor = Cursor::new(&over_crlf[..]);
+        let mut reader = SseReader::new(&mut cursor).with_max_line_bytes(16);
+        assert!(reader.next_event().is_err());
+
+        // 17 bytes payload + \n exceeds max_line_bytes=16 and must error.
+        let over_lf = b"data: aaaaaaaaaaa\n\n";
+        let mut cursor = Cursor::new(&over_lf[..]);
+        let mut reader = SseReader::new(&mut cursor).with_max_line_bytes(16);
+        assert!(reader.next_event().is_err());
     }
 }

@@ -44,31 +44,42 @@ pub(super) enum WaitError {
     Http(#[from] reqwest::Error),
 }
 
-pub(super) fn wait<T>(
+pub(super) fn wait<T: Send>(
     runtime: &Runtime,
     duration: Duration,
     cancel: Option<&Arc<AtomicBool>>,
-    future: impl Future<Output = reqwest::Result<T>>,
+    future: impl Future<Output = reqwest::Result<T>> + Send,
 ) -> Result<T, WaitError> {
-    runtime.block_on(async {
-        let deadline = Instant::now() + duration;
-        let mut future = std::pin::pin!(future);
-        loop {
-            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-                return Err(WaitError::Cancelled);
+    let run = || {
+        runtime.block_on(async {
+            let deadline = Instant::now() + duration;
+            let mut future = std::pin::pin!(future);
+            loop {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    return Err(WaitError::Cancelled);
+                }
+                let next = if cancel.is_some() {
+                    deadline.min(Instant::now() + CANCEL_POLL)
+                } else {
+                    deadline
+                };
+                match timeout_at(next, future.as_mut()).await {
+                    Ok(result) => return Ok(result?),
+                    Err(_) if Instant::now() >= deadline => return Err(WaitError::Timeout),
+                    Err(_) => {}
+                }
             }
-            let next = if cancel.is_some() {
-                deadline.min(Instant::now() + CANCEL_POLL)
-            } else {
-                deadline
-            };
-            match timeout_at(next, future.as_mut()).await {
-                Ok(result) => return Ok(result?),
-                Err(_) if Instant::now() >= deadline => return Err(WaitError::Timeout),
-                Err(_) => {}
-            }
-        }
-    })
+        })
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| {
+            s.spawn(run)
+                .join()
+                .unwrap_or_else(|_| Err(WaitError::Cancelled))
+        })
+    } else {
+        run()
+    }
 }
 
 /// Exposes incoming bytes to the existing bounded SSE parsers. A partial line

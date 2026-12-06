@@ -643,7 +643,7 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
                     .map(ToString::to_string)
             })
             .unwrap_or_else(|| format!("{run_id}:assistant"));
-        let (existing_msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
+        let existing_msgs = crate::web_api::reconstruct_v2_messages_only(store, conv_id);
         let already_has_assistant = existing_msgs.iter().any(|m| {
             m.str_any(&["id"]) == Some(assistant_id.as_str())
                 || (m.str_any(&["role"]) == Some("assistant")
@@ -652,7 +652,11 @@ pub(super) fn dispatch_commit_received_assistant_run_terminal(
         if !already_has_assistant {
             // Tool inputs, outputs and reasoning remain in the expandable journal.
             // Only disclosed Markdown belongs in the persisted reply.
-            let mut parts = store.list_module_records::<Value>("assistant_journal_part")
+            let mut parts = store
+                .list_module_records_with_prefix::<Value>(
+                    "assistant_journal_part",
+                    &format!("{conv_id}:{run_id}:"),
+                )
                 .storage_err()?;
             parts.retain(|part| part["identity"] == seal["identity"]
                 && part.pointer("/metadata/kind").and_then(Value::as_str) == Some("text")

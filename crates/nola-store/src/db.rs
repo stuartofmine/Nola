@@ -387,7 +387,7 @@ fn query_vec<T>(
     params: impl rusqlite::Params,
     map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>, StoreError> {
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map(params, map)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
@@ -904,10 +904,11 @@ impl Store {
             }
         }
 
+        conn.set_prepared_statement_cache_capacity(128);
         let schema_batch = format!(
             "PRAGMA busy_timeout = 5000;
              PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
+             PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -16000;
@@ -2817,7 +2818,7 @@ mod tests {
                 let sync_mode: i64 = conn.query_row("PRAGMA synchronous;", [], |r| r.get(0))?;
                 assert_eq!(app_id as u32, NOLA_SQLITE_APPLICATION_ID);
                 assert_eq!(user_ver as u32, NOLA_SQLITE_USER_VERSION);
-                assert_eq!(sync_mode, 2, "PRAGMA synchronous must be FULL (2)");
+                assert_eq!(sync_mode, 1, "PRAGMA synchronous must be NORMAL (1) in WAL mode");
                 Ok(())
             })
             .unwrap();

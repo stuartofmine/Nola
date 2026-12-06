@@ -324,25 +324,21 @@ struct MacTranscriptView: View {
             isCurrent: { trackedConversationID == conversationID }) {
         let resolvedTaskRunID = resolveTaskRunID?(message) ?? message.journalReference?.cursor.identity.run_id
         let isActiveAssistantTail = isRunning && message.role == .assistant && message.id == lastMessageID
-        MacMessageView(
+        MacEquatableMessageRow(
             conversationID: conversationID,
             message: message,
             transcriptWidth: transcriptWidth,
             isStreaming: isActiveAssistantTail,
             liveActivities: isActiveAssistantTail ? liveActivities : [],
             isSearchMatch: !searchText.isEmpty && message.text.localizedCaseInsensitiveContains(searchText),
-            onSendTaskGuidance: { taskID, text in
-                guard let runID = resolvedTaskRunID else { return }
-                onSendTaskGuidance(taskID, runID, text)
-            },
-            onRequestTaskCancellation: { taskID in
-                guard let runID = resolvedTaskRunID else { return }
-                onRequestTaskCancellation(taskID, runID)
-            },
+            resolvedTaskRunID: resolvedTaskRunID,
             canControlTasks: resolvedTaskRunID != nil,
             userDisplayName: sourceAuthors[message.canonicalMessageID ?? ""],
-            journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) }
+            journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) },
+            onSendTaskGuidance: onSendTaskGuidance,
+            onRequestTaskCancellation: onRequestTaskCancellation
         )
+        .equatable()
         }
         }
         .id(message.id)
@@ -351,6 +347,56 @@ struct MacTranscriptView: View {
         }
     }
 
+}
+
+private struct MacEquatableMessageRow: View, Equatable {
+    let conversationID: String
+    let message: MacChatMessage
+    let transcriptWidth: CGFloat
+    let isStreaming: Bool
+    let liveActivities: [MacAgentActivity]
+    let isSearchMatch: Bool
+    let resolvedTaskRunID: String?
+    let canControlTasks: Bool
+    let userDisplayName: String?
+    let journalPresentationOwner: MacJournalPresentationOwner?
+    let onSendTaskGuidance: (String, String, String) -> Void
+    let onRequestTaskCancellation: (String, String) -> Void
+
+    static func == (lhs: MacEquatableMessageRow, rhs: MacEquatableMessageRow) -> Bool {
+        lhs.conversationID == rhs.conversationID
+            && lhs.message == rhs.message
+            && lhs.transcriptWidth == rhs.transcriptWidth
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.liveActivities == rhs.liveActivities
+            && lhs.isSearchMatch == rhs.isSearchMatch
+            && lhs.resolvedTaskRunID == rhs.resolvedTaskRunID
+            && lhs.canControlTasks == rhs.canControlTasks
+            && lhs.userDisplayName == rhs.userDisplayName
+            && lhs.journalPresentationOwner === rhs.journalPresentationOwner
+    }
+
+    var body: some View {
+        MacMessageView(
+            conversationID: conversationID,
+            message: message,
+            transcriptWidth: transcriptWidth,
+            isStreaming: isStreaming,
+            liveActivities: liveActivities,
+            isSearchMatch: isSearchMatch,
+            onSendTaskGuidance: { taskID, text in
+                guard let runID = resolvedTaskRunID else { return }
+                onSendTaskGuidance(taskID, runID, text)
+            },
+            onRequestTaskCancellation: { taskID in
+                guard let runID = resolvedTaskRunID else { return }
+                onRequestTaskCancellation(taskID, runID)
+            },
+            canControlTasks: canControlTasks,
+            userDisplayName: userDisplayName,
+            journalPresentationOwner: journalPresentationOwner
+        )
+    }
 }
 
 /// Observe viewport intent here, not in the body that projects all message
@@ -441,6 +487,10 @@ struct MacTranscriptMessageAnchor: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: NSView, context: Context) {
+        if context.coordinator.messageID != messageID {
+            context.coordinator.controller.unregister(messageID: context.coordinator.messageID, view: view)
+            context.coordinator.messageID = messageID
+        }
         controller.register(messageID: messageID, view: view)
     }
     func makeCoordinator() -> Coordinator { Coordinator(messageID: messageID, controller: controller) }
@@ -448,7 +498,7 @@ struct MacTranscriptMessageAnchor: NSViewRepresentable {
         coordinator.controller.unregister(messageID: coordinator.messageID, view: view)
     }
     @MainActor final class Coordinator {
-        let messageID: UUID
+        var messageID: UUID
         let controller: MacTranscriptScrollController
         init(messageID: UUID, controller: MacTranscriptScrollController) {
             self.messageID = messageID
@@ -492,12 +542,29 @@ struct MacTranscriptScrollObserver: NSViewRepresentable {
     @MainActor final class Coordinator {
         let controller: MacTranscriptScrollController
         private weak var scrollView: NSScrollView?
-        private var observations: [NSObjectProtocol] = []
+        nonisolated(unsafe) private var observations: [NSObjectProtocol] = []
         private var generation: UInt64 = 0
         private var pendingAttachment = false
-        private var wheelMonitor: Any?
+        nonisolated(unsafe) private var wheelMonitor: Any?
 
         init(controller: MacTranscriptScrollController) { self.controller = controller }
+
+        deinit {
+            let remainingObservations = observations
+            observations.removeAll()
+            remainingObservations.forEach(NotificationCenter.default.removeObserver)
+            if let monitor = wheelMonitor {
+                wheelMonitor = nil
+                if Thread.isMainThread {
+                    NSEvent.removeMonitor(monitor)
+                } else {
+                    nonisolated(unsafe) let captured = monitor
+                    DispatchQueue.main.async {
+                        NSEvent.removeMonitor(captured)
+                    }
+                }
+            }
+        }
 
         func attachWhenReady(to view: NSView) {
             guard !pendingAttachment else { return }

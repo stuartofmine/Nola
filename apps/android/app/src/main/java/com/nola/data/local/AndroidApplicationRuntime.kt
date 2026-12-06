@@ -26,6 +26,9 @@ import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.SerialName
@@ -72,7 +75,8 @@ class AndroidApplicationRuntime(
     private val applicationContext = context.applicationContext
     internal val expertHostFactory by lazy { AndroidExpertHostFactory(context.applicationContext, this) }
     private val json = NolaJson.Default
-    private val lock = Any()
+    private val rwLock = ReentrantReadWriteLock()
+    @Volatile
     private var handle: Long
 
     private inline fun cmd(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonObject =
@@ -104,23 +108,23 @@ class AndroidApplicationRuntime(
         execDomain("automation", "definition") { put("command", cmd(action, block)) }
 
     /** Core owns the worker and all leases; native only services its mailbox. */
-    internal fun intelligenceIngest(input: ByteArray) = synchronized(lock) {
+    internal fun intelligenceIngest(input: ByteArray) = rwLock.write {
         AgentCoreNative.nativeApplicationIntelligenceIngest(handle, input)
     }
 
-    internal fun intelligenceRecall(input: ByteArray) = synchronized(lock) {
+    internal fun intelligenceRecall(input: ByteArray) = rwLock.read {
         AgentCoreNative.nativeApplicationIntelligenceRecall(handle, input)
     }
 
-    internal fun intelligenceSnapshot() = synchronized(lock) {
+    internal fun intelligenceSnapshot() = rwLock.read {
         AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle)
     }
 
-    internal fun intelligenceClear() = synchronized(lock) {
+    internal fun intelligenceClear() = rwLock.write {
         AgentCoreNative.nativeApplicationIntelligenceClear(handle)
     }
 
-    fun startChildPump(input: JsonObject): Long = synchronized(lock) {
+    fun startChildPump(input: JsonObject): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         AgentCoreNative.nativeChildPumpStart(handle, input.toString().encodeToByteArray()).also {
             check(it != 0L) { "Core child pump did not start" }
@@ -128,7 +132,7 @@ class AndroidApplicationRuntime(
     }
 
     /** Start a unified Rust Core `AgentEngine` multi-step turn backed by this application store. */
-    fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = synchronized(lock) {
+    fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         CoreAgentTurnClient.start(handle, input)
     }
@@ -194,7 +198,7 @@ class AndroidApplicationRuntime(
     internal fun mobileMcpHost(command: JsonObject): JsonObject {
         // Retain the store while I/O runs, without holding its native lock or
         // preventing lease renewal/cancellation on another coroutine.
-        val retained = if (command["type"] == JsonPrimitive("cancel")) 0L else synchronized(lock) {
+        val retained = if (command["type"] == JsonPrimitive("cancel")) 0L else rwLock.read {
             check(handle != 0L) { "Application is closed" }
             AgentCoreNative.nativeMobileMcpRetain(handle).also { check(it != 0L) }
         }
@@ -210,7 +214,7 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun executeQuery(command: JsonObject): JsonElement = synchronized(lock) {
+    fun executeQuery(command: JsonObject): JsonElement = rwLock.read {
         require(ApplicationCommandEffect.isObservation(command)) { "Command is not an explicitly classified query" }
         terminalResult(transmitEnvelope(transportEnvelope(command), readOnly = true))
     }
@@ -282,7 +286,7 @@ class AndroidApplicationRuntime(
         mutate("module_upsert") { put("kind", kind); put("record", record) }.jsonObject
 
     /** Only the native fresh Host factory calls this with its actual complete config. */
-    internal fun attestEditedResendHostPolicy(target: String, config: JsonObject, submission: JsonObject): JsonObject = synchronized(lock) {
+    internal fun attestEditedResendHostPolicy(target: String, config: JsonObject, submission: JsonObject): JsonObject = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         val bytes = checkNotNull(
             AgentCoreNative.nativeApplicationAttestEditedResendHostPolicy(
@@ -309,7 +313,7 @@ class AndroidApplicationRuntime(
     /** Only a native factory builds these operations, never execute()/renderer JSON. */
     internal data class PendingExpertHostOperation(val requestId: String, val operation: JsonObject)
 
-    internal fun pendingExpertHostOperations(authority: JsonObject): List<PendingExpertHostOperation> = synchronized(lock) {
+    internal fun pendingExpertHostOperations(authority: JsonObject): List<PendingExpertHostOperation> = rwLock.write {
         expertHostJournal.transaction {
             expertHostJournal.pending().mapNotNull { envelope ->
                 require(envelope["protocol_version"] == JsonPrimitive(AgentCoreNative.nativeApplicationProtocolVersion())) {
@@ -328,14 +332,14 @@ class AndroidApplicationRuntime(
             buildJsonObject { put("actor", capture.getValue("actor")); put("request_host_id", capture.getValue("request_host_id")) }
         } else operation["authority"]
 
-    internal fun pendingExpertHostMutation(kind: String, input: JsonElement, authority: JsonObject): JsonObject? = synchronized(lock) {
+    internal fun pendingExpertHostMutation(kind: String, input: JsonElement, authority: JsonObject): JsonObject? = rwLock.write {
         require(kind in setOf("admit", "admit_peer", "prepare_edited_resend"))
         pendingExpertHostOperations(authority).filter {
             it.operation["kind"] == JsonPrimitive(kind) && it.operation["input"] == input
         }.also { require(it.size <= 1) { "The original Host intent is not unique" } }.singleOrNull()?.operation
     }
 
-    internal fun executeExpertHostMutation(operation: JsonObject): JsonElement = synchronized(lock) {
+    internal fun executeExpertHostMutation(operation: JsonObject): JsonElement = rwLock.write {
         require(operation.str("kind") in setOf("admit", "prepare_edited_resend", "admit_peer", "prepare_peer_task", "abort_peer_task_preparation", "peer_task_action"))
         check(handle != 0L) { "Application is closed" }
         var activeRequest: JsonObject? = null
@@ -392,7 +396,7 @@ class AndroidApplicationRuntime(
         }
     }
 
-    internal fun executeExpertHostQuery(operation: JsonObject): JsonElement = synchronized(lock) {
+    internal fun executeExpertHostQuery(operation: JsonObject): JsonElement = rwLock.read {
         require(
             operation.str("kind") in setOf(
                 "load_manifest", "load_prepared_resend", "load_child_instructions", "readable_templates",
@@ -448,7 +452,7 @@ class AndroidApplicationRuntime(
 
     class PendingMutation(val requestId: String) : IllegalStateException("Command outcome pending: $requestId")
 
-    private fun <T> durableTransaction(block: () -> T): T = synchronized(lock) {
+    private fun <T> durableTransaction(block: () -> T): T = rwLock.write {
         submissionJournal.transaction(block)
     }
 
@@ -1222,6 +1226,41 @@ class AndroidApplicationRuntime(
         exec("load_conversation") { put("conversation_id", id) }
             .takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
 
+    fun loadConversationSettingsJson(id: String): String? =
+        exec("load_conversation_settings") { put("conversation_id", id) }
+            .takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
+
+    fun listRootConversationHeaders(): List<CanonicalConversation> {
+        val result = mutableListOf<CanonicalConversation>()
+        while (true) {
+            val response = exec("list_root_conversations") {
+                put("query", buildJsonObject {
+                    put("project_root", JsonNull); put("non_empty", false)
+                    put("limit", 1024); put("offset", result.size)
+                })
+            }
+            val page = (response as? JsonObject)?.get("conversations") as? JsonArray
+                ?: response.extractJsonArray("conversations", "sessions", "items", "records")
+            result += page.map { value ->
+                val r = value.jsonObject
+                val id = r.optStr("id") ?: r.reqStr("conversationId")
+                val configRev = r.optLong("configurationRevision") ?: r.optLong("configuration_revision")
+                val rev = r.optLong("revision") ?: 0L
+                CanonicalConversation(
+                    id = id,
+                    title = r.optStr("title").orEmpty(),
+                    createdAtMs = r.reqLong("created_at_ms"),
+                    updatedAtMs = r.reqLong("updated_at_ms"),
+                    settingsJson = r.optStr("settings_json"),
+                    revision = rev,
+                    configurationRevision = configRev,
+                    messages = emptyList(),
+                )
+            }
+            if (page.size < 1024) return result
+        }
+    }
+
     fun loadConversationProjectionV1(id: String): ConversationProjectionV1 =
         ConversationProjectionV1Decoder.decode(exec("load_conversation_projection_v1") { put("conversation_id", id) })
 
@@ -1358,7 +1397,7 @@ class AndroidApplicationRuntime(
             put("conversation_id", conversationId)
         }.jsonObject
 
-    override fun close() = synchronized(lock) {
+    override fun close() = rwLock.write {
         if (handle != 0L) {
             AgentCoreNative.nativeApplicationFree(handle)
             handle = 0L

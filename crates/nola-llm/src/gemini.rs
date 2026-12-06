@@ -520,6 +520,7 @@ impl ProviderWireAdapter for GeminiAdapter {
             acc.stop_reason,
         );
         acc.set_model_if_none(Some(&route.model));
+        acc.flush_text(on_delta);
         Ok(acc.finalize(tool_calls, continuation))
     }
 }

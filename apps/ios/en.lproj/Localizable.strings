@@ -2814,3 +2814,13 @@
 "activity.personal.today" = "Today";
 "activity.personal.tomorrow" = "Tomorrow";
 "activity.personal.inDays" = "In %d days";
+"information.hero.total" = "Library Items";
+"information.hero.notSynced" = "Not synced yet";
+"information.stat.knowledge" = "Knowledge";
+"information.stat.memory" = "Memories";
+"information.stat.sources" = "Sources";
+"information.hero.attention" = "Needs Attention";
+"information.hero.attentionSources" = "%d data source(s) need verification or refresh";
+"information.hero.attentionEmpty" = "Add local files or data sources to enrich Nola's context";
+"information.hero.attentionHealthy" = "All synced · Your knowledge and sources are up to date";
+"information.section.entries" = "Library Entries";

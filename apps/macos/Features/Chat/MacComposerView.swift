@@ -373,7 +373,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
             if textView.window?.firstResponder !== textView {
                 textView.window?.makeFirstResponder(textView)
             }
-            if requestedFocus {
+            if requestedFocus, textView.window?.firstResponder !== textView {
                 Self.scheduleRequestedFocusClaim(
                     token: focusRequest,
                     remainingPasses: 4,
@@ -402,10 +402,24 @@ struct MacComposerTextEditor: NSViewRepresentable {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak textView, weak scrollView, weak coordinator] in
             guard let textView, let scrollView, let coordinator,
-                  coordinator.lastFocusRequest == token else { return }
-            if let window = textView.window, window.firstResponder !== textView {
+                  coordinator.lastFocusRequest == token,
+                  !coordinator.nativeFocusLostAwaitingPublication else { return }
+            if let window = textView.window {
+                // Stop retrying once focus is already claimed by this editor.
+                if window.firstResponder === textView {
+                    return
+                }
+                // Respect user focus if another text editor or interactive control already holds focus.
+                if let responder = window.firstResponder,
+                   responder !== window,
+                   responder !== scrollView,
+                   (responder is NSTextView || responder is NSTextField || responder is NSControl) {
+                    return
+                }
                 coordinator.nativeFocusLostAwaitingPublication = false
-                window.makeFirstResponder(textView)
+                if window.makeFirstResponder(textView), window.firstResponder === textView {
+                    return
+                }
             }
             scheduleRequestedFocusClaim(
                 token: token,

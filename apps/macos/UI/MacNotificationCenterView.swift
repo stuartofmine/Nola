@@ -441,7 +441,7 @@ struct MacNotificationCenterView: View {
                 .frame(width: 48, height: 48)
                 .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 13))
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.title)
+                Text(macNotificationText(item.title, item.title))
                     .font(.system(size: 19, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(item.date.formatted(date: .abbreviated, time: .shortened))
@@ -513,11 +513,11 @@ struct MacNotificationCenterView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(item.title)
+                Text(macNotificationText(item.title, item.title))
                     .font(.callout.weight(item.isRead ? .regular : .semibold))
                     .lineLimit(1)
                 if !item.body.isEmpty {
-                    Text(item.body)
+                    Text(macNotificationText(item.body, item.body))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)

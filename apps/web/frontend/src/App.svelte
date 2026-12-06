@@ -114,6 +114,20 @@
         }
         let index = 0;
         let restoring = false;
+        let restoringTimer: ReturnType<typeof setTimeout> | undefined;
+        const armRestoring = () => {
+            restoring = true;
+            clearTimeout(restoringTimer);
+            restoringTimer = setTimeout(() => {
+                restoring = false;
+                restoringTimer = undefined;
+            }, 500);
+        };
+        const clearRestoring = () => {
+            restoring = false;
+            clearTimeout(restoringTimer);
+            restoringTimer = undefined;
+        };
         let navigationToken = 0;
         let navigationInFlight = false;
         history.replaceState({...history.state, nolaWorkspaceIndex: index}, '');
@@ -146,14 +160,14 @@
             if (event instanceof CustomEvent && typeof event.detail === 'string' && navigate(event.detail)) event.preventDefault();
         };
         const pop = (event: PopStateEvent) => {
-            if (restoring) { restoring = false; return; }
+            if (restoring) { clearRestoring(); return; }
             const next = event.state?.nolaWorkspaceIndex;
             if (!Number.isSafeInteger(next)) { location.reload(); return; }
             // Native fragment entries keep the same workspace index. They do
             // not discard an editor and must not remount the current page.
             if (next === index) return;
             if (navigationInFlight) {
-                restoring = true;
+                armRestoring();
                 history.go(index - next);
                 return;
             }
@@ -166,7 +180,7 @@
                     const current = history.state?.nolaWorkspaceIndex;
                     const delta = Number.isSafeInteger(current) ? prevIndex - current : prevIndex - next;
                     if (delta !== 0) {
-                        restoring = true;
+                        armRestoring();
                         history.go(delta);
                     }
                     return;
@@ -186,6 +200,7 @@
         window.addEventListener('popstate', pop);
         window.addEventListener('beforeunload', unload);
         return () => {
+            clearRestoring();
             navigationToken++;
             navigationInFlight = false;
             updateController.abort();

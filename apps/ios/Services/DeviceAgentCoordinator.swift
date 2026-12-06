@@ -1295,7 +1295,7 @@ public actor DeviceAgentCoordinator {
             )
             try await acceptTransition(transition, continuation: continuation)
         }
-        let finalText = completion.content.isEmpty ? streamedText : completion.content
+        let finalText = (completion.content.isEmpty && completion.toolCalls.isEmpty) ? streamedText : completion.content
         let finalReasoning = completion.reasoning.isEmpty
             ? streamedReasoning
             : completion.reasoning

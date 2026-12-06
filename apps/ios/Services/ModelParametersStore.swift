@@ -15,6 +15,7 @@ import Combine
 /// Local engine allocation can impose a tighter context ceiling.
 nonisolated enum ModelParameterLimits {
     static let outputTokens = 64...1_000_000
+    static let localContextTokens = 512...262_144
     static let remoteContextTokens = 512...4_000_000
 }
 

@@ -854,7 +854,7 @@ class DeviceAgentCoordinator internal constructor(
             )
             acceptTransition(continuationTransition, toolPlan, state, emitEvent)
         }
-        val finalText = result.content.ifEmpty { streamedText.toString() }
+        val finalText = if (result.content.isEmpty() && result.toolCalls.isEmpty()) streamedText.toString() else result.content
         val finalReasoning = result.reasoning.ifEmpty { streamedReasoning.toString() }
         val items = buildJsonArray {
             add(

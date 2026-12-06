@@ -331,6 +331,44 @@ public final class ChatManager: ObservableObject {
     var permissionObservedIdentity: IOSRemoteSubmissionIdentity?
     var permissionObservedRecovery: String?
     var permissionHydration: [UUID: IOSPermissionHydrationState] = [:]
+    var activeCoreAgentTurnPump: AppleCoreAgentTurnPump?
+    var activeCoreAgentTurnTask: Task<IOSCoreAgentTurnResult, Error>?
+    var coreAgentApprovalContinuations: [String: CheckedContinuation<Bool, Never>] = [:]
+    var coreAgentUserQuestionContinuations: [String: CheckedContinuation<String?, Never>] = [:]
+
+    func cancelCoreAgentInteractions() {
+        if !coreAgentApprovalContinuations.isEmpty {
+            let pending = coreAgentApprovalContinuations
+            coreAgentApprovalContinuations.removeAll()
+            for (requestId, continuation) in pending {
+                removeLocalAgentPermission(requestId: requestId)
+                continuation.resume(returning: false)
+            }
+        }
+        if !coreAgentUserQuestionContinuations.isEmpty {
+            let pending = coreAgentUserQuestionContinuations
+            coreAgentUserQuestionContinuations.removeAll()
+            for (requestId, continuation) in pending {
+                removePendingV2UserQuestion(requestID: requestId)
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    func finalizeRunningHostToolEventsAsFailed() {
+        guard hostToolEvents.contains(where: { $0.status == .running }) else { return }
+        hostToolEvents = hostToolEvents.map { event in
+            guard event.status == .running else { return event }
+            return HostAgentToolEvent(
+                id: event.id,
+                name: event.name,
+                argsPreview: event.argsPreview,
+                status: .failed,
+                display: event.display,
+                text: event.text
+            )
+        }
+    }
 
 
     private func endTrackedBackgroundTask() {
@@ -567,6 +605,44 @@ public final class ChatManager: ObservableObject {
         return executionContextManager
     }
     var conversationExecutions: [UUID: ChatManager] = [:]
+    var conversationExecutionAccessOrder: [UUID] = []
+    private static let maxCachedConversationExecutions = 16
+
+    private func touchConversationExecution(_ conversationID: UUID) {
+        if let idx = conversationExecutionAccessOrder.firstIndex(of: conversationID) {
+            conversationExecutionAccessOrder.remove(at: idx)
+        }
+        conversationExecutionAccessOrder.append(conversationID)
+    }
+
+    private func evictIdleConversationExecutionsIfNeeded() {
+        guard !isConversationExecution,
+              conversationExecutions.count > Self.maxCachedConversationExecutions else { return }
+        var remaining: [UUID] = []
+        remaining.reserveCapacity(conversationExecutionAccessOrder.count)
+        for id in conversationExecutionAccessOrder {
+            if conversationExecutions.count <= Self.maxCachedConversationExecutions {
+                remaining.append(id)
+                continue
+            }
+            guard id != currentConversationId,
+                  let session = conversationExecutions[id],
+                  !session.messageInFlight,
+                  !session.processingState.blocksInput,
+                  session.deviceAgentCoordinator == nil,
+                  session.activeCoreAgentTurnTask == nil,
+                  session.activeCoreAgentTurnPump == nil,
+                  session.observedRemoteRun == nil,
+                  session.pendingHostPermissionRequest == nil,
+                  session.localAgentPermissionRequest == nil,
+                  session.pendingV2UserQuestions.isEmpty else {
+                remaining.append(id)
+                continue
+            }
+            conversationExecutions.removeValue(forKey: id)
+        }
+        conversationExecutionAccessOrder = remaining
+    }
     /// Creation provenance is valid only within this process and until the
     /// first submission. An empty restored transcript is NOT proof of no Run.
     var newlyCreatedConversationID: UUID?
@@ -585,6 +661,7 @@ public final class ChatManager: ObservableObject {
     func executionForConversation(_ conversationID: UUID, prepareForSubmission: Bool = false) -> ChatManager? {
         if isConversationExecution { return currentConversationId == conversationID ? self : nil }
         guard let session = conversationExecutions[conversationID] else { return nil }
+        touchConversationExecution(conversationID)
         if prepareForSubmission, currentConversationId == conversationID, !session.processingState.blocksInput,
            session.deviceAgentCoordinator == nil, session.selectedModelInfo != selectedModelInfo {
             session.selectedModelInfo = selectedModelInfo
@@ -597,7 +674,10 @@ public final class ChatManager: ObservableObject {
     /// Opens a canonical execution owner without changing navigation or another owner's provider.
     func ensureExecutionForConversation(_ conversationID: UUID) -> ChatManager? {
         if isConversationExecution { return currentConversationId == conversationID ? self : nil }
-        if let existing = conversationExecutions[conversationID] { return existing }
+        if let existing = conversationExecutions[conversationID] {
+            touchConversationExecution(conversationID)
+            return existing
+        }
         guard let conversation = conversation(for: conversationID) else { return nil }
         let session = ChatManager(container: container, restorePersistedState: false, isConversationExecution: true)
         session.selectedModelInfo = conversation.selectedModelInfo
@@ -631,6 +711,8 @@ public final class ChatManager: ObservableObject {
             session.modelFallbackNotice = error.localizedDescription
         }
         conversationExecutions[conversationID] = session
+        touchConversationExecution(conversationID)
+        evictIdleConversationExecutionsIfNeeded()
         if newlyCreatedConversationID == conversationID { session.knownUnsubmittedConversationID = conversationID }
         session.currentConversationId = conversationID
         return session
@@ -764,31 +846,31 @@ public final class ChatManager: ObservableObject {
         }.store(in: &selectedExecutionSubscriptions)
         session.$processingState.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.processingState = value
+            if self.processingState != value { self.processingState = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$permissionConfigurationOwner.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.permissionConfigurationOwner = value
+            if self.permissionConfigurationOwner != value { self.permissionConfigurationOwner = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$remotePermissionConfigurations.sink { [weak self, weak session] values in
             guard let self, let session, self.selectedExecution === session else { return }
-            for (owner, value) in values { self.remotePermissionConfigurations[owner] = value }
+            self.remotePermissionConfigurations = values
         }.store(in: &selectedExecutionSubscriptions)
         session.$currentResponse.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.currentResponse = value
+            if self.currentResponse != value { self.currentResponse = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$thinking.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.thinking = value
+            if self.thinking != value { self.thinking = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$showThinking.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.showThinking = value
+            if self.showThinking != value { self.showThinking = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$thinkingFinished.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.thinkingFinished = value
+            if self.thinkingFinished != value { self.thinkingFinished = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$hostToolEvents.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
@@ -856,27 +938,27 @@ public final class ChatManager: ObservableObject {
         }.store(in: &selectedExecutionSubscriptions)
         session.$currentTokenCount.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.currentTokenCount = value
+            if self.currentTokenCount != value { self.currentTokenCount = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$modelFallbackNotice.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.modelFallbackNotice = value
+            if self.modelFallbackNotice != value { self.modelFallbackNotice = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$retrievalInProgress.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.retrievalInProgress = value
+            if self.retrievalInProgress != value { self.retrievalInProgress = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$remoteRunNeedsResume.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.remoteRunNeedsResume = value
+            if self.remoteRunNeedsResume != value { self.remoteRunNeedsResume = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$remoteRunObservationError.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.remoteRunObservationError = value
+            if self.remoteRunObservationError != value { self.remoteRunObservationError = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$remoteSubmissionPending.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
-            self.remoteSubmissionPending = value
+            if self.remoteSubmissionPending != value { self.remoteSubmissionPending = value }
         }.store(in: &selectedExecutionSubscriptions)
         session.$pendingV2UserQuestions.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
@@ -972,17 +1054,30 @@ public final class ChatManager: ObservableObject {
                     generation: cancelledGeneration)
             }
             cancelHostPermissionInteraction()
+            cancelCoreAgentInteractions()
             clearPendingV2UserQuestions()
+            finalizeRunningHostToolEventsAsFailed()
             bridgeScopedResourceContinuation?.resume(returning: nil)
             bridgeScopedResourceContinuation = nil
             localAgentPermissionRequest = nil
             localAgentScopedResourceRequest = nil
             localAgentPermissionQueue.removeAll()
             localAgentPermissionDecisions.removeAll()
-            retrievalInProgress = false
+            if retrievalInProgress { retrievalInProgress = false }
             thinkingFinished = true
             // Detaching observation is not a committed Run terminal state.
             processingState = .streaming(progress: 0)
+        }
+        if activeCoreAgentTurnTask != nil || activeCoreAgentTurnPump != nil {
+            activeCoreAgentTurnPump?.cancel()
+            activeCoreAgentTurnPump = nil
+            activeCoreAgentTurnTask?.cancel()
+            activeCoreAgentTurnTask = nil
+            retireObservation()
+            processingState = .idle
+            retireSubmission?()
+            cancellationInFlight = false
+            return
         }
         let deviceCoordinator = deviceAgentCoordinator
         if !usesWebHost && deviceCoordinator == nil {
@@ -1072,30 +1167,32 @@ public final class ChatManager: ObservableObject {
             self.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
                 ?? ModelService(provider: container.llmClient)
         }
-        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.cancelBackgroundGraceWindow()
-                    self.remoteObservationForeground = true
-                    self.wakeLocalGoal()
-                    await self.recoverEmbeddedChildTasks()
-                    await self.restoreRemoteJournalIfNeeded()
-                    self.wakeRemoteUIQueue()
-                }
-            }.store(in: &remoteLifecycleSubscriptions)
-        NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.cancelBackgroundGraceWindow()
-                }
-            }.store(in: &remoteLifecycleSubscriptions)
-        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.beginBackgroundGraceWindow()
-                }
-            }.store(in: &remoteLifecycleSubscriptions)
+        if !isConversationExecution {
+            NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+                .sink { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.cancelBackgroundGraceWindow()
+                        self.remoteObservationForeground = true
+                        self.wakeLocalGoal()
+                        await self.recoverEmbeddedChildTasks()
+                        await self.restoreRemoteJournalIfNeeded()
+                        self.wakeRemoteUIQueue()
+                    }
+                }.store(in: &remoteLifecycleSubscriptions)
+            NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+                .sink { [weak self] _ in
+                    Task { @MainActor in
+                        self?.cancelBackgroundGraceWindow()
+                    }
+                }.store(in: &remoteLifecycleSubscriptions)
+            NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+                .sink { [weak self] _ in
+                    Task { @MainActor in
+                        self?.beginBackgroundGraceWindow()
+                    }
+                }.store(in: &remoteLifecycleSubscriptions)
+        }
         hostPermissionSession.onStateChange = { [weak self] state in
             self?.pendingHostPermissionRequest = state.request
             self?.pendingHostPermissionConversationId = state.conversationID

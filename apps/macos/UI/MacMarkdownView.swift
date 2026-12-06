@@ -39,8 +39,8 @@ enum MacMarkdownTableLayout {
 
     /// Intrinsic, bounded columns; wide tables scroll instead of compressing
     /// to the chat viewport. Widths depend on content, never on scroll offset.
-    static func columnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
-        var cacheKeyParts: [String] = ["\(headers.count):\(rows.count)"]
+    static func columnWidths(headers: [String], rows: [[String]], maxColumnWidth: CGFloat = 380) -> [CGFloat] {
+        var cacheKeyParts: [String] = ["\(Int(maxColumnWidth)):\(headers.count):\(rows.count)"]
         cacheKeyParts.append(contentsOf: headers)
         for row in rows {
             cacheKeyParts.append("\u{1E}")
@@ -57,15 +57,15 @@ enum MacMarkdownTableLayout {
                 row.indices.contains(index) ? row[index] : nil
             }
             let extent = values.map { value in
-                MacMarkdownInlinePreprocessor.replaceHTMLBreaks(value)
+                MacMarkdownInlinePreprocessor.plainTextForWidthMeasurement(value)
                     .split(separator: "\n", omittingEmptySubsequences: false)
                     .map { line in
                         line.unicodeScalars.reduce(CGFloat.zero) { width, scalar in
-                            width + (scalar.isASCII ? 7 : 13)
+                            width + (scalar.isASCII ? 7.5 : 13.5)
                         }
                     }.max() ?? 0
             }.max() ?? 0
-            return min(320, max(extent <= 28 ? 64 : 144, extent + 20))
+            return min(maxColumnWidth, max(extent <= 28 ? 72 : 148, extent + 26))
         }
         if let key {
             cache.setObject(Entry(widths), forKey: key)
@@ -152,8 +152,8 @@ enum MacInlineMarkdownCache {
 
     static func parse(_ source: String, mode: Mode) -> AttributedString {
         let bytes = source.utf8.count
-        // Large individual blocks must not displace the reusable phrase cache.
-        let key: NSString? = bytes <= 32_768
+        // Large individual blocks and mutable streaming tails must not displace the reusable phrase cache.
+        let key: NSString? = (mode != .streaming && bytes <= 32_768)
             ? "\(mode.rawValue):\(source)" as NSString : nil
         if let key, let entry = entries.object(forKey: key) { return entry.value }
 
@@ -555,7 +555,7 @@ enum MacInlineMarkdownCache {
 
     static func content(_ source: String, mode: Mode) -> MacInlineMarkdownContent {
         let bytes = source.utf8.count
-        let key: NSString? = bytes <= 32_768
+        let key: NSString? = (mode != .streaming && bytes <= 32_768)
             ? "\(mode.rawValue):\(source)" as NSString : nil
         if let key, let cached = contentEntries.object(forKey: key) {
             return cached.value
@@ -791,6 +791,7 @@ struct MacMarkdownView: View {
     }
 
     var body: some View {
+        let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
         VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
             ForEach(presentation.buffer.renderBlocks(settleTail: !presentation.snapshot.isStreaming)) { block in
                 MacMarkdownDocumentView(
@@ -800,28 +801,21 @@ struct MacMarkdownView: View {
                     animatesAppends: animatesAppends,
                     animatesInitialContent: hasMounted || animatesInitialContent,
                     reduceMotion: reduceMotion || suppressReveal)
+                .equatable()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .macFileReferenceLinks()
-        .background(MacMarkdownInputBridge(
-            input: .init(content: markdown, isStreaming: isStreaming), scheduler: presentation)
-            .frame(width: 0, height: 0))
-        .onChange(of: AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)) { _, next in
+        .onChange(of: inputSnapshot) { _, next in
             presentation.submit(next)
         }
-        .onAppear { hasMounted = true }
+        .onAppear {
+            hasMounted = true
+            presentation.submit(inputSnapshot)
+        }
         .onDisappear { presentation.cancel() }
         .transaction { $0.animation = nil }
     }
-}
-
-private struct MacMarkdownInputBridge: NSViewRepresentable {
-    let input: AppleMarkdownRenderSnapshot
-    let scheduler: AppleMarkdownPresentationScheduler
-    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
-    func updateNSView(_ view: NSView, context: Context) { scheduler.submit(input) }
-
 }
 
 struct MacAssistantPresentationView: View {
@@ -876,9 +870,13 @@ struct MacAssistantPresentationView: View {
                             animatesInitialContent: !previouslyRevealedNodeIDs.contains(node.id),
                             suppressReveal: suppressReveal)
         case .code(let language):
-            MacCodeBlockView(language: language, source: node.text, streaming: animateNewNodes,
-                             animatesInitialContent: !previouslyRevealedNodeIDs.contains(node.id),
-                             suppressReveal: suppressReveal)
+            if language.lowercased() == "svg", contentIsFinal || node.id != mutableNodeID {
+                AppleSafeSvgDiagramView(source: node.text)
+            } else {
+                MacCodeBlockView(language: language, source: node.text, streaming: animateNewNodes,
+                                 animatesInitialContent: !previouslyRevealedNodeIDs.contains(node.id),
+                                 suppressReveal: suppressReveal)
+            }
         case .mermaid:
             MacMermaidBlockView(source: node.text, isStreaming: !contentIsFinal && node.id == mutableNodeID)
                 .modifier(MacStreamingBlockRevealModifier(
@@ -970,7 +968,7 @@ struct MacAssistantRenderGroup: Identifiable {
     }
 }
 
-private struct MacMarkdownDocumentView: View {
+private struct MacMarkdownDocumentView: View, Equatable {
     let source: String
     let cacheable: Bool
     let repairsIncompleteInlineSyntax: Bool
@@ -1060,8 +1058,12 @@ private struct MacMarkdownDocumentView: View {
                 .padding(.vertical, 2)
 
         case .code(let language, let source):
-            MacCodeBlockView(language: language, source: source, streaming: animatesAppends,
-                             animatesInitialContent: animatesInitialContent, suppressReveal: reduceMotion)
+            if language.lowercased() == "svg", !repairsIncompleteInlineSyntax {
+                AppleSafeSvgDiagramView(source: source)
+            } else {
+                MacCodeBlockView(language: language, source: source, streaming: animatesAppends,
+                                 animatesInitialContent: animatesInitialContent, suppressReveal: reduceMotion)
+            }
 
         case .mermaid(let source):
             MacMermaidBlockView(source: source, isStreaming: repairsIncompleteInlineSyntax)
@@ -1113,42 +1115,39 @@ private struct MacMarkdownDocumentView: View {
     }
 
     private func tableView(headers: [String], rows: [[String]]) -> some View {
-        let widths = MacMarkdownTableLayout.columnWidths(headers: headers, rows: rows)
-        return ScrollView(.horizontal, showsIndicators: true) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { index, header in
-                        tableCell(header, width: widths[index], isHeader: true)
-                    }
-                }
+        MacTableBlockView(headers: headers, rows: rows) { maxColumnWidth in
+            tableGrid(headers: headers, rows: rows, maxColumnWidth: maxColumnWidth)
+        }
+    }
 
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
-                    GridRow {
-                        ForEach(Array(normalized(row, count: headers.count).enumerated()), id: \.offset) { index, cell in
-                            tableCell(
-                                cell,
-                                width: widths[index],
-                                isHeader: false,
-                                isAlternatingRow: !rowIndex.isMultiple(of: 2),
-                                showsLeadingBorder: index > 0
-                            )
-                        }
-                    }
+    private func tableGrid(headers: [String], rows: [[String]], maxColumnWidth: CGFloat) -> some View {
+        let widths = MacMarkdownTableLayout.columnWidths(headers: headers, rows: rows, maxColumnWidth: maxColumnWidth)
+        return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow {
+                ForEach(Array(headers.enumerated()), id: \.offset) { index, header in
+                    tableCell(header, width: widths[index], isHeader: true, showsLeadingBorder: index > 0)
                 }
             }
-            // The viewport is bounded, not the table. Forcing the Grid to the
-            // viewport width made horizontal scrolling inert and crushed long
-            // evidence/code columns into unreadable vertical strips.
-            .fixedSize(horizontal: true, vertical: true)
-            .frame(width: widths.reduce(0, +), alignment: .topLeading)
-            .background(Color.primary.opacity(0.014))
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.primary.opacity(0.11), lineWidth: 0.75)
+
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                GridRow {
+                    ForEach(Array(normalized(row, count: headers.count).enumerated()), id: \.offset) { index, cell in
+                        tableCell(
+                            cell,
+                            width: widths[index],
+                            isHeader: false,
+                            isAlternatingRow: !rowIndex.isMultiple(of: 2),
+                            showsLeadingBorder: index > 0
+                        )
+                    }
+                }
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
+        // The viewport is bounded, not the table. Forcing the Grid to the
+        // viewport width made horizontal scrolling inert and crushed long
+        // evidence/code columns into unreadable vertical strips.
+        .fixedSize(horizontal: true, vertical: true)
+        .frame(width: widths.reduce(0, +), alignment: .topLeading)
     }
 
     private func tableCell(
@@ -1158,14 +1157,14 @@ private struct MacMarkdownDocumentView: View {
         isAlternatingRow: Bool = false,
         showsLeadingBorder: Bool = false
     ) -> some View {
-        inlineText(source)
+        inlineText(MacMarkdownInlinePreprocessor.normalizeTableCell(source))
             .font(.system(size: MacMarkdownTypography.secondaryBodySize, weight: isHeader ? .semibold : .regular))
             .foregroundStyle(.primary)
             .lineLimit(nil)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8.5)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9.5)
             .frame(width: width, alignment: .topLeading)
             .frame(minHeight: 36, alignment: .topLeading)
             .gridCellAnchor(.topLeading)
@@ -1536,6 +1535,124 @@ enum MacMarkdownParser {
     }
 }
 
+private struct MacTableBlockView<GridContent: View>: View {
+    let headers: [String]
+    let rows: [[String]]
+    @ViewBuilder let makeGrid: (_ maxColumnWidth: CGFloat) -> GridContent
+    @State private var copied = false
+    @State private var isExpanded = false
+
+    private var markdownSource: String {
+        func escapeCell(_ text: String) -> String {
+            text.replacingOccurrences(of: "\n", with: "<br>")
+                .replacingOccurrences(of: "|", with: "\\|")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let head = "| " + headers.map(escapeCell).joined(separator: " | ") + " |"
+        let sep = "| " + headers.map { _ in "---" }.joined(separator: " | ") + " |"
+        let body = rows.map { row in
+            let cells = headers.indices.map { idx in
+                escapeCell(row.indices.contains(idx) ? row[idx] : "")
+            }
+            return "| " + cells.joined(separator: " | ") + " |"
+        }
+        return ([head, sep] + body).joined(separator: "\n")
+    }
+
+    private func copyMarkdown() {
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(markdownSource, forType: .string) {
+            copied = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                copied = false
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button {
+                    copyMarkdown()
+                } label: {
+                    Label(
+                        copied ? String(localized: "Copied") : String(localized: "Copy"),
+                        systemImage: copied ? "checkmark" : "doc.on.doc"
+                    )
+                    .font(.system(size: 10.5, weight: .medium))
+                }
+                .buttonStyle(MacActionButtonStyle())
+                .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+
+                Button {
+                    isExpanded = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .buttonStyle(MacActionButtonStyle())
+                .foregroundStyle(Color.secondary)
+                .help(String(localized: "Expand"))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .frame(minHeight: 30)
+            .background(Color.primary.opacity(0.032))
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                makeGrid(380)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .background(Color.primary.opacity(0.014))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.11), lineWidth: 0.75)
+        }
+        .sheet(isPresented: $isExpanded) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Spacer(minLength: 0)
+                    Button {
+                        copyMarkdown()
+                    } label: {
+                        Label(
+                            copied ? String(localized: "Copied") : String(localized: "Copy"),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+
+                    Button(String(localized: "Close")) {
+                        isExpanded = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.035))
+
+                Divider()
+
+                ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                    makeGrid(520)
+                        .padding(16)
+                }
+            }
+            .frame(minWidth: 820, idealWidth: 1040, minHeight: 420, idealHeight: 620)
+        }
+    }
+}
+
 struct MacMermaidBlockView: View {
     let source: String
     var isStreaming = false
@@ -1543,6 +1660,9 @@ struct MacMermaidBlockView: View {
     @State private var parseError: Error?
     @State private var diagramBounds: CGRect = .zero
     @State private var measuredSource: String?
+    @State private var zoom: CGFloat = 1.0
+    @State private var copied = false
+    @State private var isExpanded = false
 
     private var preparing: some View {
         Label { Text("Preparing diagram…", tableName: "Chat") } icon: {
@@ -1553,45 +1673,170 @@ struct MacMermaidBlockView: View {
         .accessibilityIdentifier("chat.diagram.preparing")
     }
 
+    private func copySource() {
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(source, forType: .string) {
+            copied = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                copied = false
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if isStreaming {
                 preparing
             } else if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 MacCodeBlockView(language: "mermaid", source: source)
+            } else if AppleMermaidV11Support.isAvailable {
+                AppleMermaidV11DiagramView(source: source)
             } else if Self.shouldFallBackToCode(source: source, measuredSource: measuredSource, diagramBounds: diagramBounds) {
                 MacCodeBlockView(language: "mermaid", source: source)
             } else if parseError == nil || measuredSource != source {
-                ScrollView(diagramSize.height + 28 > 560 ? [.horizontal, .vertical] : .horizontal, showsIndicators: true) {
-                    MacStableMermaidDiagram(
-                        source: source,
-                        theme: mermaidTheme,
-                        parseError: $parseError,
-                        diagramBounds: $diagramBounds,
-                        measuredSource: $measuredSource
-                    )
-                    .frame(width: diagramSize.width, height: diagramSize.height)
-                    .padding(14)
-                    .opacity(diagramBounds.isEmpty || measuredSource != source ? 0 : 1)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Label("Mermaid", systemImage: "point.3.connected.trianglepath.dotted")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        if !diagramBounds.isEmpty && measuredSource == source {
+                            Button {
+                                zoom = max(0.6, zoom - 0.15)
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .foregroundStyle(.secondary)
+
+                            Button("\(Int((zoom * 100).rounded()))%") {
+                                zoom = 1.0
+                            }
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .buttonStyle(MacActionButtonStyle())
+                            .foregroundStyle(.secondary)
+
+                            Button {
+                                zoom = min(2.0, zoom + 0.15)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .foregroundStyle(.secondary)
+
+                            Button {
+                                isExpanded = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .foregroundStyle(.secondary)
+                            .help(String(localized: "Expand"))
+                        }
+
+                        Button {
+                            copySource()
+                        } label: {
+                            Label(
+                                copied ? String(localized: "Copied") : String(localized: "Copy"),
+                                systemImage: copied ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .buttonStyle(MacActionButtonStyle())
+                        .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .frame(minHeight: 32)
+                    .background(Color.primary.opacity(0.038))
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(height: 0.5)
+
+                    ScrollView(scaledHeight + 28 > 560 ? [.horizontal, .vertical] : .horizontal, showsIndicators: true) {
+                        MacStableMermaidDiagram(
+                            source: source,
+                            theme: mermaidTheme,
+                            parseError: $parseError,
+                            diagramBounds: $diagramBounds,
+                            measuredSource: $measuredSource
+                        )
+                        .frame(width: diagramSize.width, height: diagramSize.height)
+                        .scaleEffect(zoom, anchor: .topLeading)
+                        .frame(width: diagramSize.width * zoom, height: diagramSize.height * zoom, alignment: .topLeading)
+                        .padding(16)
+                        .opacity(diagramBounds.isEmpty || measuredSource != source ? 0 : 1)
+                    }
+                    .frame(height: containerHeight)
+                    .overlay { if diagramBounds.isEmpty || measuredSource != source { preparing } }
                 }
-                .frame(height: containerHeight)
-                .overlay { if diagramBounds.isEmpty || measuredSource != source { preparing } }
             } else {
                 MacCodeBlockView(language: "mermaid", source: source)
             }
         }
         .background(
-            Color.primary.opacity(0.035),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            Color.primary.opacity(0.025),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.primary.opacity(0.09), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onChange(of: source) { _, _ in
             parseError = nil
             diagramBounds = .zero
+            zoom = 1.0
+        }
+        .sheet(isPresented: $isExpanded) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Label("Mermaid", systemImage: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button {
+                        copySource()
+                    } label: {
+                        Label(
+                            copied ? String(localized: "Copied") : String(localized: "Copy"),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+
+                    Button(String(localized: "Close")) {
+                        isExpanded = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.035))
+
+                Divider()
+
+                ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                    MacStableMermaidDiagram(
+                        source: source,
+                        theme: mermaidTheme,
+                        parseError: .constant(nil),
+                        diagramBounds: .constant(diagramBounds),
+                        measuredSource: .constant(source)
+                    )
+                    .frame(width: max(680, diagramSize.width * 1.15), height: max(420, diagramSize.height * 1.15))
+                    .padding(24)
+                }
+            }
+            .frame(minWidth: 820, idealWidth: 1040, minHeight: 540, idealHeight: 720)
         }
         .transaction { $0.animation = nil }
     }
@@ -1603,7 +1848,21 @@ struct MacMermaidBlockView: View {
     }
 
     private var mermaidTheme: DiagramTheme {
-        let theme = colorScheme == .dark ? DiagramTheme.zincDark : DiagramTheme.zincLight
+        let theme = colorScheme == .dark
+            ? DiagramTheme(
+                background: BMColor(hex: "#0b0f17"),
+                foreground: BMColor(hex: "#f1f5f9"),
+                line: BMColor(hex: "#38bdf8"),
+                accent: BMColor(hex: "#38bdf8"),
+                muted: BMColor(hex: "#64748b")
+            )
+            : DiagramTheme(
+                background: BMColor(hex: "#fafcff"),
+                foreground: BMColor(hex: "#0f172a"),
+                line: BMColor(hex: "#0284c7"),
+                accent: BMColor(hex: "#0284c7"),
+                muted: BMColor(hex: "#64748b")
+            )
         return theme.withTransparent(true)
     }
 
@@ -1617,8 +1876,12 @@ struct MacMermaidBlockView: View {
         )
     }
 
+    private var scaledHeight: CGFloat {
+        diagramSize.height * zoom
+    }
+
     private var containerHeight: CGFloat {
-        min(560, max(190, diagramSize.height + 28))
+        min(560, max(190, scaledHeight + 32))
     }
 }
 
