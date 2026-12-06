@@ -1,11 +1,8 @@
 <script lang="ts">
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
-    import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { anchoredPopover } from '../lib/anchoredPopover';
     import { untrack, tick, getContext } from 'svelte';
     const hostedInToolbar = getContext<boolean>('nola.modelCenterToolbar') === true;
@@ -245,10 +242,7 @@
         } catch (cause) { selectionError = errorMessage(cause); }
         finally { busy = false; }
     }
-    function beforeUnload(event: BeforeUnloadEvent) {
-        if (!acceptsWorkspaceUnload(event)) return;
-        if (dirty || catalogDirty) { event.preventDefault(); event.returnValue = ''; }
-    }
+    const beforeUnload = workspaceBeforeUnload(() => dirty || catalogDirty);
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />

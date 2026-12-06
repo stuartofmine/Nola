@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Model management, local model acquisition, catalog, and connection probe CLI handlers.
 
+use crate::json_args::JsonValueExt;
 use super::*;
 
 pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String]) -> Result<u8, String> {
@@ -143,29 +144,21 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
             let body: Value = resp
                 .json()
                 .map_err(|e| format!("invalid model discovery JSON: {e}"))?;
-            let raw_items = body
-                .get("data")
-                .or_else(|| body.get("models"))
-                .and_then(|v| v.as_array())
+            let raw_items = body.arr_any(&["data", "models"])
                 .cloned()
                 .unwrap_or_default();
             let mut discovered: Vec<Value> = Vec::new();
             let mut discovered_ids: Vec<String> = Vec::new();
             for item in raw_items {
-                let mid = item
-                    .get("id")
-                    .or_else(|| item.get("name"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
+                let mid = item.str_non_empty(&["id", "name"]);
                 if let Some(id_str) = mid {
                     let clean_id = id_str.strip_prefix("models/").unwrap_or(id_str).to_string();
                     if !discovered_ids.contains(&clean_id) {
                         discovered_ids.push(clean_id.clone());
                         discovered.push(json!({
                             "id": clean_id,
-                            "name": item.get("display_name").or_else(|| item.get("displayName")).or_else(|| item.get("name")).and_then(|v| v.as_str()).unwrap_or(&clean_id),
-                            "context_window": item.get("context_length").or_else(|| item.get("context_window")).or_else(|| item.get("inputTokenLimit")).and_then(|v| v.as_u64())
+                            "name": item.str_any(&["display_name", "displayName", "name"]).unwrap_or(&clean_id),
+                            "context_window": item.u64_any(&["context_length", "context_window", "inputTokenLimit"])
                         }));
                     }
                 }
@@ -184,17 +177,13 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                     .find(|c| c.id == conn.id)
                 {
                     for item in &discovered {
-                        let Some(mid) = item.get("id").and_then(|v| v.as_str()) else {
+                        let Some(mid) = item.str_any(&["id"]) else {
                             continue;
                         };
-                        let discovered_ctx = item
-                            .get("context_window")
-                            .and_then(|v| v.as_u64())
+                        let discovered_ctx = item.u64_any(&["context_window"])
                             .map(|n| n as usize)
                             .filter(|&n| n >= 512);
-                        let discovered_out = item
-                            .get("output_limit")
-                            .and_then(|v| v.as_u64())
+                        let discovered_out = item.u64_any(&["output_limit"])
                             .map(|n| n as usize)
                             .filter(|&n| n > 0);
                         if let Some(existing) = c.models.iter_mut().find(|m| m.id == mid) {
@@ -318,48 +307,26 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 if !raw.trim().is_empty() {
                     let v: Value = serde_json::from_str(&strip_jsonc(&raw))
                         .map_err(|e| format!("invalid configure JSON: {e}"))?;
-                    conn_id = v.get("id").and_then(|x| x.as_str()).map(ToString::to_string);
-                    conn_name = v
-                        .get("name")
-                        .and_then(|x| x.as_str())
+                    conn_id = v.str_any(&["id"]).map(ToString::to_string);
+                    conn_name = v.str_any(&["name"])
                         .map(ToString::to_string);
-                    endpoint = v
-                        .get("endpoint")
-                        .or_else(|| v.get("base_url"))
-                        .and_then(|x| x.as_str())
+                    endpoint = v.str_any(&["endpoint", "base_url"])
                         .map(ToString::to_string);
-                    protocol = v
-                        .get("protocol")
-                        .and_then(|x| x.as_str())
+                    protocol = v.str_any(&["protocol"])
                         .map(ToString::to_string);
-                    provider = v
-                        .get("provider")
-                        .and_then(|x| x.as_str())
+                    provider = v.str_any(&["provider"])
                         .map(ToString::to_string);
-                    model_id = v
-                        .get("model")
-                        .or_else(|| v.get("model_id"))
-                        .and_then(|x| x.as_str())
+                    model_id = v.str_any(&["model", "model_id"])
                         .map(ToString::to_string);
-                    model_name = v
-                        .get("model_name")
-                        .and_then(|x| x.as_str())
+                    model_name = v.str_any(&["model_name"])
                         .map(ToString::to_string);
-                    api_key = v
-                        .get("api_key")
-                        .or_else(|| v.get("apiKey"))
-                        .and_then(|x| x.as_str())
+                    api_key = v.str_any(&["api_key", "apiKey"])
                         .map(ToString::to_string);
-                    api_key_env = v
-                        .get("api_key_env")
-                        .and_then(|x| x.as_str())
+                    api_key_env = v.str_any(&["api_key_env"])
                         .map(ToString::to_string);
-                    credential_ref = v
-                        .get("credential_ref")
-                        .or_else(|| v.get("credentialRef"))
-                        .and_then(|x| x.as_str())
+                    credential_ref = v.str_any(&["credential_ref", "credentialRef"])
                         .map(ToString::to_string);
-                    if v.get("default").and_then(|x| x.as_bool()) == Some(true) {
+                    if v.bool_any(&["default"]) == Some(true) {
                         set_default = true;
                     }
                 }
@@ -667,14 +634,10 @@ pub(super) fn emit_compact_json_line(value: &Value) {
 pub(super) fn normalize_engine_status_event(requested_engine: &str, raw_status: &Value) -> Value {
     json!({
         "engine": requested_engine,
-        "ready": raw_status.get("ready").and_then(|v| v.as_bool()).unwrap_or(false),
-        "canInstall": raw_status.get("canInstall").and_then(|v| v.as_bool()).unwrap_or(false),
+        "ready": raw_status.bool_any(&["ready"]).unwrap_or(false),
+        "canInstall": raw_status.bool_any(&["canInstall"]).unwrap_or(false),
         "guideUrl": raw_status.get("guideUrl").cloned().unwrap_or(Value::Null),
-        "reason": raw_status
-            .get("reason")
-            .or_else(|| raw_status.get("message"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        "reason": raw_status.str_or(&["reason", "message"], "")
     })
 }
 
@@ -700,21 +663,14 @@ pub(super) fn normalize_acquisition_candidate(
 ) -> Option<Value> {
     let requires_hub_file = source.eq_ignore_ascii_case("huggingface")
         && matches!(engine.to_ascii_lowercase().as_str(), "llama.cpp" | "llama" | "lmstudio");
-    let repo = item
-        .get("repository")
-        .or_else(|| item.get("id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
+    let repo = item.str_non_empty(&["repository", "id"])?
         .to_string();
-    let rev = item
-        .get("revision")
-        .and_then(|v| v.as_str())
+    let rev = item.str_any(&["revision"])
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("main")
         .to_string();
     let is_mlx = engine.eq_ignore_ascii_case("mlx");
-    let variant = item.get("variant").and_then(Value::as_str).map(str::to_owned);
+    let variant = item.str_any(&["variant"]).map(str::to_owned);
     let (variant, dl_bytes) = if requires_hub_file {
         item.pointer("/plan/url")?.as_str()?;
         let bytes = item.pointer("/plan/expectedBytes")?.as_i64().filter(|v| *v > 0)?;
@@ -723,25 +679,17 @@ pub(super) fn normalize_acquisition_candidate(
         let variant = variant.or_else(|| {
             (!is_mlx).then(|| format!("{}.gguf", repo.rsplit('/').next().unwrap_or(&repo)))
         });
-        let bytes = item.get("downloadBytes").and_then(Value::as_i64).unwrap_or(4_000_000_000);
+        let bytes = item.i64_any(&["downloadBytes"]).unwrap_or(4_000_000_000);
         (variant, bytes)
     };
-    let est_mem = item
-        .get("estimatedMemoryBytes")
-        .and_then(|v| v.as_i64())
+    let est_mem = item.i64_any(&["estimatedMemoryBytes"])
         .unwrap_or(((dl_bytes as f64) * 1.4) as i64);
-    let ctx_tokens = item
-        .get("contextTokens")
-        .and_then(|v| v.as_i64())
+    let ctx_tokens = item.i64_any(&["contextTokens"])
         .unwrap_or(32_768);
-    let native_known = item
-        .get("nativeContextKnown")
-        .and_then(|v| v.as_bool())
+    let native_known = item.bool_any(&["nativeContextKnown"])
         .unwrap_or_else(|| item.get("nativeContextTokens").is_some());
-    let native_tokens = item.get("nativeContextTokens").and_then(|v| v.as_i64());
-    let limit_reason = item
-        .get("contextLimitReason")
-        .and_then(|v| v.as_str())
+    let native_tokens = item.i64_any(&["nativeContextTokens"]);
+    let limit_reason = item.str_any(&["contextLimitReason"])
         .map(ToString::to_string)
         .or_else(|| {
             if !native_known {
@@ -791,7 +739,7 @@ pub(super) fn normalize_acquisition_candidate(
         "nativeContextTokens": native_tokens,
         "contextLimitReason": limit_reason,
         "variant": variant,
-        "device": item.get("device").and_then(|v| v.as_str()).unwrap_or(device),
+        "device": item.str_any(&["device"]).unwrap_or(device),
         "plan": Value::Object(plan)
     }))
 }
@@ -879,9 +827,9 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 String::new()
             };
             let hw = probe_hardware();
-            let device = if hw.get("unifiedMemory").and_then(|v| v.as_bool()) == Some(true) {
+            let device = if hw.bool_any(&["unifiedMemory"]) == Some(true) {
                 "unified"
-            } else if hw.get("gpuMemoryBytes").and_then(|v| v.as_u64()).is_some() {
+            } else if hw.u64_any(&["gpuMemoryBytes"]).is_some() {
                 "gpu"
             } else {
                 "cpu"
@@ -889,15 +837,10 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
 
             let (raw_candidates, rec_source): (Vec<Value>, String) = if query.trim().is_empty() {
                 let rec = recommend_local_models(&hw);
-                let cands = rec
-                    .get("candidates")
-                    .and_then(|v| v.as_array())
+                let cands = rec.arr_any(&["candidates"])
                     .cloned()
                     .unwrap_or_default();
-                let rsrc = rec
-                    .get("recommendationSource")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("catalog")
+                let rsrc = rec.str_or(&["recommendationSource"], "catalog")
                     .to_string();
                 (cands, rsrc)
             } else {
@@ -956,15 +899,9 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
             let plan_json: Value = serde_json::from_str(plan_raw)
                 .map_err(|e| format!("invalid confirm plan JSON: {e}"))?;
 
-            let repo = plan_json
-                .get("repository")
-                .or_else(|| plan_json.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("local-model")
+            let repo = plan_json.str_or(&["repository", "name"], "local-model")
                 .to_string();
-            let rev = plan_json
-                .get("revision")
-                .and_then(|v| v.as_str())
+            let rev = plan_json.str_any(&["revision"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("main");
             let models_root = resolve_local_models_root();
@@ -980,20 +917,11 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 })
                 .collect();
             let snapshot_dir = models_root.join(&safe_repo_dir);
-            let ctx_tokens = plan_json
-                .get("contextTokens")
-                .or_else(|| plan_json.get("contextWindowTokens"))
-                .and_then(|v| v.as_i64())
+            let ctx_tokens = plan_json.i64_any(&["contextTokens", "contextWindowTokens"])
                 .unwrap_or(32_768);
-            let device = plan_json
-                .get("device")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unified")
+            let device = plan_json.str_or(&["device"], "unified")
                 .to_string();
-            let quant = plan_json
-                .get("quantization")
-                .or_else(|| plan_json.get("variant"))
-                .and_then(|v| v.as_str())
+            let quant = plan_json.str_any(&["quantization", "variant"])
                 .map(ToString::to_string);
 
             if engine.eq_ignore_ascii_case("mlx") {
@@ -1037,17 +965,13 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 return Ok(0);
             }
 
-            let first_file = plan_json
-                .get("files")
-                .and_then(|v| v.as_array())
+            let first_file = plan_json.arr_any(&["files"])
                 .and_then(|a| a.first());
             let variant_file = first_file
-                .and_then(|f| f.get("path").and_then(|v| v.as_str()))
-                .or_else(|| plan_json.get("variant").and_then(|v| v.as_str()))
+                .and_then(|f| f.str_any(&["path"]))
+                .or_else(|| plan_json.str_any(&["variant"]))
                 .unwrap_or("model.gguf");
-            let url = plan_json
-                .get("url")
-                .and_then(|v| v.as_str())
+            let url = plan_json.str_any(&["url"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| build_hub_download_url(source, &repo, rev, variant_file));
@@ -1057,9 +981,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 .or_else(|| plan_json.get("downloadBytes"))
                 .or_else(|| first_file.and_then(|f| f.get("bytes")))
                 .and_then(|v| v.as_u64());
-            let sha256 = plan_json
-                .get("sha256")
-                .and_then(|v| v.as_str())
+            let sha256 = plan_json.str_any(&["sha256"])
                 .map(ToString::to_string);
 
             let safe_file: String = Path::new(variant_file)
@@ -1069,10 +991,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
                 .collect();
-            let dest_path = plan_json
-                .get("dest_path")
-                .or_else(|| plan_json.get("destPath"))
-                .and_then(|v| v.as_str())
+            let dest_path = plan_json.str_any(&["dest_path", "destPath"])
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| snapshot_dir.join(&safe_file));
@@ -1105,21 +1024,14 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                     .get_kv(&format!("local_model_download:{download_id}"))
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("missing state for download {download_id}"))?;
-                let status = cur
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("downloading")
+                let status = cur.str_or(&["status"], "downloading")
                     .to_string();
-                let dl_bytes = cur
-                    .get("downloadedBytes")
-                    .and_then(|v| v.as_u64())
+                let dl_bytes = cur.u64_any(&["downloadedBytes"])
                     .unwrap_or(last_downloaded);
-                let total_bytes = cur.get("totalBytes").and_then(|v| v.as_u64());
+                let total_bytes = cur.u64_any(&["totalBytes"]);
 
                 if matches!(status.as_str(), "installed" | "completed") {
-                    let model_id = cur
-                        .get("modelId")
-                        .and_then(|v| v.as_str())
+                    let model_id = cur.str_any(&["modelId"])
                         .map(ToString::to_string)
                         .unwrap_or_else(|| download_id.clone());
                     let actual_bytes = fs::metadata(&dest_path)
@@ -1173,10 +1085,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                     return Ok(0);
                 }
                 if status == "failed" || status == "cancelled" {
-                    let err_msg = cur
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("model download failed")
+                    let err_msg = cur.str_or(&["error"], "model download failed")
                         .to_string();
                     return Err(err_msg);
                 }
@@ -1276,7 +1185,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 .collect();
             let any_installed = engines
                 .iter()
-                .any(|e| e.get("ready").and_then(|v| v.as_bool()) == Some(true));
+                .any(|e| e.bool_any(&["ready"]) == Some(true));
             let payload = json!({
                 "ok": true,
                 "status": if any_installed { "ready" } else { "catalog_only" },
@@ -1370,11 +1279,7 @@ pub(super) fn resolve_probe_connection_metadata(
         })
         .unwrap_or_else(|| conn_id.to_string());
 
-    let account_id = req
-        .get("account_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let account_id = req.str_non_empty(&["account_id"])
         .map(ToString::to_string)
         .or_else(|| {
             store_conn.as_ref().and_then(|rec| {
@@ -1407,28 +1312,22 @@ pub(super) fn resolve_probe_connection_metadata(
             })
             .or_else(|| {
                 store.get_kv("siwc_account").ok().flatten().filter(|v| {
-                    v.get("account_id")
-                        .or_else(|| v.get("id"))
-                        .and_then(|s| s.as_str())
+                    v.str_any(&["account_id", "id"])
                         == Some(aid)
                 })
             })
     });
 
-    let account_revision = req
-        .get("account_revision")
-        .and_then(|v| v.as_i64())
+    let account_revision = req.i64_any(&["account_revision"])
         .or_else(|| {
             account_record.as_ref().and_then(|acc| {
-                acc.get("revision")
-                    .or_else(|| acc.get("account_revision"))
-                    .and_then(|v| v.as_i64())
+                acc.i64_any(&["revision", "account_revision"])
             })
         })
         .or_else(|| {
             store_conn
                 .as_ref()
-                .and_then(|rec| rec.get("account_revision").and_then(|v| v.as_i64()))
+                .and_then(|rec| rec.i64_any(&["account_revision"]))
         })
         .or_else(|| account_record.as_ref().map(|_| 1));
 
@@ -1454,8 +1353,7 @@ pub(super) fn resolve_probe_connection_metadata(
         })
         .or_else(|| {
             store_conn.as_ref().and_then(|rec| {
-                rec.get("credential_ref")
-                    .and_then(|v| v.as_str())
+                rec.str_any(&["credential_ref"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
             })
@@ -1486,7 +1384,7 @@ pub(super) fn upsert_model_connection_module_record(
         .flatten();
     let prev_rev = existing
         .as_ref()
-        .and_then(|r| r.get("revision").and_then(|v| v.as_i64()))
+        .and_then(|r| r.i64_any(&["revision"]))
         .unwrap_or(0);
     let display_name = cfg
         .connection_extras
@@ -1496,7 +1394,7 @@ pub(super) fn upsert_model_connection_module_record(
         .or_else(|| {
             existing
                 .as_ref()
-                .and_then(|r| r.get("display_name").and_then(|v| v.as_str()))
+                .and_then(|r| r.str_any(&["display_name"]))
         })
         .unwrap_or(conn_id)
         .to_string();
@@ -1608,7 +1506,7 @@ pub(super) fn upsert_mac_local_model_catalog_entry(
     let mut models: Vec<Value> = fs::read_to_string(&catalog_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
+        .and_then(|v| v.arr_any(&["models"]).cloned())
         .unwrap_or_default();
     let peak_mem = (entry.artifact_bytes as f64 * 1.4) as i64;
     let rec_mem = (entry.artifact_bytes.saturating_mul(2)).max(peak_mem);
@@ -1631,8 +1529,8 @@ pub(super) fn upsert_mac_local_model_catalog_entry(
         "enabled": true
     });
     models.retain(|m| {
-        m.get("id").and_then(|v| v.as_str()) != Some(entry.id)
-            && m.get("snapshotPath").and_then(|v| v.as_str())
+        m.str_any(&["id"]) != Some(entry.id)
+            && m.str_any(&["snapshotPath"])
                 != Some(&entry.snapshot_path.display().to_string())
     });
     models.push(record);
@@ -1661,9 +1559,9 @@ pub(super) fn remove_mac_local_model_catalog_entry(
     };
     if let Some(arr) = doc.get_mut("models").and_then(|v| v.as_array_mut()) {
         arr.retain(|m| {
-            let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let mname = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let mrepo = m.get("repository").and_then(|v| v.as_str()).unwrap_or("");
+            let mid = m.str_or(&["id"], "");
+            let mname = m.str_or(&["name"], "");
+            let mrepo = m.str_or(&["repository"], "");
             mid != id && mname != id && mrepo != id && name.is_none_or(|n| mname != n && mrepo != n)
         });
     }
@@ -1702,18 +1600,16 @@ pub(super) fn download_mlx_repo_snapshot(
 
     // Build file list: either explicit plan.files (excluding fabricated .gguf) or HF/mirror tree API
     let mut files_to_fetch: Vec<(String, String, Option<u64>)> = Vec::new();
-    if let Some(arr) = plan_json.get("files").and_then(|v| v.as_array()) {
+    if let Some(arr) = plan_json.arr_any(&["files"]) {
         for f in arr {
-            if let Some(rel) = f.get("path").and_then(|v| v.as_str()) {
+            if let Some(rel) = f.str_any(&["path"]) {
                 if rel.to_ascii_lowercase().ends_with(".gguf") {
                     continue;
                 }
-                let url = f
-                    .get("url")
-                    .and_then(|v| v.as_str())
+                let url = f.str_any(&["url"])
                     .map(ToString::to_string)
                     .unwrap_or_else(|| build_hub_download_url(source, repo, rev, rel));
-                let sz = f.get("bytes").and_then(|v| v.as_u64());
+                let sz = f.u64_any(&["bytes"]);
                 files_to_fetch.push((rel.to_string(), url, sz));
             }
         }
@@ -1741,11 +1637,11 @@ pub(super) fn download_mlx_repo_snapshot(
             .map_err(|e| format!("invalid MLX file tree JSON: {e}"))?;
         if let Some(arr) = entries.as_array() {
             for entry in arr {
-                let kind = entry.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let kind = entry.str_or(&["type"], "");
                 if kind != "file" {
                     continue;
                 }
-                let Some(rel) = entry.get("path").and_then(|v| v.as_str()) else {
+                let Some(rel) = entry.str_any(&["path"]) else {
                     continue;
                 };
                 if validate_mlx_relative_path(rel).is_err() || !is_mlx_snapshot_file(rel) {

@@ -236,104 +236,6 @@ def assert_var_ref_mapping(
             )
 
 
-def check_prototype_css(root: Path, light: dict[str, str], dark: dict[str, str], errors: list[str]) -> None:
-    style_path = root / "docs/design/prototype/style.css"
-    if not style_path.is_file():
-        errors.append("docs/design/prototype/style.css: missing file")
-        return
-    style_lines = style_path.read_text(encoding="utf-8").splitlines()
-    root_line = next((line for line in style_lines if line.startswith(":root{")), "")
-    dark_line = next((line for line in style_lines if line.startswith(":root[data-theme=dark]{")), "")
-    assert_mapping(
-        "docs/design/prototype/style.css (:root)",
-        extract_css_vars(root_line),
-        {
-            "bg": light["canvas"],
-            "surface": light["surface"],
-            "soft": light["surfaceSubtle"],
-            "fg": light["ink"],
-            "muted": light["inkSecondary"],
-            "line": light["border"],
-            "edge": light["outline"],
-            "button": light["accent"],
-            "inverse": light["onAccent"],
-            "danger": light["danger"],
-            "success": light["success"],
-            "warning": light["warning"],
-            "info": light["info"],
-        },
-        errors,
-    )
-    assert_mapping(
-        "docs/design/prototype/style.css (dark)",
-        extract_css_vars(dark_line),
-        {
-            "bg": dark["canvas"],
-            "surface": dark["surface"],
-            "soft": dark["surfaceSubtle"],
-            "fg": dark["ink"],
-            "muted": dark["inkSecondary"],
-            "line": dark["border"],
-            "edge": dark["outline"],
-            "button": dark["accent"],
-            "inverse": dark["onAccent"],
-            "danger": dark["danger"],
-            "success": dark["success"],
-            "warning": dark["warning"],
-            "info": dark["info"],
-        },
-        errors,
-    )
-
-    material_path = root / "docs/design/prototype/surface-material.css"
-    if not material_path.is_file():
-        errors.append("docs/design/prototype/surface-material.css: missing file")
-    else:
-        material_text = material_path.read_text(encoding="utf-8")
-        if "#111" in material_text or "#0f1115" in material_text.lower() or "#141517" in material_text.lower():
-            errors.append("docs/design/prototype/surface-material.css: contains cold or pure-black dark surface")
-        if normalize_hex(dark["surface"]) not in material_text.lower():
-            errors.append(
-                f"docs/design/prototype/surface-material.css: missing canonical dark surface {dark['surface']}"
-            )
-
-    mobile_path = root / "docs/design/prototype/mobile-im.css"
-    if not mobile_path.is_file():
-        errors.append("docs/design/prototype/mobile-im.css: missing file")
-    else:
-        mobile_lines = mobile_path.read_text(encoding="utf-8").splitlines()
-        mobile_light = next((line for line in mobile_lines if 'data-mobile-proposal="im24"] {' in line), "")
-        mobile_dark = next((line for line in mobile_lines if 'data-theme="dark"] {' in line), "")
-        assert_mapping(
-            "docs/design/prototype/mobile-im.css (light)",
-            extract_css_vars(mobile_light),
-            {
-                "im-bg": light["canvas"],
-                "im-surface": light["surface"],
-                "im-active": light["accentSubtle"],
-                "im-text": light["ink"],
-                "im-muted": light["inkSecondary"],
-                "im-line": light["border"],
-                "im-error": light["danger"],
-            },
-            errors,
-        )
-        assert_mapping(
-            "docs/design/prototype/mobile-im.css (dark)",
-            extract_css_vars(mobile_dark),
-            {
-                "im-bg": dark["canvas"],
-                "im-surface": dark["surface"],
-                "im-active": dark["accentSubtle"],
-                "im-text": dark["ink"],
-                "im-muted": dark["inkSecondary"],
-                "im-line": dark["border"],
-                "im-error": dark["danger"],
-            },
-            errors,
-        )
-
-
 def check_expert_bubble_colors(
     root: Path,
     light: dict[str, str],
@@ -809,7 +711,6 @@ def run_checks(root: Path = ROOT) -> tuple[list[str], int, int]:
     if not errors:
         light = tokens["color"]["light"]
         dark = tokens["color"]["dark"]
-        check_prototype_css(root, light, dark, errors)
         check_web_theme_css(root, light, dark, errors)
         check_android_theme(root, light, dark, errors)
         check_windows_shell(root, light, dark, errors)
@@ -834,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"Passed: shared/design-tokens/tokens.json schema v{schema_version}, "
-        f"{contrast_checks} WCAG contrast checks, and full-source 6-platform surface alignment"
+        f"{contrast_checks} WCAG contrast checks, and full-source 5-platform surface alignment"
     )
     return 0
 

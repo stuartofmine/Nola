@@ -14,6 +14,7 @@
 //!    `skill_*`, `tool_output`, `tool_search`, and planning tools run natively in Rust.
 //! 3. `approval_request` / `user_question` — native OS permission & question sheets.
 
+use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -121,11 +122,7 @@ impl CoreAgentTurnPump {
 
     /// Deliver a client response (or streaming chunk) to a pending `request_id`.
     pub fn respond(&self, payload: &Value) -> Value {
-        let request_id = payload
-            .get("request_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let request_id = payload.str_non_empty(&["request_id"]);
         let Some(req_id) = request_id else {
             return json!({"ok": false, "error": "missing request_id"});
         };
@@ -328,13 +325,10 @@ impl ModelCaller for LocalHostModelCaller {
             }
             match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(msg) => {
-                    let kind = msg
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("completed");
+                    let kind = msg.str_or(&["kind"], "completed");
                     match kind {
                         "text_delta" => {
-                            if let Some(delta) = msg.get("delta").and_then(|v| v.as_str()) {
+                            if let Some(delta) = msg.str_any(&["delta"]) {
                                 if !delta.is_empty() {
                                     accumulated_text.push_str(delta);
                                     on_delta(ModelStreamDelta::Text(delta.to_string()));
@@ -342,7 +336,7 @@ impl ModelCaller for LocalHostModelCaller {
                             }
                         }
                         "reasoning_delta" => {
-                            if let Some(delta) = msg.get("delta").and_then(|v| v.as_str()) {
+                            if let Some(delta) = msg.str_any(&["delta"]) {
                                 if !delta.is_empty() {
                                     accumulated_reasoning.push_str(delta);
                                     on_delta(ModelStreamDelta::Reasoning(delta.to_string()));
@@ -350,13 +344,8 @@ impl ModelCaller for LocalHostModelCaller {
                             }
                         }
                         "error" => {
-                            let err_text = msg
-                                .get("error")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("local model failed");
-                            if msg
-                                .get("cancelled")
-                                .and_then(|v| v.as_bool())
+                            let err_text = msg.str_or(&["error"], "local model failed");
+                            if msg.bool_any(&["cancelled"])
                                 .unwrap_or(false)
                             {
                                 break Err(LlmError::Cancelled);
@@ -364,14 +353,10 @@ impl ModelCaller for LocalHostModelCaller {
                             break Err(LlmError::Http(err_text.to_string()));
                         }
                         "completed" | _ => {
-                            let content = msg
-                                .get("content")
-                                .and_then(|v| v.as_str())
+                            let content = msg.str_any(&["content"])
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| accumulated_text.clone());
-                            let reasoning = msg
-                                .get("reasoning")
-                                .and_then(|v| v.as_str())
+                            let reasoning = msg.str_any(&["reasoning"])
                                 .filter(|s| !s.is_empty())
                                 .map(ToString::to_string)
                                 .or_else(|| {
@@ -382,10 +367,7 @@ impl ModelCaller for LocalHostModelCaller {
                                     }
                                 });
                             let tool_calls = parse_local_tool_calls(msg.get("tool_calls"));
-                            let stop_reason = match msg
-                                .get("stop_reason")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
+                            let stop_reason = match msg.str_or(&["stop_reason"], "")
                             {
                                 "tool_calls" | "tool_use" => ModelStopReason::ToolCalls,
                                 "output_limit" | "max_tokens" | "length" => {
@@ -397,9 +379,7 @@ impl ModelCaller for LocalHostModelCaller {
                             };
                             let usage = parse_token_usage(msg.get("usage"));
                             break Ok(NormalizedModelResponse {
-                                response_id: msg
-                                    .get("response_id")
-                                    .and_then(|v| v.as_str())
+                                response_id: msg.str_any(&["response_id"])
                                     .map(ToString::to_string),
                                 response_model: Some(route.model.clone()),
                                 content,
@@ -444,22 +424,14 @@ impl ToolHandler for DeviceProxyToolHandler {
         });
         match self.bridge.request_once(req_ev, self.timeout) {
             Ok(reply) => {
-                let is_error = reply
-                    .get("is_error")
-                    .and_then(|v| v.as_bool())
+                let is_error = reply.bool_any(&["is_error"])
                     .unwrap_or(false);
                 let media = parse_media_array(reply.get("media"));
                 if is_error {
-                    let code = reply
-                        .get("error_code")
-                        .and_then(|v| v.as_str())
+                    let code = reply.str_any(&["error_code"])
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or("device_tool_failed");
-                    let msg = reply
-                        .get("error")
-                        .or_else(|| reply.get("output"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("device tool execution failed");
+                    let msg = reply.str_or(&["error", "output"], "device tool execution failed");
                     return ToolExecutionResult::err_structured(code, msg, None).with_media(media);
                 }
                 match reply.get("output") {
@@ -467,9 +439,7 @@ impl ToolHandler for DeviceProxyToolHandler {
                         ToolExecutionResult::ok_text(text.clone()).with_media(media)
                     }
                     Some(other) if !other.is_null() => {
-                        let summary = reply
-                            .get("summary")
-                            .and_then(|v| v.as_str())
+                        let summary = reply.str_any(&["summary"])
                             .map(ToString::to_string)
                             .unwrap_or_else(|| {
                                 serde_json::to_string(other).unwrap_or_else(|_| "{}".into())
@@ -514,45 +484,25 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let obj = req
         .as_object()
         .ok_or_else(|| "Core agent turn request must be a JSON object".to_string())?;
-    let prompt = obj
-        .get("prompt")
-        .or_else(|| obj.get("user_message"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let prompt = obj.str_non_empty(&["prompt", "user_message"])
         .ok_or_else(|| "missing non-empty 'prompt'".to_string())?
         .to_string();
 
-    let conversation_id = obj
-        .get("conversation_id")
-        .or_else(|| obj.get("session_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let conversation_id = obj.str_non_empty(&["conversation_id", "session_id"])
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let run_id = obj
-        .get("run_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let run_id = obj.str_non_empty(&["run_id"])
         .map(ToString::to_string)
         .unwrap_or_else(new_id);
-    let assistant_message_id = obj
-        .get("assistant_message_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let assistant_message_id = obj.str_non_empty(&["assistant_message_id"])
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("{run_id}:assistant"));
 
-    let resume = obj.get("resume").and_then(|v| v.as_bool()).unwrap_or(true);
+    let resume = obj.bool_any(&["resume"]).unwrap_or(true);
     let media = parse_media_array(obj.get("media"));
 
     let mut frozen_system_blocks = Vec::new();
-    if let Some(sys) = obj
-        .get("system_prompt")
-        .and_then(|v| v.as_str())
+    if let Some(sys) = obj.str_any(&["system_prompt"])
         .filter(|s| !s.trim().is_empty())
     {
         frozen_system_blocks.push(FrozenSystemBlock {
@@ -560,16 +510,12 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             text: sys.to_string(),
         });
     }
-    if let Some(blocks) = obj.get("system_blocks").and_then(|v| v.as_array()) {
+    if let Some(blocks) = obj.arr_any(&["system_blocks"]) {
         for (idx, block) in blocks.iter().enumerate() {
-            if let Some(text) = block
-                .get("text")
-                .and_then(|v| v.as_str())
+            if let Some(text) = block.str_any(&["text"])
                 .filter(|s| !s.trim().is_empty())
             {
-                let id = block
-                    .get("id")
-                    .and_then(|v| v.as_str())
+                let id = block.str_any(&["id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("block_{idx}"));
@@ -594,19 +540,17 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .unwrap_or_default();
 
     let mut device_tools = Vec::new();
-    if let Some(tools) = obj.get("device_tools").and_then(|v| v.as_array()) {
+    if let Some(tools) = obj.arr_any(&["device_tools"]) {
         for raw in tools {
             if let Some(schema) = parse_tool_schema(raw) {
-                let read_only = raw
-                    .get("read_only")
-                    .and_then(|v| v.as_bool())
+                let read_only = raw.bool_any(&["read_only"])
                     .unwrap_or(false);
-                let tier = match raw.get("tier").and_then(|v| v.as_str()) {
+                let tier = match raw.str_any(&["tier"]) {
                     Some("deferred") => ToolTier::Deferred,
                     Some("interactive_only") => ToolTier::InteractiveOnly,
                     _ => ToolTier::Core,
                 };
-                let domain = match raw.get("domain").and_then(|v| v.as_str()) {
+                let domain = match raw.str_any(&["domain"]) {
                     Some("files_read") => CapabilityDomain::FilesRead,
                     Some("files_write") => CapabilityDomain::FilesWrite,
                     Some("network") => CapabilityDomain::Network,
@@ -625,9 +569,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         }
     }
 
-    let disable_builtin_tools = obj
-        .get("disable_builtin_tools")
-        .and_then(|v| v.as_array())
+    let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"])
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(str::trim))
@@ -637,50 +579,32 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         })
         .unwrap_or_default();
 
-    let mobile_safe_builtins = obj
-        .get("mobile_safe_builtins")
-        .and_then(|v| v.as_bool())
+    let mobile_safe_builtins = obj.bool_any(&["mobile_safe_builtins"])
         .unwrap_or(false);
 
     let control_state =
         crate::runtime_state::load_conversation_control_state(store, &conversation_id);
-    let profile_str = obj
-        .get("permission_profile")
-        .and_then(|v| v.as_str())
+    let profile_str = obj.str_any(&["permission_profile"])
         .unwrap_or(&control_state.permission_profile);
     let permission_profile =
         PermissionProfile::parse_strict(profile_str).unwrap_or(PermissionProfile::WorkspaceAuto);
 
-    let max_steps = obj
-        .get("max_steps")
-        .and_then(|v| v.as_u64())
+    let max_steps = obj.u64_any(&["max_steps"])
         .map(|n| n as usize)
         .unwrap_or(24);
-    let stream = obj.get("stream").and_then(|v| v.as_bool()).unwrap_or(true);
-    let timeout_secs = obj
-        .get("timeout_secs")
-        .and_then(|v| v.as_u64())
+    let stream = obj.bool_any(&["stream"]).unwrap_or(true);
+    let timeout_secs = obj.u64_any(&["timeout_secs"])
         .unwrap_or(180)
         .clamp(10, 900);
-    let auto_recall_memory = obj
-        .get("auto_recall_memory")
-        .and_then(|v| v.as_bool())
+    let auto_recall_memory = obj.bool_any(&["auto_recall_memory"])
         .unwrap_or(true);
-    let publish_live_journal = obj
-        .get("publish_live_journal")
-        .and_then(|v| v.as_bool())
+    let publish_live_journal = obj.bool_any(&["publish_live_journal"])
         .unwrap_or(true);
-    let enable_approval_callback = obj
-        .get("enable_approval_callback")
-        .and_then(|v| v.as_bool())
+    let enable_approval_callback = obj.bool_any(&["enable_approval_callback"])
         .unwrap_or(true);
-    let enable_user_input_callback = obj
-        .get("enable_user_input_callback")
-        .and_then(|v| v.as_bool())
+    let enable_user_input_callback = obj.bool_any(&["enable_user_input_callback"])
         .unwrap_or(true);
-    let network_allowed = obj
-        .get("network_allowed")
-        .and_then(|v| v.as_bool())
+    let network_allowed = obj.bool_any(&["network_allowed"])
         .unwrap_or(true);
     let json_schema = obj.get("json_schema").cloned().filter(|v| !v.is_null());
 
@@ -722,26 +646,17 @@ fn parse_route_config(
         return Ok((false, route));
     };
 
-    let mode = obj
-        .get("mode")
-        .and_then(|v| v.as_str())
+    let mode = obj.str_any(&["mode"])
         .map(str::trim)
         .unwrap_or("");
-    let endpoint = obj
-        .get("endpoint")
-        .or_else(|| obj.get("base_url"))
-        .and_then(|v| v.as_str())
+    let endpoint = obj.str_any(&["endpoint", "base_url"])
         .map(str::trim)
         .unwrap_or("");
     let is_local_host = mode.eq_ignore_ascii_case("local_host")
         || mode.eq_ignore_ascii_case("local")
         || (mode.is_empty() && endpoint.is_empty());
 
-    let model = obj
-        .get("model")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let model = obj.str_non_empty(&["model"])
         .unwrap_or(if is_local_host { "local-device" } else { "" })
         .to_string();
     if model.is_empty() {
@@ -751,11 +666,7 @@ fn parse_route_config(
         return Err("missing non-empty 'route.endpoint' for remote route".into());
     }
 
-    let protocol_str = obj
-        .get("protocol")
-        .or_else(|| obj.get("wire_protocol"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("openai_chat");
+    let protocol_str = obj.str_or(&["protocol", "wire_protocol"], "openai_chat");
     let protocol = ModelProtocol::parse(protocol_str)
         .ok_or_else(|| format!("unsupported wire protocol '{protocol_str}'"))?;
 
@@ -769,10 +680,7 @@ fn parse_route_config(
         .get("top_p")
         .or_else(|| obj.get("topP"))
         .and_then(|v| v.as_f64());
-    let top_k = obj
-        .get("top_k")
-        .or_else(|| obj.get("topK"))
-        .and_then(|v| v.as_u64())
+    let top_k = obj.u64_any(&["top_k", "topK"])
         .filter(|&n| n >= 1)
         .and_then(|n| u32::try_from(n).ok());
     capabilities.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
@@ -784,17 +692,14 @@ fn parse_route_config(
     );
 
     let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-        obj.get("context_window")
-            .and_then(|v| v.as_u64())
+        obj.u64_any(&["context_window"])
             .map(|n| n as usize),
         if is_local_host { "" } else { endpoint },
         &model,
         !is_local_host,
     );
     let route = ModelRouteConfig {
-        connection_id: obj
-            .get("connection_id")
-            .and_then(|v| v.as_str())
+        connection_id: obj.str_any(&["connection_id"])
             .unwrap_or(if is_local_host {
                 "local_host"
             } else {
@@ -807,40 +712,22 @@ fn parse_route_config(
         } else {
             endpoint.to_string()
         },
-        api_key: obj
-            .get("api_key")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+        api_key: obj.str_or(&["api_key"], "")
             .to_string(),
         model,
         context_window: resolved_ctx,
-        compact_threshold_tokens: obj
-            .get("compact_threshold_tokens")
-            .or_else(|| obj.get("compactThresholdTokens"))
-            .or_else(|| obj.get("auto_compact_threshold_tokens"))
-            .and_then(|v| v.as_u64())
+        compact_threshold_tokens: obj.u64_any(&["compact_threshold_tokens", "compactThresholdTokens", "auto_compact_threshold_tokens"])
             .map(|n| n as usize)
             .filter(|&n| n >= 1_024),
-        max_output_tokens: obj
-            .get("max_output_tokens")
-            .or_else(|| obj.get("max_completion_tokens"))
-            .and_then(|v| v.as_u64())
+        max_output_tokens: obj.u64_any(&["max_output_tokens", "max_completion_tokens"])
             .map(|n| n as usize)
             .filter(|&n| n > 0),
         temperature,
         top_p,
         top_k,
-        reasoning_effort: obj
-            .get("reasoning_effort")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        reasoning_effort: obj.str_non_empty(&["reasoning_effort"])
             .map(ToString::to_string),
-        prompt_cache_key: obj
-            .get("prompt_cache_key")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        prompt_cache_key: obj.str_non_empty(&["prompt_cache_key"])
             .map(ToString::to_string),
         capabilities,
     };
@@ -903,17 +790,12 @@ fn run_agent_turn_worker(
             });
             match bridge_ui.request_once(ev, Duration::from_secs(300)) {
                 Ok(reply) => {
-                    if reply
-                        .get("cancelled")
-                        .and_then(|v| v.as_bool())
+                    if reply.bool_any(&["cancelled"])
                         .unwrap_or(false)
                     {
                         return None;
                     }
-                    reply
-                        .get("answer")
-                        .or_else(|| reply.get("response"))
-                        .and_then(|v| v.as_str())
+                    reply.str_any(&["answer", "response"])
                         .map(ToString::to_string)
                 }
                 Err(_) => None,
@@ -1321,12 +1203,7 @@ fn parse_local_tool_calls(raw: Option<&Value>) -> Vec<ModelToolCall> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?
                 .to_string();
-            let call_id = tc
-                .get("call_id")
-                .or_else(|| tc.get("id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let call_id = tc.str_non_empty(&["call_id", "id"])
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("local_call_{idx}"));
             let raw_args = func
@@ -1352,27 +1229,15 @@ fn parse_token_usage(raw: Option<&Value>) -> TokenUsage {
     let Some(obj) = raw.and_then(|v| v.as_object()) else {
         return TokenUsage::default();
     };
-    let input_tokens = obj
-        .get("input_tokens")
-        .or_else(|| obj.get("prompt_tokens"))
-        .and_then(|v| v.as_u64())
+    let input_tokens = obj.u64_any(&["input_tokens", "prompt_tokens"])
         .unwrap_or(0);
-    let output_tokens = obj
-        .get("output_tokens")
-        .or_else(|| obj.get("completion_tokens"))
-        .and_then(|v| v.as_u64())
+    let output_tokens = obj.u64_any(&["output_tokens", "completion_tokens"])
         .unwrap_or(0);
-    let cache_read_tokens = obj
-        .get("cache_read_tokens")
-        .and_then(|v| v.as_u64())
+    let cache_read_tokens = obj.u64_any(&["cache_read_tokens"])
         .unwrap_or(0);
-    let cache_write_tokens = obj
-        .get("cache_write_tokens")
-        .and_then(|v| v.as_u64())
+    let cache_write_tokens = obj.u64_any(&["cache_write_tokens"])
         .unwrap_or(0);
-    let reasoning_tokens = obj
-        .get("reasoning_tokens")
-        .and_then(|v| v.as_u64())
+    let reasoning_tokens = obj.u64_any(&["reasoning_tokens"])
         .unwrap_or(0);
     TokenUsage {
         input_tokens,
@@ -1391,21 +1256,10 @@ fn parse_media_array(raw: Option<&Value>) -> Vec<MediaAttachment> {
     arr.iter()
         .enumerate()
         .filter_map(|(idx, item)| {
-            let b64 = item
-                .get("bytes_base64")
-                .or_else(|| item.get("base64"))
-                .or_else(|| item.get("data"))
-                .and_then(|v| v.as_str())
+            let b64 = item.str_any(&["bytes_base64", "base64", "data"])
                 .filter(|s| !s.trim().is_empty())?;
-            let mime = item
-                .get("mime_type")
-                .or_else(|| item.get("mimeType"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("image/png");
-            let filename = item
-                .get("filename")
-                .or_else(|| item.get("name"))
-                .and_then(|v| v.as_str())
+            let mime = item.str_or(&["mime_type", "mimeType"], "image/png");
+            let filename = item.str_any(&["filename", "name"])
                 .map(ToString::to_string)
                 .unwrap_or_else(|| format!("attachment_{idx}"));
             Some(make_attachment(filename, mime.to_string(), b64.to_string()))
@@ -1414,10 +1268,10 @@ fn parse_media_array(raw: Option<&Value>) -> Vec<MediaAttachment> {
 }
 
 fn parse_approval_reply(reply: &Value) -> bool {
-    if let Some(b) = reply.get("approved").and_then(|v| v.as_bool()) {
+    if let Some(b) = reply.bool_any(&["approved"]) {
         return b;
     }
-    if let Some(decision) = reply.get("decision").and_then(|v| v.as_str()) {
+    if let Some(decision) = reply.str_any(&["decision"]) {
         return matches!(
             decision.trim().to_ascii_lowercase().as_str(),
             "allow_once" | "allow_conversation" | "allow" | "approve" | "approved" | "yes" | "true"

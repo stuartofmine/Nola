@@ -12,12 +12,12 @@ use nola_store::{DocChunkRecord, Store};
 use nola_tools::web::resolve_and_validate_public_url;
 use nola_tools::{extract_document_text_from_bytes, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, sha256_hex, CapabilityDomain, DataSourceRecord, ToolExecutionResult,
-    ToolSchema, ToolSpec, ToolTier,
+    new_id, now_ms, sha256_hex, CapabilityDomain, DataSourceRecord, ToolExecutionResult, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, unsupported_action, Args};
 use crate::ModulesSuite;
 
 pub const KIND_DATA_SOURCE: &str = "data_source";
@@ -223,65 +223,36 @@ pub struct DataSourceUsageRecord {
 /// NEVER fabricates `"verified"` — returns `"failed"` with a concrete error on any failure.
 pub fn test_data_source_connection(record: &Value) -> Value {
     let start = Instant::now();
-    let kind_raw = record
-        .get("kind")
-        .or_else(|| record.get("type"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+    let a = Args(record);
+    let kind_raw = a.str_any(&["kind", "type"]).unwrap_or("").trim();
     let kind = kind_raw.to_ascii_lowercase();
-    let location = record
-        .get("location")
-        .or_else(|| record.get("path"))
-        .or_else(|| record.get("url"))
-        .or_else(|| record.get("endpoint"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-
-    if location.is_empty() {
-        return json!({
+    let location = a.str_any(&["location", "path", "url", "endpoint"]).unwrap_or("").trim();
+    let fail = |error: String| {
+        json!({
             "status": "failed",
             "ok": false,
             "kind": kind_raw,
             "location": location,
             "latencyMs": start.elapsed().as_millis() as u64,
-            "error": "missing data source location/path/url"
-        });
+            "error": error
+        })
+    };
+
+    if location.is_empty() {
+        return fail("missing data source location/path/url".into());
     }
 
     match kind.as_str() {
         "localfile" | "local_file" | "file" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
-                return json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("refused to access sensitive local path: {location}")
-                });
+                return fail(format!("refused to access sensitive local path: {location}"));
             }
             if !path.exists() {
-                return json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("file does not exist: {location}")
-                });
+                return fail(format!("file does not exist: {location}"));
             }
             if !path.is_file() {
-                return json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("path is not a regular file: {location}")
-                });
+                return fail(format!("path is not a regular file: {location}"));
             }
             let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             match File::open(path) {
@@ -290,72 +261,30 @@ pub fn test_data_source_connection(record: &Value) -> Value {
                     match f.read(&mut buf) {
                         Ok(n) => {
                             buf.truncate(n);
-                            let preview: String = String::from_utf8_lossy(&buf)
-                                .chars()
-                                .take(512)
-                                .collect();
+                            let preview: String = String::from_utf8_lossy(&buf).chars().take(512).collect();
                             json!({
-                                "status": "verified",
-                                "ok": true,
-                                "kind": kind_raw,
-                                "location": location,
-                                "sizeBytes": size_bytes,
-                                "preview": preview,
+                                "status": "verified", "ok": true, "kind": kind_raw,
+                                "location": location, "sizeBytes": size_bytes, "preview": preview,
                                 "latencyMs": start.elapsed().as_millis() as u64
                             })
                         }
-                        Err(e) => json!({
-                            "status": "failed",
-                            "ok": false,
-                            "kind": kind_raw,
-                            "location": location,
-                            "latencyMs": start.elapsed().as_millis() as u64,
-                            "error": format!("file unreadable: {e}")
-                        }),
+                        Err(e) => fail(format!("file unreadable: {e}")),
                     }
                 }
-                Err(e) => json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("failed to open file: {e}")
-                }),
+                Err(e) => fail(format!("failed to open file: {e}")),
             }
         }
         "localfolder" | "local_folder" | "localdirectory" | "local_directory" | "folder"
         | "dir" | "directory" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
-                return json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("refused to access sensitive local path: {location}")
-                });
+                return fail(format!("refused to access sensitive local path: {location}"));
             }
             if !path.exists() {
-                return json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("directory does not exist: {location}")
-                });
+                return fail(format!("directory does not exist: {location}"));
             }
             if !path.is_dir() {
-                return json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("path is not a directory: {location}")
-                });
+                return fail(format!("path is not a directory: {location}"));
             }
             match fs::read_dir(path) {
                 Ok(entries) => {
@@ -368,38 +297,18 @@ pub fn test_data_source_connection(record: &Value) -> Value {
                         }
                     }
                     json!({
-                        "status": "verified",
-                        "ok": true,
-                        "kind": kind_raw,
-                        "location": location,
-                        "entryCount": count,
-                        "sampleEntries": sample,
+                        "status": "verified", "ok": true, "kind": kind_raw,
+                        "location": location, "entryCount": count, "sampleEntries": sample,
                         "latencyMs": start.elapsed().as_millis() as u64
                     })
                 }
-                Err(e) => json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": format!("directory unreadable: {e}")
-                }),
+                Err(e) => fail(format!("directory unreadable: {e}")),
             }
         }
         "http" | "https" | "url" | "api" | "rest" | "feed" => {
             let (parsed, host, addrs) = match resolve_and_validate_public_url(location) {
                 Ok(v) => v,
-                Err(e) => {
-                    return json!({
-                        "status": "failed",
-                        "ok": false,
-                        "kind": kind_raw,
-                        "location": location,
-                        "latencyMs": start.elapsed().as_millis() as u64,
-                        "error": e
-                    });
-                }
+                Err(e) => return fail(e),
             };
             let client = match reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(10))
@@ -409,22 +318,11 @@ pub fn test_data_source_connection(record: &Value) -> Value {
                 .build()
             {
                 Ok(c) => c,
-                Err(e) => {
-                    return json!({
-                        "status": "failed",
-                        "ok": false,
-                        "kind": kind_raw,
-                        "location": location,
-                        "latencyMs": start.elapsed().as_millis() as u64,
-                        "error": e.to_string()
-                    });
-                }
+                Err(e) => return fail(e.to_string()),
             };
 
             let resp = match client.head(parsed.clone()).send() {
-                Ok(r) if r.status().as_u16() == 405 || r.status().as_u16() == 501 => {
-                    client.get(parsed).send()
-                }
+                Ok(r) if matches!(r.status().as_u16(), 405 | 501) => client.get(parsed).send(),
                 other => other,
             };
 
@@ -442,34 +340,16 @@ pub fn test_data_source_connection(record: &Value) -> Value {
                     let _ = r.take(MAX_HTTP_PROBE_BYTES).read_to_end(&mut body);
                     json!({
                         "status": if ok { "verified" } else { "failed" },
-                        "ok": ok,
-                        "kind": kind_raw,
-                        "location": location,
-                        "httpStatus": status_code,
-                        "contentType": content_type,
-                        "bytesRead": body.len(),
-                        "latencyMs": start.elapsed().as_millis() as u64,
+                        "ok": ok, "kind": kind_raw, "location": location,
+                        "httpStatus": status_code, "contentType": content_type,
+                        "bytesRead": body.len(), "latencyMs": start.elapsed().as_millis() as u64,
                         "error": if ok { Value::Null } else { json!(format!("HTTP {status_code}")) }
                     })
                 }
-                Err(e) => json!({
-                    "status": "failed",
-                    "ok": false,
-                    "kind": kind_raw,
-                    "location": location,
-                    "latencyMs": start.elapsed().as_millis() as u64,
-                    "error": e.to_string()
-                }),
+                Err(e) => fail(e.to_string()),
             }
         }
-        _ => json!({
-            "status": "failed",
-            "ok": false,
-            "kind": kind_raw,
-            "location": location,
-            "latencyMs": start.elapsed().as_millis() as u64,
-            "error": format!("unsupported data source kind '{kind_raw}' for connection probe")
-        }),
+        _ => fail(format!("unsupported data source kind '{kind_raw}' for connection probe")),
     }
 }
 
@@ -771,62 +651,32 @@ impl DocumentSearchTool {
 
 impl ToolHandler for DocumentSearchTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "document_search".into(),
-                description: "Search indexed DataSource document chunks (UTF-8, PDF, DOCX, XLSX) using SQLite FTS5 BM25 ranking.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Search query" },
-                        "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of DataSource IDs to filter" },
-                        "source_id": { "type": "string", "description": "Optional single DataSource ID shorthand" },
-                        "limit": { "type": "integer", "description": "Maximum ranked chunks to return (default 10, max 50)" }
-                    },
-                    "required": ["query"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: true,
-        }
+        deferred_spec(
+            "document_search",
+            "Search indexed DataSource document chunks (UTF-8, PDF, DOCX, XLSX) using SQLite FTS5 BM25 ranking.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Search query" },
+                    "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of DataSource IDs to filter" },
+                    "source_id": { "type": "string", "description": "Optional single DataSource ID shorthand" },
+                    "limit": { "type": "integer", "description": "Maximum ranked chunks to return (default 10, max 50)" }
+                },
+                "required": ["query"]
+            }),
+            CapabilityDomain::System,
+            true,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let query = args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if query.is_empty() {
-            return ToolExecutionResult::err_structured(
-                "missing_param",
-                "missing non-empty 'query'",
-                None,
-            );
-        }
-        let limit = args
-            .get("limit")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(10)
-            .clamp(1, 50) as usize;
-        let mut source_ids: Vec<String> = args
-            .get("source_ids")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::trim))
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(single) = args
-            .get("source_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        let a = Args(&args);
+        let Some(query) = a.str_trimmed("query") else {
+            return err_tool("missing_param", "missing non-empty 'query'");
+        };
+        let limit = a.usize("limit", 10).clamp(1, 50);
+        let mut source_ids = a.str_list_trimmed("source_ids");
+        if let Some(single) = a.str_trimmed("source_id") {
             if !source_ids.iter().any(|s| s == single) {
                 source_ids.push(single.to_string());
             }
@@ -853,15 +703,11 @@ impl ToolHandler for DocumentSearchTool {
                 };
                 if (!explicit || source_ids.iter().any(|requested| requested == id))
                     && crate::source_access::source_validation_ready(record)
-                    && access
-                        .disabled_reason(record)
-                        .map_err(|(_, message)| message)?
-                        .is_none()
+                    && access.disabled_reason(record).map_err(|(_, m)| m)?.is_none()
                 {
                     eligible.push(id.to_owned());
                 }
             }
-            // Some(empty) is a denial. None means the user's interactive global search.
             self.suite
                 .store
                 .search_doc_chunks(Some(&eligible), query, limit)
@@ -875,28 +721,19 @@ impl ToolHandler for DocumentSearchTool {
                     .map(|h| {
                         let snippet: String = h.content.chars().take(400).collect();
                         json!({
-                            "id": h.id,
-                            "source_id": h.source_id,
-                            "path": h.path,
-                            "chunk_index": h.chunk_index,
-                            "score": h.score,
-                            "snippet": snippet,
-                            "content": h.content,
-                            "sha256": h.sha256,
-                            "updated_at_ms": h.updated_at_ms
+                            "id": h.id, "source_id": h.source_id, "path": h.path,
+                            "chunk_index": h.chunk_index, "score": h.score,
+                            "snippet": snippet, "content": h.content,
+                            "sha256": h.sha256, "updated_at_ms": h.updated_at_ms
                         })
                     })
                     .collect();
-                ToolExecutionResult::ok_structured(
-                    json!({
-                        "query": query,
-                        "count": count,
-                        "hits": results
-                    }),
+                ok_json(
+                    json!({"query": query, "count": count, "hits": results}),
                     format!("Found {count} matching document chunk(s) for '{query}'"),
                 )
             }
-            Err(e) => ToolExecutionResult::err_structured("ds_search_error", e.to_string(), None),
+            Err(e) => err_tool("ds_search_error", e),
         }
     }
 }
@@ -904,16 +741,8 @@ impl ToolHandler for DocumentSearchTool {
 fn is_local_source_kind(kind: &str) -> bool {
     matches!(
         kind.trim().to_ascii_lowercase().as_str(),
-        "localfile"
-            | "local_file"
-            | "file"
-            | "localfolder"
-            | "local_folder"
-            | "localdirectory"
-            | "local_directory"
-            | "folder"
-            | "dir"
-            | "directory"
+        "localfile" | "local_file" | "file" | "localfolder" | "local_folder"
+            | "localdirectory" | "local_directory" | "folder" | "dir" | "directory"
     )
 }
 
@@ -923,39 +752,37 @@ struct DataSourceManageTool {
 
 impl ToolHandler for DataSourceManageTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "data_source_manage".into(),
-                description: "Register, list, test, index for RAG, search chunks, record usage, or delete configured DataSources.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["create", "list", "touch", "test", "index", "search", "usage", "delete"] },
-                        "id": { "type": "string", "description": "Single registered source ID. Required for test, index, touch and delete." },
-                        "name": { "type": "string" },
-                        "kind": { "type": "string" },
-                        "location": { "type": "string" },
-                        "query": { "type": "string" },
-                        "limit": { "type": "integer" },
-                        "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of source IDs for the search action only." },
-                        "conversation_id": { "type": "string" },
-                        "summary": { "type": "string" },
-                        "metadata": { "type": "object" }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "data_source_manage",
+            "Register, list, test, index for RAG, search chunks, record usage, or delete configured DataSources.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "touch", "test", "index", "search", "usage", "delete"] },
+                    "id": { "type": "string", "description": "Single registered source ID. Required for test, index, touch and delete." },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "location": { "type": "string" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer" },
+                    "source_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of source IDs for the search action only." },
+                    "conversation_id": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "metadata": { "type": "object" }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action = args["action"].as_str().unwrap_or("");
+        let a = Args(&args);
+        let action = a.action();
         if matches!(action, "test" | "index" | "touch" | "delete") {
-            let Some(id) = args["id"].as_str().filter(|id| !id.trim().is_empty()) else {
-                return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+            let Some(id) = a.str_trimmed("id") else {
+                return err_tool("missing_param", "missing 'id'");
             };
             let allowed = crate::source_access::conversation_source_allowed(
                 &self.suite.store,
@@ -965,36 +792,16 @@ impl ToolHandler for DataSourceManageTool {
             )
             .unwrap_or(false);
             if !allowed {
-                return ToolExecutionResult::err_structured(
-                    "source_access_denied",
-                    "Choose a registered source enabled for this conversation.",
-                    None,
-                );
+                return err_tool("source_access_denied", "Choose a registered source enabled for this conversation.");
             }
         }
         match action {
             "create" => {
                 let rec = DataSourceRecord {
-                    id: args
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id),
-                    name: args
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("DataSource")
-                        .to_string(),
-                    kind: args
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("directory")
-                        .to_string(),
-                    location: args
-                        .get("location")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
+                    id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
+                    name: a.str_or("name", "DataSource").to_string(),
+                    kind: a.str_or("kind", "directory").to_string(),
+                    location: a.str_or("location", "").to_string(),
                     metadata: args.get("metadata").cloned().unwrap_or_else(|| json!({})),
                     usage_count: 0,
                     updated_at_ms: now_ms(),
@@ -1003,49 +810,27 @@ impl ToolHandler for DataSourceManageTool {
                     && !rec.location.trim().is_empty()
                     && is_sensitive_local_path(Path::new(rec.location.trim()))
                 {
-                    return ToolExecutionResult::err_structured(
-                        "sensitive_path_denied",
-                        format!("refused to register sensitive local path: {}", rec.location),
-                        None,
-                    );
+                    return err_tool("sensitive_path_denied", format!("refused to register sensitive local path: {}", rec.location));
                 }
-                match self
-                    .suite
-                    .store
-                    .insert_module_record(KIND_DATA_SOURCE, &rec.id, &rec)
-                {
-                    Ok(false) => ToolExecutionResult::err_structured(
-                        "conflict",
-                        "Source ID already exists",
-                        None,
-                    ),
+                match self.suite.store.insert_module_record(KIND_DATA_SOURCE, &rec.id, &rec) {
+                    Ok(false) => err_tool("conflict", "Source ID already exists"),
                     Ok(true) => {
                         if !ctx.session_id.trim().is_empty() {
                             let _ = crate::source_access::set_conversation_override(
-                                &self.suite.store,
-                                &ctx.session_id,
-                                &rec.id,
-                                &json!("enabled"),
+                                &self.suite.store, &ctx.session_id, &rec.id, &json!("enabled"),
                             );
                         }
-                        ToolExecutionResult::ok_structured(
-                            serde_json::to_value(&rec).unwrap_or(json!({})),
-                            format!("Registered data source '{}'", rec.name),
-                        )
+                        ok_val(&rec, format!("Registered data source '{}'", rec.name))
                     }
-                    Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
+                    Err(e) => err_tool("ds_error", e.to_string()),
                 }
             }
             "list" => {
                 let access = match crate::source_access::SourceAccess::load(
-                    &self.suite.store,
-                    Some(&ctx.session_id),
-                    ctx.model_discloses_externally(),
+                    &self.suite.store, Some(&ctx.session_id), ctx.model_discloses_externally(),
                 ) {
                     Ok(access) => access,
-                    Err((code, message)) => {
-                        return ToolExecutionResult::err_structured(code, message, None)
-                    }
+                    Err((code, message)) => return err_tool(code, message),
                 };
                 match self.suite.list_records::<Value>(KIND_DATA_SOURCE) {
                     Ok(records) => {
@@ -1055,29 +840,27 @@ impl ToolHandler for DataSourceManageTool {
                             .filter_map(|r| serde_json::from_value(r).ok())
                             .collect();
                         let count = items.len();
-                        ToolExecutionResult::ok_structured(
-                            json!({"count":count,"data_sources":items}),
-                            format!("Listed {count} data source(s)"),
-                        )
+                        ok_json(json!({"count": count, "data_sources": items}), format!("Listed {count} data source(s)"))
                     }
-                    Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
+                    Err(e) => err_tool("ds_error", e.to_string()),
                 }
             }
             "index" => {
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
                 match index_data_source(&self.suite.store, id) {
-                    Ok(chunk_count) => ToolExecutionResult::ok_structured(
+                    Ok(chunk_count) => ok_json(
                         json!({"id": id, "indexed": true, "chunk_count": chunk_count}),
                         format!("Indexed data source '{id}' ({chunk_count} chunk(s))"),
                     ),
-                    Err(e) => ToolExecutionResult::err_structured("ds_index_error", e, None),
+                    Err(e) => err_tool("ds_index_error", e),
                 }
             }
             "search" => {
                 let mut search_args = args.clone();
-                if let Some(id) = args.get("id").and_then(|v| v.as_str()) {
+                if let Some(id) = a.str("id") {
                     if let Some(obj) = search_args.as_object_mut() {
                         obj.entry("source_id").or_insert_with(|| json!(id));
                     }
@@ -1085,60 +868,33 @@ impl ToolHandler for DataSourceManageTool {
                 DocumentSearchTool::new(Arc::clone(&self.suite)).execute(ctx, search_args)
             }
             "test" => {
-                let id = args["id"].as_str().unwrap_or("");
+                let id = a.str_or("id", "");
                 let Ok(Some(record)) = self.suite.get_record::<Value>(KIND_DATA_SOURCE, id) else {
-                    return ToolExecutionResult::err_structured(
-                        "not_found",
-                        "Data source not found",
-                        None,
-                    );
+                    return err_tool("not_found", "Data source not found");
                 };
                 let probe = test_data_source_connection(&record);
-                let ok = probe.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                if ok {
-                    ToolExecutionResult::ok_structured(probe, "Data source connection verified")
+                if probe["ok"].as_bool() == Some(true) {
+                    ok_json(probe, "Data source connection verified")
                 } else {
-                    let msg = probe
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("data source probe failed")
-                        .to_string();
+                    let msg = probe["error"].as_str().unwrap_or("data source probe failed").to_string();
                     ToolExecutionResult::err_structured("ds_probe_failed", msg, Some(probe))
                 }
             }
             "touch" => {
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'id'",
-                        None,
-                    );
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
                 let updated = if args.get("conversation_id").is_some() {
-                    let summary = args
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Accessed data source");
-                    record_data_source_usage(&self.suite.store, &ctx.session_id, id, summary)
-                        .and_then(|_| {
-                            self.suite
-                                .get_record::<Value>(KIND_DATA_SOURCE, id)
-                                .map_err(|e| e.to_string())
-                        })
+                    record_data_source_usage(&self.suite.store, &ctx.session_id, id, a.str_or("summary", "Accessed data source"))
+                        .and_then(|_| self.suite.get_record::<Value>(KIND_DATA_SOURCE, id).map_err(|e| e.to_string()))
                 } else {
                     increment_source_usage(&self.suite.store, id).map_err(|e| e.to_string())
                 };
                 match updated {
-                    Ok(Some(record)) => ToolExecutionResult::ok_structured(
-                        json!({"id":id,"usage_count":record["usage_count"]}),
-                        format!("Incremented usage count for '{id}'"),
-                    ),
-                    Ok(None) => ToolExecutionResult::err_structured(
-                        "not_found",
-                        format!("data source '{id}' not found"),
-                        None,
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("ds_error", e, None),
+                    Ok(Some(record)) => ok_json(json!({"id": id, "usage_count": record["usage_count"]}), format!("Incremented usage count for '{id}'")),
+                    Ok(None) => err_tool("not_found", format!("data source '{id}' not found")),
+                    Err(e) => err_tool("ds_error", e),
                 }
             }
             "usage" => {
@@ -1148,52 +904,33 @@ impl ToolHandler for DataSourceManageTool {
                         v["conversation_id"] == ctx.session_id
                             && v["source_id"].as_str().is_some_and(|id| {
                                 crate::source_access::conversation_source_allowed(
-                                    &self.suite.store,
-                                    &ctx.session_id,
-                                    id,
-                                    ctx.model_discloses_externally(),
+                                    &self.suite.store, &ctx.session_id, id, ctx.model_discloses_externally(),
                                 )
                                 .unwrap_or(false)
                             })
                     })
                     .collect();
                 let count = usage.len();
-                ToolExecutionResult::ok_structured(
-                    json!({"count": count, "usage": usage}),
-                    format!("Listed {count} data source usage record(s)"),
-                )
+                ok_json(json!({"count": count, "usage": usage}), format!("Listed {count} data source usage record(s)"))
             }
             "delete" => {
-                let Some(id) = args.get("id").and_then(|v| v.as_str()) else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'id'",
-                        None,
-                    );
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
                 };
-                let deleted =
-                    self.suite
-                        .store
-                        .update_module_record(KIND_DATA_SOURCE, id, |r: &mut Value| {
-                            r["deleted_at_ms"] = json!(now_ms());
-                            true
-                        });
+                let deleted = self.suite.store.update_module_record(KIND_DATA_SOURCE, id, |r: &mut Value| {
+                    r["deleted_at_ms"] = json!(now_ms());
+                    true
+                });
                 match deleted
                     .map(|record| record.is_some())
                     .and_then(|found| self.suite.store.delete_source_chunks(id).map(|_| found))
                 {
-                    Ok(deleted) => ToolExecutionResult::ok_structured(
-                        json!({"id": id, "deleted": deleted}),
-                        format!("Deleted data source '{id}'"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("ds_error", e.to_string(), None),
+                    Ok(deleted) => ok_json(json!({"id": id, "deleted": deleted}), format!("Deleted data source '{id}'")),
+                    Err(e) => err_tool("ds_error", e.to_string()),
                 }
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported data_source action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("data_source", other),
         }
     }
 }
@@ -1437,46 +1174,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_in_memory().unwrap();
 
+        let put_ds = |id: &str, name: &str, kind: &str, loc: &Path| {
+            store
+                .put_module_record(
+                    KIND_DATA_SOURCE,
+                    id,
+                    &DataSourceRecord {
+                        id: id.into(),
+                        name: name.into(),
+                        kind: kind.into(),
+                        location: loc.display().to_string(),
+                        metadata: json!({}),
+                        usage_count: 0,
+                        updated_at_ms: now_ms(),
+                    },
+                )
+                .unwrap();
+        };
+
         // 1. Direct sensitive folder root (.ssh) is rejected
         let ssh_dir = dir.path().join(".ssh");
         fs::create_dir_all(&ssh_dir).unwrap();
         fs::write(ssh_dir.join("id_rsa"), "PRIVATE_SSH_KEY_SECRET").unwrap();
-        store
-            .put_module_record(
-                KIND_DATA_SOURCE,
-                "ds-ssh",
-                &DataSourceRecord {
-                    id: "ds-ssh".into(),
-                    name: "SSH".into(),
-                    kind: "localFolder".into(),
-                    location: ssh_dir.display().to_string(),
-                    metadata: json!({}),
-                    usage_count: 0,
-                    updated_at_ms: now_ms(),
-                },
-            )
-            .unwrap();
+        put_ds("ds-ssh", "SSH", "localFolder", &ssh_dir);
         let err = index_data_source(&store, "ds-ssh").unwrap_err();
         assert!(err.contains("sensitive"), "expected sensitive error, got: {err}");
 
         // 2. Direct sensitive file (.env) is rejected
         let env_file = dir.path().join(".env");
         fs::write(&env_file, "API_SECRET=SuperSecretEnvToken123").unwrap();
-        store
-            .put_module_record(
-                KIND_DATA_SOURCE,
-                "ds-env",
-                &DataSourceRecord {
-                    id: "ds-env".into(),
-                    name: "Env".into(),
-                    kind: "localFile".into(),
-                    location: env_file.display().to_string(),
-                    metadata: json!({}),
-                    usage_count: 0,
-                    updated_at_ms: now_ms(),
-                },
-            )
-            .unwrap();
+        put_ds("ds-env", "Env", "localFile", &env_file);
         assert!(index_data_source(&store, "ds-env").is_err());
 
         // 3. Symlink to sensitive file cannot bypass guard (canonicalize check)
@@ -1485,21 +1212,7 @@ mod tests {
             let innocent_link = dir.path().join("harmless.txt");
             std::os::unix::fs::symlink(&env_file, &innocent_link).unwrap();
             assert!(is_sensitive_local_path(&innocent_link));
-            store
-                .put_module_record(
-                    KIND_DATA_SOURCE,
-                    "ds-sym",
-                    &DataSourceRecord {
-                        id: "ds-sym".into(),
-                        name: "Sym".into(),
-                        kind: "localFile".into(),
-                        location: innocent_link.display().to_string(),
-                        metadata: json!({}),
-                        usage_count: 0,
-                        updated_at_ms: now_ms(),
-                    },
-                )
-                .unwrap();
+            put_ds("ds-sym", "Sym", "localFile", &innocent_link);
             assert!(index_data_source(&store, "ds-sym").is_err());
         }
 
@@ -1512,21 +1225,7 @@ mod tests {
         fs::write(mixed.join("priv.key"), "SecretKeyMarker").unwrap();
         fs::write(mixed.join("id_ed25519"), "SecretEd25519Marker").unwrap();
         fs::write(mixed.join(".nola/vault.json"), "SecretVaultJsonMarker").unwrap();
-        store
-            .put_module_record(
-                KIND_DATA_SOURCE,
-                "ds-mixed",
-                &DataSourceRecord {
-                    id: "ds-mixed".into(),
-                    name: "Mixed".into(),
-                    kind: "localFolder".into(),
-                    location: mixed.display().to_string(),
-                    metadata: json!({}),
-                    usage_count: 0,
-                    updated_at_ms: now_ms(),
-                },
-            )
-            .unwrap();
+        put_ds("ds-mixed", "Mixed", "localFolder", &mixed);
         let indexed_chunks = index_data_source(&store, "ds-mixed").unwrap();
         assert_eq!(indexed_chunks, 1);
         assert_eq!(

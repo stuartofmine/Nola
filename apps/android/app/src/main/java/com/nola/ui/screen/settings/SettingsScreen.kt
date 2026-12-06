@@ -902,48 +902,6 @@ private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent:
     }
 }
 
-@Composable
-private fun SettingsConnectionsCard(
-    onOpenDataSources: () -> Unit,
-    onOpenModels: () -> Unit,
-    onOpenIntelligence: () -> Unit
-) {
-    NolaCard(plain = true) {
-        NolaSectionTitle(title = stringResource(R.string.settings_connections))
-        SettingsNavRow(
-            label = stringResource(R.string.settings_data_sources),
-            icon = Icons.Filled.Dataset,
-            onClick = onOpenDataSources
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-        SettingsNavRow(
-            label = stringResource(R.string.models_title),
-            icon = Icons.Filled.Memory,
-            onClick = onOpenModels
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-        SettingsNavRow(
-            label = stringResource(R.string.settings_capabilities),
-            icon = Icons.Filled.Extension,
-            onClick = onOpenIntelligence
-        )
-    }
-}
-
-@Composable
-private fun SettingsAutomationCard(
-    onScheduledActions: () -> Unit
-) {
-    NolaCard(plain = true) {
-        NolaSectionTitle(title = stringResource(R.string.settings_automation))
-        SettingsNavRow(
-            label = stringResource(R.string.scheduled_title),
-            icon = Icons.Filled.CalendarMonth,
-            onClick = onScheduledActions
-        )
-    }
-}
-
 internal const val SETTINGS_NOTIFICATION_CENTER_TEST_TAG = "settings_notification_center"
 internal const val SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG = "settings_notification_permission"
 

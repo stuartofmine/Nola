@@ -11,12 +11,12 @@ use nola_store::{bilingual_jaccard, Store};
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
     estimate_text_tokens, new_id, now_ms, CapabilityDomain, FrozenSystemBlock, HistoryMessage,
-    MemoryItem, ModelRouteConfig, StructuredModelRequest, ToolExecutionResult, ToolSchema,
-    ToolSpec, ToolTier,
+    MemoryItem, ModelRouteConfig, StructuredModelRequest, ToolExecutionResult, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, unsupported_action, Args};
 use crate::ModulesSuite;
 
 pub const KIND_MEMORY_META: &str = "memory_meta";
@@ -867,63 +867,43 @@ struct MemorySaveTool {
 
 impl ToolHandler for MemorySaveTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "memory_save".into(),
-                description: "Persist a durable fact, preference, procedure, episode, or decision into FTS5-indexed Memory v2.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "namespace": { "type": "string", "description": "Default 'default'" },
-                        "title": { "type": "string" },
-                        "content": { "type": "string" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "owner": { "type": "string", "enum": ["user", "assistant", "workspace", "system"] },
-                        "scope": { "type": "string", "description": "global | workspace:<id> | conversation:<id> | turn:<id> | custom:<name>" },
-                        "kind": { "type": "string", "enum": ["fact", "preference", "procedure", "episode", "decision"] },
-                        "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                        "importance": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
-                        "sensitivity": { "type": "string", "enum": ["normal", "sensitive"] },
-                        "provenance": { "description": "Source string or structured provenance object" },
-                        "supersedes": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["title", "content"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: false,
-        }
+        deferred_spec(
+            "memory_save",
+            "Persist a durable fact, preference, procedure, episode, or decision into FTS5-indexed Memory v2.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "namespace": { "type": "string", "description": "Default 'default'" },
+                    "title": { "type": "string" },
+                    "content": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "owner": { "type": "string", "enum": ["user", "assistant", "workspace", "system"] },
+                    "scope": { "type": "string", "description": "global | workspace:<id> | conversation:<id> | turn:<id> | custom:<name>" },
+                    "kind": { "type": "string", "enum": ["fact", "preference", "procedure", "episode", "decision"] },
+                    "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "importance": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "sensitivity": { "type": "string", "enum": ["normal", "sensitive"] },
+                    "provenance": { "description": "Source string or structured provenance object" },
+                    "supersedes": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["title", "content"]
+            }),
+            CapabilityDomain::Memory,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(content) = ["content", "text", "value", "memory", "fact"]
-            .iter()
-            .find_map(|k| {
-                args.get(*k)
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-        else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'content'", None);
+        let a = Args(&args);
+        let Some(content) = a.str_any_trimmed(&["content", "text", "value", "memory", "fact"]) else {
+            return err_tool("missing_param", "missing 'content'");
         };
-        let title = ["title", "key", "name"]
-            .iter()
-            .find_map(|k| {
-                args.get(*k)
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
+        let title = a
+            .str_any_trimmed(&["title", "key", "name"])
+            .map(str::to_string)
             .unwrap_or_else(|| {
-                let first_line = content
-                    .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or(content)
-                    .trim();
+                let first_line = content.lines().find(|l| !l.trim().is_empty()).unwrap_or(content).trim();
                 let mut derived: String = first_line.chars().take(60).collect();
                 if first_line.chars().count() > 60 {
                     derived.push('…');
@@ -931,108 +911,62 @@ impl ToolHandler for MemorySaveTool {
                 derived
             });
         let tags: Vec<String> = match args.get("tags") {
-            Some(Value::Array(a)) => a
-                .iter()
-                .filter_map(|x| {
-                    x.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                })
-                .collect(),
+            Some(Value::Array(_)) => a.str_list_trimmed("tags"),
             Some(Value::String(s)) => s
                 .split(',')
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
-                .map(ToString::to_string)
+                .map(str::to_string)
                 .collect(),
             _ => Vec::new(),
         };
         let ts = now_ms();
         let item = MemoryItem {
-            id: args
-                .get("id")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id),
-            namespace: args
-                .get("namespace")
-                .and_then(|v| v.as_str())
-                .unwrap_or("default")
-                .to_string(),
+            id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
+            namespace: a.str_or("namespace", "default").to_string(),
             title,
             content: content.to_string(),
             tags,
             created_at_ms: ts,
             updated_at_ms: ts,
         };
+        let session_opt = (!ctx.session_id.is_empty()).then(|| ctx.session_id.clone());
         let mut provenance = match args.get("provenance") {
             Some(Value::String(s)) => MemoryProvenance {
                 source: s.clone(),
-                session_id: (!ctx.session_id.is_empty()).then(|| ctx.session_id.clone()),
+                session_id: session_opt,
                 turn_id: None,
                 supersedes: Vec::new(),
             },
-            Some(v @ Value::Object(_)) => {
-                serde_json::from_value::<MemoryProvenance>(v.clone()).unwrap_or_default()
-            }
+            Some(v @ Value::Object(_)) => serde_json::from_value::<MemoryProvenance>(v.clone()).unwrap_or_default(),
             _ => MemoryProvenance {
                 source: "tool:memory_save".into(),
-                session_id: (!ctx.session_id.is_empty()).then(|| ctx.session_id.clone()),
+                session_id: session_opt,
                 turn_id: None,
                 supersedes: Vec::new(),
             },
         };
-        if let Some(arr) = args.get("supersedes").and_then(|v| v.as_array()) {
-            for s in arr.iter().filter_map(|v| v.as_str()) {
-                if !provenance.supersedes.iter().any(|x| x == s) {
-                    provenance.supersedes.push(s.to_string());
-                }
+        for s in a.str_list("supersedes") {
+            if !provenance.supersedes.contains(&s) {
+                provenance.supersedes.push(s);
             }
         }
         let meta = MemoryMetadata {
-            owner: args
-                .get("owner")
-                .and_then(|v| v.as_str())
-                .and_then(MemoryOwner::parse)
-                .unwrap_or(MemoryOwner::User),
-            scope: args
-                .get("scope")
-                .and_then(|v| v.as_str())
-                .map(MemoryScope::parse)
-                .unwrap_or(MemoryScope::Global),
-            kind: args
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .and_then(MemoryKind::parse)
-                .unwrap_or(MemoryKind::Fact),
-            confidence: args
-                .get("confidence")
-                .and_then(|v| v.as_f64())
-                .map(|v| (v as f32).clamp(0.0, 1.0))
-                .unwrap_or(0.9),
-            importance: args
-                .get("importance")
-                .and_then(|v| v.as_f64())
-                .map(|v| (v as f32).clamp(0.0, 1.0))
-                .unwrap_or(0.6),
-            sensitivity: args
-                .get("sensitivity")
-                .and_then(|v| v.as_str())
-                .and_then(MemorySensitivity::parse)
-                .unwrap_or(MemorySensitivity::Normal),
+            owner: a.str("owner").and_then(MemoryOwner::parse).unwrap_or(MemoryOwner::User),
+            scope: a.str("scope").map(MemoryScope::parse).unwrap_or(MemoryScope::Global),
+            kind: a.str("kind").and_then(MemoryKind::parse).unwrap_or(MemoryKind::Fact),
+            confidence: args.get("confidence").and_then(Value::as_f64).map_or(0.9, |v| (v as f32).clamp(0.0, 1.0)),
+            importance: args.get("importance").and_then(Value::as_f64).map_or(0.6, |v| (v as f32).clamp(0.0, 1.0)),
+            sensitivity: a.str("sensitivity").and_then(MemorySensitivity::parse).unwrap_or(MemorySensitivity::Normal),
             provenance,
             access_count: 0,
             last_accessed_ms: None,
             superseded_by: None,
-            pinned: args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false),
+            pinned: a.bool("pinned", false),
         };
         match save_memory_v2(&self.suite.store, item, meta) {
-            Ok(rec) => ToolExecutionResult::ok_structured(
-                serde_json::to_value(&rec).unwrap_or(json!({})),
-                format!("Saved memory '{}' ({})", rec.item.title, rec.item.id),
-            ),
-            Err(e) => ToolExecutionResult::err_structured("memory_error", e.to_string(), None),
+            Ok(rec) => ok_val(&rec, format!("Saved memory '{}' ({})", rec.item.title, rec.item.id)),
+            Err(e) => err_tool("memory_error", e.to_string()),
         }
     }
 }
@@ -1043,87 +977,49 @@ struct MemorySearchTool {
 
 impl ToolHandler for MemorySearchTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "memory_search".into(),
-                description: "Search persisted long-term Memory v2 entries using SQLite FTS5 BM25 ranking with optional owner/scope/kind/sensitivity filters.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "namespace": { "type": "string" },
-                        "owner": { "type": "string", "enum": ["user", "assistant", "workspace", "system"] },
-                        "scope": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["fact", "preference", "procedure", "episode", "decision"] },
-                        "sensitivity": { "type": "string", "enum": ["normal", "sensitive"] },
-                        "min_confidence": { "type": "number" },
-                        "min_importance": { "type": "number" },
-                        "limit": { "type": "integer", "description": "Default 10" }
-                    },
-                    "required": ["query"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
+        deferred_spec(
+            "memory_search",
+            "Search persisted long-term Memory v2 entries using SQLite FTS5 BM25 ranking with optional owner/scope/kind/sensitivity filters.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "namespace": { "type": "string" },
+                    "owner": { "type": "string", "enum": ["user", "assistant", "workspace", "system"] },
+                    "scope": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["fact", "preference", "procedure", "episode", "decision"] },
+                    "sensitivity": { "type": "string", "enum": ["normal", "sensitive"] },
+                    "min_confidence": { "type": "number" },
+                    "min_importance": { "type": "number" },
+                    "limit": { "type": "integer", "description": "Default 10" }
+                },
+                "required": ["query"]
+            }),
+            CapabilityDomain::Memory,
+            true,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let query = ["query", "q", "keyword", "keywords", "search", "text"]
-            .iter()
-            .find_map(|k| {
-                args.get(*k)
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or("");
-        let limit = args
-            .get("limit")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(10)
-            .clamp(1, 100) as usize;
+        let a = Args(&args);
+        let query = a.str_any_trimmed(&["query", "q", "keyword", "keywords", "search", "text"]).unwrap_or("");
+        let limit = a.usize("limit", 10).clamp(1, 100);
         let filter = MemorySearchFilter {
-            namespace: args
-                .get("namespace")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string),
-            owner: args
-                .get("owner")
-                .and_then(|v| v.as_str())
-                .and_then(MemoryOwner::parse),
-            scope: args
-                .get("scope")
-                .and_then(|v| v.as_str())
-                .map(MemoryScope::parse),
-            kind: args
-                .get("kind")
-                .and_then(|v| v.as_str())
-                .and_then(MemoryKind::parse),
-            sensitivity: args
-                .get("sensitivity")
-                .and_then(|v| v.as_str())
-                .and_then(MemorySensitivity::parse),
-            min_confidence: args
-                .get("min_confidence")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as f32),
-            min_importance: args
-                .get("min_importance")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as f32),
+            namespace: a.str("namespace").map(str::to_string),
+            owner: a.str("owner").and_then(MemoryOwner::parse),
+            scope: a.str("scope").map(MemoryScope::parse),
+            kind: a.str("kind").and_then(MemoryKind::parse),
+            sensitivity: a.str("sensitivity").and_then(MemorySensitivity::parse),
+            min_confidence: args.get("min_confidence").and_then(Value::as_f64).map(|v| v as f32),
+            min_importance: args.get("min_importance").and_then(Value::as_f64).map(|v| v as f32),
             ..Default::default()
         };
         match search_memory_v2(&self.suite.store, query, &filter, limit) {
             Ok(items) => {
                 let count = items.len();
-                ToolExecutionResult::ok_structured(
-                    json!({"query": query, "count": count, "items": items}),
-                    format!("Found {count} memory item(s)"),
-                )
+                ok_json(json!({"query": query, "count": count, "items": items}), format!("Found {count} memory item(s)"))
             }
-            Err(e) => ToolExecutionResult::err_structured("memory_error", e.to_string(), None),
+            Err(e) => err_tool("memory_error", e.to_string()),
         }
     }
 }
@@ -1141,136 +1037,73 @@ impl ConversationRecallTool {
 
 impl ToolHandler for ConversationRecallTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "conversation_recall".into(),
-                description: "Search historical conversation transcripts using FTS5 ('search') or read an ordered event sequence window ('read_range'), even after context compaction.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["search", "read_range"] },
-                        "query": { "type": "string", "description": "Search query (for action=search)" },
-                        "scope_id": { "type": "string", "description": "Session/conversation ID (optional for search; defaults to current session for read_range)" },
-                        "session_id": { "type": "string", "description": "Alias for scope_id" },
-                        "from_seq": { "type": "integer", "description": "Starting event sequence number inclusive (for action=read_range, default 1)" },
-                        "limit": { "type": "integer", "description": "Maximum events to return (default 20, max 100)" }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
+        deferred_spec(
+            "conversation_recall",
+            "Search historical conversation transcripts using FTS5 ('search') or read an ordered event sequence window ('read_range'), even after context compaction.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "read_range"] },
+                    "query": { "type": "string", "description": "Search query (for action=search)" },
+                    "scope_id": { "type": "string", "description": "Session/conversation ID (optional for search; defaults to current session for read_range)" },
+                    "session_id": { "type": "string", "description": "Alias for scope_id" },
+                    "from_seq": { "type": "integer", "description": "Starting event sequence number inclusive (for action=read_range, default 1)" },
+                    "limit": { "type": "integer", "description": "Maximum events to return (default 20, max 100)" }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::Memory,
+            true,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action_raw = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_ascii_lowercase);
+        let a = Args(&args);
+        let action_raw = a.str_trimmed("action").map(str::to_ascii_lowercase);
         let action = match action_raw.as_deref() {
-            Some("read") => "read_range".to_string(),
-            Some(other) => other.to_string(),
-            None => {
-                if args
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
-                {
-                    "search".to_string()
-                } else if args.get("from_seq").is_some() {
-                    "read_range".to_string()
-                } else {
-                    String::new()
-                }
-            }
+            Some("read") => "read_range",
+            Some(other) => other,
+            None if a.str_trimmed("query").is_some() => "search",
+            None if args.get("from_seq").is_some() => "read_range",
+            None => "",
         };
-        let scope_arg = args
-            .get("scope_id")
-            .or_else(|| args.get("session_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let limit = args
-            .get("limit")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(20)
-            .clamp(1, 100) as usize;
+        let scope_arg = a.str_any_trimmed(&["scope_id", "session_id"]);
+        let limit = a.usize("limit", 20).clamp(1, 100);
 
-        match action.as_str() {
+        match action {
             "search" => {
-                let query = args
-                    .get("query")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
-                if query.is_empty() {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing non-empty 'query' for conversation_recall search",
-                        None,
-                    );
-                }
+                let Some(query) = a.str_trimmed("query") else {
+                    return err_tool("missing_param", "missing non-empty 'query' for conversation_recall search");
+                };
                 match self.suite.store.search_events_fts(scope_arg, query, limit) {
                     Ok(events) => {
                         let count = events.len();
-                        ToolExecutionResult::ok_structured(
-                            json!({
-                                "action": "search",
-                                "query": query,
-                                "scope_id": scope_arg,
-                                "count": count,
-                                "events": events
-                            }),
+                        ok_json(
+                            json!({"action": "search", "query": query, "scope_id": scope_arg, "count": count, "events": events}),
                             format!("Recalled {count} conversation event(s) matching '{query}'"),
                         )
                     }
-                    Err(e) => {
-                        ToolExecutionResult::err_structured("recall_error", e.to_string(), None)
-                    }
+                    Err(e) => err_tool("recall_error", e.to_string()),
                 }
             }
             "read_range" => {
                 let scope_id = scope_arg.unwrap_or(ctx.session_id.as_str());
                 if scope_id.trim().is_empty() {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "missing 'scope_id' for conversation_recall read_range",
-                        None,
-                    );
+                    return err_tool("missing_param", "missing 'scope_id' for conversation_recall read_range");
                 }
-                let from_seq = args
-                    .get("from_seq")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(1)
-                    .max(1);
+                let from_seq = args.get("from_seq").and_then(Value::as_i64).unwrap_or(1).max(1);
                 match self.suite.store.read_event_range(scope_id, from_seq, limit) {
                     Ok(events) => {
                         let count = events.len();
-                        ToolExecutionResult::ok_structured(
-                            json!({
-                                "action": "read_range",
-                                "scope_id": scope_id,
-                                "from_seq": from_seq,
-                                "count": count,
-                                "events": events
-                            }),
+                        ok_json(
+                            json!({"action": "read_range", "scope_id": scope_id, "from_seq": from_seq, "count": count, "events": events}),
                             format!("Read {count} event(s) from '{scope_id}' starting at seq {from_seq}"),
                         )
                     }
-                    Err(e) => {
-                        ToolExecutionResult::err_structured("recall_error", e.to_string(), None)
-                    }
+                    Err(e) => err_tool("recall_error", e.to_string()),
                 }
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported conversation_recall action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("conversation_recall", other),
         }
     }
 }
@@ -1281,51 +1114,36 @@ struct CodeMemorySummaryTool {
 
 impl ToolHandler for CodeMemorySummaryTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "code_memory_snapshot".into(),
-                description: "Capture and index current repository HEAD, changed files, and recent commits into Code-Memory.".into(),
-                parameters: json!({ "type": "object", "properties": {} }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: false,
-        }
+        deferred_spec(
+            "code_memory_snapshot",
+            "Capture and index current repository HEAD, changed files, and recent commits into Code-Memory.",
+            json!({ "type": "object", "properties": {} }),
+            CapabilityDomain::Memory,
+            false,
+        )
     }
 
     fn execute(&self, ctx: &ToolContext, _args: Value) -> ToolExecutionResult {
-        let root = if ctx.workspace_root.exists() {
-            &ctx.workspace_root
-        } else {
-            &self.suite.workspace_root
-        };
+        let root = if ctx.workspace_root.exists() { &ctx.workspace_root } else { &self.suite.workspace_root };
         let index_stats = crate::code_memory::index_workspace(&self.suite.store, root, false).ok();
-        let head = Command::new("git")
-            .args(["rev-parse", "--short", "HEAD"])
-            .current_dir(root)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_else(|| "none".into());
-        let log = Command::new("git")
-            .args(["log", "--oneline", "-n", "10"])
-            .current_dir(root)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
+        let run_git = |git_args: &[&str]| {
+            Command::new("git")
+                .args(git_args)
+                .current_dir(root)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let head = run_git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "none".into());
+        let log = run_git(&["log", "--oneline", "-n", "10"]).unwrap_or_default();
         let (total_files, total_symbols, duration_ms) = index_stats
             .as_ref()
-            .map(|s| (s.total_files, s.total_symbols, s.duration_ms))
-            .unwrap_or((0, 0, 0));
+            .map_or((0, 0, 0), |s| (s.total_files, s.total_symbols, s.duration_ms));
         let summary_content = if log.is_empty() {
             format!("Indexed {total_files} source file(s) with {total_symbols} symbol(s) in {duration_ms}ms.")
         } else {
-            format!(
-                "Indexed {total_files} source file(s) with {total_symbols} symbol(s) in {duration_ms}ms.\nRecent commits:\n{log}"
-            )
+            format!("Indexed {total_files} source file(s) with {total_symbols} symbol(s) in {duration_ms}ms.\nRecent commits:\n{log}")
         };
         let ts = now_ms();
         let item = MemoryItem {
@@ -1338,19 +1156,11 @@ impl ToolHandler for CodeMemorySummaryTool {
             updated_at_ms: ts,
         };
         if let Err(e) = self.suite.store.upsert_memory(&item) {
-            return ToolExecutionResult::err_structured("memory_error", e.to_string(), None);
+            return err_tool("memory_error", e.to_string());
         }
-        ToolExecutionResult::ok_structured(
-            json!({
-                "head": head,
-                "recent_commits": log,
-                "total_files": total_files,
-                "total_symbols": total_symbols,
-                "duration_ms": duration_ms
-            }),
-            format!(
-                "Indexed Code-Memory snapshot @ {head} ({total_files} files, {total_symbols} symbols)"
-            ),
+        ok_json(
+            json!({"head": head, "recent_commits": log, "total_files": total_files, "total_symbols": total_symbols, "duration_ms": duration_ms}),
+            format!("Indexed Code-Memory snapshot @ {head} ({total_files} files, {total_symbols} symbols)"),
         )
     }
 }

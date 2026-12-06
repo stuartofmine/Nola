@@ -1,5 +1,6 @@
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.agent.trace.AgentTraceEvent
 import com.nola.agent.trace.AgentTraceProjection
 import com.nola.agent.trace.AgentTraceReducer
@@ -15,11 +16,7 @@ import kotlinx.serialization.json.Json
 class AgentTraceRepository @Inject constructor(
     private val dao: AgentTraceDao,
 ) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = true
-    }
+    private val json = NolaJson.WireNoNulls
 
     suspend fun append(event: AgentTraceEvent): Boolean =
         dao.append(event.toEntity(json)) != -1L

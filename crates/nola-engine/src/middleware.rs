@@ -251,10 +251,11 @@ impl ToolExecutionMiddleware {
                 effective_ctx.sandbox_mode,
                 effective_ctx.permission_profile,
             );
-        let mut result = match self.blocked_groups() {
-            Ok(groups) => registry.execute_scoped(tool_name, &effective_ctx, args.clone(), &groups),
+        let exec_scoped = |ctx_ref: &ToolContext| match self.blocked_groups() {
+            Ok(groups) => registry.execute_scoped(tool_name, ctx_ref, args.clone(), &groups),
             Err(error) => error,
         };
+        let mut result = exec_scoped(&effective_ctx);
 
         // Sandbox-first -> Escalation on failure:
         // Under WorkspaceAuto, if a sandboxed shell/PTY command fails with an OS sandbox denial
@@ -267,7 +268,7 @@ impl ToolExecutionMiddleware {
             let err_text = extract_result_error_text(&result.payload);
             let cmd_sensitive = args
                 .get("command")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .and_then(crate::policy::bash_command_sensitive_reason)
                 .is_some();
             if !cmd_sensitive {
@@ -282,15 +283,7 @@ impl ToolExecutionMiddleware {
                         let mut escalated_ctx = effective_ctx.clone();
                         escalated_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
                         escalated_ctx.permission_profile = PermissionProfile::AllowAll;
-                        result = match self.blocked_groups() {
-                            Ok(groups) => registry.execute_scoped(
-                                tool_name,
-                                &escalated_ctx,
-                                args.clone(),
-                                &groups,
-                            ),
-                            Err(error) => error,
-                        };
+                        result = exec_scoped(&escalated_ctx);
                     }
                 }
             }
@@ -363,19 +356,16 @@ impl ToolExecutionMiddleware {
         let mut has_persisted_profile = false;
         if let (Some(store), Some(sid)) = (&self.store, &self.session_id) {
             let mut chain: Vec<String> = vec![sid.clone()];
-            if let Some(ref pid) = self.parent_session_id {
+            let lineage_root = if let Some(ref pid) = self.parent_session_id {
                 if !chain.contains(pid) {
                     chain.push(pid.clone());
                 }
-                if let Ok(ancestors) = nola_store::conversation_access::lineage(store, pid) {
-                    for anc in ancestors {
-                        if !chain.contains(&anc) {
-                            chain.push(anc);
-                        }
-                    }
-                }
-            } else if sid.starts_with("sub_") {
-                if let Ok(ancestors) = nola_store::conversation_access::lineage(store, sid) {
+                Some(pid.as_str())
+            } else {
+                sid.starts_with("sub_").then_some(sid.as_str())
+            };
+            if let Some(root) = lineage_root {
+                if let Ok(ancestors) = nola_store::conversation_access::lineage(store, root) {
                     for anc in ancestors {
                         if !chain.contains(&anc) {
                             chain.push(anc);

@@ -58,58 +58,55 @@ impl From<&StoreError> for nola_types::CanonicalError {
     fn from(err: &StoreError) -> Self {
         use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
 
-        match err {
-            StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows) => CanonicalError::new(
+        let (code, category, msg) = match err {
+            StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows) => (
                 "not_found",
                 ErrorCategory::NotFound,
                 "Requested record was not found.",
-            )
-            .with_debug_detail(err.to_string()),
-            StoreError::Sqlite(_) => CanonicalError::new(
+            ),
+            StoreError::Sqlite(_) => (
                 "storage_error",
                 ErrorCategory::Storage,
                 "A local database error occurred.",
-            )
-            .with_debug_detail(err.to_string()),
-            StoreError::Io(_) => CanonicalError::new(
+            ),
+            StoreError::Io(_) => (
                 "storage_io_error",
                 ErrorCategory::Storage,
                 "A local storage I/O error occurred.",
-            )
-            .with_debug_detail(err.to_string()),
-            StoreError::Json(_) => CanonicalError::new(
+            ),
+            StoreError::Json(_) => (
                 "storage_serialization_error",
                 ErrorCategory::Storage,
                 "Stored data could not be decoded.",
-            )
-            .with_debug_detail(err.to_string()),
-            StoreError::Crypto(_) => CanonicalError::new(
+            ),
+            StoreError::Crypto(_) => (
                 "storage_crypto_error",
                 ErrorCategory::Storage,
                 "Local encrypted vault operation failed.",
-            )
-            .with_debug_detail(err.to_string()),
-            StoreError::LockBusy(_) => CanonicalError::new(
+            ),
+            StoreError::LockBusy(_) => (
                 "storage_lock_busy",
                 ErrorCategory::Conflict,
                 "Another Nola process is currently using the database. Please retry shortly.",
-            )
-            .with_retryable(true)
-            .with_recovery_action(RecoveryAction::WaitAndRetry)
-            .with_debug_detail(err.to_string()),
-            StoreError::IncompatibleSchema(_) => CanonicalError::new(
+            ),
+            StoreError::IncompatibleSchema(_) => (
                 "incompatible_schema",
                 ErrorCategory::Validation,
                 "The database schema is incompatible with this version of Nola.",
-            )
-            .with_recovery_action(RecoveryAction::None)
-            .with_debug_detail(err.to_string()),
-            StoreError::Other(_) => CanonicalError::new(
+            ),
+            StoreError::Other(_) => (
                 "storage_error",
                 ErrorCategory::Storage,
                 "A local storage error occurred.",
-            )
-            .with_debug_detail(err.to_string()),
+            ),
+        };
+        let out = CanonicalError::new(code, category, msg).with_debug_detail(err.to_string());
+        match err {
+            StoreError::LockBusy(_) => out
+                .with_retryable(true)
+                .with_recovery_action(RecoveryAction::WaitAndRetry),
+            StoreError::IncompatibleSchema(_) => out.with_recovery_action(RecoveryAction::None),
+            _ => out,
         }
     }
 }
@@ -267,24 +264,14 @@ fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()
             | "run_terminal_seal" => format!("{namespace}:{id}"),
             _ => namespace.to_owned(),
         };
-        let mut stmt = tx.prepare(
+        let records = query_vec(
+            tx,
             "SELECT key, json_extract(value_json,?4), json_extract(value_json,'$.identity.client_id'),
                     json_extract(value_json,'$.request_digest') FROM kv
-             WHERE key >= ?1 AND key < ?2 AND json_extract(value_json,?3)=?5"
+             WHERE key >= ?1 AND key < ?2 AND json_extract(value_json,?3)=?5",
+            params![format!("{scope}:"), format!("{scope};"), owner_path, run_path, id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?)),
         )?;
-        let records = stmt
-            .query_map(
-                params![format!("{scope}:"), format!("{scope};"), owner_path, run_path, id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
         for (key, run, client, digest) in records {
             tx.execute("DELETE FROM kv WHERE key=?1", [&key])?;
             if let Some(run) = run {
@@ -368,6 +355,321 @@ fn next_prefix_upper_bound(prefix: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn ensure_parent_dir(path: &Path) -> Result<(), StoreError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
+fn temp_sibling_path(base: &Path, tag: &str) -> Result<std::path::PathBuf, StoreError> {
+    let mut nonce = [0u8; 8];
+    getrandom::getrandom(&mut nonce)
+        .map_err(|e| StoreError::Other(format!("csprng failed: {e}")))?;
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(std::path::PathBuf::from(format!("{}.{tag}.{hex}", base.display())))
+}
+
+fn remove_sqlite_sidecars(path: &Path) {
+    let _ = std::fs::remove_file(format!("{}-wal", path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", path.display()));
+}
+
+fn read_pragma_u32(conn: &Connection, pragma: &str) -> Result<u32, StoreError> {
+    Ok(conn.query_row(pragma, [], |r| Ok(r.get::<_, i64>(0)? as u32))?)
+}
+
+fn query_vec<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, StoreError> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, map)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub(crate) fn query_json_opt<T: DeserializeOwned>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Option<T>, StoreError> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let raw: Option<String> = stmt.query_row(params, |r| r.get(0)).optional()?;
+    raw.map(|s| serde_json::from_str(&s))
+        .transpose()
+        .map_err(StoreError::from)
+}
+
+pub(crate) fn upsert_kv_raw(
+    conn: &Connection,
+    key: &str,
+    raw: &str,
+    ts: i64,
+) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO kv (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
+    )?;
+    stmt.execute(params![key, raw, ts])?;
+    Ok(())
+}
+
+fn upsert_kv_conn(conn: &Connection, key: &str, value: &Value) -> Result<(), StoreError> {
+    let raw = serde_json::to_string(value)?;
+    upsert_kv_raw(conn, key, &raw, now_ms())
+}
+
+fn upsert_module_record_conn<T: Serialize>(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    record: &T,
+) -> Result<(), StoreError> {
+    let raw = serde_json::to_string(record)?;
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO module_records (kind, id, json, updated_at_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(kind, id) DO UPDATE SET json = excluded.json, updated_at_ms = excluded.updated_at_ms",
+    )?;
+    stmt.execute(params![kind, id, raw, now_ms()])?;
+    Ok(())
+}
+
+fn exec_affected(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<bool, StoreError> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    Ok(stmt.execute(params)? > 0)
+}
+
+fn row_to_string_pair(r: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String)> {
+    Ok((r.get(0)?, r.get(1)?))
+}
+
+fn query_prefix_pairs(
+    conn: &Connection,
+    table: &str,
+    key_col: &str,
+    val_col: &str,
+    prefix: &str,
+    extra_eq: Option<(&str, &str)>,
+) -> Result<Vec<(String, String)>, StoreError> {
+    let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(3);
+    let mut conds = Vec::with_capacity(3);
+    if let Some((col, val)) = extra_eq {
+        vals.push(rusqlite::types::Value::Text(val.to_string()));
+        conds.push(format!("{col} = ?{}", vals.len()));
+    }
+    vals.push(rusqlite::types::Value::Text(prefix.to_string()));
+    conds.push(format!("{key_col} >= ?{}", vals.len()));
+    if let Some(upper) = next_prefix_upper_bound(prefix) {
+        vals.push(rusqlite::types::Value::Text(upper));
+        conds.push(format!("{key_col} < ?{}", vals.len()));
+    }
+    let sql = format!(
+        "SELECT {key_col}, {val_col} FROM {table} WHERE {} ORDER BY {key_col} ASC",
+        conds.join(" AND ")
+    );
+    query_vec(conn, &sql, params_from_iter(vals), row_to_string_pair)
+}
+
+fn delete_source_chunks_tx(tx: &rusqlite::Transaction<'_>, source_id: &str) -> Result<usize, StoreError> {
+    let deleted = tx.execute("DELETE FROM doc_chunks WHERE source_id = ?1", params![source_id])?;
+    tx.execute("DELETE FROM doc_chunks_fts WHERE source_id = ?1", params![source_id])?;
+    Ok(deleted)
+}
+
+fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        workspace_root: r.get(2)?,
+        model_connection: r.get(3)?,
+        model_id: r.get(4)?,
+        created_at_ms: r.get(5)?,
+        updated_at_ms: r.get(6)?,
+    })
+}
+
+fn query_events(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<StoredEvent>, StoreError> {
+    let raw_rows = query_vec(conn, sql, params, |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+    let mut out = Vec::with_capacity(raw_rows.len());
+    for (scope, seq, kind, raw, created_at_ms) in raw_rows {
+        out.push(StoredEvent {
+            scope,
+            seq,
+            kind,
+            payload: serde_json::from_str(&raw)?,
+            created_at_ms,
+        });
+    }
+    Ok(out)
+}
+
+fn row_to_memory_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
+    let tags_raw: String = r.get(4)?;
+    Ok(MemoryItem {
+        id: r.get(0)?,
+        namespace: r.get(1)?,
+        title: r.get(2)?,
+        content: r.get(3)?,
+        tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+        created_at_ms: r.get(5)?,
+        updated_at_ms: r.get(6)?,
+    })
+}
+
+fn row_to_doc_chunk_hit(r: &rusqlite::Row<'_>, with_score: bool) -> rusqlite::Result<DocChunkHit> {
+    Ok(DocChunkHit {
+        id: r.get(0)?,
+        source_id: r.get(1)?,
+        path: r.get(2)?,
+        chunk_index: r.get(3)?,
+        content: r.get(4)?,
+        sha256: r.get(5)?,
+        updated_at_ms: r.get(6)?,
+        score: if with_score { r.get(7)? } else { 0.0 },
+    })
+}
+
+fn row_to_code_symbol(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeSymbolRow> {
+    Ok(CodeSymbolRow {
+        id: r.get(0)?,
+        workspace_root: r.get(1)?,
+        rel_path: r.get(2)?,
+        name: r.get(3)?,
+        qualified_name: r.get(4)?,
+        kind: r.get(5)?,
+        language: r.get(6)?,
+        start_line: r.get(7)?,
+        end_line: r.get(8)?,
+        signature: r.get(9)?,
+    })
+}
+
+fn row_to_code_edge(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdgeRow> {
+    Ok(CodeEdgeRow {
+        workspace_root: r.get(0)?,
+        from_symbol: r.get(1)?,
+        to_symbol: r.get(2)?,
+        rel_path: r.get(3)?,
+        line: r.get(4)?,
+        edge_kind: r.get(5)?,
+    })
+}
+
+fn decode_module_records<T: DeserializeOwned>(kind: &str, rows: Vec<(String, String)>) -> Vec<T> {
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, raw) in rows {
+        match serde_json::from_str::<T>(&raw) {
+            Ok(rec) => out.push(rec),
+            Err(e) => {
+                eprintln!(
+                    "nola-store: skipping incompatible module_record kind='{kind}' id='{id}': {e}"
+                );
+            }
+        }
+    }
+    out
+}
+
+fn insert_event_with_watermark_tx(
+    tx: &rusqlite::Transaction<'_>,
+    scope: &str,
+    kind: &str,
+    payload_json: &str,
+    searchable_text: Option<&str>,
+    ts: i64,
+    cap: i64,
+    prune_fts: bool,
+) -> Result<i64, StoreError> {
+    let current_max: i64 = tx
+        .query_row(
+            "SELECT max_seq FROM event_watermarks WHERE scope = ?1",
+            params![scope],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let next_seq = current_max + 1;
+    tx.execute(
+        "INSERT INTO events (scope, seq, kind, payload_json, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![scope, next_seq, kind, payload_json, ts],
+    )?;
+    if let Some(text) = searchable_text.filter(|t| !t.is_empty()) {
+        tx.execute(
+            "INSERT INTO events_fts (scope_id, seq, kind, text)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![scope, next_seq, kind, text],
+        )?;
+    }
+    // Per-scope pruning: NEVER evicts events belonging to any other scope!
+    let cutoff_seq = next_seq.saturating_sub(cap);
+    if cutoff_seq > 0 {
+        tx.execute(
+            "DELETE FROM events WHERE scope = ?1 AND seq <= ?2",
+            params![scope, cutoff_seq],
+        )?;
+        if prune_fts {
+            tx.execute(
+                "DELETE FROM events_fts WHERE scope_id = ?1 AND CAST(seq AS INTEGER) <= ?2",
+                params![scope, cutoff_seq],
+            )?;
+        }
+    }
+    let min_retained = (cutoff_seq + 1).max(1);
+    tx.execute(
+        "INSERT INTO event_watermarks (scope, min_retained_seq, max_seq)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(scope) DO UPDATE SET
+           min_retained_seq = MAX(event_watermarks.min_retained_seq, excluded.min_retained_seq),
+           max_seq = excluded.max_seq",
+        params![scope, min_retained, next_seq],
+    )?;
+    Ok(next_seq)
+}
+
+fn delete_code_file_index_rows_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_root: &str,
+    rel_path: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM code_symbols_fts
+         WHERE id IN (
+             SELECT id FROM code_symbols WHERE workspace_root = ?1 AND rel_path = ?2
+         )",
+        params![workspace_root, rel_path],
+    )?;
+    tx.execute(
+        "DELETE FROM code_symbols WHERE workspace_root = ?1 AND rel_path = ?2",
+        params![workspace_root, rel_path],
+    )?;
+    tx.execute(
+        "DELETE FROM code_edges WHERE workspace_root = ?1 AND rel_path = ?2",
+        params![workspace_root, rel_path],
+    )?;
+    Ok(())
+}
+
 fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
     let mut stmt = conn.prepare("SELECT json, updated_at_ms FROM mcp_servers ORDER BY id")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
@@ -402,51 +704,18 @@ impl StoreTx<'_> {
         max_events_per_scope: i64,
     ) -> Result<SessionEvent, StoreError> {
         let tx = self.tx;
-        let cap = max_events_per_scope.max(1);
         let payload_json = serde_json::to_string(&payload)?;
         let searchable_text = extract_searchable_event_text(&payload);
         let ts = now_ms();
-        let current_max: i64 = tx
-            .query_row(
-                "SELECT max_seq FROM event_watermarks WHERE scope = ?1",
-                params![scope],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let next_seq = current_max + 1;
-        tx.execute(
-            "INSERT INTO events (scope, seq, kind, payload_json, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![scope, next_seq, kind, payload_json, ts],
-        )?;
-        if !searchable_text.is_empty() {
-            tx.execute(
-                "INSERT INTO events_fts (scope_id, seq, kind, text)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![scope, next_seq, kind, searchable_text],
-            )?;
-        }
-        // Per-scope pruning: NEVER evicts events belonging to any other scope!
-        let cutoff_seq = next_seq.saturating_sub(cap);
-        if cutoff_seq > 0 {
-            tx.execute(
-                "DELETE FROM events WHERE scope = ?1 AND seq <= ?2",
-                params![scope, cutoff_seq],
-            )?;
-            tx.execute(
-                "DELETE FROM events_fts WHERE scope_id = ?1 AND CAST(seq AS INTEGER) <= ?2",
-                params![scope, cutoff_seq],
-            )?;
-        }
-        let min_retained = (cutoff_seq + 1).max(1);
-        tx.execute(
-            "INSERT INTO event_watermarks (scope, min_retained_seq, max_seq)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(scope) DO UPDATE SET
-               min_retained_seq = MAX(event_watermarks.min_retained_seq, excluded.min_retained_seq),
-               max_seq = excluded.max_seq",
-            params![scope, min_retained, next_seq],
+        let next_seq = insert_event_with_watermark_tx(
+            tx,
+            scope,
+            kind,
+            &payload_json,
+            Some(&searchable_text),
+            ts,
+            max_events_per_scope.max(1),
+            true,
         )?;
         let updated_sessions = tx.execute(
             "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
@@ -481,58 +750,39 @@ impl StoreTx<'_> {
     }
 
     pub fn delete_mcp_server(&self, id: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .tx
-            .execute("DELETE FROM mcp_servers WHERE id=?1", [id])?
-            > 0)
+        exec_affected(self.tx, "DELETE FROM mcp_servers WHERE id=?1", [id])
     }
 
     pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> {
-        let raw = serde_json::to_string(value)?;
-        let ts = now_ms();
-        let mut stmt = self.tx.prepare_cached(
-            "INSERT INTO kv (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
-        )?;
-        stmt.execute(params![key, raw, ts])?;
-        Ok(())
+        upsert_kv_conn(self.tx, key, value)
     }
 
     pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
-        let mut stmt = self
-            .tx
-            .prepare_cached("SELECT value_json FROM kv WHERE key = ?1")?;
-        let raw: Option<String> = stmt.query_row(params![key], |r| r.get(0)).optional()?;
-        match raw {
-            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
-            None => Ok(None),
-        }
+        query_json_opt(self.tx, "SELECT value_json FROM kv WHERE key = ?1", params![key])
     }
 
     pub fn delete_kv(&self, key: &str) -> Result<bool, StoreError> {
-        let mut stmt = self.tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
-        let affected = stmt.execute(params![key])?;
-        Ok(affected > 0)
+        exec_affected(self.tx, "DELETE FROM kv WHERE key = ?1", params![key])
     }
 
     pub fn automation_occurrence(&self, automation: &str, key: &str) -> Result<Option<Value>, StoreError> {
-        let raw: Option<String> = self.tx.query_row(
+        query_json_opt(
+            self.tx,
             "SELECT json FROM module_records WHERE kind = 'automation_run'
              AND json_extract(json, '$.automation_id') = ?1 AND json_extract(json, '$.occurrence_key') = ?2 LIMIT 1",
-            params![automation, key], |row| row.get(0),
-        ).optional()?;
-        Ok(raw.map(|record| serde_json::from_str(&record)).transpose()?)
+            params![automation, key],
+        )
     }
 
     pub fn next_queued_automation(&self, id: Option<&str>, now: i64) -> Result<Option<Value>, StoreError> {
-        let raw: Option<String> = self.tx.query_row(
+        query_json_opt(
+            self.tx,
             "SELECT json FROM module_records WHERE kind = 'automation_run' AND (?1 IS NULL OR id = ?1)
              AND json_extract(json, '$.status') IN ('queued','pending')
              AND COALESCE(json_extract(json, '$.next_retry_at_ms'), 0) <= ?2
              ORDER BY json_extract(json, '$.created_at_ms'), id LIMIT 1",
-            params![id, now], |row| row.get(0),
-        ).optional()?;
-        Ok(raw.map(|record| serde_json::from_str(&record)).transpose()?)
+            params![id, now],
+        )
     }
 
     pub fn list_module_record_ids(&self, kind: &str) -> Result<Vec<String>, StoreError> {
@@ -542,11 +792,11 @@ impl StoreTx<'_> {
     }
 
     pub fn get_module_record<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>, StoreError> {
-        let raw: Option<String> = self.tx.query_row(
+        query_json_opt(
+            self.tx,
             "SELECT json FROM module_records WHERE kind=?1 AND id=?2",
-            params![kind, id], |row| row.get(0),
-        ).optional()?;
-        raw.map(|value| serde_json::from_str(&value)).transpose().map_err(StoreError::from)
+            params![kind, id],
+        )
     }
 
     pub fn put_module_record<T: Serialize>(
@@ -565,22 +815,15 @@ impl StoreTx<'_> {
                 }
             }
         }
-        let raw = serde_json::to_string(record)?;
-        let ts = now_ms();
-        let mut stmt = self.tx.prepare_cached(
-            "INSERT INTO module_records (kind, id, json, updated_at_ms) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(kind, id) DO UPDATE SET json = excluded.json, updated_at_ms = excluded.updated_at_ms",
-        )?;
-        stmt.execute(params![kind, id, raw, ts])?;
-        Ok(())
+        upsert_module_record_conn(self.tx, kind, id, record)
     }
 
     pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
-        let mut stmt = self
-            .tx
-            .prepare_cached("DELETE FROM module_records WHERE kind = ?1 AND id = ?2")?;
-        let affected = stmt.execute(params![kind, id])?;
-        Ok(affected > 0)
+        exec_affected(
+            self.tx,
+            "DELETE FROM module_records WHERE kind = ?1 AND id = ?2",
+            params![kind, id],
+        )
     }
 }
 
@@ -594,11 +837,7 @@ pub struct Store {
 impl Store {
     /// Open or create a persistent SQLite WAL database at `path`.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        ensure_parent_dir(path)?;
         let conn = Connection::open(path)?;
         Self::init(conn)
     }
@@ -622,14 +861,8 @@ impl Store {
     fn init(conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
 
-        let app_id: u32 = conn.query_row("PRAGMA application_id;", [], |r| {
-            let v: i64 = r.get(0)?;
-            Ok(v as u32)
-        })?;
-        let user_ver: u32 = conn.query_row("PRAGMA user_version;", [], |r| {
-            let v: i64 = r.get(0)?;
-            Ok(v as u32)
-        })?;
+        let app_id = read_pragma_u32(&conn, "PRAGMA application_id;")?;
+        let user_ver = read_pragma_u32(&conn, "PRAGMA user_version;")?;
 
         if app_id != 0 && app_id != NOLA_SQLITE_APPLICATION_ID {
             return Err(StoreError::IncompatibleSchema(format!(
@@ -953,15 +1186,6 @@ impl Store {
         session_id: &str,
         ts: i64,
     ) -> Result<(), StoreError> {
-        let current_max: i64 = tx
-            .query_row(
-                "SELECT max_seq FROM event_watermarks WHERE scope = ?1",
-                params![CONVERSATIONS_PROJECTION_SCOPE],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        let next_seq = current_max + 1;
         let payload_json = serde_json::json!({
             "conversation_id": session_id,
             "mutation": {
@@ -971,26 +1195,15 @@ impl Store {
             }
         })
         .to_string();
-        tx.execute(
-            "INSERT INTO events (scope, seq, kind, payload_json, created_at_ms)
-             VALUES (?1, ?2, 'projection', ?3, ?4)",
-            params![CONVERSATIONS_PROJECTION_SCOPE, next_seq, payload_json, ts],
-        )?;
-        let cutoff_seq = next_seq.saturating_sub(CONVERSATIONS_PROJECTION_CAP);
-        if cutoff_seq > 0 {
-            tx.execute(
-                "DELETE FROM events WHERE scope = ?1 AND seq <= ?2",
-                params![CONVERSATIONS_PROJECTION_SCOPE, cutoff_seq],
-            )?;
-        }
-        let min_retained = (cutoff_seq + 1).max(1);
-        tx.execute(
-            "INSERT INTO event_watermarks (scope, min_retained_seq, max_seq)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(scope) DO UPDATE SET
-               min_retained_seq = MAX(event_watermarks.min_retained_seq, excluded.min_retained_seq),
-               max_seq = excluded.max_seq",
-            params![CONVERSATIONS_PROJECTION_SCOPE, min_retained, next_seq],
+        insert_event_with_watermark_tx(
+            tx,
+            CONVERSATIONS_PROJECTION_SCOPE,
+            "projection",
+            &payload_json,
+            None,
+            ts,
+            CONVERSATIONS_PROJECTION_CAP,
+            false,
         )?;
         Ok(())
     }
@@ -1024,25 +1237,14 @@ impl Store {
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
         self.with_conn(|conn| {
-            let row = conn
+            Ok(conn
                 .query_row(
                     "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
                      FROM sessions WHERE id = ?1",
                     params![id],
-                    |r| {
-                        Ok(Session {
-                            id: r.get(0)?,
-                            title: r.get(1)?,
-                            workspace_root: r.get(2)?,
-                            model_connection: r.get(3)?,
-                            model_id: r.get(4)?,
-                            created_at_ms: r.get(5)?,
-                            updated_at_ms: r.get(6)?,
-                        })
-                    },
+                    row_to_session,
                 )
-                .optional()?;
-            Ok(row)
+                .optional()?)
         })
     }
 
@@ -1057,7 +1259,8 @@ impl Store {
 
     fn list_session_rows(&self, limit: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            query_vec(
+                conn,
                 "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
                  FROM sessions
                  WHERE NOT ?2 OR (
@@ -1070,21 +1273,9 @@ impl Store {
                     )
                  )
                  ORDER BY updated_at_ms DESC, id LIMIT ?1",
-            )?;
-            let rows = stmt
-                .query_map(params![limit.max(1) as i64, roots_only], |r| {
-                    Ok(Session {
-                        id: r.get(0)?,
-                        title: r.get(1)?,
-                        workspace_root: r.get(2)?,
-                        model_connection: r.get(3)?,
-                        model_id: r.get(4)?,
-                        created_at_ms: r.get(5)?,
-                        updated_at_ms: r.get(6)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+                params![limit.max(1) as i64, roots_only],
+                row_to_session,
+            )
         })
     }
 
@@ -1124,23 +1315,28 @@ impl Store {
     }
 
     fn delete_session_tx(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(), StoreError> {
-        let state_key = format!("session_state:{id}");
-        let todos_key = format!("todos:{id}");
-        let plan_key = format!("plan:{id}");
-        let host_session_key = format!("product_setting:web_host_chat_session/{id}");
         let proj_scope = format!("__proj__:{id}");
-        let current_run_key = format!("current_run:{id}");
-        let in_place_resend_key = format!("prepared_in_place_resend:{id}");
-        let edited_resend_key = format!("prepared_edited_resend:{id}");
-        let draft_key = format!("session_draft:{id}");
-        let meta_key = format!("session_meta:{id}");
-        let plan_mode_key = format!("plan_mode:{id}");
-        let conv_perm_key = format!("conv_perm:{id}");
-        let conv_settings_key = format!("conv_settings:{id}");
         let exact_run_prefix = format!("exact_run_invocation:{id}:");
         let exact_run_upper = format!("{exact_run_prefix}\u{10FFFF}");
         let msg_admission_prefix = format!("msg_admission:{id}:");
         let msg_admission_upper = format!("{msg_admission_prefix}\u{10FFFF}");
+        let kv_keys: Vec<String> = [
+            "session_state:",
+            "todos:",
+            "plan:",
+            "product_setting:web_host_chat_session/",
+            "current_run:",
+            "prepared_in_place_resend:",
+            "prepared_edited_resend:",
+            "session_draft:",
+            "session_meta:",
+            "plan_mode:",
+            "conv_perm:",
+            "conv_settings:",
+        ]
+        .iter()
+        .map(|prefix| format!("{prefix}{id}"))
+        .collect();
         let ts = now_ms();
         let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
         // New conversations may have a draft before their first persisted message.
@@ -1148,34 +1344,16 @@ impl Store {
         StoreTx { tx }.set_kv(&format!("conversation_tombstone:{id}"), &Value::from(ts))?;
         StoreTx { tx }.clear_conversation_goal(id)?;
         delete_paired_journals(tx, id)?;
-        tx.execute(
+        for sql in [
             "DELETE FROM events WHERE scope IN (?1, ?2)",
-            params![id, proj_scope],
-        )?;
-        tx.execute(
             "DELETE FROM events_fts WHERE scope_id IN (?1, ?2)",
-            params![id, proj_scope],
-        )?;
-        tx.execute(
             "DELETE FROM event_watermarks WHERE scope IN (?1, ?2)",
-            params![id, proj_scope],
-        )?;
+        ] {
+            tx.execute(sql, params![id, proj_scope])?;
+        }
         tx.execute(
             "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                state_key,
-                todos_key,
-                plan_key,
-                host_session_key,
-                current_run_key,
-                in_place_resend_key,
-                edited_resend_key,
-                draft_key,
-                meta_key,
-                plan_mode_key,
-                conv_perm_key,
-                conv_settings_key
-            ],
+            params_from_iter(kv_keys.iter()),
         )?;
         tx.execute(
             "DELETE FROM kv WHERE ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4))
@@ -1216,79 +1394,43 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<StoredEvent>, StoreError> {
-        let sanitized: String = query.chars().filter(|&c| c != '\0').collect();
-        let trimmed = sanitized.trim();
+        let trimmed = sanitize_search_query(query);
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
         let lim = limit.max(1) as i64;
         self.with_conn(|conn| {
-            let mut out = Vec::new();
-            if let Some(fts_query) = build_fts5_or_query(trimmed) {
-                let mut stmt = conn.prepare(
-                    "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
-                     FROM events_fts f
-                     JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
-                     WHERE events_fts MATCH ?1
-                       AND (?2 IS NULL OR e.scope = ?2)
-                     ORDER BY bm25(events_fts) ASC, e.created_at_ms DESC, e.seq DESC
-                     LIMIT ?3",
-                )?;
-                let rows = stmt.query_map(params![fts_query, scope_id, lim], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                    ))
-                })?;
-                for row in rows {
-                    let (scope, seq, kind, raw, created_at_ms) = row?;
-                    let payload = serde_json::from_str(&raw)?;
-                    out.push(StoredEvent {
-                        scope,
-                        seq,
-                        kind,
-                        payload,
-                        created_at_ms,
-                    });
-                }
-            }
-
-            if out.is_empty() && !trimmed.is_ascii() {
-                let like_pat = escape_like_pattern(trimmed);
-                let mut stmt = conn.prepare(
-                    "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
-                     FROM events_fts f
-                     JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
-                     WHERE (?1 IS NULL OR e.scope = ?1)
-                       AND f.text LIKE ?2 ESCAPE '\\'
-                     ORDER BY e.created_at_ms DESC, e.seq DESC
-                     LIMIT ?3",
-                )?;
-                let rows = stmt.query_map(params![scope_id, like_pat, lim], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                    ))
-                })?;
-                for row in rows {
-                    let (scope, seq, kind, raw, created_at_ms) = row?;
-                    let payload = serde_json::from_str(&raw)?;
-                    out.push(StoredEvent {
-                        scope,
-                        seq,
-                        kind,
-                        payload,
-                        created_at_ms,
-                    });
-                }
-            }
-            Ok(out)
+            run_fts_with_like_fallback(
+                conn,
+                &trimmed,
+                false,
+                |c, fts_query| {
+                    query_events(
+                        c,
+                        "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
+                         FROM events_fts f
+                         JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
+                         WHERE events_fts MATCH ?1
+                           AND (?2 IS NULL OR e.scope = ?2)
+                         ORDER BY bm25(events_fts) ASC, e.created_at_ms DESC, e.seq DESC
+                         LIMIT ?3",
+                        params![fts_query, scope_id, lim],
+                    )
+                },
+                |c, like_pat| {
+                    query_events(
+                        c,
+                        "SELECT e.scope, e.seq, e.kind, e.payload_json, e.created_at_ms
+                         FROM events_fts f
+                         JOIN events e ON e.scope = f.scope_id AND e.seq = CAST(f.seq AS INTEGER)
+                         WHERE (?1 IS NULL OR e.scope = ?1)
+                           AND f.text LIKE ?2 ESCAPE '\\'
+                         ORDER BY e.created_at_ms DESC, e.seq DESC
+                         LIMIT ?3",
+                        params![scope_id, like_pat, lim],
+                    )
+                },
+            )
         })
     }
 
@@ -1300,35 +1442,15 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<StoredEvent>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            query_events(
+                conn,
                 "SELECT scope, seq, kind, payload_json, created_at_ms
                  FROM events
                  WHERE scope = ?1 AND seq >= ?2
                  ORDER BY seq ASC
                  LIMIT ?3",
-            )?;
-            let rows = stmt.query_map(params![scope_id, from_seq, limit.max(1) as i64], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (scope, seq, kind, raw, created_at_ms) = row?;
-                let payload = serde_json::from_str(&raw)?;
-                out.push(StoredEvent {
-                    scope,
-                    seq,
-                    kind,
-                    payload,
-                    created_at_ms,
-                });
-            }
-            Ok(out)
+                params![scope_id, from_seq, limit.max(1) as i64],
+            )
         })
     }
 
@@ -1369,35 +1491,15 @@ impl Store {
                     latest_seq: max_seq,
                 });
             }
-            let mut stmt = tx.prepare(
+            let out = query_events(
+                &tx,
                 "SELECT scope, seq, kind, payload_json, created_at_ms
                  FROM events
                  WHERE scope = ?1 AND seq > ?2
                  ORDER BY seq ASC
                  LIMIT ?3",
+                params![scope, after_seq, limit.max(1) as i64],
             )?;
-            let rows = stmt.query_map(params![scope, after_seq, limit.max(1) as i64], |r| {
-                let raw: String = r.get(3)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                    raw,
-                    r.get::<_, i64>(4)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (s, seq, kind, raw, ts) = row?;
-                let payload = serde_json::from_str(&raw)?;
-                out.push(SessionEvent {
-                    scope: s,
-                    seq,
-                    kind,
-                    payload,
-                    created_at_ms: ts,
-                });
-            }
             Ok(EventPage::Events(out))
         })
     }
@@ -1406,17 +1508,14 @@ impl Store {
 
     pub fn memory_by_id(&self, id: &str) -> Result<Option<MemoryItem>, StoreError> {
         self.with_conn(|conn| {
-            Ok(conn.query_row(
-                "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
-                 FROM memory_items WHERE id = ?1", [id], |row| {
-                    let tags: String = row.get(4)?;
-                    Ok(MemoryItem {
-                        id: row.get(0)?, namespace: row.get(1)?, title: row.get(2)?,
-                        content: row.get(3)?, tags: serde_json::from_str(&tags).unwrap_or_default(),
-                        created_at_ms: row.get(5)?, updated_at_ms: row.get(6)?,
-                    })
-                },
-            ).optional()?)
+            Ok(conn
+                .query_row(
+                    "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
+                     FROM memory_items WHERE id = ?1",
+                    [id],
+                    row_to_memory_item,
+                )
+                .optional()?)
         })
     }
 
@@ -1498,26 +1597,19 @@ impl Store {
         namespaces: Option<&[&str]>,
         limit: usize,
     ) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
-        let sanitized: String = query.chars().filter(|&c| c != '\0').collect();
-        let trimmed = sanitized.trim();
+        let trimmed = sanitize_search_query(query);
         let cap = limit.max(1);
         self.with_conn(|conn| {
             if trimmed.is_empty() {
-                let items = match namespaces {
-                    Some([single]) => Self::list_memory_inner(conn, Some(single), cap)?,
-                    Some(list) if !list.is_empty() => {
-                        Self::list_memory_multi_inner(conn, list, cap)?
-                    }
-                    _ => Self::list_memory_inner(conn, None, cap)?,
-                };
+                let items = Self::list_memory_for_namespaces(conn, namespaces, cap)?;
                 return Ok(items.into_iter().map(|m| (m, 1.0)).collect());
             }
 
             // Literal path/escape queries (e.g. Windows paths or escaped LIKE literals without spaces)
             // must match verbatim via escaped LIKE so `a\fooXbar` never falsely matches `a\foo%bar`.
             if !trimmed.contains(char::is_whitespace) && trimmed.contains('\\') {
-                let like_pat = format!("%{}%", escape_sql_like(trimmed));
-                let (ns_clause, ns_params) = build_namespace_filter_sql(namespaces, 2);
+                let (ns_clause, _, params_vec) =
+                    build_filtered_text_params(escape_like_pattern(&trimmed), "namespace", namespaces, None);
                 let sql = format!(
                     "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
                      FROM memory_items
@@ -1525,120 +1617,37 @@ impl Store {
                      ORDER BY updated_at_ms DESC
                      LIMIT {cap}"
                 );
-                let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + ns_params.len());
-                params_vec.push(rusqlite::types::Value::Text(like_pat));
-                params_vec.extend(ns_params);
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, i64>(6)?,
-                    ))
-                })?;
-                let mut out = Vec::new();
-                for row in rows {
-                    let (id, ns, title, content, tags_raw, c, u) = row?;
-                    out.push((
-                        MemoryItem {
-                            id,
-                            namespace: ns,
-                            title,
-                            content,
-                            tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                            created_at_ms: c,
-                            updated_at_ms: u,
-                        },
-                        1.0,
-                    ));
-                }
-                return Ok(out);
+                let items = query_vec(conn, &sql, params_from_iter(params_vec.iter()), row_to_memory_item)?;
+                return Ok(items.into_iter().map(|m| (m, 1.0)).collect());
             }
 
-            let (ascii_terms, cjk_terms) = extract_bilingual_terms(trimmed);
+            let (ascii_terms, cjk_terms) = extract_bilingual_terms(&trimmed);
             if ascii_terms.is_empty() && cjk_terms.is_empty() {
-                let items = match namespaces {
-                    Some([single]) => Self::list_memory_inner(conn, Some(single), cap)?,
-                    Some(list) if !list.is_empty() => {
-                        Self::list_memory_multi_inner(conn, list, cap)?
-                    }
-                    _ => Self::list_memory_inner(conn, None, cap)?,
-                };
+                let items = Self::list_memory_for_namespaces(conn, namespaces, cap)?;
                 return Ok(items.into_iter().map(|m| (m, 0.5)).collect());
             }
 
             let candidate_cap = cap.saturating_mul(4).clamp(24, 160);
-            let mut by_id: std::collections::HashMap<String, (MemoryItem, f64, f64)> =
-                std::collections::HashMap::new();
+            let mut by_id: HashMap<String, (MemoryItem, f64)> = HashMap::new();
 
             // Channel A: SQLite FTS5 BM25 with prefix matching on word tokens.
-            let mut fts_tokens: Vec<String> = ascii_terms
-                .iter()
-                .take(20)
-                .map(|tok| {
-                    let esc = tok.replace('"', "\"\"");
-                    if tok.len() >= 3 && tok.chars().all(|c| c.is_ascii_alphanumeric()) {
-                        format!("\"{esc}\"*")
-                    } else {
-                        format!("\"{esc}\"")
-                    }
-                })
-                .collect();
-            // Include up to 4 raw non-ASCII whitespace segments so exact CJK terms also hit FTS5.
-            for seg in trimmed
-                .split_whitespace()
-                .filter(|s| !s.is_ascii() && !s.is_empty())
-                .take(4)
-            {
-                fts_tokens.push(format!("\"{}\"", seg.replace('"', "\"\"")));
-            }
-            if !fts_tokens.is_empty() {
-                let fts_query = fts_tokens.join(" OR ");
-                let (ns_clause, ns_params) = build_namespace_filter_sql(namespaces, 2);
+            if let Some(fts_query) = build_bilingual_fts_query(&trimmed, &ascii_terms) {
+                let (ns_clause, _, params_vec) =
+                    build_filtered_text_params(fts_query, "namespace", namespaces, None);
                 let sql = format!(
                     "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms, bm25(memory_fts)
                      FROM memory_fts f
                      JOIN memory_items m ON m.id = f.id
                      WHERE memory_fts MATCH ?1{ns_clause}
                      ORDER BY bm25(memory_fts) ASC, m.updated_at_ms DESC
-                     LIMIT {}",
-                    candidate_cap
+                     LIMIT {candidate_cap}"
                 );
-                let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + ns_params.len());
-                params_vec.push(rusqlite::types::Value::Text(fts_query));
-                params_vec.extend(ns_params);
                 if let Ok(mut stmt) = conn.prepare(&sql) {
-                    if let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, i64>(5)?,
-                            r.get::<_, i64>(6)?,
-                            r.get::<_, f64>(7).unwrap_or(-0.5),
-                        ))
+                    if let Ok(rows) = stmt.query_map(params_from_iter(params_vec.iter()), |r| {
+                        Ok((row_to_memory_item(r)?, r.get::<_, f64>(7).unwrap_or(-0.5)))
                     }) {
-                        for row in rows.flatten() {
-                            let (id, ns, title, content, tags_raw, c, u, bm25_raw) = row;
-                            // SQLite FTS5 bm25() is negative (more negative = stronger match).
-                            let mag = (-bm25_raw).max(0.0);
-                            let fts_score = (mag / (mag + 3.0)).clamp(0.18, 1.0);
-                            let item = MemoryItem {
-                                id: id.clone(),
-                                namespace: ns,
-                                title,
-                                content,
-                                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                                created_at_ms: c,
-                                updated_at_ms: u,
-                            };
-                            by_id.insert(id, (item, fts_score, 0.0));
+                        for (item, bm25_raw) in rows.flatten() {
+                            by_id.insert(item.id.clone(), (item, bm25_to_normalized_score(bm25_raw)));
                         }
                     }
                 }
@@ -1646,70 +1655,41 @@ impl Store {
 
             // Channel B: CJK bigram + substring candidate recall (essential for Chinese/Japanese/Korean
             // where unicode61 cannot segment unspaced text, and helpful for compound identifiers).
-            let mut probe_terms: Vec<String> = Vec::new();
-            for t in &cjk_terms {
-                if probe_terms.len() < 16 {
-                    probe_terms.push(t.clone());
-                }
-            }
+            let mut probe_terms: Vec<&str> = cjk_terms.iter().take(16).map(String::as_str).collect();
             if by_id.len() < cap {
                 for t in &ascii_terms {
                     if probe_terms.len() < 16 && t.len() >= 3 {
-                        probe_terms.push(t.clone());
+                        probe_terms.push(t.as_str());
                     }
                 }
             }
             if !probe_terms.is_empty() {
                 let mut like_clauses = Vec::with_capacity(probe_terms.len());
-                let mut params_vec: Vec<rusqlite::types::Value> = Vec::new();
+                let mut params_vec = Vec::new();
                 for term in &probe_terms {
                     let p_idx = params_vec.len() + 1;
-                    let esc = escape_sql_like(term);
-                    params_vec.push(rusqlite::types::Value::Text(format!("%{esc}%")));
+                    params_vec.push(rusqlite::types::Value::Text(escape_like_pattern(term)));
                     like_clauses.push(format!(
                         "(lower(title) LIKE ?{p_idx} ESCAPE '\\' OR lower(content) LIKE ?{p_idx} ESCAPE '\\' OR lower(tags_json) LIKE ?{p_idx} ESCAPE '\\')"
                     ));
                 }
                 let (ns_clause, ns_params) =
-                    build_namespace_filter_sql(namespaces, params_vec.len() + 1);
+                    build_in_filter_sql("namespace", namespaces, params_vec.len() + 1);
                 params_vec.extend(ns_params);
                 let sql = format!(
                     "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
                      FROM memory_items
                      WHERE ({}){ns_clause}
                      ORDER BY updated_at_ms DESC
-                     LIMIT {}",
-                    like_clauses.join(" OR "),
-                    candidate_cap
+                     LIMIT {candidate_cap}",
+                    like_clauses.join(" OR ")
                 );
                 if let Ok(mut stmt) = conn.prepare(&sql) {
                     if let Ok(rows) =
-                        stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, String>(2)?,
-                                r.get::<_, String>(3)?,
-                                r.get::<_, String>(4)?,
-                                r.get::<_, i64>(5)?,
-                                r.get::<_, i64>(6)?,
-                            ))
-                        })
+                        stmt.query_map(params_from_iter(params_vec.iter()), row_to_memory_item)
                     {
-                        for row in rows.flatten() {
-                            let (id, ns, title, content, tags_raw, c, u) = row;
-                            let tags: Vec<String> =
-                                serde_json::from_str(&tags_raw).unwrap_or_default();
-                            let item = MemoryItem {
-                                id: id.clone(),
-                                namespace: ns,
-                                title,
-                                content,
-                                tags,
-                                created_at_ms: c,
-                                updated_at_ms: u,
-                            };
-                            by_id.entry(id).or_insert((item, 0.0, 0.0));
+                        for item in rows.flatten() {
+                            by_id.entry(item.id.clone()).or_insert((item, 0.0));
                         }
                     }
                 }
@@ -1718,20 +1698,14 @@ impl Store {
             // Re-score every candidate with unified bilingual field overlap + FTS5 fusion.
             let mut scored: Vec<(MemoryItem, f64)> = by_id
                 .into_values()
-                .filter_map(|(item, fts_score, _)| {
+                .filter_map(|(item, fts_score)| {
                     let overlap = score_memory_bilingual_overlap(
                         &item,
-                        trimmed,
+                        &trimmed,
                         &ascii_terms,
                         &cjk_terms,
                     );
-                    let fused = if fts_score > 0.0 && overlap > 0.0 {
-                        (fts_score.max(overlap) + 0.25 * fts_score.min(overlap)).min(1.0)
-                    } else if overlap > 0.0 {
-                        overlap
-                    } else {
-                        fts_score * 0.65
-                    };
+                    let fused = fuse_bilingual_scores(fts_score, overlap);
                     (fused > 0.05).then_some((item, fused))
                 })
                 .collect();
@@ -1746,12 +1720,12 @@ impl Store {
         })
     }
 
-    fn list_memory_multi_inner(
+    fn list_memory_for_namespaces(
         conn: &Connection,
-        namespaces: &[&str],
+        namespaces: Option<&[&str]>,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, StoreError> {
-        let (ns_clause, ns_params) = build_namespace_filter_sql(Some(namespaces), 1);
+        let (ns_clause, ns_params) = build_in_filter_sql("namespace", namespaces, 1);
         let sql = format!(
             "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
              FROM memory_items
@@ -1760,71 +1734,7 @@ impl Store {
              LIMIT {}",
             limit.max(1)
         );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(ns_params.iter()), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, ns, title, content, tags_raw, c, u) = row?;
-            out.push(MemoryItem {
-                id,
-                namespace: ns,
-                title,
-                content,
-                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                created_at_ms: c,
-                updated_at_ms: u,
-            });
-        }
-        Ok(out)
-    }
-
-    fn list_memory_inner(
-        conn: &Connection,
-        namespace: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<MemoryItem>, StoreError> {
-        let mut stmt = conn.prepare(
-            "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
-             FROM memory_items
-             WHERE (?1 IS NULL OR namespace = ?1)
-             ORDER BY updated_at_ms DESC
-             LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![namespace, limit.max(1) as i64], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, ns, title, content, tags_raw, c, u) = row?;
-            out.push(MemoryItem {
-                id,
-                namespace: ns,
-                title,
-                content,
-                tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-                created_at_ms: c,
-                updated_at_ms: u,
-            });
-        }
-        Ok(out)
+        query_vec(conn, &sql, params_from_iter(ns_params.iter()), row_to_memory_item)
     }
 
     pub fn delete_memory(&self, id: &str) -> Result<bool, StoreError> {
@@ -1876,11 +1786,7 @@ impl Store {
             if !allowed {
                 return Ok(false);
             }
-            tx.execute(
-                "INSERT INTO kv (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
-                params![key, raw, ts],
-            )?;
+            upsert_kv_raw(tx, key, &raw, ts)?;
             Ok(true)
         })
     }
@@ -1888,27 +1794,12 @@ impl Store {
     pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> {
         let raw = serde_json::to_string(value)?;
         let ts = now_ms();
-        self.with_write_conn(|conn| {
-            conn.execute(
-                "INSERT INTO kv (key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms",
-                params![key, raw, ts],
-            )?;
-            Ok(())
-        })
+        self.with_write_conn(|conn| upsert_kv_raw(conn, key, &raw, ts))
     }
 
     pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
         self.with_conn(|conn| {
-            let raw: Option<String> = conn
-                .query_row("SELECT value_json FROM kv WHERE key = ?1", params![key], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            match raw {
-                Some(s) => Ok(Some(serde_json::from_str(&s)?)),
-                None => Ok(None),
-            }
+            query_json_opt(conn, "SELECT value_json FROM kv WHERE key = ?1", params![key])
         })
     }
 
@@ -1916,52 +1807,28 @@ impl Store {
     pub fn delete_kv_if_unchanged(&self, key: &str, expected: &Value) -> Result<bool, StoreError> {
         let raw = serde_json::to_string(expected)?;
         self.with_write_conn(|conn| {
-            let removed = conn.execute(
+            exec_affected(
+                conn,
                 "DELETE FROM kv WHERE key=?1 AND value_json=?2",
                 params![key, raw],
-            )?;
-            Ok(removed > 0)
+            )
         })
     }
 
     pub fn delete_kv(&self, key: &str) -> Result<bool, StoreError> {
         self.with_write_conn(|conn| {
-            let affected = conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
-            Ok(affected > 0)
+            exec_affected(conn, "DELETE FROM kv WHERE key = ?1", params![key])
         })
     }
 
     /// List all KV entries whose key begins with `prefix` (case-sensitive, ordered by key).
     pub fn list_kv_prefix(&self, prefix: &str) -> Result<Vec<(String, Value)>, StoreError> {
         self.with_conn(|conn| {
-            let rows = if let Some(upper) = next_prefix_upper_bound(prefix) {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT key, value_json FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key ASC",
-                )?;
-                let collected = stmt
-                    .query_map(params![prefix, upper], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                collected
-            } else {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT key, value_json FROM kv WHERE key >= ?1 ORDER BY key ASC",
-                )?;
-                let collected = stmt
-                    .query_map(params![prefix], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                collected
-            };
-            let mut out = Vec::with_capacity(rows.len());
-            for (k, raw) in rows {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    out.push((k, v));
-                }
-            }
-            Ok(out)
+            let rows = query_prefix_pairs(conn, "kv", "key", "value_json", prefix, None)?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(k, raw)| serde_json::from_str::<Value>(&raw).ok().map(|v| (k, v)))
+                .collect())
         })
     }
 
@@ -1994,16 +1861,7 @@ impl Store {
         if kind == "durable_task" {
             return self.with_write_tx(|tx| tx.put_module_record(kind, id, record));
         }
-        let raw = serde_json::to_string(record)?;
-        let ts = now_ms();
-        self.with_write_conn(|conn| {
-            conn.execute(
-                "INSERT INTO module_records (kind, id, json, updated_at_ms) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(kind, id) DO UPDATE SET json = excluded.json, updated_at_ms = excluded.updated_at_ms",
-                params![kind, id, raw, ts],
-            )?;
-            Ok(())
-        })
+        self.with_write_conn(|conn| upsert_module_record_conn(conn, kind, id, record))
     }
 
     /// Register a new identity without replacing another source's contents or access policy.
@@ -2031,15 +1889,13 @@ impl Store {
         update: impl FnOnce(&mut T) -> bool,
     ) -> Result<Option<T>, StoreError> {
         self.run_write_tx(|tx| {
-            let raw: Option<String> = tx
-                .query_row(
-                    "SELECT json FROM module_records WHERE kind=?1 AND id=?2",
-                    params![kind, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(raw) = raw else { return Ok(None) };
-            let mut record = serde_json::from_str(&raw)?;
+            let Some(mut record): Option<T> = query_json_opt(
+                tx,
+                "SELECT json FROM module_records WHERE kind=?1 AND id=?2",
+                params![kind, id],
+            )? else {
+                return Ok(None);
+            };
             if !update(&mut record) {
                 return Ok(None);
             }
@@ -2057,42 +1913,23 @@ impl Store {
         id: &str,
     ) -> Result<Option<T>, StoreError> {
         self.with_conn(|conn| {
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT json FROM module_records WHERE kind = ?1 AND id = ?2",
-                    params![kind, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            match raw {
-                Some(s) => Ok(Some(serde_json::from_str(&s)?)),
-                None => Ok(None),
-            }
+            query_json_opt(
+                conn,
+                "SELECT json FROM module_records WHERE kind = ?1 AND id = ?2",
+                params![kind, id],
+            )
         })
     }
 
     pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let rows = query_vec(
+                conn,
                 "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY updated_at_ms DESC",
+                params![kind],
+                row_to_string_pair,
             )?;
-            let rows = stmt
-                .query_map(params![kind], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut out = Vec::with_capacity(rows.len());
-            for (id, raw) in rows {
-                match serde_json::from_str::<T>(&raw) {
-                    Ok(rec) => out.push(rec),
-                    Err(e) => {
-                        eprintln!(
-                            "nola-store: skipping incompatible module_record kind='{kind}' id='{id}': {e}"
-                        );
-                    }
-                }
-            }
-            Ok(out)
+            Ok(decode_module_records(kind, rows))
         })
     }
 
@@ -2105,56 +1942,28 @@ impl Store {
         if id_prefix.is_empty() {
             return self.list_module_records(kind);
         }
-        let upper = next_prefix_upper_bound(id_prefix);
         self.with_conn(|conn| {
-            let rows: Vec<(String, String)> = if let Some(ref hi) = upper {
-                let mut stmt = conn.prepare(
-                    "SELECT id, json FROM module_records WHERE kind = ?1 AND id >= ?2 AND id < ?3 ORDER BY id ASC",
-                )?;
-                let collected = stmt
-                    .query_map(params![kind, id_prefix, hi], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                collected
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT id, json FROM module_records WHERE kind = ?1 AND id >= ?2 ORDER BY id ASC",
-                )?;
-                let collected = stmt
-                    .query_map(params![kind, id_prefix], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                collected
-            };
-            let mut out = Vec::with_capacity(rows.len());
-            for (id, raw) in rows {
-                match serde_json::from_str::<T>(&raw) {
-                    Ok(rec) => out.push(rec),
-                    Err(e) => {
-                        eprintln!(
-                            "nola-store: skipping incompatible module_record kind='{kind}' id='{id}': {e}"
-                        );
-                    }
-                }
-            }
-            Ok(out)
+            let rows = query_prefix_pairs(
+                conn,
+                "module_records",
+                "id",
+                "json",
+                id_prefix,
+                Some(("kind", kind)),
+            )?;
+            Ok(decode_module_records(kind, rows))
         })
     }
 
     pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
         self.with_write_conn(|conn| {
-            let n = conn.execute(
+            exec_affected(
+                conn,
                 "DELETE FROM module_records WHERE kind = ?1 AND id = ?2",
                 params![kind, id],
-            )?;
-            Ok(n > 0)
+            )
         })
     }
-}
-
-impl Store {
 
     // --- Sync Engine (Changes & Peer Cursors) ---
 
@@ -2190,16 +1999,16 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<SyncChangeRecord>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            query_vec(
+                conn,
                 "SELECT id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved
                  FROM sync_changes
                  WHERE resolved = 0
                    AND (?1 IS NULL OR scope = ?1)
                  ORDER BY created_at_ms ASC, id ASC
                  LIMIT ?2",
-            )?;
-            let rows = stmt
-                .query_map(params![scope, limit.max(1) as i64], |r| {
+                params![scope, limit.max(1) as i64],
+                |r| {
                     Ok(SyncChangeRecord {
                         id: r.get(0)?,
                         scope: r.get(1)?,
@@ -2209,19 +2018,14 @@ impl Store {
                         created_at_ms: r.get(5)?,
                         resolved: r.get::<_, i64>(6)? != 0,
                     })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+                },
+            )
         })
     }
 
     pub fn resolve_sync_change(&self, id: &str) -> Result<bool, StoreError> {
         self.with_write_conn(|conn| {
-            let n = conn.execute(
-                "UPDATE sync_changes SET resolved = 1 WHERE id = ?1",
-                params![id],
-            )?;
-            Ok(n > 0)
+            exec_affected(conn, "UPDATE sync_changes SET resolved = 1 WHERE id = ?1", params![id])
         })
     }
 
@@ -2260,14 +2064,7 @@ impl Store {
         chunks: &[DocChunkRecord],
     ) -> Result<usize, StoreError> {
         self.run_write_tx(|tx| {
-            tx.execute(
-                "DELETE FROM doc_chunks WHERE source_id = ?1",
-                params![source_id],
-            )?;
-            tx.execute(
-                "DELETE FROM doc_chunks_fts WHERE source_id = ?1",
-                params![source_id],
-            )?;
+            delete_source_chunks_tx(tx, source_id)?;
             let mut insert_chunk = tx.prepare_cached(
                 "INSERT INTO doc_chunks (id, source_id, path, chunk_index, content, sha256, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -2293,17 +2090,7 @@ impl Store {
     }
 
     pub fn delete_source_chunks(&self, source_id: &str) -> Result<usize, StoreError> {
-        self.run_write_tx(|tx| {
-            let deleted = tx.execute(
-                "DELETE FROM doc_chunks WHERE source_id = ?1",
-                params![source_id],
-            )?;
-            tx.execute(
-                "DELETE FROM doc_chunks_fts WHERE source_id = ?1",
-                params![source_id],
-            )?;
-            Ok(deleted)
-        })
+        self.run_write_tx(|tx| delete_source_chunks_tx(tx, source_id))
     }
 
     pub fn search_doc_chunks(
@@ -2312,128 +2099,55 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<DocChunkHit>, StoreError> {
-        if let Some(ids) = source_ids {
-            if ids.is_empty() {
-                return Ok(Vec::new());
-            }
+        if source_ids.is_some_and(|ids| ids.is_empty()) {
+            return Ok(Vec::new());
         }
-        let sanitized: String = query.chars().filter(|&c| c != '\0').collect();
-        let trimmed = sanitized.trim();
+        let trimmed = sanitize_search_query(query);
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
         let lim = limit.max(1) as i64;
+        let query_chunks = |c: &Connection,
+                            col: &str,
+                            first: String,
+                            with_score: bool,
+                            build_sql: fn(&str, usize) -> String| {
+            let (src_clause, limit_idx, vals) =
+                build_filtered_text_params(first, col, source_ids, Some(lim));
+            let sql = build_sql(&src_clause, limit_idx);
+            query_vec(c, &sql, params_from_iter(vals), |r| {
+                row_to_doc_chunk_hit(r, with_score)
+            })
+        };
         self.with_conn(|conn| {
-            let mut out = Vec::new();
-            if let Some(fts_query) = build_fts5_or_query(trimmed) {
-                let (sql, bind_values) = match source_ids {
-                    Some(ids) => {
-                        let placeholders = vec!["?"; ids.len()].join(", ");
-                        let sql = format!(
+            run_fts_with_like_fallback(
+                conn,
+                &trimmed,
+                false,
+                |c, fts_query| {
+                    query_chunks(c, "d.source_id", fts_query, true, |src_clause, limit_idx| {
+                        format!(
                             "SELECT d.id, d.source_id, d.path, d.chunk_index, d.content, d.sha256, d.updated_at_ms, bm25(doc_chunks_fts)
                              FROM doc_chunks_fts f
                              JOIN doc_chunks d ON d.id = f.id
-                             WHERE doc_chunks_fts MATCH ?
-                               AND d.source_id IN ({placeholders})
+                             WHERE doc_chunks_fts MATCH ?1{src_clause}
                              ORDER BY bm25(doc_chunks_fts) ASC, d.updated_at_ms DESC, d.chunk_index ASC
-                             LIMIT ?"
-                        );
-                        let mut vals: Vec<rusqlite::types::Value> =
-                            Vec::with_capacity(ids.len() + 2);
-                        vals.push(rusqlite::types::Value::Text(fts_query));
-                        for id in ids {
-                            vals.push(rusqlite::types::Value::Text(id.clone()));
-                        }
-                        vals.push(rusqlite::types::Value::Integer(lim));
-                        (sql, vals)
-                    }
-                    None => (
-                        "SELECT d.id, d.source_id, d.path, d.chunk_index, d.content, d.sha256, d.updated_at_ms, bm25(doc_chunks_fts)
-                         FROM doc_chunks_fts f
-                         JOIN doc_chunks d ON d.id = f.id
-                         WHERE doc_chunks_fts MATCH ?
-                         ORDER BY bm25(doc_chunks_fts) ASC, d.updated_at_ms DESC, d.chunk_index ASC
-                         LIMIT ?"
-                            .to_string(),
-                        vec![
-                            rusqlite::types::Value::Text(fts_query),
-                            rusqlite::types::Value::Integer(lim),
-                        ],
-                    ),
-                };
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params_from_iter(bind_values), |r| {
-                    Ok(DocChunkHit {
-                        id: r.get(0)?,
-                        source_id: r.get(1)?,
-                        path: r.get(2)?,
-                        chunk_index: r.get(3)?,
-                        content: r.get(4)?,
-                        sha256: r.get(5)?,
-                        updated_at_ms: r.get(6)?,
-                        score: r.get(7)?,
+                             LIMIT ?{limit_idx}"
+                        )
                     })
-                })?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-
-            if out.is_empty() && !trimmed.is_ascii() {
-                let like_pat = escape_like_pattern(trimmed);
-                let (sql, bind_values) = match source_ids {
-                    Some(ids) => {
-                        let placeholders = vec!["?"; ids.len()].join(", ");
-                        let sql = format!(
+                },
+                |c, like_pat| {
+                    query_chunks(c, "source_id", like_pat, false, |src_clause, limit_idx| {
+                        format!(
                             "SELECT id, source_id, path, chunk_index, content, sha256, updated_at_ms
                              FROM doc_chunks
-                             WHERE source_id IN ({placeholders})
-                               AND (path LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
+                             WHERE (path LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\'){src_clause}
                              ORDER BY updated_at_ms DESC, chunk_index ASC
-                             LIMIT ?"
-                        );
-                        let mut vals: Vec<rusqlite::types::Value> =
-                            Vec::with_capacity(ids.len() + 3);
-                        for id in ids {
-                            vals.push(rusqlite::types::Value::Text(id.clone()));
-                        }
-                        vals.push(rusqlite::types::Value::Text(like_pat.clone()));
-                        vals.push(rusqlite::types::Value::Text(like_pat));
-                        vals.push(rusqlite::types::Value::Integer(lim));
-                        (sql, vals)
-                    }
-                    None => (
-                        "SELECT id, source_id, path, chunk_index, content, sha256, updated_at_ms
-                         FROM doc_chunks
-                         WHERE path LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'
-                         ORDER BY updated_at_ms DESC, chunk_index ASC
-                         LIMIT ?"
-                            .to_string(),
-                        vec![
-                            rusqlite::types::Value::Text(like_pat.clone()),
-                            rusqlite::types::Value::Text(like_pat),
-                            rusqlite::types::Value::Integer(lim),
-                        ],
-                    ),
-                };
-                let mut stmt = conn.prepare(&sql)?;
-                let rows = stmt.query_map(params_from_iter(bind_values), |r| {
-                    Ok(DocChunkHit {
-                        id: r.get(0)?,
-                        source_id: r.get(1)?,
-                        path: r.get(2)?,
-                        chunk_index: r.get(3)?,
-                        content: r.get(4)?,
-                        sha256: r.get(5)?,
-                        updated_at_ms: r.get(6)?,
-                        score: 0.0,
+                             LIMIT ?{limit_idx}"
+                        )
                     })
-                })?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-            Ok(out)
+                },
+            )
         })
     }
 
@@ -2444,18 +2158,13 @@ impl Store {
         workspace_root: &str,
     ) -> Result<HashMap<String, String>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
+            let pairs = query_vec(
+                conn,
                 "SELECT rel_path, sha256 FROM code_files WHERE workspace_root = ?1",
+                params![workspace_root],
+                row_to_string_pair,
             )?;
-            let rows = stmt.query_map(params![workspace_root], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            let mut out = HashMap::new();
-            for row in rows {
-                let (rel_path, sha) = row?;
-                out.insert(rel_path, sha);
-            }
-            Ok(out)
+            Ok(pairs.into_iter().collect())
         })
     }
 
@@ -2483,21 +2192,7 @@ impl Store {
                     file.updated_at_ms,
                 ],
             )?;
-            tx.execute(
-                "DELETE FROM code_symbols_fts
-                 WHERE id IN (
-                     SELECT id FROM code_symbols WHERE workspace_root = ?1 AND rel_path = ?2
-                 )",
-                params![file.workspace_root, file.rel_path],
-            )?;
-            tx.execute(
-                "DELETE FROM code_symbols WHERE workspace_root = ?1 AND rel_path = ?2",
-                params![file.workspace_root, file.rel_path],
-            )?;
-            tx.execute(
-                "DELETE FROM code_edges WHERE workspace_root = ?1 AND rel_path = ?2",
-                params![file.workspace_root, file.rel_path],
-            )?;
+            delete_code_file_index_rows_tx(tx, &file.workspace_root, &file.rel_path)?;
             let mut insert_symbol = tx.prepare_cached(
                 "INSERT INTO code_symbols (id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -2554,33 +2249,18 @@ impl Store {
         existing_rel_paths: &HashSet<String>,
     ) -> Result<usize, StoreError> {
         self.run_write_tx(|tx| {
-            let mut stmt =
-                tx.prepare("SELECT rel_path FROM code_files WHERE workspace_root = ?1")?;
-            let indexed_paths = stmt
-                .query_map(params![workspace_root], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(stmt);
-
+            let indexed_paths = query_vec(
+                tx,
+                "SELECT rel_path FROM code_files WHERE workspace_root = ?1",
+                params![workspace_root],
+                |r| r.get::<_, String>(0),
+            )?;
             let mut pruned = 0usize;
             for rel_path in indexed_paths {
                 if existing_rel_paths.contains(&rel_path) {
                     continue;
                 }
-                tx.execute(
-                    "DELETE FROM code_symbols_fts
-                     WHERE id IN (
-                         SELECT id FROM code_symbols WHERE workspace_root = ?1 AND rel_path = ?2
-                     )",
-                    params![workspace_root, rel_path],
-                )?;
-                tx.execute(
-                    "DELETE FROM code_symbols WHERE workspace_root = ?1 AND rel_path = ?2",
-                    params![workspace_root, rel_path],
-                )?;
-                tx.execute(
-                    "DELETE FROM code_edges WHERE workspace_root = ?1 AND rel_path = ?2",
-                    params![workspace_root, rel_path],
-                )?;
+                delete_code_file_index_rows_tx(tx, workspace_root, &rel_path)?;
                 tx.execute(
                     "DELETE FROM code_files WHERE workspace_root = ?1 AND rel_path = ?2",
                     params![workspace_root, rel_path],
@@ -2598,103 +2278,60 @@ impl Store {
         kind: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CodeSymbolRow>, StoreError> {
-        let sanitized: String = query.chars().filter(|&c| c != '\0').collect();
-        let trimmed = sanitized.trim();
+        let trimmed = sanitize_search_query(query);
         let lim = limit.max(1) as i64;
         self.with_conn(|conn| {
             if trimmed.is_empty() {
-                let mut stmt = conn.prepare(
+                return query_vec(
+                    conn,
                     "SELECT id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature
                      FROM code_symbols
                      WHERE workspace_root = ?1
                        AND (?2 IS NULL OR kind = ?2)
                      ORDER BY rel_path ASC, start_line ASC
                      LIMIT ?3",
-                )?;
-                let rows = stmt
-                    .query_map(params![workspace_root, kind, lim], |r| {
-                        Ok(CodeSymbolRow {
-                            id: r.get(0)?,
-                            workspace_root: r.get(1)?,
-                            rel_path: r.get(2)?,
-                            name: r.get(3)?,
-                            qualified_name: r.get(4)?,
-                            kind: r.get(5)?,
-                            language: r.get(6)?,
-                            start_line: r.get(7)?,
-                            end_line: r.get(8)?,
-                            signature: r.get(9)?,
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                return Ok(rows);
+                    params![workspace_root, kind, lim],
+                    row_to_code_symbol,
+                );
             }
-
-            let mut out = Vec::new();
-            if let Some(fts_query) = build_fts5_or_query(trimmed) {
-                let mut stmt = conn.prepare(
-                    "SELECT s.id, s.workspace_root, s.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature
-                     FROM code_symbols_fts f
-                     JOIN code_symbols s ON s.id = f.id
-                     WHERE code_symbols_fts MATCH ?1
-                       AND s.workspace_root = ?2
-                       AND (?3 IS NULL OR s.kind = ?3)
-                     ORDER BY bm25(code_symbols_fts) ASC, s.rel_path ASC, s.start_line ASC
-                     LIMIT ?4",
-                )?;
-                let rows = stmt.query_map(params![fts_query, workspace_root, kind, lim], |r| {
-                    Ok(CodeSymbolRow {
-                        id: r.get(0)?,
-                        workspace_root: r.get(1)?,
-                        rel_path: r.get(2)?,
-                        name: r.get(3)?,
-                        qualified_name: r.get(4)?,
-                        kind: r.get(5)?,
-                        language: r.get(6)?,
-                        start_line: r.get(7)?,
-                        end_line: r.get(8)?,
-                        signature: r.get(9)?,
-                    })
-                })?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-
             // Substring fallback handles partial identifier prefixes (e.g. `parse_st`) and CJK.
-            if out.is_empty() {
-                let like_pat = escape_like_pattern(trimmed);
-                let mut stmt = conn.prepare(
-                    "SELECT id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature
-                     FROM code_symbols
-                     WHERE workspace_root = ?1
-                       AND (?2 IS NULL OR kind = ?2)
-                       AND (name LIKE ?3 ESCAPE '\\'
-                            OR qualified_name LIKE ?3 ESCAPE '\\'
-                            OR signature LIKE ?3 ESCAPE '\\'
-                            OR rel_path LIKE ?3 ESCAPE '\\')
-                     ORDER BY rel_path ASC, start_line ASC
-                     LIMIT ?4",
-                )?;
-                let rows = stmt.query_map(params![workspace_root, kind, like_pat, lim], |r| {
-                    Ok(CodeSymbolRow {
-                        id: r.get(0)?,
-                        workspace_root: r.get(1)?,
-                        rel_path: r.get(2)?,
-                        name: r.get(3)?,
-                        qualified_name: r.get(4)?,
-                        kind: r.get(5)?,
-                        language: r.get(6)?,
-                        start_line: r.get(7)?,
-                        end_line: r.get(8)?,
-                        signature: r.get(9)?,
-                    })
-                })?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-            Ok(out)
+            run_fts_with_like_fallback(
+                conn,
+                &trimmed,
+                true,
+                |c, fts_query| {
+                    query_vec(
+                        c,
+                        "SELECT s.id, s.workspace_root, s.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature
+                         FROM code_symbols_fts f
+                         JOIN code_symbols s ON s.id = f.id
+                         WHERE code_symbols_fts MATCH ?1
+                           AND s.workspace_root = ?2
+                           AND (?3 IS NULL OR s.kind = ?3)
+                         ORDER BY bm25(code_symbols_fts) ASC, s.rel_path ASC, s.start_line ASC
+                         LIMIT ?4",
+                        params![fts_query, workspace_root, kind, lim],
+                        row_to_code_symbol,
+                    )
+                },
+                |c, like_pat| {
+                    query_vec(
+                        c,
+                        "SELECT id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature
+                         FROM code_symbols
+                         WHERE workspace_root = ?1
+                           AND (?2 IS NULL OR kind = ?2)
+                           AND (name LIKE ?3 ESCAPE '\\'
+                                OR qualified_name LIKE ?3 ESCAPE '\\'
+                                OR signature LIKE ?3 ESCAPE '\\'
+                                OR rel_path LIKE ?3 ESCAPE '\\')
+                         ORDER BY rel_path ASC, start_line ASC
+                         LIMIT ?4",
+                        params![workspace_root, kind, like_pat, lim],
+                        row_to_code_symbol,
+                    )
+                },
+            )
         })
     }
 
@@ -2704,28 +2341,7 @@ impl Store {
         from_symbol: &str,
         limit: usize,
     ) -> Result<Vec<CodeEdgeRow>, StoreError> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind
-                 FROM code_edges
-                 WHERE workspace_root = ?1 AND from_symbol = ?2
-                 ORDER BY rel_path ASC, line ASC
-                 LIMIT ?3",
-            )?;
-            let rows = stmt
-                .query_map(params![workspace_root, from_symbol, limit.max(1) as i64], |r| {
-                    Ok(CodeEdgeRow {
-                        workspace_root: r.get(0)?,
-                        from_symbol: r.get(1)?,
-                        to_symbol: r.get(2)?,
-                        rel_path: r.get(3)?,
-                        line: r.get(4)?,
-                        edge_kind: r.get(5)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
+        self.list_code_edges(workspace_root, "from_symbol", from_symbol, limit)
     }
 
     pub fn list_code_edges_to(
@@ -2734,27 +2350,30 @@ impl Store {
         to_symbol: &str,
         limit: usize,
     ) -> Result<Vec<CodeEdgeRow>, StoreError> {
+        self.list_code_edges(workspace_root, "to_symbol", to_symbol, limit)
+    }
+
+    fn list_code_edges(
+        &self,
+        workspace_root: &str,
+        column: &str,
+        symbol: &str,
+        limit: usize,
+    ) -> Result<Vec<CodeEdgeRow>, StoreError> {
+        let sql = format!(
+            "SELECT workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind
+             FROM code_edges
+             WHERE workspace_root = ?1 AND {column} = ?2
+             ORDER BY rel_path ASC, line ASC
+             LIMIT ?3"
+        );
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind
-                 FROM code_edges
-                 WHERE workspace_root = ?1 AND to_symbol = ?2
-                 ORDER BY rel_path ASC, line ASC
-                 LIMIT ?3",
-            )?;
-            let rows = stmt
-                .query_map(params![workspace_root, to_symbol, limit.max(1) as i64], |r| {
-                    Ok(CodeEdgeRow {
-                        workspace_root: r.get(0)?,
-                        from_symbol: r.get(1)?,
-                        to_symbol: r.get(2)?,
-                        rel_path: r.get(3)?,
-                        line: r.get(4)?,
-                        edge_kind: r.get(5)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+            query_vec(
+                conn,
+                &sql,
+                params![workspace_root, symbol, limit.max(1) as i64],
+                row_to_code_edge,
+            )
         })
     }
 
@@ -2789,40 +2408,27 @@ impl Store {
     /// Atomically snapshot the live database (including active WAL frames) using `VACUUM INTO`
     /// into a sibling temp file, then atomically rename over `destination` on success.
     pub fn backup_to(&self, destination: &Path) -> Result<(), StoreError> {
-        if let Some(parent) = destination.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let mut nonce = [0u8; 8];
-        getrandom::getrandom(&mut nonce)
-            .map_err(|e| StoreError::Other(format!("csprng failed: {e}")))?;
-        let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-        let tmp_dest = std::path::PathBuf::from(format!("{}.tmp.{hex}", destination.display()));
+        ensure_parent_dir(destination)?;
+        let tmp_dest = temp_sibling_path(destination, "tmp")?;
         let tmp_str = tmp_dest
             .to_str()
             .ok_or_else(|| StoreError::Other("non-UTF8 backup destination path".into()))?;
-        let res = self.with_conn(|conn| {
-            conn.execute("VACUUM INTO ?1", params![tmp_str])?;
+        let res: Result<(), StoreError> = (|| {
+            self.with_conn(|conn| {
+                conn.execute("VACUUM INTO ?1", params![tmp_str])?;
+                Ok(())
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp_dest, std::fs::Permissions::from_mode(0o600))?;
+            }
+            std::fs::rename(&tmp_dest, destination)?;
             Ok(())
-        });
+        })();
         if let Err(e) = res {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(e);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(e) =
-                std::fs::set_permissions(&tmp_dest, std::fs::Permissions::from_mode(0o600))
-            {
-                let _ = std::fs::remove_file(&tmp_dest);
-                return Err(StoreError::Io(e));
-            }
-        }
-        if let Err(e) = std::fs::rename(&tmp_dest, destination) {
-            let _ = std::fs::remove_file(&tmp_dest);
-            return Err(StoreError::Io(e));
         }
         Ok(())
     }
@@ -2836,16 +2442,8 @@ impl Store {
                 backup_path.display()
             )));
         }
-        if let Some(parent) = dest_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let mut nonce = [0u8; 8];
-        getrandom::getrandom(&mut nonce)
-            .map_err(|e| StoreError::Other(format!("csprng failed: {e}")))?;
-        let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-        let tmp_dest = std::path::PathBuf::from(format!("{}.restore.{hex}", dest_path.display()));
+        ensure_parent_dir(dest_path)?;
+        let tmp_dest = temp_sibling_path(dest_path, "restore")?;
         if let Err(e) = std::fs::copy(backup_path, &tmp_dest) {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(StoreError::Io(e));
@@ -2856,29 +2454,20 @@ impl Store {
         // keeps `backup_path` completely untouched while running full FTS5 integrity checks).
         let validation: Result<(), StoreError> = (|| {
             let conn = Connection::open_with_flags(&tmp_dest, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let mut stmt = conn.prepare("PRAGMA integrity_check;")?;
-            let results = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
+            let results = query_vec(&conn, "PRAGMA integrity_check;", [], |r| r.get::<_, String>(0))?;
             if results.is_empty() || !results.iter().all(|s| s.eq_ignore_ascii_case("ok")) {
                 return Err(StoreError::Other(format!(
                     "backup integrity_check failed: {}",
                     results.join("; ")
                 )));
             }
-            let app_id: u32 = conn.query_row("PRAGMA application_id;", [], |r| {
-                let v: i64 = r.get(0)?;
-                Ok(v as u32)
-            })?;
+            let app_id = read_pragma_u32(&conn, "PRAGMA application_id;")?;
             if app_id != NOLA_SQLITE_APPLICATION_ID {
                 return Err(StoreError::IncompatibleSchema(format!(
                     "backup has foreign application_id 0x{app_id:08X}"
                 )));
             }
-            let user_ver: u32 = conn.query_row("PRAGMA user_version;", [], |r| {
-                let v: i64 = r.get(0)?;
-                Ok(v as u32)
-            })?;
+            let user_ver = read_pragma_u32(&conn, "PRAGMA user_version;")?;
             if user_ver > NOLA_SQLITE_USER_VERSION {
                 return Err(StoreError::IncompatibleSchema(format!(
                     "backup schema user_version {user_ver} is newer than supported version {NOLA_SQLITE_USER_VERSION}"
@@ -2902,8 +2491,7 @@ impl Store {
             Ok(())
         })();
 
-        let _ = std::fs::remove_file(format!("{}-wal", tmp_dest.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", tmp_dest.display()));
+        remove_sqlite_sidecars(&tmp_dest);
         if let Err(e) = validation {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(e);
@@ -2913,16 +2501,40 @@ impl Store {
             let _ = f.sync_all();
         }
         // Remove stale WAL/SHM sidecars BEFORE and AFTER replacing the database file.
-        let _ = std::fs::remove_file(format!("{}-wal", dest_path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", dest_path.display()));
+        remove_sqlite_sidecars(dest_path);
         if let Err(e) = std::fs::rename(&tmp_dest, dest_path) {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(StoreError::Io(e));
         }
-        let _ = std::fs::remove_file(format!("{}-wal", dest_path.display()));
-        let _ = std::fs::remove_file(format!("{}-shm", dest_path.display()));
+        remove_sqlite_sidecars(dest_path);
         Ok(())
     }
+}
+
+fn sanitize_search_query(query: &str) -> String {
+    query
+        .chars()
+        .filter(|&c| c != '\0')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn run_fts_with_like_fallback<T>(
+    conn: &Connection,
+    trimmed: &str,
+    fallback_on_ascii: bool,
+    run_fts: impl FnOnce(&Connection, String) -> Result<Vec<T>, StoreError>,
+    run_like: impl FnOnce(&Connection, String) -> Result<Vec<T>, StoreError>,
+) -> Result<Vec<T>, StoreError> {
+    let mut out = match build_fts5_or_query(trimmed) {
+        Some(fts_query) => run_fts(conn, fts_query)?,
+        None => Vec::new(),
+    };
+    if out.is_empty() && (fallback_on_ascii || !trimmed.is_ascii()) {
+        out = run_like(conn, escape_like_pattern(trimmed))?;
+    }
+    Ok(out)
 }
 
 fn build_fts5_or_query(trimmed: &str) -> Option<String> {
@@ -2933,21 +2545,51 @@ fn build_fts5_or_query(trimmed: &str) -> Option<String> {
         .take(24)
         .map(|tok| format!("\"{}\"", tok.replace('"', "\"\"")))
         .collect();
-    if tokens.is_empty() {
-        None
+    (!tokens.is_empty()).then(|| tokens.join(" OR "))
+}
+
+fn build_bilingual_fts_query(trimmed: &str, ascii_terms: &[String]) -> Option<String> {
+    let mut fts_tokens: Vec<String> = ascii_terms
+        .iter()
+        .take(20)
+        .map(|tok| {
+            let esc = tok.replace('"', "\"\"");
+            if tok.len() >= 3 && tok.chars().all(|c| c.is_ascii_alphanumeric()) {
+                format!("\"{esc}\"*")
+            } else {
+                format!("\"{esc}\"")
+            }
+        })
+        .collect();
+    // Include up to 4 raw non-ASCII whitespace segments so exact CJK terms also hit FTS5.
+    for seg in trimmed
+        .split_whitespace()
+        .filter(|s| !s.is_ascii() && !s.is_empty())
+        .take(4)
+    {
+        fts_tokens.push(format!("\"{}\"", seg.replace('"', "\"\"")));
+    }
+    (!fts_tokens.is_empty()).then(|| fts_tokens.join(" OR "))
+}
+
+fn bm25_to_normalized_score(bm25_raw: f64) -> f64 {
+    // SQLite FTS5 bm25() is negative (more negative = stronger match).
+    let mag = (-bm25_raw).max(0.0);
+    (mag / (mag + 3.0)).clamp(0.18, 1.0)
+}
+
+fn fuse_bilingual_scores(fts_score: f64, overlap: f64) -> f64 {
+    if fts_score > 0.0 && overlap > 0.0 {
+        (fts_score.max(overlap) + 0.25 * fts_score.min(overlap)).min(1.0)
+    } else if overlap > 0.0 {
+        overlap
     } else {
-        Some(tokens.join(" OR "))
+        fts_score * 0.65
     }
 }
 
 fn escape_like_pattern(trimmed: &str) -> String {
-    format!(
-        "%{}%",
-        trimmed
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    )
+    format!("%{}%", escape_sql_like(trimmed))
 }
 
 fn extract_searchable_event_text(payload: &Value) -> String {
@@ -3012,9 +2654,71 @@ fn extract_searchable_event_text(payload: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nola_types::GoalRecord;
-    use nola_types::GoalStatus;
+    use nola_types::{GoalRecord, GoalStatus};
     use serde_json::json;
+
+    fn test_session(id: &str, title: &str, ws: &str, ts: i64) -> Session {
+        Session {
+            id: id.into(), title: title.into(), workspace_root: ws.into(),
+            model_connection: None, model_id: None, created_at_ms: ts, updated_at_ms: ts,
+        }
+    }
+
+    fn test_memory(id: &str, ns: &str, title: &str, content: &str, tags: &[&str], created: i64, updated: i64) -> MemoryItem {
+        MemoryItem {
+            id: id.into(), namespace: ns.into(), title: title.into(), content: content.into(),
+            tags: tags.iter().map(|s| (*s).to_string()).collect(),
+            created_at_ms: created, updated_at_ms: updated,
+        }
+    }
+
+    fn test_goal(id: &str, title: &str, objective: &str, ws: &str, notes: &[&str], created: i64, updated: i64) -> GoalRecord {
+        GoalRecord {
+            id: id.into(), title: title.into(), objective: objective.into(), workspace_root: ws.into(),
+            status: GoalStatus::Running, progress_notes: notes.iter().map(|s| (*s).to_string()).collect(),
+            created_at_ms: created, updated_at_ms: updated,
+        }
+    }
+
+    fn test_chunk(id: &str, source_id: &str, path: &str, chunk_index: i64, content: &str, sha256: &str, updated_at_ms: i64) -> DocChunkRecord {
+        DocChunkRecord {
+            id: id.into(), source_id: source_id.into(), path: path.into(), chunk_index,
+            content: content.into(), sha256: sha256.into(), updated_at_ms,
+        }
+    }
+
+    fn test_sync_change(id: &str, scope: &str, entity_kind: &str, entity_id: &str, created_at_ms: i64) -> SyncChangeRecord {
+        SyncChangeRecord {
+            id: id.into(), scope: scope.into(), entity_kind: entity_kind.into(), entity_id: entity_id.into(),
+            payload_json: r#"{"op":"upsert"}"#.into(), created_at_ms, resolved: false,
+        }
+    }
+
+    fn test_code_file(ws: &str, rel_path: &str, sha256: &str, line_count: i64, ts: i64) -> CodeFileRow {
+        CodeFileRow {
+            workspace_root: ws.into(), rel_path: rel_path.into(), sha256: sha256.into(),
+            language: "rust".into(), line_count, updated_at_ms: ts,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn test_code_symbol(ws: &str, rel_path: &str, name: &str, qualified_name: &str, kind: &str, start_line: i64, end_line: i64, signature: &str) -> CodeSymbolRow {
+        CodeSymbolRow {
+            id: format!("sym:{name}"), workspace_root: ws.into(), rel_path: rel_path.into(),
+            name: name.into(), qualified_name: qualified_name.into(), kind: kind.into(),
+            language: "rust".into(), start_line, end_line, signature: signature.into(),
+        }
+    }
+
+    fn seed_schema_db(path: &Path, user_version: u32) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA application_id = {NOLA_SQLITE_APPLICATION_ID};
+             PRAGMA user_version = {user_version};
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);"
+        ))
+        .unwrap();
+    }
 
     #[test]
     fn per_scope_event_pruning_never_evicts_quiet_scopes_and_signals_resync() {
@@ -3067,30 +2771,29 @@ mod tests {
         let store = Store::open(&db_path).unwrap();
 
         store
-            .upsert_memory(&MemoryItem {
-                id: "m1".into(),
-                namespace: "project".into(),
-                title: "KV cache stability".into(),
-                content: "Never emit mid-conversation system role messages".into(),
-                tags: vec!["llm".into(), "cache".into()],
-                created_at_ms: 1,
-                updated_at_ms: 2,
-            })
+            .upsert_memory(&test_memory(
+                "m1",
+                "project",
+                "KV cache stability",
+                "Never emit mid-conversation system role messages",
+                &["llm", "cache"],
+                1,
+                2,
+            ))
             .unwrap();
         let hits = store.search_memory("KV cache", Some("project"), 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "m1");
 
-        let goal = GoalRecord {
-            id: "g1".into(),
-            title: "Ship v2".into(),
-            objective: "Lean 8-crate rewrite".into(),
-            workspace_root: "/tmp/ws".into(),
-            status: GoalStatus::Running,
-            progress_notes: vec!["nola-store done".into()],
-            created_at_ms: 10,
-            updated_at_ms: 20,
-        };
+        let goal = test_goal(
+            "g1",
+            "Ship v2",
+            "Lean 8-crate rewrite",
+            "/tmp/ws",
+            &["nola-store done"],
+            10,
+            20,
+        );
         store.put_module_record("goal", &goal.id, &goal).unwrap();
         let loaded: GoalRecord = store.get_module_record("goal", "g1").unwrap().unwrap();
         assert_eq!(loaded, goal);
@@ -3161,16 +2864,7 @@ mod tests {
     #[test]
     fn list_module_records_skips_corrupt_rows_and_poison_fence_blocks_writes() {
         let store = Store::open_in_memory().unwrap();
-        let good = GoalRecord {
-            id: "g_ok".into(),
-            title: "Valid".into(),
-            objective: "Keep running".into(),
-            workspace_root: "/tmp".into(),
-            status: GoalStatus::Running,
-            progress_notes: vec![],
-            created_at_ms: 1,
-            updated_at_ms: 2,
-        };
+        let good = test_goal("g_ok", "Valid", "Keep running", "/tmp", &[], 1, 2);
         store.put_module_record("goal", &good.id, &good).unwrap();
         // Inject one incompatible/corrupt JSON row under the same kind
         store
@@ -3205,20 +2899,14 @@ mod tests {
     #[test]
     fn delete_session_cleans_kv_append_updates_timestamp_and_cjk_escapes_backslash() {
         let store = Store::open_in_memory().unwrap();
-        store
-            .upsert_session(&Session {
-                id: "s1".into(),
-                title: "Initial".into(),
-                workspace_root: "/tmp".into(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: 100,
-                updated_at_ms: 100,
-            })
-            .unwrap();
-        store.set_kv("session_state:s1", &json!({"ok": true})).unwrap();
-        store.set_kv("todos:s1", &json!({"todos": []})).unwrap();
-        store.set_kv("plan:s1", &json!({"title": "p"})).unwrap();
+        store.upsert_session(&test_session("s1", "Initial", "/tmp", 100)).unwrap();
+        for (k, v) in [
+            ("session_state:s1", json!({"ok": true})),
+            ("todos:s1", json!({"todos": []})),
+            ("plan:s1", json!({"title": "p"})),
+        ] {
+            store.set_kv(k, &v).unwrap();
+        }
 
         let host_reference = "product_setting:web_host_chat_session/";
         for id in ["s1", "s2"] {
@@ -3231,23 +2919,14 @@ mod tests {
 
         store.delete_session("s1").unwrap();
         assert!(store.get_session("s1").unwrap().is_none());
-        assert!(store.get_kv("session_state:s1").unwrap().is_none());
-        assert!(store.get_kv("todos:s1").unwrap().is_none());
-        assert!(store.get_kv("plan:s1").unwrap().is_none());
-        assert!(store.get_kv(&format!("{host_reference}s1")).unwrap().is_none());
+        for k in ["session_state:s1", "todos:s1", "plan:s1", &format!("{host_reference}s1")] {
+            assert!(store.get_kv(k).unwrap().is_none());
+        }
         assert_eq!(store.get_kv(&format!("{host_reference}s2")).unwrap(), Some(json!({"preview": "s2"})));
 
         // CJK LIKE fallback properly escapes backslash before % and _
         store
-            .upsert_memory(&MemoryItem {
-                id: "cjk1".into(),
-                namespace: "default".into(),
-                title: "路径".into(),
-                content: r"测试\foo%bar_baz内容".into(),
-                tags: vec![],
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
+            .upsert_memory(&test_memory("cjk1", "default", "路径", r"测试\foo%bar_baz内容", &[], 1, 1))
             .unwrap();
         let hits = store.search_memory(r"测试\foo%bar_baz", Some("default"), 10).unwrap();
         assert_eq!(hits.len(), 1);
@@ -3261,15 +2940,7 @@ mod tests {
 
         // 1. Legacy v1 database (application_id = NOLA, user_version = 1)
         let v1_path = dir.path().join("legacy_v1.db");
-        {
-            let conn = Connection::open(&v1_path).unwrap();
-            conn.execute_batch(&format!(
-                "PRAGMA application_id = {NOLA_SQLITE_APPLICATION_ID};
-                 PRAGMA user_version = 1;
-                 CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);"
-            ))
-            .unwrap();
-        }
+        seed_schema_db(&v1_path, 1);
         let err = Store::open(&v1_path).err().unwrap();
         assert!(
             matches!(err, StoreError::IncompatibleSchema(_)),
@@ -3278,25 +2949,20 @@ mod tests {
         // Verify v1 DB was NEVER upgraded or modified
         {
             let conn = Connection::open(&v1_path).unwrap();
-            let user_ver: i64 = conn
-                .query_row("PRAGMA user_version;", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(user_ver, 1, "v1 database user_version must remain untouched");
+            assert_eq!(
+                read_pragma_u32(&conn, "PRAGMA user_version;").unwrap(),
+                1,
+                "v1 database user_version must remain untouched"
+            );
         }
 
         // 2. Future schema database (user_version = 99)
         let future_path = dir.path().join("future_v99.db");
-        {
-            let conn = Connection::open(&future_path).unwrap();
-            conn.execute_batch(&format!(
-                "PRAGMA application_id = {NOLA_SQLITE_APPLICATION_ID};
-                 PRAGMA user_version = 99;
-                 CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);"
-            ))
-            .unwrap();
-        }
-        let err = Store::open(&future_path).err().unwrap();
-        assert!(matches!(err, StoreError::IncompatibleSchema(_)));
+        seed_schema_db(&future_path, 99);
+        assert!(matches!(
+            Store::open(&future_path).err().unwrap(),
+            StoreError::IncompatibleSchema(_)
+        ));
 
         // 3. restore_from_backup rejects both v1 and future backups BEFORE overwriting dest_path
         let dest_path = dir.path().join("live_v2.db");
@@ -3304,10 +2970,14 @@ mod tests {
             let live = Store::open(&dest_path).unwrap();
             live.set_kv("sentinel", &json!("intact")).unwrap();
         }
-        let err_v1 = Store::restore_from_backup(&v1_path, &dest_path).unwrap_err();
-        assert!(matches!(err_v1, StoreError::IncompatibleSchema(_)));
-        let err_v99 = Store::restore_from_backup(&future_path, &dest_path).unwrap_err();
-        assert!(matches!(err_v99, StoreError::IncompatibleSchema(_)));
+        assert!(matches!(
+            Store::restore_from_backup(&v1_path, &dest_path).unwrap_err(),
+            StoreError::IncompatibleSchema(_)
+        ));
+        assert!(matches!(
+            Store::restore_from_backup(&future_path, &dest_path).unwrap_err(),
+            StoreError::IncompatibleSchema(_)
+        ));
 
         // Verify live_v2.db was untouched
         let reopened = Store::open(&dest_path).unwrap();
@@ -3317,17 +2987,7 @@ mod tests {
     #[test]
     fn events_fts_search_recall_cjk_pruning_truncation_and_session_delete() {
         let store = Store::open_in_memory().unwrap();
-        store
-            .upsert_session(&Session {
-                id: "s1".into(),
-                title: "Main".into(),
-                workspace_root: "/ws".into(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
-            .unwrap();
+        store.upsert_session(&test_session("s1", "Main", "/ws", 1)).unwrap();
 
         let e1 = store
             .append_event(
@@ -3463,24 +3123,8 @@ mod tests {
             Some("cur-200")
         );
 
-        let c1 = SyncChangeRecord {
-            id: "chg-1".into(),
-            scope: "memory".into(),
-            entity_kind: "memory_item".into(),
-            entity_id: "m1".into(),
-            payload_json: r#"{"op":"upsert"}"#.into(),
-            created_at_ms: 10,
-            resolved: false,
-        };
-        let c2 = SyncChangeRecord {
-            id: "chg-2".into(),
-            scope: "sessions".into(),
-            entity_kind: "session".into(),
-            entity_id: "s1".into(),
-            payload_json: r#"{"op":"upsert"}"#.into(),
-            created_at_ms: 20,
-            resolved: false,
-        };
+        let c1 = test_sync_change("chg-1", "memory", "memory_item", "m1", 10);
+        let c2 = test_sync_change("chg-2", "sessions", "session", "s1", 20);
         store.record_sync_change(&c1).unwrap();
         store.record_sync_change(&c2).unwrap();
 
@@ -3502,24 +3146,8 @@ mod tests {
             .replace_source_chunks(
                 "src-a",
                 &[
-                    DocChunkRecord {
-                        id: "c1".into(),
-                        source_id: "src-a".into(),
-                        path: "docs/architecture.md".into(),
-                        chunk_index: 0,
-                        content: "Nola uses SQLite WAL with FTS5 BM25 ranking".into(),
-                        sha256: "aaa".into(),
-                        updated_at_ms: 100,
-                    },
-                    DocChunkRecord {
-                        id: "c2".into(),
-                        source_id: "src-a".into(),
-                        path: "docs/zh.md".into(),
-                        chunk_index: 1,
-                        content: "文档检索支持中文子串回退策略".into(),
-                        sha256: "bbb".into(),
-                        updated_at_ms: 101,
-                    },
+                    test_chunk("c1", "src-a", "docs/architecture.md", 0, "Nola uses SQLite WAL with FTS5 BM25 ranking", "aaa", 100),
+                    test_chunk("c2", "src-a", "docs/zh.md", 1, "文档检索支持中文子串回退策略", "bbb", 101),
                 ],
             )
             .unwrap();
@@ -3528,37 +3156,23 @@ mod tests {
         store
             .replace_source_chunks(
                 "src-b",
-                &[DocChunkRecord {
-                    id: "c3".into(),
-                    source_id: "src-b".into(),
-                    path: "notes/wal.md".into(),
-                    chunk_index: 0,
-                    content: "SQLite WAL notes from source B".into(),
-                    sha256: "ccc".into(),
-                    updated_at_ms: 102,
-                }],
+                &[test_chunk("c3", "src-b", "notes/wal.md", 0, "SQLite WAL notes from source B", "ccc", 102)],
             )
             .unwrap();
 
         let all_hits = store.search_doc_chunks(None, "SQLite WAL", 10).unwrap();
         assert_eq!(all_hits.len(), 2);
 
-        let only_a = store
-            .search_doc_chunks(Some(&["src-a".to_string()]), "SQLite WAL", 10)
-            .unwrap();
+        let src_a = ["src-a".to_string()];
+        let only_a = store.search_doc_chunks(Some(&src_a), "SQLite WAL", 10).unwrap();
         assert_eq!(only_a.len(), 1);
         assert_eq!(only_a[0].id, "c1");
 
         // Explicit empty source_ids filter returns empty
-        assert!(store
-            .search_doc_chunks(Some(&[]), "SQLite WAL", 10)
-            .unwrap()
-            .is_empty());
+        assert!(store.search_doc_chunks(Some(&[]), "SQLite WAL", 10).unwrap().is_empty());
 
         // CJK LIKE fallback
-        let cjk = store
-            .search_doc_chunks(Some(&["src-a".to_string()]), "中文子串回退", 10)
-            .unwrap();
+        let cjk = store.search_doc_chunks(Some(&src_a), "中文子串回退", 10).unwrap();
         assert_eq!(cjk.len(), 1);
         assert_eq!(cjk[0].id, "c2");
 
@@ -3566,35 +3180,15 @@ mod tests {
         store
             .replace_source_chunks(
                 "src-a",
-                &[DocChunkRecord {
-                    id: "c4".into(),
-                    source_id: "src-a".into(),
-                    path: "docs/new.md".into(),
-                    chunk_index: 0,
-                    content: "Brand new replacement document".into(),
-                    sha256: "ddd".into(),
-                    updated_at_ms: 200,
-                }],
+                &[test_chunk("c4", "src-a", "docs/new.md", 0, "Brand new replacement document", "ddd", 200)],
             )
             .unwrap();
-        assert!(store
-            .search_doc_chunks(Some(&["src-a".to_string()]), "BM25", 10)
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            store
-                .search_doc_chunks(Some(&["src-a".to_string()]), "replacement", 10)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert!(store.search_doc_chunks(Some(&src_a), "BM25", 10).unwrap().is_empty());
+        assert_eq!(store.search_doc_chunks(Some(&src_a), "replacement", 10).unwrap().len(), 1);
 
         let deleted = store.delete_source_chunks("src-a").unwrap();
         assert_eq!(deleted, 1);
-        assert!(store
-            .search_doc_chunks(Some(&["src-a".to_string()]), "replacement", 10)
-            .unwrap()
-            .is_empty());
+        assert!(store.search_doc_chunks(Some(&src_a), "replacement", 10).unwrap().is_empty());
     }
 
     #[test]
@@ -3602,26 +3196,17 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let ws = "/repo/nola";
 
-        let file1 = CodeFileRow {
-            workspace_root: ws.into(),
-            rel_path: "src/policy.rs".into(),
-            sha256: "hash1".into(),
-            language: "rust".into(),
-            line_count: 120,
-            updated_at_ms: 1000,
-        };
-        let sym1 = CodeSymbolRow {
-            id: "sym:parse_strict".into(),
-            workspace_root: ws.into(),
-            rel_path: "src/policy.rs".into(),
-            name: "parse_strict".into(),
-            qualified_name: "PermissionProfile::parse_strict".into(),
-            kind: "function".into(),
-            language: "rust".into(),
-            start_line: 35,
-            end_line: 44,
-            signature: "pub fn parse_strict(raw: &str) -> Result<Self, String>".into(),
-        };
+        let file1 = test_code_file(ws, "src/policy.rs", "hash1", 120, 1000);
+        let sym1 = test_code_symbol(
+            ws,
+            "src/policy.rs",
+            "parse_strict",
+            "PermissionProfile::parse_strict",
+            "function",
+            35,
+            44,
+            "pub fn parse_strict(raw: &str) -> Result<Self, String>",
+        );
         let edge1 = CodeEdgeRow {
             workspace_root: ws.into(),
             from_symbol: "daemon::handle_mode".into(),
@@ -3634,29 +3219,18 @@ mod tests {
             .replace_code_file_index(&file1, &[sym1.clone()], &[edge1.clone()])
             .unwrap();
 
-        let file2 = CodeFileRow {
-            workspace_root: ws.into(),
-            rel_path: "src/legacy.rs".into(),
-            sha256: "hash2".into(),
-            language: "rust".into(),
-            line_count: 45,
-            updated_at_ms: 1050,
-        };
-        let sym2 = CodeSymbolRow {
-            id: "sym:old_helper".into(),
-            workspace_root: ws.into(),
-            rel_path: "src/legacy.rs".into(),
-            name: "old_helper".into(),
-            qualified_name: "legacy::old_helper".into(),
-            kind: "struct".into(),
-            language: "rust".into(),
-            start_line: 1,
-            end_line: 10,
-            signature: "pub struct old_helper".into(),
-        };
-        store
-            .replace_code_file_index(&file2, &[sym2], &[])
-            .unwrap();
+        let file2 = test_code_file(ws, "src/legacy.rs", "hash2", 45, 1050);
+        let sym2 = test_code_symbol(
+            ws,
+            "src/legacy.rs",
+            "old_helper",
+            "legacy::old_helper",
+            "struct",
+            1,
+            10,
+            "pub struct old_helper",
+        );
+        store.replace_code_file_index(&file2, &[sym2], &[]).unwrap();
 
         let hashes = store.get_code_file_hashes(ws).unwrap();
         assert_eq!(hashes.get("src/policy.rs").map(String::as_str), Some("hash1"));
@@ -3712,85 +3286,69 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store
             .with_write_tx(|tx| {
-                tx.set_kv("tx:k1", &serde_json::json!({"v": 1}))?;
-                tx.put_module_record("tx_kind", "id1", &serde_json::json!({"name": "ok"}))?;
-                assert_eq!(tx.get_kv("tx:k1")?, Some(serde_json::json!({"v": 1})));
+                tx.set_kv("tx:k1", &json!({"v": 1}))?;
+                tx.put_module_record("tx_kind", "id1", &json!({"name": "ok"}))?;
+                assert_eq!(tx.get_kv("tx:k1")?, Some(json!({"v": 1})));
                 Ok(())
             })
             .unwrap();
-        assert_eq!(store.get_kv("tx:k1").unwrap(), Some(serde_json::json!({"v": 1})));
+        assert_eq!(store.get_kv("tx:k1").unwrap(), Some(json!({"v": 1})));
         assert_eq!(
             store.get_module_record::<Value>("tx_kind", "id1").unwrap(),
-            Some(serde_json::json!({"name": "ok"}))
+            Some(json!({"name": "ok"}))
         );
 
         let err: Result<(), StoreError> = store.with_write_tx(|tx| {
-            tx.set_kv("tx:k2", &serde_json::json!({"v": 2}))?;
+            tx.set_kv("tx:k2", &json!({"v": 2}))?;
             tx.delete_kv("tx:k1")?;
             Err(StoreError::Other("abort".into()))
         });
         assert!(err.is_err());
-        assert_eq!(store.get_kv("tx:k1").unwrap(), Some(serde_json::json!({"v": 1})));
+        assert_eq!(store.get_kv("tx:k1").unwrap(), Some(json!({"v": 1})));
         assert_eq!(store.get_kv("tx:k2").unwrap(), None);
     }
 
     #[test]
     fn list_kv_prefix_matches_exact_case_sensitive_prefix_only() {
         let store = Store::open_in_memory().unwrap();
-        store.set_kv("current_run:b", &serde_json::json!({"id": "b"})).unwrap();
-        store.set_kv("current_run:a", &serde_json::json!({"id": "a"})).unwrap();
-        store.set_kv("CURRENT_RUN:upper", &serde_json::json!({"id": "u"})).unwrap();
-        store.set_kv("other:key", &serde_json::json!({"id": "o"})).unwrap();
-
-        let matched = store.list_kv_prefix("current_run:").unwrap();
-        let keys: Vec<String> = matched.into_iter().map(|(k, _)| k).collect();
+        for (k, id) in [
+            ("current_run:b", "b"),
+            ("current_run:a", "a"),
+            ("CURRENT_RUN:upper", "u"),
+            ("other:key", "o"),
+        ] {
+            store.set_kv(k, &json!({"id": id})).unwrap();
+        }
+        let keys: Vec<String> = store
+            .list_kv_prefix("current_run:")
+            .unwrap()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         assert_eq!(keys, vec!["current_run:a", "current_run:b"]);
     }
 
     #[test]
     fn p1_11_session_mutations_advance_global_conversations_projection_cursor() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(
-            store
-                .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
-                .unwrap(),
-            0
-        );
+        let proj_seq = || store.latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE).unwrap();
+        assert_eq!(proj_seq(), 0);
 
-        store
-            .upsert_session(&Session {
-                id: "sess-sync-1".into(),
-                title: "Initial".into(),
-                workspace_root: "/tmp/ws".into(),
-                model_connection: Some("primary".into()),
-                model_id: Some("gpt-5".into()),
-                created_at_ms: 100,
-                updated_at_ms: 100,
-            })
-            .unwrap();
-        let seq_after_upsert = store
-            .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
-            .unwrap();
+        let mut s = test_session("sess-sync-1", "Initial", "/tmp/ws", 100);
+        s.model_connection = Some("primary".into());
+        s.model_id = Some("gpt-5".into());
+        store.upsert_session(&s).unwrap();
+        let seq_after_upsert = proj_seq();
         assert!(seq_after_upsert >= 1);
 
         store
-            .append_event(
-                "sess-sync-1",
-                "chat_user",
-                serde_json::json!({"content": "hello from cli"}),
-                DEFAULT_MAX_EVENTS_PER_SCOPE,
-            )
+            .append_event("sess-sync-1", "chat_user", json!({"content": "hello from cli"}), DEFAULT_MAX_EVENTS_PER_SCOPE)
             .unwrap();
-        let seq_after_event = store
-            .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
-            .unwrap();
+        let seq_after_event = proj_seq();
         assert!(seq_after_event > seq_after_upsert);
 
         store.delete_session("sess-sync-1").unwrap();
-        let seq_after_delete = store
-            .latest_event_sequence(CONVERSATIONS_PROJECTION_SCOPE)
-            .unwrap();
-        assert!(seq_after_delete > seq_after_event);
+        assert!(proj_seq() > seq_after_event);
     }
 
     #[test]
@@ -3798,83 +3356,71 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         // Initial write expecting revision 0 succeeds and stores revision 1.
         assert!(store
-            .set_kv_cas_json_revision(
-                "session_state:s-cas",
-                &serde_json::json!({"revision": 1, "history": ["turn1"]}),
-                Some(0),
-            )
+            .set_kv_cas_json_revision("session_state:s-cas", &json!({"revision": 1, "history": ["turn1"]}), Some(0))
             .unwrap());
-
         // Concurrent writer A expects revision 1 -> succeeds and writes revision 2.
         assert!(store
             .set_kv_cas_json_revision(
                 "session_state:s-cas",
-                &serde_json::json!({"revision": 2, "history": ["turn1", "turn2-winner"]}),
+                &json!({"revision": 2, "history": ["turn1", "turn2-winner"]}),
                 Some(1),
             )
             .unwrap());
-
         // Stale concurrent writer B still expecting revision 1 -> rejected cleanly!
         assert!(!store
             .set_kv_cas_json_revision(
                 "session_state:s-cas",
-                &serde_json::json!({"revision": 2, "history": ["turn1", "turn2-stale"]}),
+                &json!({"revision": 2, "history": ["turn1", "turn2-stale"]}),
                 Some(1),
             )
             .unwrap());
-
         // Winner's state remains intact.
         let stored = store.get_kv("session_state:s-cas").unwrap().unwrap();
         assert_eq!(stored["revision"], 2);
-        assert_eq!(stored["history"], serde_json::json!(["turn1", "turn2-winner"]));
+        assert_eq!(stored["history"], json!(["turn1", "turn2-winner"]));
     }
 
     #[test]
     fn delete_session_removes_projection_events_and_paired_turn_kv_keys() {
         let store = Store::open_in_memory().unwrap();
         let sid = "sess_del_full";
+        store.upsert_session(&test_session(sid, "To Delete", "/tmp", now_ms())).unwrap();
         store
-            .upsert_session(&Session {
-                id: sid.into(),
-                title: "To Delete".into(),
-                workspace_root: "/tmp".into(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: now_ms(),
-                updated_at_ms: now_ms(),
-            })
+            .append_event(&format!("__proj__:{sid}"), "proj_update", json!({"seq": 1}), 100)
             .unwrap();
-        store
-            .append_event(&format!("__proj__:{sid}"), "proj_update", serde_json::json!({"seq": 1}), 100)
-            .unwrap();
-        store.set_kv(&format!("current_run:{sid}"), &serde_json::json!({"id": "r1"})).unwrap();
-        store.set_kv(&format!("prepared_in_place_resend:{sid}"), &serde_json::json!({"ok": true})).unwrap();
-        store.set_kv(&format!("prepared_edited_resend:{sid}"), &serde_json::json!({"ok": true})).unwrap();
-        store.set_kv(&format!("exact_run_invocation:{sid}:inv1"), &serde_json::json!({"ok": true})).unwrap();
-        store.set_kv(&format!("msg_admission:{sid}:m1"), &serde_json::json!({"ok": true})).unwrap();
-        store.set_kv(&format!("session_draft:{sid}"), &serde_json::json!({"draft_text": "hi"})).unwrap();
-        store.set_kv(&format!("session_meta:{sid}"), &serde_json::json!({"permissionProfile": "cautious"})).unwrap();
-        store.set_kv(&format!("plan_mode:{sid}"), &serde_json::json!(true)).unwrap();
-        store.set_kv(&format!("conv_perm:{sid}"), &serde_json::json!("cautious")).unwrap();
-        store.set_kv(&format!("conv_settings:{sid}"), &serde_json::json!("{}")).unwrap();
+        let session_kv_entries = [
+            (format!("current_run:{sid}"), json!({"id": "r1"})),
+            (format!("prepared_in_place_resend:{sid}"), json!({"ok": true})),
+            (format!("prepared_edited_resend:{sid}"), json!({"ok": true})),
+            (format!("exact_run_invocation:{sid}:inv1"), json!({"ok": true})),
+            (format!("msg_admission:{sid}:m1"), json!({"ok": true})),
+            (format!("session_draft:{sid}"), json!({"draft_text": "hi"})),
+            (format!("session_meta:{sid}"), json!({"permissionProfile": "cautious"})),
+            (format!("plan_mode:{sid}"), json!(true)),
+            (format!("conv_perm:{sid}"), json!("cautious")),
+            (format!("conv_settings:{sid}"), json!("{}")),
+        ];
+        for (k, v) in &session_kv_entries {
+            store.set_kv(k, v).unwrap();
+        }
         let nested_receipt = format!("msg_admission:{sid}:sibling:m1");
-        store.set_kv(&nested_receipt, &serde_json::json!({"conversation_id":format!("{sid}:sibling")})).unwrap();
+        store.set_kv(&nested_receipt, &json!({"conversation_id":format!("{sid}:sibling")})).unwrap();
         // Unrelated session key must survive
-        store.set_kv("msg_admission:other_sess:m1", &serde_json::json!({"keep": true})).unwrap();
+        store.set_kv("msg_admission:other_sess:m1", &json!({"keep": true})).unwrap();
 
         for (owner, run) in [(sid, "r1"), ("other_sess", "r2")] {
-            let identity = serde_json::json!({"conversation_id":owner,"submission_id":run,"run_id":run,"client_id":"phone"});
-            store.set_kv(&format!("remote_sub_server_receipt:{owner}:{run}"), &serde_json::json!({"identity":identity})).unwrap();
-            store.set_kv(&format!("source_submission:h:phone:{owner}:{run}"), &serde_json::json!({"identity":identity,"request_digest":"shared"})).unwrap();
-            store.set_kv(&format!("assistant_journal_content:{owner}:{run}:p:text"), &serde_json::json!({"text":"saved output"})).unwrap();
-            store.put_module_record("assistant_journal_part", &format!("{owner}:{run}:p"), &serde_json::json!({"identity":identity})).unwrap();
-            store.set_kv(&format!("run_admissions:{owner}:{run}"), &serde_json::json!([{"identity":identity,"user_text":"saved input"}])).unwrap();
-            store.set_kv(&format!("paired_latest:{owner}:phone"), &serde_json::json!(run)).unwrap();
+            let identity = json!({"conversation_id":owner,"submission_id":run,"run_id":run,"client_id":"phone"});
+            store.set_kv(&format!("remote_sub_server_receipt:{owner}:{run}"), &json!({"identity":identity})).unwrap();
+            store.set_kv(&format!("source_submission:h:phone:{owner}:{run}"), &json!({"identity":identity,"request_digest":"shared"})).unwrap();
+            store.set_kv(&format!("assistant_journal_content:{owner}:{run}:p:text"), &json!({"text":"saved output"})).unwrap();
+            store.put_module_record("assistant_journal_part", &format!("{owner}:{run}:p"), &json!({"identity":identity})).unwrap();
+            store.set_kv(&format!("run_admissions:{owner}:{run}"), &json!([{"identity":identity,"user_text":"saved input"}])).unwrap();
+            store.set_kv(&format!("paired_latest:{owner}:phone"), &json!(run)).unwrap();
         }
-        store.set_kv("source_submission_req:shared", &serde_json::json!({"text":"shared request"})).unwrap();
-        let task = serde_json::json!({"parent_session_id":sid, "session_id":"child"});
+        store.set_kv("source_submission_req:shared", &json!({"text":"shared request"})).unwrap();
+        let task = json!({"parent_session_id":sid, "session_id":"child"});
         store.put_module_record("durable_task", "worker", &task).unwrap();
-        store.set_kv("session_draft:child", &serde_json::json!({"draft_text":"keep on rollback"})).unwrap();
+        store.set_kv("session_draft:child", &json!({"draft_text":"keep on rollback"})).unwrap();
         store.with_conn(|conn| Ok(conn.execute_batch(
             "CREATE TEMP TRIGGER reject_child_delete BEFORE DELETE ON kv WHEN OLD.key='session_draft:child'
              BEGIN SELECT RAISE(ABORT,'injected failure'); END;"
@@ -3898,16 +3444,9 @@ mod tests {
         assert!(store.get_kv("source_submission_req:shared").unwrap().is_some());
         assert_eq!(store.latest_event_sequence(&format!("__proj__:{sid}")).unwrap(), 0);
         assert!(store.read_event_range(&format!("__proj__:{sid}"), 0, 10).unwrap().is_empty());
-        assert!(store.get_kv(&format!("current_run:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("prepared_in_place_resend:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("prepared_edited_resend:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("exact_run_invocation:{sid}:inv1")).unwrap().is_none());
-        assert!(store.get_kv(&format!("msg_admission:{sid}:m1")).unwrap().is_none());
-        assert!(store.get_kv(&format!("session_draft:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("session_meta:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("plan_mode:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("conv_perm:{sid}")).unwrap().is_none());
-        assert!(store.get_kv(&format!("conv_settings:{sid}")).unwrap().is_none());
+        for (k, _) in &session_kv_entries {
+            assert!(store.get_kv(k).unwrap().is_none(), "{k}");
+        }
         assert!(store.get_kv("msg_admission:other_sess:m1").unwrap().is_some());
         store.delete_session("other_sess").unwrap();
         assert!(store.get_kv("source_submission_req:shared").unwrap().is_none());
@@ -3951,25 +3490,25 @@ mod tests {
     #[test]
     fn list_kv_prefix_matches_exact_boundaries_and_schema_indexes_exist() {
         let store = Store::open_in_memory().unwrap();
-        let entries = [
-            ("prefi", serde_json::json!(0)),
-            ("prefix", serde_json::json!(1)),
-            ("prefix:a", serde_json::json!(2)),
-            ("prefix:z", serde_json::json!(3)),
-            ("prefix;", serde_json::json!(4)),
-            ("prefix\u{7f}", serde_json::json!(5)),
-            ("prefix\u{7f}sub", serde_json::json!(6)),
-            ("prefix\u{80}", serde_json::json!(7)),
-            ("prefix\u{ff}", serde_json::json!(8)),
-            ("prefix\u{ff}tail", serde_json::json!(9)),
-            ("prefix\u{100}", serde_json::json!(10)),
-            ("prefiy", serde_json::json!(11)),
-            ("中文:1", serde_json::json!(12)),
-            ("中\u{6588}:1", serde_json::json!(13)),
-            ("\u{10FFFF}a", serde_json::json!(14)),
+        let keys = [
+            "prefi",
+            "prefix",
+            "prefix:a",
+            "prefix:z",
+            "prefix;",
+            "prefix\u{7f}",
+            "prefix\u{7f}sub",
+            "prefix\u{80}",
+            "prefix\u{ff}",
+            "prefix\u{ff}tail",
+            "prefix\u{100}",
+            "prefiy",
+            "中文:1",
+            "中\u{6588}:1",
+            "\u{10FFFF}a",
         ];
-        for (k, v) in &entries {
-            store.set_kv(k, v).unwrap();
+        for (i, k) in keys.iter().enumerate() {
+            store.set_kv(k, &json!(i)).unwrap();
         }
 
         let keys_for = |prefix: &str| -> Vec<String> {
@@ -3981,44 +3520,34 @@ mod tests {
                 .collect()
         };
 
-        assert_eq!(
-            keys_for("prefix:"),
-            vec!["prefix:a".to_string(), "prefix:z".to_string()]
-        );
+        assert_eq!(keys_for("prefix:"), vec!["prefix:a", "prefix:z"]);
         assert_eq!(
             keys_for("prefix"),
             vec![
-                "prefix".to_string(),
-                "prefix:a".to_string(),
-                "prefix:z".to_string(),
-                "prefix;".to_string(),
-                "prefix\u{7f}".to_string(),
-                "prefix\u{7f}sub".to_string(),
-                "prefix\u{80}".to_string(),
-                "prefix\u{ff}".to_string(),
-                "prefix\u{ff}tail".to_string(),
-                "prefix\u{100}".to_string(),
+                "prefix",
+                "prefix:a",
+                "prefix:z",
+                "prefix;",
+                "prefix\u{7f}",
+                "prefix\u{7f}sub",
+                "prefix\u{80}",
+                "prefix\u{ff}",
+                "prefix\u{ff}tail",
+                "prefix\u{100}",
             ]
         );
-        assert_eq!(
-            keys_for("prefix\u{7f}"),
-            vec!["prefix\u{7f}".to_string(), "prefix\u{7f}sub".to_string()]
-        );
-        assert_eq!(
-            keys_for("prefix\u{ff}"),
-            vec!["prefix\u{ff}".to_string(), "prefix\u{ff}tail".to_string()]
-        );
-        assert_eq!(keys_for("中文:"), vec!["中文:1".to_string()]);
-        assert_eq!(keys_for("\u{10FFFF}"), vec!["\u{10FFFF}a".to_string()]);
-        assert_eq!(keys_for("").len(), entries.len());
+        assert_eq!(keys_for("prefix\u{7f}"), vec!["prefix\u{7f}", "prefix\u{7f}sub"]);
+        assert_eq!(keys_for("prefix\u{ff}"), vec!["prefix\u{ff}", "prefix\u{ff}tail"]);
+        assert_eq!(keys_for("中文:"), vec!["中文:1"]);
+        assert_eq!(keys_for("\u{10FFFF}"), vec!["\u{10FFFF}a"]);
+        assert_eq!(keys_for("").len(), keys.len());
 
         store
             .with_conn(|conn| {
-                let user_ver: u32 = conn.query_row("PRAGMA user_version;", [], |r| {
-                    let v: i64 = r.get(0)?;
-                    Ok(v as u32)
-                })?;
-                assert_eq!(user_ver, NOLA_SQLITE_USER_VERSION);
+                assert_eq!(
+                    read_pragma_u32(conn, "PRAGMA user_version;")?,
+                    NOLA_SQLITE_USER_VERSION
+                );
                 for idx in ["idx_sessions_updated_at", "idx_memory_items_ns_updated"] {
                     let exists: bool = conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
@@ -4037,39 +3566,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("mem_cjk.db")).unwrap();
         let ts = now_ms();
-        store
-            .upsert_memory(&MemoryItem {
-                id: "m-sec".into(),
-                namespace: "default".into(),
-                title: "代码审查偏好".into(),
-                content: "进行代码审查时优先指出安全漏洞和并发风险，不要只挑格式问题。".into(),
-                tags: vec!["review".into(), "安全".into()],
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            })
-            .unwrap();
-        store
-            .upsert_memory(&MemoryItem {
-                id: "m-ui".into(),
-                namespace: "default".into(),
-                title: "前端主题偏好".into(),
-                content: "界面统一采用暗黑主题，框架使用 React 19 和 Tailwind。".into(),
-                tags: vec!["ui".into(), "暗黑".into()],
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            })
-            .unwrap();
-        store
-            .upsert_memory(&MemoryItem {
-                id: "m-food".into(),
-                namespace: "default".into(),
-                title: "午餐记录".into(),
-                content: "今天中午吃了牛肉面。".into(),
-                tags: vec![],
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            })
-            .unwrap();
+        for item in [
+            test_memory(
+                "m-sec",
+                "default",
+                "代码审查偏好",
+                "进行代码审查时优先指出安全漏洞和并发风险，不要只挑格式问题。",
+                &["review", "安全"],
+                ts,
+                ts,
+            ),
+            test_memory(
+                "m-ui",
+                "default",
+                "前端主题偏好",
+                "界面统一采用暗黑主题，框架使用 React 19 和 Tailwind。",
+                &["ui", "暗黑"],
+                ts,
+                ts,
+            ),
+            test_memory("m-food", "default", "午餐记录", "今天中午吃了牛肉面。", &[], ts, ts),
+        ] {
+            store.upsert_memory(&item).unwrap();
+        }
 
         // Natural Chinese query without spaces MUST hit security review preference via CJK bigrams!
         let hits = store
@@ -4113,17 +3632,35 @@ fn escape_sql_like(raw: &str) -> String {
         .replace('_', "\\_")
 }
 
-fn build_namespace_filter_sql(
-    namespaces: Option<&[&str]>,
+fn build_filtered_text_params<S: AsRef<str>>(
+    first: String,
+    column: &str,
+    values: Option<&[S]>,
+    trailing_limit: Option<i64>,
+) -> (String, usize, Vec<rusqlite::types::Value>) {
+    let (clause, filter_params) = build_in_filter_sql(column, values, 2);
+    let next_idx = 2 + filter_params.len();
+    let mut vals = Vec::with_capacity(1 + filter_params.len() + usize::from(trailing_limit.is_some()));
+    vals.push(rusqlite::types::Value::Text(first));
+    vals.extend(filter_params);
+    if let Some(lim) = trailing_limit {
+        vals.push(rusqlite::types::Value::Integer(lim));
+    }
+    (clause, next_idx, vals)
+}
+
+fn build_in_filter_sql<S: AsRef<str>>(
+    column: &str,
+    values: Option<&[S]>,
     start_param_idx: usize,
 ) -> (String, Vec<rusqlite::types::Value>) {
-    let Some(list) = namespaces.filter(|l| !l.is_empty()) else {
+    let Some(list) = values.filter(|l| !l.is_empty()) else {
         return (String::new(), Vec::new());
     };
     if list.len() == 1 {
         return (
-            format!(" AND namespace = ?{start_param_idx}"),
-            vec![rusqlite::types::Value::Text(list[0].to_string())],
+            format!(" AND {column} = ?{start_param_idx}"),
+            vec![rusqlite::types::Value::Text(list[0].as_ref().to_string())],
         );
     }
     let placeholders: Vec<String> = (0..list.len())
@@ -4131,10 +3668,10 @@ fn build_namespace_filter_sql(
         .collect();
     let params = list
         .iter()
-        .map(|s| rusqlite::types::Value::Text((*s).to_string()))
+        .map(|s| rusqlite::types::Value::Text(s.as_ref().to_string()))
         .collect();
     (
-        format!(" AND namespace IN ({})", placeholders.join(", ")),
+        format!(" AND {column} IN ({})", placeholders.join(", ")),
         params,
     )
 }
@@ -4154,17 +3691,15 @@ pub fn extract_bilingual_terms(text: &str) -> (Vec<String>, Vec<String>) {
         "不是", "没有", "需要", "想要", "知道", "看看", "觉得", "应该", "这样", "那样",
     ];
 
-    let mut ascii_seen = std::collections::HashSet::new();
+    let mut ascii_seen = HashSet::new();
     let mut ascii_out = Vec::new();
-    let mut cjk_seen = std::collections::HashSet::new();
+    let mut cjk_seen = HashSet::new();
     let mut cjk_out = Vec::new();
 
     let mut cur_ascii = String::new();
     let mut cur_cjk: Vec<char> = Vec::new();
 
-    let flush_ascii = |buf: &mut String,
-                       seen: &mut std::collections::HashSet<String>,
-                       out: &mut Vec<String>| {
+    let flush_ascii = |buf: &mut String, seen: &mut HashSet<String>, out: &mut Vec<String>| {
         if buf.is_empty() {
             return;
         }
@@ -4185,9 +3720,7 @@ pub fn extract_bilingual_terms(text: &str) -> (Vec<String>, Vec<String>) {
         }
     };
 
-    let flush_cjk = |run: &mut Vec<char>,
-                     seen: &mut std::collections::HashSet<String>,
-                     out: &mut Vec<String>| {
+    let flush_cjk = |run: &mut Vec<char>, seen: &mut HashSet<String>, out: &mut Vec<String>| {
         if run.is_empty() {
             return;
         }
@@ -4229,9 +3762,9 @@ pub fn extract_bilingual_terms(text: &str) -> (Vec<String>, Vec<String>) {
 
 /// Bilingual token + CJK 2-gram Jaccard similarity in `[0.0, 1.0]`.
 pub fn bilingual_jaccard(a: &str, b: &str) -> f32 {
-    let to_set = |s: &str| -> std::collections::HashSet<String> {
+    let to_set = |s: &str| -> HashSet<String> {
         let (asc, cjk) = extract_bilingual_terms(s);
-        let mut set = std::collections::HashSet::with_capacity(asc.len() + cjk.len());
+        let mut set = HashSet::with_capacity(asc.len() + cjk.len());
         set.extend(asc);
         set.extend(cjk);
         set

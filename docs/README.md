@@ -7,7 +7,7 @@
 | 软件架构 | [中文](architecture/README.md) · [English](architecture/README.en.md) | 总体设计、所有权、接口、15 个模块与恢复契约 |
 | 跨平台交互 | [设计目录](design/README.md) | 输入、消息、检查器、权限、宿主机、主题与动效 |
 | 平台接入 | [平台目录](platforms/README.md) | macOS、iOS/iPadOS、Android、Web、Windows、CLI，以及 Apple 共用设计 |
-| 可操作原型 | [原型入口](design/prototype/README.md) | 68 场景、220 状态、覆盖清单与浏览器回放 |
+| 跨平台设计 | [设计入口](design/README.md) | 视觉系统、会话交互、检查器与宿主机流程 |
 | 开发与构建 | [工程入口](engineering/README.md) | 环境、测试配置、构建缓存与跨语言规范 |
 | 验收与质量 | [质量入口](quality/README.md) | 证据分层、真实 Host 长任务与原型回放的范围和限制 |
 

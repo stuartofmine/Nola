@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conversation compaction maintenance and auxiliary source/invocation dispatchers.
 
+use crate::json_args::{JsonValueExt, StorageErrExt};
 use nola_store::Store;
 use nola_types::sha256_hex;
 use serde_json::{json, Value};
@@ -8,24 +9,18 @@ use serde_json::{json, Value};
 use super::canonical_json_value;
 
 fn build_compaction_segment_request(state: &Value) -> Result<Value, (&'static str, String)> {
-    let segments = state.get("segments").and_then(|v| v.as_array()).ok_or((
+    let segments = state.arr_any(&["segments"]).ok_or((
         "invalid_argument",
         "compaction state missing segments".into(),
     ))?;
-    let idx = state.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-    let target_tokens = state
-        .get("target_tokens")
-        .and_then(|v| v.as_u64())
+    let idx = state.u64_any(&["index"]).unwrap_or(0) as usize;
+    let target_tokens = state.u64_any(&["target_tokens"])
         .unwrap_or(1024);
-    let instructions = state
-        .get("instructions")
-        .and_then(|v| v.as_str())
+    let instructions = state.str_any(&["instructions"])
         .unwrap_or(
             "Summarize the conversation faithfully while preserving key facts and decisions.",
         );
-    let accumulated = state
-        .get("accumulated")
-        .and_then(|v| v.as_array())
+    let accumulated = state.arr_any(&["accumulated"])
         .cloned()
         .unwrap_or_default();
     if idx >= segments.len() {
@@ -61,12 +56,8 @@ fn build_compaction_segment_request(state: &Value) -> Result<Value, (&'static st
     }
     if let Some(seg) = segments[idx].as_array() {
         for m in seg {
-            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-            let content = m
-                .get("content")
-                .or_else(|| m.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let role = m.str_or(&["role"], "user");
+            let content = m.str_or(&["content", "text"], "");
             messages.push(json!({
                 "role": role,
                 "content": content
@@ -85,27 +76,18 @@ pub(super) fn dispatch_step_compaction_summary(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let step = args.get("step").unwrap_or(args);
-    let step_type = step
-        .get("type")
-        .and_then(|v| v.as_str())
-        .ok_or(("invalid_argument", "missing compaction step 'type'".into()))?;
+    let step_type = step.req_str(&["type"], "invalid_argument", "missing compaction step 'type'")?;
     match step_type {
         "start" => {
-            let msgs = step.get("messages").and_then(|v| v.as_array()).ok_or((
+            let msgs = step.arr_any(&["messages"]).ok_or((
                 "invalid_argument",
                 "missing compaction 'messages' array".into(),
             ))?;
-            let window = step
-                .get("context_window_tokens")
-                .and_then(|v| v.as_u64())
+            let window = step.u64_any(&["context_window_tokens"])
                 .unwrap_or(16_384);
-            let output = step
-                .get("output_tokens")
-                .and_then(|v| v.as_u64())
+            let output = step.u64_any(&["output_tokens"])
                 .unwrap_or(2_048);
-            let target = step
-                .get("target_tokens")
-                .and_then(|v| v.as_u64())
+            let target = step.u64_any(&["target_tokens"])
                 .unwrap_or(1_024);
             if window == 0
                 || output >= window
@@ -118,10 +100,7 @@ pub(super) fn dispatch_step_compaction_summary(
                         .into(),
                 ));
             }
-            let instructions = step
-                .get("instructions")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Summarize the conversation accurately and concisely.");
+            let instructions = step.str_or(&["instructions"], "Summarize the conversation accurately and concisely.");
             if msgs.is_empty() {
                 return Ok(json!({
                     "action": "complete",
@@ -135,11 +114,7 @@ pub(super) fn dispatch_step_compaction_summary(
             let mut current: Vec<Value> = Vec::new();
             let mut cur_tokens: usize = 0;
             for m in msgs {
-                let text = m
-                    .get("content")
-                    .or_else(|| m.get("text"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let text = m.str_or(&["content", "text"], "");
                 let est = nola_types::estimate_text_tokens(text).max(16);
                 if !current.is_empty() && cur_tokens + est > input_budget {
                     segments.push(Value::Array(current));
@@ -166,7 +141,7 @@ pub(super) fn dispatch_step_compaction_summary(
                 .get("state")
                 .cloned()
                 .ok_or(("invalid_argument", "missing compaction 'state'".into()))?;
-            let idx = state.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let idx = state.u64_any(&["index"]).unwrap_or(0) as usize;
             let segments = state
                 .get_mut("segments")
                 .and_then(|v| v.as_array_mut())
@@ -199,17 +174,14 @@ pub(super) fn dispatch_step_compaction_summary(
                 .get("state")
                 .cloned()
                 .ok_or(("invalid_argument", "missing compaction 'state'".into()))?;
-            let summary = step
-                .get("summary")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing compaction 'summary'".into()))?;
+            let summary = step.req_str(&["summary"], "invalid_argument", "missing compaction 'summary'")?;
             if summary.trim().is_empty() {
                 return Err((
                     "invalid_argument",
                     "compaction summary must not be empty".into(),
                 ));
             }
-            let idx = state.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
+            let idx = state.u64_any(&["index"]).unwrap_or(0);
             if let Some(acc) = state.get_mut("accumulated").and_then(|v| v.as_array_mut()) {
                 acc.push(json!(summary));
             }
@@ -227,38 +199,22 @@ pub(super) fn dispatch_evaluate_compaction_maintenance(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let facts = args.get("facts").unwrap_or(args);
-    let summary = facts.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-    let cancelled = facts
-        .get("cancelled")
-        .and_then(|v| v.as_bool())
+    let summary = facts.str_or(&["summary"], "");
+    let cancelled = facts.bool_any(&["cancelled"])
         .unwrap_or(false);
-    let has_tool_calls = facts
-        .get("has_tool_calls")
-        .and_then(|v| v.as_bool())
+    let has_tool_calls = facts.bool_any(&["has_tool_calls"])
         .unwrap_or(false);
-    let output_limited = facts
-        .get("output_limited")
-        .and_then(|v| v.as_bool())
+    let output_limited = facts.bool_any(&["output_limited"])
         .unwrap_or(false);
-    let completed = facts
-        .get("completed")
-        .and_then(|v| v.as_bool())
+    let completed = facts.bool_any(&["completed"])
         .unwrap_or(true);
-    let continuation_count = facts
-        .get("continuation_count")
-        .and_then(|v| v.as_u64())
+    let continuation_count = facts.u64_any(&["continuation_count"])
         .unwrap_or(0);
-    let rewrite_count = facts
-        .get("rewrite_count")
-        .and_then(|v| v.as_u64())
+    let rewrite_count = facts.u64_any(&["rewrite_count"])
         .unwrap_or(0);
-    let can_continue = facts
-        .get("can_continue")
-        .and_then(|v| v.as_bool())
+    let can_continue = facts.bool_any(&["can_continue"])
         .unwrap_or(false);
-    let can_rewrite = facts
-        .get("can_rewrite")
-        .and_then(|v| v.as_bool())
+    let can_rewrite = facts.bool_any(&["can_rewrite"])
         .unwrap_or(false);
     if cancelled || has_tool_calls || summary.trim().is_empty() {
         return Ok(json!({"action": "reject"}));
@@ -292,18 +248,13 @@ pub(super) fn dispatch_load_auxiliary_source_slot(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let owner = args
-        .get("local_owner")
-        .or_else(|| args.get("owner"))
+    let owner = args.val_any(&["local_owner", "owner"])
         .ok_or(("invalid_argument", "missing 'local_owner'".into()))?;
-    let scenario = args
-        .get("scenario")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
+    let scenario = args.str_or(&["scenario"], "default");
     let key = format!("aux_slot:{}:{scenario}", aux_owner_key(owner));
     let found = store
         .get_kv(&key)
-        .map_err(|e| ("storage_error", e.to_string()))?
+        .storage_err()?
         .filter(|v| !v.is_null());
     Ok(found.unwrap_or(Value::Null))
 }
@@ -313,16 +264,10 @@ pub(super) fn dispatch_auxiliary_invocation(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let cmd = args.get("command").unwrap_or(args);
-    let op = cmd.get("type").and_then(|v| v.as_str()).ok_or((
-        "invalid_argument",
-        "missing auxiliary_invocation command 'type'".into(),
-    ))?;
+    let op = cmd.req_str(&["type"], "invalid_argument", "missing auxiliary_invocation command 'type'")?;
     match op {
         "admit" => {
-            let op_id = cmd
-                .get("operation_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'operation_id'".into()))?;
+            let op_id = cmd.req_str(&["operation_id"], "invalid_argument", "missing 'operation_id'")?;
             let key = format!("aux_op:{op_id}");
             if let Ok(Some(existing)) = store.get_kv(&key) {
                 return Ok(existing);
@@ -339,28 +284,22 @@ pub(super) fn dispatch_auxiliary_invocation(
             });
             store
                 .set_kv(&key, &receipt)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(receipt)
         }
         "start_attempt" => {
-            let op_id = cmd
-                .get("operation_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'operation_id'".into()))?;
-            let attempt_id = cmd
-                .get("attempt_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'attempt_id'".into()))?;
+            let op_id = cmd.req_str(&["operation_id"], "invalid_argument", "missing 'operation_id'")?;
+            let attempt_id = cmd.req_str(&["attempt_id"], "invalid_argument", "missing 'attempt_id'")?;
             let key = format!("aux_op:{op_id}");
             let mut rec = store
                 .get_kv(&key)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or((
                     "not_found",
                     format!("auxiliary operation '{op_id}' not found"),
                 ))?;
             let cur_rev = rec["operation"]["revision"].as_i64().unwrap_or(1);
-            if let Some(exp) = cmd.get("expected_revision").and_then(|v| v.as_i64()) {
+            if let Some(exp) = cmd.i64_any(&["expected_revision"]) {
                 if exp != cur_rev {
                     return Err((
                         "revision_conflict",
@@ -390,26 +329,20 @@ pub(super) fn dispatch_auxiliary_invocation(
             rec["dispatch_permitted"] = json!(permitted);
             store
                 .set_kv(&key, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         "record_receipt" => {
-            let op_id = cmd
-                .get("operation_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'operation_id'".into()))?;
+            let op_id = cmd.req_str(&["operation_id"], "invalid_argument", "missing 'operation_id'")?;
             let key = format!("aux_op:{op_id}");
             let mut rec = store
                 .get_kv(&key)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or((
                     "not_found",
                     format!("auxiliary operation '{op_id}' not found"),
                 ))?;
-            let state = cmd
-                .get("state")
-                .and_then(|v| v.as_str())
-                .unwrap_or("succeeded");
+            let state = cmd.str_or(&["state"], "succeeded");
             let usage = cmd
                 .get("usage")
                 .cloned()
@@ -426,18 +359,15 @@ pub(super) fn dispatch_auxiliary_invocation(
             rec["dispatch_permitted"] = json!(false);
             store
                 .set_kv(&key, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         "cancel" => {
-            let op_id = cmd
-                .get("operation_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'operation_id'".into()))?;
+            let op_id = cmd.req_str(&["operation_id"], "invalid_argument", "missing 'operation_id'")?;
             let key = format!("aux_op:{op_id}");
             let mut rec = store
                 .get_kv(&key)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or((
                     "not_found",
                     format!("auxiliary operation '{op_id}' not found"),
@@ -448,7 +378,7 @@ pub(super) fn dispatch_auxiliary_invocation(
             rec["dispatch_permitted"] = json!(false);
             store
                 .set_kv(&key, &rec)
-                .map_err(|e| ("storage_error", e.to_string()))?;
+                .storage_err()?;
             Ok(rec)
         }
         "observe_source" => {
@@ -458,9 +388,7 @@ pub(super) fn dispatch_auxiliary_invocation(
             let obs = cmd
                 .get("observation")
                 .ok_or(("invalid_argument", "missing 'observation'".into()))?;
-            let source_host = obs
-                .get("source_host_id")
-                .and_then(|v| v.as_str())
+            let source_host = obs.str_any(&["source_host_id"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or((
                     "invalid_argument",
@@ -482,9 +410,7 @@ pub(super) fn dispatch_auxiliary_invocation(
                     .or_else(|| receipt_in.get("attempt").and_then(|a| a.get("state")))
                     .and_then(|v| v.as_str())
                     .unwrap_or("running");
-                let attempts_started = receipt_in
-                    .get("attempts_started")
-                    .and_then(|v| v.as_i64())
+                let attempts_started = receipt_in.i64_any(&["attempts_started"])
                     .unwrap_or_else(|| {
                         if receipt_in.get("attempt").is_some_and(|a| !a.is_null()) {
                             1
@@ -515,7 +441,7 @@ pub(super) fn dispatch_auxiliary_invocation(
             let slot_key = format!("aux_slot:{owner_h}:{scenario}");
             if let Ok(Some(prev)) = store.get_kv(&src_key) {
                 let prev_rev = prev["operation"]["revision"].as_i64().unwrap_or(0);
-                let new_rev = op_obj.get("revision").and_then(|v| v.as_i64()).unwrap_or(0);
+                let new_rev = op_obj.i64_any(&["revision"]).unwrap_or(0);
                 if new_rev > 0 && new_rev < prev_rev {
                     return Ok(prev);
                 }
@@ -533,11 +459,8 @@ pub(super) fn dispatch_auxiliary_invocation(
             });
             store
                 .set_kv(&src_key, &receipt)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            if let Some(conv_id) = owner
-                .get("conversation_id")
-                .or_else(|| owner.get("id"))
-                .and_then(|v| v.as_str())
+                .storage_err()?;
+            if let Some(conv_id) = owner.str_any(&["conversation_id", "id"])
                 .filter(|s| !s.trim().is_empty())
             {
                 let idx_key = format!("aux_conv_sources:{conv_id}");
@@ -553,8 +476,8 @@ pub(super) fn dispatch_auxiliary_invocation(
                     "attempt_id": format!("{op_id}:physical")
                 });
                 let exists = refs.iter().any(|r| {
-                    r.get("source_host_id").and_then(|v| v.as_str()) == Some(source_host)
-                        && r.get("operation_id").and_then(|v| v.as_str()) == Some(op_id)
+                    r.str_any(&["source_host_id"]) == Some(source_host)
+                        && r.str_any(&["operation_id"]) == Some(op_id)
                 });
                 if !exists {
                     refs.push(entry);
@@ -567,8 +490,7 @@ pub(super) fn dispatch_auxiliary_invocation(
                     .ok()
                     .flatten()
                     .and_then(|s| {
-                        s.get("operation_id")
-                            .and_then(|v| v.as_str())
+                        s.str_any(&["operation_id"])
                             .map(|x| x == op_id)
                     })
                     .unwrap_or(true);
@@ -593,18 +515,12 @@ pub(super) fn dispatch_auxiliary_invocation(
             let owner = cmd
                 .get("local_owner")
                 .ok_or(("invalid_argument", "missing 'local_owner'".into()))?;
-            let source_host = cmd
-                .get("source_host_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'source_host_id'".into()))?;
-            let op_id = cmd
-                .get("operation_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'operation_id'".into()))?;
+            let source_host = cmd.req_str(&["source_host_id"], "invalid_argument", "missing 'source_host_id'")?;
+            let op_id = cmd.req_str(&["operation_id"], "invalid_argument", "missing 'operation_id'")?;
             let src_key = format!("aux_source:{}:{source_host}:{op_id}", aux_owner_key(owner));
             let found = store
                 .get_kv(&src_key)
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or((
                     "not_found",
                     format!("auxiliary source receipt '{op_id}' not found"),
@@ -612,13 +528,10 @@ pub(super) fn dispatch_auxiliary_invocation(
             Ok(found)
         }
         "inspect" => {
-            let op_id = cmd
-                .get("operation_id")
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'operation_id'".into()))?;
+            let op_id = cmd.req_str(&["operation_id"], "invalid_argument", "missing 'operation_id'")?;
             let found = store
                 .get_kv(&format!("aux_op:{op_id}"))
-                .map_err(|e| ("storage_error", e.to_string()))?
+                .storage_err()?
                 .ok_or((
                     "not_found",
                     format!("auxiliary operation '{op_id}' not found"),
@@ -636,13 +549,8 @@ pub(super) fn dispatch_list_conversation_auxiliary_sources(
     store: &Store,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
-    let conv_id = args
-        .get("conversation_id")
-        .and_then(|v| v.as_str())
-        .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
+    let conv_id = args.req_str(&["conversation_id"], "invalid_argument", "missing 'conversation_id'")?;
+    let limit = args.u64_any(&["limit"])
         .unwrap_or(16)
         .clamp(1, 16) as usize;
     let after_host = args
@@ -657,16 +565,12 @@ pub(super) fn dispatch_list_conversation_auxiliary_sources(
         .unwrap_or_default();
     refs.sort_by(|a, b| {
         let ka = (
-            a.get("source_host_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(""),
-            a.get("operation_id").and_then(|v| v.as_str()).unwrap_or(""),
+            a.str_or(&["source_host_id"], ""),
+            a.str_or(&["operation_id"], ""),
         );
         let kb = (
-            b.get("source_host_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(""),
-            b.get("operation_id").and_then(|v| v.as_str()).unwrap_or(""),
+            b.str_or(&["source_host_id"], ""),
+            b.str_or(&["operation_id"], ""),
         );
         ka.cmp(&kb)
     });
@@ -674,11 +578,8 @@ pub(super) fn dispatch_list_conversation_auxiliary_sources(
         .into_iter()
         .filter(|r| match (after_host, after_op) {
             (Some(ah), Some(ao)) => {
-                let rh = r
-                    .get("source_host_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let ro = r.get("operation_id").and_then(|v| v.as_str()).unwrap_or("");
+                let rh = r.str_or(&["source_host_id"], "");
+                let ro = r.str_or(&["operation_id"], "");
                 (rh, ro) > (ah, ao)
             }
             _ => true,

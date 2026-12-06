@@ -1,4 +1,5 @@
-# The repository root ignores Markdown documentation by default. Terminal-Bench
-# task instructions and reviewer notes are executable benchmark inputs.
+# The repository root ignores Markdown documentation by default.
 !README.md
-!**/*.md
+
+# Re-materializable upstream benchmark tasks (see materialize.py).
+tasks/

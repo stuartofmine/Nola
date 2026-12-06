@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check public documentation paths, local-record isolation and prototype inventory."""
-import json
+"""Check public documentation paths and local-record isolation."""
 from pathlib import Path
 import re
 import subprocess
@@ -51,19 +50,6 @@ def main():
                 errors.append(f'{document.relative_to(ROOT)}: links to local-only records: {destination}')
             elif not target.exists():
                 errors.append(f'{document.relative_to(ROOT)}: missing link: {destination}')
-    for document in (ROOT / 'docs/design/prototype').glob('*.html'):
-        for destination in re.findall(r'(?:src|href)="([^"?#]+)', document.read_text()):
-            url = urlsplit(destination)
-            if url.scheme or not url.path or url.path.startswith('/'):
-                continue
-            if not (document.parent / unquote(url.path)).exists():
-                errors.append(f'{document.relative_to(ROOT)}: missing asset: {destination}')
-    catalog = json.loads((ROOT / 'docs/design/prototype/BUSINESS-SCENARIOS.json').read_text())
-    for scene in catalog['scenarios']:
-        for source in scene['sources']:
-            if source.startswith('Doc/') or not (ROOT / source).is_file():
-                errors.append(f'{scene["id"]}: invalid source path: {source}')
-    subprocess.run(['python3', str(ROOT / 'docs/design/prototype/sync_business_scenarios.py'), '--check'], cwd=ROOT, check=True)
     git = subprocess.run(['git', 'rev-parse', '--is-inside-work-tree'], cwd=ROOT, capture_output=True)
     if git.returncode == 0:
         tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', 'Doc'], cwd=ROOT)
@@ -77,7 +63,7 @@ def main():
                 errors.append(f'Local record is not ignored: {path}')
     if errors:
         raise SystemExit('\n'.join(errors))
-    print(f'Passed: {len(documents)} documents, {links} repository links, prototype assets/sources, and local-record policy')
+    print(f'Passed: {len(documents)} documents, {links} repository links, and local-record policy')
 
 
 if __name__ == '__main__':

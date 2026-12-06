@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Data-source OAuth 2.0 / PKCE authorization flows and callback handling.
 
+use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -52,15 +53,15 @@ pub(super) fn handle_source_oauth_route(
                 .list_records::<Value>("source_account")
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|r| r.get("source").and_then(|v| v.as_str()) == Some("kimi"))
+                .filter(|r| r.str_any(&["source"]) == Some("kimi"))
                 .map(|r| {
-                    let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let id = r.str_or(&["id"], "").to_string();
                     json!({
                         "account_id": id,
-                        "revision": r.get("revision").and_then(|v| v.as_i64()).unwrap_or(1),
-                        "display_name": r.get("display_name").and_then(|v| v.as_str()).unwrap_or("Kimi Code"),
-                        "origin": r.get("origin").and_then(|v| v.as_str()).unwrap_or(""),
-                        "server_id": r.get("server_id").and_then(|v| v.as_str()).unwrap_or("kimi-local")
+                        "revision": r.i64_any(&["revision"]).unwrap_or(1),
+                        "display_name": r.str_or(&["display_name"], "Kimi Code"),
+                        "origin": r.str_or(&["origin"], ""),
+                        "server_id": r.str_or(&["server_id"], "kimi-local")
                     })
                 })
                 .collect();
@@ -71,37 +72,28 @@ pub(super) fn handle_source_oauth_route(
                 .list_records::<Value>("source_account")
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|r| r.get("source").and_then(|v| v.as_str()) == Some("opencode"))
+                .filter(|r| r.str_any(&["source"]) == Some("opencode"))
                 .map(|r| {
-                    let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let id = r.str_or(&["id"], "").to_string();
                     json!({
                         "account_id": id,
-                        "revision": r.get("revision").and_then(|v| v.as_i64()).unwrap_or(1),
-                        "display_name": r.get("display_name").and_then(|v| v.as_str()).unwrap_or("OpenCode"),
-                        "origin": r.get("origin").and_then(|v| v.as_str()).unwrap_or(""),
-                        "directory": r.get("directory").and_then(|v| v.as_str()).unwrap_or("")
+                        "revision": r.i64_any(&["revision"]).unwrap_or(1),
+                        "display_name": r.str_or(&["display_name"], "OpenCode"),
+                        "origin": r.str_or(&["origin"], ""),
+                        "directory": r.str_or(&["directory"], "")
                     })
                 })
                 .collect();
             (200, Value::Array(owners))
         }
         "/api/model-connections/kimi-login/connect" => {
-            let account_id = body
-                .get("account_id")
-                .and_then(|v| v.as_str())
+            let account_id = body.str_any(&["account_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let raw_origin = body
-                .get("origin")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let raw_origin = body.str_or(&["origin"], "")
                 .trim();
-            let bearer = body
-                .get("server_bearer")
-                .or_else(|| body.get("api_key"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let bearer = body.str_or(&["server_bearer", "api_key"], "")
                 .trim()
                 .to_string();
             if raw_origin.is_empty() || bearer.is_empty() {
@@ -123,13 +115,11 @@ pub(super) fn handle_source_oauth_route(
                 .get_record::<Value>("source_account", &account_id)
                 .ok()
                 .flatten()
-                .and_then(|r| r.get("revision").and_then(|v| v.as_i64()))
+                .and_then(|r| r.i64_any(&["revision"]))
                 .unwrap_or(0);
             let rev = prev_rev + 1;
             let server_id = format!("kimi-{}", &sha256_hex(origin.as_bytes())[..8]);
-            let display_name = body
-                .get("display_name")
-                .and_then(|v| v.as_str())
+            let display_name = body.str_any(&["display_name"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("Kimi Code");
             let rec = json!({
@@ -162,9 +152,7 @@ pub(super) fn handle_source_oauth_route(
         "/api/model-connections/kimi-login/start"
         | "/api/model-connections/kimi-login/status"
         | "/api/model-connections/kimi-login/cancel" => {
-            let account_id = body
-                .get("account_id")
-                .and_then(|v| v.as_str())
+            let account_id = body.str_any(&["account_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .or_else(|| parse_query_str(query, "account_id"))
@@ -174,21 +162,12 @@ pub(super) fn handle_source_oauth_route(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"id": account_id, "revision": 1, "origin": "", "server_id": "kimi-local"}));
-            let rev = saved.get("revision").and_then(|v| v.as_i64()).unwrap_or(1);
-            let origin = saved
-                .get("origin")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let rev = saved.i64_any(&["revision"]).unwrap_or(1);
+            let origin = saved.str_or(&["origin"], "")
                 .to_string();
-            let server_id = saved
-                .get("server_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("kimi-local")
+            let server_id = saved.str_or(&["server_id"], "kimi-local")
                 .to_string();
-            let flow_id_in = body
-                .get("flow_id")
-                .or_else(|| body.get("request_id"))
-                .and_then(|v| v.as_str())
+            let flow_id_in = body.str_any(&["flow_id", "request_id"])
                 .map(ToString::to_string);
             let mut flows = oauth_flows.lock().unwrap_or_else(|e| e.into_inner());
             if path.ends_with("/start") {
@@ -339,9 +318,7 @@ pub(super) fn handle_source_oauth_route(
         }
         "/api/model-connections/opencode-login/connect"
         | "/api/model-connections/opencode-login/inspect" => {
-            let account_id = body
-                .get("account_id")
-                .and_then(|v| v.as_str())
+            let account_id = body.str_any(&["account_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .or_else(|| parse_query_str(query, "account_id"))
@@ -351,21 +328,12 @@ pub(super) fn handle_source_oauth_route(
                 .ok()
                 .flatten();
             let (origin, directory, rev) = if path.ends_with("/connect") {
-                let raw_origin = body
-                    .get("origin")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let raw_origin = body.str_or(&["origin"], "")
                     .trim();
-                let directory = body
-                    .get("directory")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let directory = body.str_or(&["directory"], "")
                     .trim()
                     .to_string();
-                let password = body
-                    .get("password")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                let password = body.str_or(&["password"], "")
                     .trim();
                 if raw_origin.is_empty() {
                     return (400, json!({"ok": false, "error": "origin_required"}));
@@ -383,16 +351,16 @@ pub(super) fn handle_source_oauth_route(
                 }
                 let rev = existing
                     .as_ref()
-                    .and_then(|r| r.get("revision").and_then(|v| v.as_i64()))
+                    .and_then(|r| r.i64_any(&["revision"]))
                     .unwrap_or(0)
                     + 1;
                 let rec = json!({
                     "id": account_id,
                     "source": "opencode",
-                    "display_name": body.get("display_name").and_then(|v| v.as_str()).unwrap_or("OpenCode"),
+                    "display_name": body.str_or(&["display_name"], "OpenCode"),
                     "origin": origin,
                     "directory": directory,
-                    "username": body.get("username").and_then(|v| v.as_str()).unwrap_or("opencode"),
+                    "username": body.str_or(&["username"], "opencode"),
                     "revision": rev,
                     "state": "idle",
                     "updated_at_ms": now_ms()
@@ -407,15 +375,11 @@ pub(super) fn handle_source_oauth_route(
                     );
                 };
                 (
-                    ex.get("origin")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    ex.str_or(&["origin"], "")
                         .to_string(),
-                    ex.get("directory")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
+                    ex.str_or(&["directory"], "")
                         .to_string(),
-                    ex.get("revision").and_then(|v| v.as_i64()).unwrap_or(1),
+                    ex.i64_any(&["revision"]).unwrap_or(1),
                 )
             };
             let methods = json!([
@@ -442,23 +406,15 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/opencode-login/authorize" => {
-            let account_id = body
-                .get("account_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("opencode")
+            let account_id = body.str_or(&["account_id"], "opencode")
                 .to_string();
-            let request_id = body
-                .get("request_id")
-                .and_then(|v| v.as_str())
+            let request_id = body.str_any(&["request_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let provider = body
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or("opencode")
+            let provider = body.str_or(&["provider"], "opencode")
                 .to_string();
-            let method_idx = body.get("method").and_then(|v| v.as_i64()).unwrap_or(0);
+            let method_idx = body.i64_any(&["method"]).unwrap_or(0);
             let (_verifier, challenge) = generate_pkce_pair();
             let csrf_state = generate_hex_token_32();
             let origin = suite
@@ -466,8 +422,7 @@ pub(super) fn handle_source_oauth_route(
                 .ok()
                 .flatten()
                 .and_then(|r| {
-                    r.get("origin")
-                        .and_then(|v| v.as_str())
+                    r.str_any(&["origin"])
                         .map(ToString::to_string)
                 })
                 .filter(|s| !s.is_empty())
@@ -513,17 +468,11 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/opencode-login/callback" => {
-            let request_id = body
-                .get("request_id")
-                .and_then(|v| v.as_str())
+            let request_id = body.str_any(&["request_id"])
                 .map(ToString::to_string)
                 .or_else(|| parse_query_str(query, "request_id"))
                 .unwrap_or_default();
-            let provided_state = body
-                .get("state")
-                .or_else(|| body.get("oauth_state"))
-                .or_else(|| body.get("state_token"))
-                .and_then(|v| v.as_str())
+            let provided_state = body.str_any(&["state", "oauth_state", "state_token"])
                 .map(ToString::to_string)
                 .or_else(|| {
                     parse_query_str(query, "state")
@@ -531,9 +480,7 @@ pub(super) fn handle_source_oauth_route(
                         .or_else(|| parse_query_str(query, "state_token"))
                 })
                 .unwrap_or_default();
-            let code = body
-                .get("code")
-                .and_then(|v| v.as_str())
+            let code = body.str_any(&["code"])
                 .map(ToString::to_string)
                 .or_else(|| parse_query_str(query, "code"))
                 .unwrap_or_default();
@@ -607,10 +554,7 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/opencode-login/forget" => {
-            let request_id = body
-                .get("request_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let request_id = body.str_or(&["request_id"], "")
                 .to_string();
             let removed = oauth_flows
                 .lock()
@@ -637,27 +581,18 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/source-login/start" => {
-            let request_id = body
-                .get("request_id")
-                .and_then(|v| v.as_str())
+            let request_id = body.str_any(&["request_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let account_id = body
-                .get("account_id")
-                .and_then(|v| v.as_str())
+            let account_id = body.str_any(&["account_id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let display_name = body
-                .get("display_name")
-                .and_then(|v| v.as_str())
+            let display_name = body.str_any(&["display_name"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("Codex");
-            let source_kind = body
-                .get("source")
-                .and_then(|v| v.as_str())
-                .unwrap_or("codex");
+            let source_kind = body.str_or(&["source"], "codex");
             let (_verifier, challenge) = generate_pkce_pair();
             let csrf_state = generate_hex_token_32();
             let auth_url = format!(
@@ -667,7 +602,7 @@ pub(super) fn handle_source_oauth_route(
                 .get_record::<Value>("source_account", &account_id)
                 .ok()
                 .flatten()
-                .and_then(|r| r.get("revision").and_then(|v| v.as_i64()))
+                .and_then(|r| r.i64_any(&["revision"]))
                 .unwrap_or(0);
             let rev = prev_rev + 1;
             let account_rec = json!({
@@ -721,15 +656,11 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/source-login/status" => {
-            let request_id = body
-                .get("request_id")
-                .and_then(|v| v.as_str())
+            let request_id = body.str_any(&["request_id"])
                 .map(ToString::to_string)
                 .or_else(|| parse_query_str(query, "request_id"))
                 .unwrap_or_default();
-            let account_id = body
-                .get("account_id")
-                .and_then(|v| v.as_str())
+            let account_id = body.str_any(&["account_id"])
                 .map(ToString::to_string)
                 .or_else(|| parse_query_str(query, "account_id"))
                 .unwrap_or_default();
@@ -746,11 +677,11 @@ pub(super) fn handle_source_oauth_route(
                 .flatten()
                 .map(|r| {
                     json!({
-                        "revision": r.get("revision").and_then(|v| v.as_i64()).unwrap_or(1),
+                        "revision": r.i64_any(&["revision"]).unwrap_or(1),
                         "account": {
                             "id": eff_account_id,
-                            "display_name": r.get("display_name").and_then(|v| v.as_str()).unwrap_or("Account"),
-                            "source": r.get("source").and_then(|v| v.as_str()).unwrap_or("codex")
+                            "display_name": r.str_or(&["display_name"], "Account"),
+                            "source": r.str_or(&["source"], "codex")
                         }
                     })
                 });
@@ -783,10 +714,7 @@ pub(super) fn handle_source_oauth_route(
             }
         }
         "/api/model-connections/source-login/cancel" => {
-            let request_id = body
-                .get("request_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let request_id = body.str_or(&["request_id"], "")
                 .to_string();
             let mut flows = oauth_flows.lock().unwrap_or_else(|e| e.into_inner());
             let acct_id = if let Some(f) = flows.get_mut(&request_id) {
@@ -795,9 +723,7 @@ pub(super) fn handle_source_oauth_route(
                 f.cancellation_confirmed = Some(true);
                 f.account_id.clone()
             } else {
-                body.get("account_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
+                body.str_or(&["account_id"], "")
                     .to_string()
             };
             let acct_val = suite
@@ -806,11 +732,11 @@ pub(super) fn handle_source_oauth_route(
                 .flatten()
                 .map(|r| {
                     json!({
-                        "revision": r.get("revision").and_then(|v| v.as_i64()).unwrap_or(1),
+                        "revision": r.i64_any(&["revision"]).unwrap_or(1),
                         "account": {
                             "id": acct_id,
-                            "display_name": r.get("display_name").and_then(|v| v.as_str()).unwrap_or("Account"),
-                            "source": r.get("source").and_then(|v| v.as_str()).unwrap_or("codex")
+                            "display_name": r.str_or(&["display_name"], "Account"),
+                            "source": r.str_or(&["source"], "codex")
                         }
                     })
                 });
@@ -827,20 +753,11 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/source-accounts/bind" => {
-            let account_id = body
-                .get("account_id")
-                .or_else(|| body.get("id"))
-                .and_then(|v| v.as_str())
+            let account_id = body.str_any(&["account_id", "id"])
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            let token = body
-                .get("token")
-                .or_else(|| body.get("access_token"))
-                .or_else(|| body.get("api_key"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let token = body.str_non_empty(&["token", "access_token", "api_key"]);
             if let (Some(tok), Some(v)) = (token, vault.as_ref()) {
                 let _ = v.set_secret(&format!("source_account_token:{account_id}"), tok);
             }
@@ -849,39 +766,26 @@ pub(super) fn handle_source_oauth_route(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"id": account_id, "source": "codex", "display_name": account_id, "path": ""}));
-            let rev = prev.get("revision").and_then(|v| v.as_i64()).unwrap_or(0) + 1;
-            let display_name = body
-                .get("display_name")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let rev = prev.i64_any(&["revision"]).unwrap_or(0) + 1;
+            let display_name = body.str_non_empty(&["display_name"])
                 .map(ToString::to_string)
                 .or_else(|| {
-                    prev.get("display_name")
-                        .and_then(|v| v.as_str())
+                    prev.str_any(&["display_name"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| account_id.clone());
-            let source = body
-                .get("source")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let source = body.str_non_empty(&["source"])
                 .map(ToString::to_string)
                 .or_else(|| {
-                    prev.get("source")
-                        .and_then(|v| v.as_str())
+                    prev.str_any(&["source"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_else(|| "codex".to_string());
-            let cred_path = body
-                .get("path")
-                .and_then(|v| v.as_str())
+            let cred_path = body.str_any(&["path"])
                 .map(str::trim)
                 .map(ToString::to_string)
                 .or_else(|| {
-                    prev.get("path")
-                        .and_then(|v| v.as_str())
+                    prev.str_any(&["path"])
                         .map(ToString::to_string)
                 })
                 .unwrap_or_default();
@@ -908,7 +812,7 @@ pub(super) fn handle_source_oauth_route(
                 obj.insert("revision".into(), json!(rev));
                 obj.insert("state".into(), json!(login_state));
                 obj.insert("updated_at_ms".into(), json!(now_ms()));
-                if let Some(conn_id) = body.get("connection_id").and_then(|v| v.as_str()) {
+                if let Some(conn_id) = body.str_any(&["connection_id"]) {
                     obj.insert("connection_id".into(), json!(conn_id));
                 }
             }
@@ -935,11 +839,7 @@ pub(super) fn handle_source_oauth_route(
             )
         }
         "/api/model-connections/source-accounts/refresh" => {
-            let account_id = body
-                .get("account_id")
-                .or_else(|| body.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let account_id = body.str_or(&["account_id", "id"], "");
             let Some(mut rec) = suite
                 .get_record::<Value>("source_account", account_id)
                 .ok()
@@ -964,20 +864,12 @@ pub(super) fn handle_source_oauth_route(
                         .flatten()
                         .is_some()
             });
-            let display_name = rec
-                .get("display_name")
-                .and_then(|v| v.as_str())
+            let display_name = rec.str_any(&["display_name"])
                 .unwrap_or(account_id)
                 .to_string();
-            let source = rec
-                .get("source")
-                .and_then(|v| v.as_str())
-                .unwrap_or("codex")
+            let source = rec.str_or(&["source"], "codex")
                 .to_string();
-            let cred_path = rec
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
+            let cred_path = rec.str_or(&["path"], "")
                 .to_string();
             let has_cred = has_token || (!cred_path.is_empty() && Path::new(&cred_path).exists());
             let login_state = if has_cred {
@@ -992,7 +884,7 @@ pub(super) fn handle_source_oauth_route(
             } else {
                 "login_in_codex_then_refresh"
             };
-            let rev = rec.get("revision").and_then(|v| v.as_i64()).unwrap_or(1) + 1;
+            let rev = rec.i64_any(&["revision"]).unwrap_or(1) + 1;
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("revision".into(), json!(rev));
                 obj.insert("has_token".into(), json!(has_token));

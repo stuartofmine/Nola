@@ -81,7 +81,7 @@ Apple 测试脚本使用隔离的 Test 输出目录，macOS Debug 构建保留�
 
 ## 设计与验收
 
-[可操作原型](docs/design/prototype/README.md) · [68 项业务／220 个设计状态](docs/design/prototype/docs/BUSINESS-SCENARIOS.md) · [宿主机与原型验收总账](docs/quality/VALIDATION_SCOPE.md)
+[UI 和交互设计](docs/design/README.md) · [宿主机与客户端验收总账](docs/quality/VALIDATION_SCOPE.md)
 
 原型回放、原生界面和真实模型执行分别记录覆盖范围。原型中有某个平台不表示该平台全部业务已经实现或验收。
 

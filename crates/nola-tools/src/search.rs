@@ -3,6 +3,7 @@
 //! Guarantees FULL matched content in `ToolModelPayload::Structured::model_data`.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 
@@ -12,7 +13,7 @@ use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, To
 use regex::RegexBuilder;
 use serde_json::{json, Value};
 
-use crate::file_pipeline::resolve_path;
+use crate::file_pipeline::{err_res, req_str, resolve_path};
 use crate::{ToolContext, ToolHandler};
 
 const MAX_GREP_LINE_CHARS: usize = 300;
@@ -32,6 +33,40 @@ fn clip_grep_line(line: &str) -> String {
         let prefix: String = line.chars().take(MAX_GREP_LINE_CHARS).collect();
         format!("{prefix}... [{count} chars]")
     }
+}
+
+fn resolve_search_base(ctx: &ToolContext, args: &Value) -> Result<PathBuf, ToolExecutionResult> {
+    let base = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|p| resolve_path(&ctx.workspace_root, p))
+        .unwrap_or_else(|| ctx.workspace_root.clone());
+    if !base.exists() {
+        return Err(err_res("not_found", format!("path does not exist: {}", base.display())));
+    }
+    Ok(base)
+}
+
+fn build_search_walker(base: &Path, max_depth: Option<usize>, single_file_override: bool) -> ignore::Walk {
+    let mut builder = WalkBuilder::new(base);
+    builder
+        .hidden(false)
+        .max_depth(max_depth)
+        .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()));
+    if single_file_override && base.is_file() {
+        builder.ignore(false).git_ignore(false).git_global(false).git_exclude(false);
+    }
+    builder.build()
+}
+
+fn cancelled_result(label: &str) -> ToolExecutionResult {
+    ToolExecutionResult::err_structured(
+        "cancelled",
+        format!("{label} cancelled"),
+        Some(json!({"cancelled": true, "local_stop": true})),
+    )
 }
 
 pub struct ListDirTool;
@@ -58,39 +93,15 @@ impl ToolHandler for ListDirTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let raw = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(".");
-        let dir = resolve_path(&ctx.workspace_root, raw);
-        let max_depth = args
-            .get("max_depth")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .unwrap_or(1)
-            .clamp(1, 4) as usize;
-        let max_entries = args
-            .get("max_entries")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .unwrap_or(200)
-            .clamp(1, 500) as usize;
+        let dir = match resolve_search_base(ctx, &args) {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let max_depth = args.get("max_depth").and_then(Value::as_u64).filter(|&n| n > 0).unwrap_or(1).clamp(1, 4) as usize;
+        let max_entries = args.get("max_entries").and_then(Value::as_u64).filter(|&n| n > 0).unwrap_or(200).clamp(1, 500) as usize;
 
-        if !dir.exists() {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("path does not exist: {}", dir.display()),
-                None,
-            );
-        }
         if !dir.is_dir() {
-            return ToolExecutionResult::err_structured(
-                "not_a_directory",
-                format!("path is not a directory: {}", dir.display()),
-                None,
-            );
+            return err_res("not_a_directory", format!("path is not a directory: {}", dir.display()));
         }
 
         let mut entries: Vec<(bool, String, u64)> = Vec::new();
@@ -98,39 +109,25 @@ impl ToolHandler for ListDirTool {
         if max_depth == 1 {
             let rd = match fs::read_dir(&dir) {
                 Ok(r) => r,
-                Err(e) => {
-                    return ToolExecutionResult::err_structured(
-                        "read_dir_error",
-                        format!("cannot list {}: {e}", dir.display()),
-                        None,
-                    )
-                }
+                Err(e) => return err_res("read_dir_error", format!("cannot list {}: {e}", dir.display())),
             };
             for item in rd.flatten() {
                 let name = item.file_name().to_string_lossy().into_owned();
                 let meta = item.metadata().ok();
-                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-                let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                entries.push((is_dir, name, bytes));
+                entries.push((
+                    meta.as_ref().is_some_and(fs::Metadata::is_dir),
+                    name,
+                    meta.as_ref().map_or(0, fs::Metadata::len),
+                ));
             }
         } else {
-            let walker = WalkBuilder::new(&dir)
-                .hidden(false)
-                .max_depth(Some(max_depth))
-                .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()))
-                .build();
-            for dent in walker.flatten() {
+            for dent in build_search_walker(&dir, Some(max_depth), false).flatten() {
                 if dent.depth() == 0 {
                     continue;
                 }
-                let rel = dent
-                    .path()
-                    .strip_prefix(&dir)
-                    .unwrap_or(dent.path())
-                    .display()
-                    .to_string();
-                let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                let bytes = dent.metadata().map(|m| m.len()).unwrap_or(0);
+                let rel = dent.path().strip_prefix(&dir).unwrap_or(dent.path()).display().to_string();
+                let is_dir = dent.file_type().is_some_and(|t| t.is_dir());
+                let bytes = dent.metadata().map_or(0, |m| m.len());
                 entries.push((is_dir, rel, bytes));
                 if entries.len() > max_entries {
                     truncated = true;
@@ -186,57 +183,24 @@ impl ToolHandler for GlobTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'pattern'", None);
+        let pattern = match req_str(&args, "pattern", "missing 'pattern'") {
+            Ok(p) => p,
+            Err(e) => return e,
         };
         let matcher = match Glob::new(pattern).map(|g| g.compile_matcher()) {
             Ok(m) => m,
-            Err(e) => {
-                return ToolExecutionResult::err_structured(
-                    "invalid_glob",
-                    format!("invalid glob '{pattern}': {e}"),
-                    None,
-                )
-            }
+            Err(e) => return err_res("invalid_glob", format!("invalid glob '{pattern}': {e}")),
         };
-        let base = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|p| resolve_path(&ctx.workspace_root, p))
-            .unwrap_or_else(|| ctx.workspace_root.clone());
-        let max_results = args
-            .get("max_results")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .map(|n| (n as usize).clamp(1, 2000))
-            .unwrap_or(200);
-
-        if !base.exists() {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("path does not exist: {}", base.display()),
-                None,
-            );
-        }
+        let base = match resolve_search_base(ctx, &args) {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let max_results = args.get("max_results").and_then(Value::as_u64).filter(|&n| n > 0).map_or(200, |n| (n as usize).clamp(1, 2000));
         let mut matches: Vec<(u128, String)> = Vec::new();
         let mut truncated = false;
-        let walker = WalkBuilder::new(&base)
-            .hidden(false)
-            .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()))
-            .build();
-        for dent in walker.flatten() {
-            if ctx
-                .cancel
-                .as_ref()
-                .is_some_and(|c| c.load(Ordering::Relaxed))
-            {
-                return ToolExecutionResult::err_structured(
-                    "cancelled",
-                    "glob search cancelled",
-                    Some(json!({"cancelled": true, "local_stop": true})),
-                );
+        for dent in build_search_walker(&base, None, false).flatten() {
+            if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return cancelled_result("glob search");
             }
             if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;
@@ -303,105 +267,38 @@ impl ToolHandler for GrepTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'pattern'", None);
+        let pattern = match req_str(&args, "pattern", "missing 'pattern'") {
+            Ok(p) => p,
+            Err(e) => return e,
         };
-        let case_insensitive = args
-            .get("case_insensitive")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let fixed_strings = args
-            .get("fixed_strings")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let effective_pattern = if fixed_strings {
-            regex::escape(pattern)
-        } else {
-            pattern.to_string()
-        };
-        let re = match RegexBuilder::new(&effective_pattern)
-            .case_insensitive(case_insensitive)
-            .build()
-        {
+        let case_insensitive = args.get("case_insensitive").and_then(Value::as_bool).unwrap_or(false);
+        let fixed_strings = args.get("fixed_strings").and_then(Value::as_bool).unwrap_or(false);
+        let effective_pattern = if fixed_strings { regex::escape(pattern) } else { pattern.to_string() };
+        let re = match RegexBuilder::new(&effective_pattern).case_insensitive(case_insensitive).build() {
             Ok(r) => r,
-            Err(e) => {
-                return ToolExecutionResult::err_structured(
-                    "invalid_regex",
-                    format!("invalid regex '{pattern}': {e}"),
-                    None,
-                )
-            }
+            Err(e) => return err_res("invalid_regex", format!("invalid regex '{pattern}': {e}")),
         };
-        let include_matcher = match args.get("include").and_then(|v| v.as_str()) {
-            Some(pat) if !pat.trim().is_empty() => match Glob::new(pat).map(|g| g.compile_matcher())
-            {
+        let include_matcher = match args.get("include").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            Some(pat) => match Glob::new(pat).map(|g| g.compile_matcher()) {
                 Ok(m) => Some(m),
-                Err(e) => {
-                    return ToolExecutionResult::err_structured(
-                        "invalid_include_glob",
-                        format!("invalid include glob '{pat}': {e}"),
-                        None,
-                    );
-                }
+                Err(e) => return err_res("invalid_include_glob", format!("invalid include glob '{pat}': {e}")),
             },
-            _ => None,
+            None => None,
         };
-        let context_lines = args
-            .get("context_lines")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0)
-            .min(5) as usize;
-        let files_only = args
-            .get("files_only")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let base = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|p| resolve_path(&ctx.workspace_root, p))
-            .unwrap_or_else(|| ctx.workspace_root.clone());
-        let max_matches = args
-            .get("max_matches")
-            .and_then(|v| v.as_u64())
-            .filter(|&n| n > 0)
-            .map(|n| (n as usize).clamp(1, 1000))
-            .unwrap_or(150);
+        let context_lines = args.get("context_lines").and_then(Value::as_u64).unwrap_or(0).min(5) as usize;
+        let files_only = args.get("files_only").and_then(Value::as_bool).unwrap_or(false);
+        let base = match resolve_search_base(ctx, &args) {
+            Ok(b) => b,
+            Err(e) => return e,
+        };
+        let max_matches = args.get("max_matches").and_then(Value::as_u64).filter(|&n| n > 0).map_or(150, |n| (n as usize).clamp(1, 1000));
 
-        if !base.exists() {
-            return ToolExecutionResult::err_structured(
-                "not_found",
-                format!("path does not exist: {}", base.display()),
-                None,
-            );
-        }
         let mut matches = Vec::new();
         let mut file_hits = Vec::new();
         let mut truncated = false;
-        let mut builder = WalkBuilder::new(&base);
-        builder
-            .hidden(false)
-            .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()));
-        if base.is_file() {
-            builder
-                .ignore(false)
-                .git_ignore(false)
-                .git_global(false)
-                .git_exclude(false);
-        }
-        let walker = builder.build();
-        'outer: for dent in walker.flatten() {
-            if ctx
-                .cancel
-                .as_ref()
-                .is_some_and(|c| c.load(Ordering::Relaxed))
-            {
-                return ToolExecutionResult::err_structured(
-                    "cancelled",
-                    "grep search cancelled",
-                    Some(json!({"cancelled": true, "local_stop": true})),
-                );
+        'outer: for dent in build_search_walker(&base, None, true).flatten() {
+            if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return cancelled_result("grep search");
             }
             if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
                 continue;

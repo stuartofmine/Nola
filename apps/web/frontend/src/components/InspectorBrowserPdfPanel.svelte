@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy } from 'svelte';
-    import { api, errorMessage } from '../lib/api';
+    import { api, errorMessage, isAbortError } from '../lib/api';
     import {
         conversationPdfUrl,
         conversationResourcesUrl,
@@ -108,13 +108,6 @@
         }
         return list;
     });
-
-    function isAbortError(reason: unknown): boolean {
-        return (
-            (reason instanceof DOMException && reason.name === 'AbortError') ||
-            (reason instanceof Error && reason.name === 'AbortError')
-        );
-    }
 
     async function load(id: string) {
         controller?.abort();

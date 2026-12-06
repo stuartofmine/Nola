@@ -4,7 +4,6 @@ import com.nola.data.local.db.dao.ExecutionResultDao
 import com.nola.data.local.db.dao.ScheduledActionDao
 import com.nola.data.local.db.entity.ExecutionResultEntity
 import com.nola.data.local.db.entity.ScheduledActionEntity
-import com.nola.data.remote.api.BackendApiService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.withLock
@@ -39,7 +38,6 @@ interface ScheduledActionRepository {
 class ScheduledActionRepositoryImpl @Inject constructor(
     private val actionDao: ScheduledActionDao,
     private val resultDao: ExecutionResultDao,
-    private val api: BackendApiService,
     private val applicationRuntime: AndroidApplicationRuntime,
     @ApplicationContext private val context: Context,
 ) : ScheduledActionRepository {

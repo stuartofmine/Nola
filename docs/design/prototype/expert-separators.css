@@ -1,8 +1,0 @@
-/* Message bubbles and action bar remain on the neutral page surface. */
-.user-body{border-radius:16px 5px 16px 16px;min-width:0;overflow-wrap:anywhere}
-.user-stack{max-width:85%;min-width:0;width:fit-content}.user-stack>.user-body{max-width:100%}
-.message-actions{display:flex;align-items:center;flex-wrap:wrap;gap:2px;margin-top:5px;min-height:32px;color:var(--muted)}
-.message-actions button{min-height:32px;padding:4px 8px;display:inline-flex;align-items:center;gap:5px;font-size:12px;border-radius:6px}.message-actions button:hover{background:var(--soft)}.message-actions svg{width:14px;height:14px}.message-actions button:disabled{cursor:not-allowed}.user .message-actions{justify-content:flex-end}.action-note{font-size:11px;line-height:18px}
-@media(max-width:700px){.user-body{border-radius:14px 5px 14px 14px}.user-stack{max-width:90%}.message-actions button{min-height:44px}.message-actions{min-height:44px}}
-.message-actions button[data-action^="message-copy:"]{border:0;background:transparent;box-shadow:none}
-.message-actions button[data-action^="message-copy:"]:hover{background:transparent;color:var(--fg)}

@@ -118,23 +118,12 @@ android {
         ndk {
             abiFilters += nolaAndroidAbis
         }
+        val llamaPrebuiltDir = layout.buildDirectory.dir("llama-release").get().asFile
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
                 arguments += "-DANDROID_STL=c++_static"
-                arguments += "-DBUILD_SHARED_LIBS=OFF"
-                arguments += "-DLLAMA_BUILD_APP=OFF"
-                arguments += "-DLLAMA_BUILD_COMMON=ON"
-                arguments += "-DLLAMA_BUILD_EXAMPLES=OFF"
-                arguments += "-DLLAMA_BUILD_SERVER=OFF"
-                arguments += "-DLLAMA_BUILD_TESTS=OFF"
-                arguments += "-DLLAMA_BUILD_TOOLS=OFF"
-                arguments += "-DLLAMA_OPENSSL=OFF"
-                arguments += "-DGGML_BACKEND_DL=OFF"
-                arguments += "-DGGML_CPU_ALL_VARIANTS=OFF"
-                arguments += "-DGGML_LLAMAFILE=OFF"
-                arguments += "-DGGML_NATIVE=OFF"
-                arguments += "-DGGML_OPENMP=OFF"
+                arguments += "-DNOLA_LLAMA_PREBUILT_DIR=${llamaPrebuiltDir.absolutePath}"
             }
         }
     }
@@ -177,6 +166,10 @@ android {
 
     sourceSets.getByName("main").assets.srcDir(
         rootProject.projectDir.parentFile.parentFile.resolve("apps/ios/SharedPrompts")
+    )
+
+    sourceSets.getByName("main").jniLibs.srcDir(
+        layout.buildDirectory.dir("llama-release/jniLibs")
     )
 
     sourceSets.getByName("test").resources.srcDir(
@@ -336,9 +329,20 @@ val buildRustCore by tasks.registering(org.gradle.api.tasks.Exec::class) {
     outputs.dir(outputDir)
 }
 
+val fetchLlamaAndroidRelease by tasks.registering(org.gradle.api.tasks.Exec::class) {
+    val repoRoot = rootProject.projectDir.parentFile.parentFile
+    val outputDir = layout.buildDirectory.dir("llama-release").get().asFile
+    workingDir(repoRoot)
+    commandLine("bash", "scripts/fetch_android_llama_release.sh", outputDir.absolutePath)
+    outputs.dir(outputDir)
+}
+
 tasks.configureEach {
     if (name.startsWith("configureCMake")) {
-        dependsOn(buildRustCore)
+        dependsOn(buildRustCore, fetchLlamaAndroidRelease)
+    }
+    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) {
+        dependsOn(fetchLlamaAndroidRelease)
     }
 }
 

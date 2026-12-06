@@ -1,9 +1,7 @@
 <script lang="ts">
-    import { workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
+    import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { onMount } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -209,13 +207,7 @@
         }
     }
 
-    function beforeUnload(event: BeforeUnloadEvent) {
-        if (!acceptsWorkspaceUnload(event)) return;
-        if (dirty || saving || uncertain) {
-            event.preventDefault();
-            event.returnValue = '';
-        }
-    }
+    const beforeUnload = workspaceBeforeUnload(() => dirty || saving || uncertain);
 
     onMount(() => {
         void load();

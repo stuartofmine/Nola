@@ -2,9 +2,8 @@
 //! Native Git tool (`status`, `diff`, `log`, `show`, `blame`, `commit`,
 //! `worktree_list`, `worktree_create`, `worktree_remove`, `worktree_integrate`).
 
-use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,6 +16,9 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::file_pipeline::{path_within_workspace, resolve_path};
+use crate::process_util::{
+    configure_process_group, drain_pipe_bounded, finish_pipe_readers, kill_process_group,
+};
 use crate::{ToolContext, ToolHandler};
 
 const MAX_BLAME_LINES: usize = 500;
@@ -52,6 +54,38 @@ fn validate_workspace_path(
         ));
     }
     Ok(())
+}
+
+fn resolve_worktree_target(
+    ctx: &ToolContext,
+    args: &Value,
+    action: &str,
+) -> Result<String, ToolExecutionResult> {
+    let Some(path) = args
+        .get("target")
+        .or_else(|| args.get("worktree_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(ToolExecutionResult::err_structured(
+            "missing_param",
+            format!("{action} requires 'target' (or 'worktree_path') path"),
+            None,
+        ));
+    };
+    reject_flag_injection(path, "target")?;
+    let resolved = resolve_path(&ctx.workspace_root, path);
+    if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
+        && !path_within_workspace(&ctx.workspace_root, &resolved)
+    {
+        return Err(ToolExecutionResult::err_structured(
+            "workspace_escape",
+            format!("worktree target '{}' escapes workspace boundary", resolved.display()),
+            None,
+        ));
+    }
+    Ok(resolved.to_string_lossy().into_owned())
 }
 
 pub struct GitTool;
@@ -248,36 +282,13 @@ impl ToolHandler for GitTool {
             }
             "worktree_list" => run_git(ctx, &["worktree", "list", "--porcelain"], "git worktree list"),
             "worktree_create" => {
-                let Some(path) = args
-                    .get("target")
-                    .or_else(|| args.get("worktree_path"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "worktree_create requires 'target' (or 'worktree_path') path",
-                        None,
-                    );
+                let path_s = match resolve_worktree_target(ctx, &args, "worktree_create") {
+                    Ok(p) => p,
+                    Err(e) => return e,
                 };
-                if let Err(e) = reject_flag_injection(path, "target") {
-                    return e;
-                }
-                let resolved = resolve_path(&ctx.workspace_root, path);
-                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                    && !path_within_workspace(&ctx.workspace_root, &resolved)
-                {
-                    return ToolExecutionResult::err_structured(
-                        "workspace_escape",
-                        format!("worktree target '{}' escapes workspace boundary", resolved.display()),
-                        None,
-                    );
-                }
-                let path_s = resolved.to_string_lossy().into_owned();
                 if let Some(branch) = args
                     .get("branch")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
@@ -290,49 +301,15 @@ impl ToolHandler for GitTool {
                 }
             }
             "worktree_remove" => {
-                let Some(path) = args
-                    .get("target")
-                    .or_else(|| args.get("worktree_path"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                else {
-                    return ToolExecutionResult::err_structured(
-                        "missing_param",
-                        "worktree_remove requires 'target' (or 'worktree_path') path",
-                        None,
-                    );
+                let path_s = match resolve_worktree_target(ctx, &args, "worktree_remove") {
+                    Ok(p) => p,
+                    Err(e) => return e,
                 };
-                if let Err(e) = reject_flag_injection(path, "target") {
-                    return e;
-                }
-                let resolved = resolve_path(&ctx.workspace_root, path);
-                if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
-                    && !path_within_workspace(&ctx.workspace_root, &resolved)
-                {
-                    return ToolExecutionResult::err_structured(
-                        "workspace_escape",
-                        format!("worktree target '{}' escapes workspace boundary", resolved.display()),
-                        None,
-                    );
-                }
-                let force = args
-                    .get("force")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let path_s = resolved.to_string_lossy().into_owned();
+                let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
                 if force {
-                    run_git(
-                        ctx,
-                        &["worktree", "remove", "--force", "--", &path_s],
-                        "git worktree remove",
-                    )
+                    run_git(ctx, &["worktree", "remove", "--force", "--", &path_s], "git worktree remove")
                 } else {
-                    run_git(
-                        ctx,
-                        &["worktree", "remove", "--", &path_s],
-                        "git worktree remove",
-                    )
+                    run_git(ctx, &["worktree", "remove", "--", &path_s], "git worktree remove")
                 }
             }
             "worktree_integrate" => worktree_integrate(ctx, &args),
@@ -675,7 +652,7 @@ fn worktree_integrate(ctx: &ToolContext, args: &Value) -> ToolExecutionResult {
     }
 
     // 4. Execute merge or cherry-pick with explicit conflict refusal & clean rollback
-    let (ok, output_text) = if strategy == "cherry_pick" {
+    let (mut cmd, abort_subcmd) = if strategy == "cherry_pick" {
         let Some(base) = merge_base.as_deref() else {
             return ToolExecutionResult::err_structured(
                 "unrelated_histories",
@@ -684,10 +661,7 @@ fn worktree_integrate(ctx: &ToolContext, args: &Value) -> ToolExecutionResult {
             );
         };
         let range = format!("{base}..{source_commit}");
-        let rev_out = match git_command(ctx)
-            .args(["rev-list", "--reverse", &range])
-            .output()
-        {
+        let rev_out = match git_command(ctx).args(["rev-list", "--reverse", &range]).output() {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
             Ok(o) => {
                 return ToolExecutionResult::err_structured(
@@ -711,52 +685,31 @@ fn worktree_integrate(ctx: &ToolContext, args: &Value) -> ToolExecutionResult {
                 "No commits to cherry-pick",
             );
         }
-        let mut cmd = git_command(ctx);
-        cmd.arg("cherry-pick").args(&commits);
-        match cmd.output() {
-            Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim().to_string()),
-            Ok(o) => {
-                let detail = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&o.stdout).trim(),
-                    String::from_utf8_lossy(&o.stderr).trim()
-                )
-                .trim()
-                .to_string();
-                let _ = git_command(ctx).args(["cherry-pick", "--abort"]).output();
-                // Guarantee HEAD is cleanly restored to baseline even after multi-commit partial pick
-                if git_head(ctx).as_deref() != Some(before_head.as_str()) {
-                    let _ = git_command(ctx)
-                        .args(["reset", "--hard", &before_head])
-                        .output();
-                }
-                (false, detail)
-            }
-            Err(e) => return ToolExecutionResult::err_structured("git_error", e.to_string(), None),
-        }
+        let mut c = git_command(ctx);
+        c.arg("cherry-pick").args(&commits);
+        (c, "cherry-pick")
     } else {
-        let mut cmd = git_command(ctx);
-        cmd.args(["merge", "--no-edit", &source_commit]);
-        match cmd.output() {
-            Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim().to_string()),
-            Ok(o) => {
-                let detail = format!(
-                    "{}\n{}",
-                    String::from_utf8_lossy(&o.stdout).trim(),
-                    String::from_utf8_lossy(&o.stderr).trim()
-                )
-                .trim()
-                .to_string();
-                let _ = git_command(ctx).args(["merge", "--abort"]).output();
-                if git_head(ctx).as_deref() != Some(before_head.as_str()) {
-                    let _ = git_command(ctx)
-                        .args(["reset", "--hard", &before_head])
-                        .output();
-                }
-                (false, detail)
+        let mut c = git_command(ctx);
+        c.args(["merge", "--no-edit", &source_commit]);
+        (c, "merge")
+    };
+    let (ok, output_text) = match cmd.output() {
+        Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        Ok(o) => {
+            let detail = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stdout).trim(),
+                String::from_utf8_lossy(&o.stderr).trim()
+            )
+            .trim()
+            .to_string();
+            let _ = git_command(ctx).args([abort_subcmd, "--abort"]).output();
+            if git_head(ctx).as_deref() != Some(before_head.as_str()) {
+                let _ = git_command(ctx).args(["reset", "--hard", &before_head]).output();
             }
-            Err(e) => return ToolExecutionResult::err_structured("git_error", e.to_string(), None),
+            (false, detail)
         }
+        Err(e) => return ToolExecutionResult::err_structured("git_error", e.to_string(), None),
     };
 
     if !ok {
@@ -901,44 +854,7 @@ impl GitRunError {
     }
 }
 
-fn kill_git_process_group(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pgid = child.id() as libc::pid_t;
-        if pgid > 0 {
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
-            }
-            let grace = Instant::now() + Duration::from_millis(100);
-            while Instant::now() < grace {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn drain_bounded_pipe(reader: &mut dyn Read, buf: &Mutex<Vec<u8>>, cap: usize) {
-    let mut chunk = [0u8; 4096];
-    while let Ok(n) = reader.read(&mut chunk) {
-        if n == 0 {
-            break;
-        }
-        if let Ok(mut guard) = buf.lock() {
-            let rem = cap.saturating_sub(guard.len());
-            if rem > 0 {
-                guard.extend_from_slice(&chunk[..n.min(rem)]);
-            }
-        }
-    }
-}
+const GIT_KILL_GRACE: Duration = Duration::from_millis(100);
 
 fn run_git_bounded(
     cmd: &mut Command,
@@ -948,11 +864,7 @@ fn run_git_bounded(
     if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err(GitRunError::Cancelled);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
+    configure_process_group(cmd);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -962,11 +874,11 @@ fn run_git_bounded(
     let err_buf = Arc::new(Mutex::new(Vec::new()));
     let t_out = child.stdout.take().map(|mut s| {
         let b = Arc::clone(&out_buf);
-        thread::spawn(move || drain_bounded_pipe(&mut s, &b, MAX_GIT_CAPTURE_BYTES))
+        thread::spawn(move || drain_pipe_bounded(&mut s, &b, MAX_GIT_CAPTURE_BYTES))
     });
     let t_err = child.stderr.take().map(|mut s| {
         let b = Arc::clone(&err_buf);
-        thread::spawn(move || drain_bounded_pipe(&mut s, &b, MAX_GIT_STDOUT_BYTES))
+        thread::spawn(move || drain_pipe_bounded(&mut s, &b, MAX_GIT_STDOUT_BYTES))
     });
 
     let deadline = Instant::now() + timeout;
@@ -975,55 +887,36 @@ fn run_git_bounded(
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    kill_git_process_group(&mut child);
+                    kill_process_group(&mut child, GIT_KILL_GRACE);
                     return Err(GitRunError::Cancelled);
                 }
                 if Instant::now() >= deadline {
-                    kill_git_process_group(&mut child);
+                    kill_process_group(&mut child, GIT_KILL_GRACE);
                     return Err(GitRunError::TimedOut(timeout.as_secs()));
                 }
                 thread::sleep(Duration::from_millis(15));
             }
             Err(e) => {
-                kill_git_process_group(&mut child);
+                kill_process_group(&mut child, GIT_KILL_GRACE);
                 return Err(GitRunError::Io(e.to_string()));
             }
         }
     };
 
-    let pipes_done = |a: &Option<thread::JoinHandle<()>>, b: &Option<thread::JoinHandle<()>>| {
-        a.as_ref().is_none_or(thread::JoinHandle::is_finished)
-            && b.as_ref().is_none_or(thread::JoinHandle::is_finished)
-    };
-    let grace = Instant::now() + Duration::from_millis(250);
-    while !pipes_done(&t_out, &t_err) && Instant::now() < grace {
-        thread::sleep(Duration::from_millis(10));
-    }
-    if !pipes_done(&t_out, &t_err) {
-        kill_git_process_group(&mut child);
-        let kill_wait = Instant::now() + Duration::from_millis(150);
-        while !pipes_done(&t_out, &t_err) && Instant::now() < kill_wait {
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-    if let Some(h) = t_out {
-        if h.is_finished() {
-            let _ = h.join();
-        }
-    }
-    if let Some(h) = t_err {
-        if h.is_finished() {
-            let _ = h.join();
-        }
-    }
+    finish_pipe_readers(
+        &mut child,
+        false,
+        t_out,
+        t_err,
+        Instant::now() + Duration::from_millis(250),
+        GIT_KILL_GRACE,
+        Duration::from_millis(150),
+        None,
+    );
 
     let stdout = std::mem::take(&mut *out_buf.lock().unwrap());
     let stderr = std::mem::take(&mut *err_buf.lock().unwrap());
-    Ok(GitOutput {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok(GitOutput { status, stdout, stderr })
 }
 
 fn run_git(ctx: &ToolContext, args: &[&str], label: &str) -> ToolExecutionResult {

@@ -310,32 +310,6 @@ internal fun contextUsageMessageMeta(state: ChatUiState): Map<String, String> {
     }
 }
 
-internal fun restoredConversationContextUsage(
-    messages: List<ConversationMessage>,
-    fallbackLimitTokens: Int,
-): RestoredConversationContextUsage {
-    val meta = messages
-        .asReversed()
-        .firstOrNull { message ->
-            message.role == ChatRole.assistant &&
-                message.meta?.containsKey(CONTEXT_USED_TOKENS_META_KEY) == true
-        }
-        ?.meta
-    val usedTokens = meta?.get(CONTEXT_USED_TOKENS_META_KEY)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-    val limitTokens = meta
-        ?.get(CONTEXT_LIMIT_TOKENS_META_KEY)
-        ?.toIntOrNull()
-        ?.takeIf { it > 0 }
-        ?: fallbackLimitTokens.coerceAtLeast(1)
-    return RestoredConversationContextUsage(
-        usedTokens = usedTokens,
-        limitTokens = limitTokens,
-        cachedInputTokens = meta?.get(CONTEXT_CACHE_READ_TOKENS_META_KEY)?.toIntOrNull(),
-        cacheWriteInputTokens = meta?.get(CONTEXT_CACHE_WRITE_TOKENS_META_KEY)?.toIntOrNull(),
-        promptCacheStatus = meta?.get(CONTEXT_CACHE_STATUS_META_KEY),
-    )
-}
-
 internal fun ChatUiState.beginAssistantTurn(
     responseId: String,
     startedAt: Long,

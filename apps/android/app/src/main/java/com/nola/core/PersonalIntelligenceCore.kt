@@ -4,7 +4,6 @@ package com.nola.core
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -79,11 +78,7 @@ class PersonalIntelligenceCore @javax.inject.Inject constructor(
         internal fun from(context: android.content.Context): PersonalIntelligenceCore =
             dagger.hilt.android.EntryPointAccessors.fromApplication(context.applicationContext, IntelligenceEntryPoint::class.java).intelligence()
     }
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = false
-    }
+    private val json = NolaJson.Lenient
 
     val isAvailable: Boolean
         get() = AgentCoreNative.isIntelligenceAvailable

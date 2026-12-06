@@ -1,5 +1,6 @@
 package com.nola.data.local.datastore
 
+import com.nola.core.NolaJson
 import android.content.Context
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.AndroidModelConfiguration
@@ -43,7 +44,7 @@ class MemoryProfileDataStore @Inject constructor(
     private val secureTokenStore: SecureTokenStore,
     private val applicationRuntime: AndroidApplicationRuntime
 ) {
-    private val json = Json { ignoreUnknownKeys = false; prettyPrint = false }
+    private val json = NolaJson.Strict
     private val revision = MutableStateFlow(0L)
     private val modelConfiguration = AndroidModelConfiguration(applicationRuntime)
 

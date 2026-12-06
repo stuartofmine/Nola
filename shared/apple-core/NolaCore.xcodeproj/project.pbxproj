@@ -160,7 +160,6 @@
 			inputPaths = (
 				"$(SRCROOT)/../../Cargo.lock",
 				"$(SRCROOT)/../../release/update-source.json",
-				"$(SRCROOT)/../../third_party/a2ui/spec",
 				"$(SRCROOT)/../../Cargo.toml",
 				"$(SRCROOT)/../../crates/nola-app/Cargo.toml",
 				"$(SRCROOT)/../../crates/nola-app/include/nola_core.h",
@@ -191,7 +190,6 @@
 				"$(SRCROOT)/../../Cargo.toml",
 				"$(SRCROOT)/../../Cargo.lock",
 				"$(SRCROOT)/../../release/update-source.json",
-				"$(SRCROOT)/../../third_party/a2ui/spec",
 				"$(SRCROOT)/../../crates",
 				"$(SRCROOT)/../../rust-toolchain.toml",
 				"$(SRCROOT)/../../apps/macos/Resources/NolaBuiltInSkills.bundle",

@@ -7,13 +7,14 @@
 use std::sync::Arc;
 
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{
-    new_id, now_ms, CapabilityDomain, GoalStatus, SopRecord, ToolExecutionResult, ToolSchema,
-    ToolSpec, ToolTier,
-};
+use nola_types::{new_id, now_ms, CapabilityDomain, GoalStatus, SopRecord, ToolExecutionResult, ToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::tool_helpers::{
+    deferred_spec, delete_record_res, err_tool, list_records_res, ok_json, ok_val,
+    unsupported_action, upsert_record_res, Args,
+};
 use crate::ModulesSuite;
 
 pub const KIND_GOAL: &str = "goal";
@@ -135,87 +136,49 @@ struct GoalManageTool {
 
 impl ToolHandler for GoalManageTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "goal_manage".into(),
-                description: "Create, list, update status/progress/needs_user/acceptance_criteria, or delete long-running autonomous Goals.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["create", "list", "update", "resume", "delete"] },
-                        "id": { "type": "string" },
-                        "title": { "type": "string" },
-                        "objective": { "type": "string" },
-                        "status": { "type": "string", "enum": ["pending", "running", "paused", "needs_user", "failed"] },
-                        "note": { "type": "string" },
-                        "needs_user_question": { "type": "string" },
-                        "user_answer": { "type": "string" },
-                        "acceptance_criteria": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "goal_manage",
+            "Create, list, update status/progress/needs_user/acceptance_criteria, or delete long-running autonomous Goals.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "update", "resume", "delete"] },
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "objective": { "type": "string" },
+                    "status": { "type": "string", "enum": ["pending", "running", "paused", "needs_user", "failed"] },
+                    "note": { "type": "string" },
+                    "needs_user_question": { "type": "string" },
+                    "user_answer": { "type": "string" },
+                    "acceptance_criteria": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action_norm = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let a = Args(&args);
+        let action_norm = a.action_lower();
         let action = match action_norm.as_str() {
             "create" | "add" | "new" => "create",
             "list" | "ls" | "get" => "list",
             "update" | "edit" => "update",
             "resume" => "resume",
             "delete" | "remove" => "delete",
-            other => {
-                return ToolExecutionResult::err_structured(
-                    "invalid_action",
-                    format!("unsupported goal action '{other}'"),
-                    None,
-                );
-            }
+            other => return unsupported_action("goal", other),
         };
-        let id_arg = args
-            .get("id")
-            .or_else(|| args.get("goal_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let id_arg = a.str_any_trimmed(&["id", "goal_id"]);
 
         match action {
             "create" => {
                 let ts = now_ms();
-                let acceptance_criteria = args
-                    .get("acceptance_criteria")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| x.as_str().map(ToString::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 let rec = GoalRecord {
-                    id: id_arg.map(ToString::to_string).unwrap_or_else(new_id),
-                    title: args
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Untitled Goal")
-                        .to_string(),
-                    objective: args
-                        .get("objective")
-                        .or_else(|| args.get("description"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
+                    id: id_arg.map(str::to_string).unwrap_or_else(new_id),
+                    title: a.str_trimmed("title").unwrap_or("Untitled Goal").to_string(),
+                    objective: a.str_any(&["objective", "description"]).unwrap_or("").to_string(),
                     workspace_root: self.suite.workspace_root.display().to_string(),
                     status: GoalStatus::Pending,
                     progress_notes: Vec::new(),
@@ -225,58 +188,32 @@ impl ToolHandler for GoalManageTool {
                     retry_count: 0,
                     next_retry_at_ms: None,
                     needs_user_question: None,
-                    acceptance_criteria,
+                    acceptance_criteria: a.str_list("acceptance_criteria"),
                     accepted: false,
                 };
                 match self.suite.store.insert_module_record(KIND_GOAL, &rec.id, &rec) {
-                    Ok(false) => ToolExecutionResult::err_structured("goal_exists", format!("Goal {} already exists", rec.id), None),
-                    Ok(true) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!("Created goal '{}'", rec.title),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("goal_error", e.to_string(), None),
+                    Ok(false) => err_tool("goal_exists", format!("Goal {} already exists", rec.id)),
+                    Ok(true) => ok_val(&rec, format!("Created goal '{}'", rec.title)),
+                    Err(e) => err_tool("goal_error", e.to_string()),
                 }
             }
-            "list" => match self.suite.list_records::<GoalRecord>(KIND_GOAL) {
-                Ok(items) => {
-                    let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "goals": items}),
-                        format!("Listed {count} goal(s)"),
-                    )
-                }
-                Err(e) => ToolExecutionResult::err_structured("goal_error", e.to_string(), None),
-            },
+            "list" => list_records_res::<GoalRecord>(&self.suite, KIND_GOAL, "goals", "goal", "goal_error"),
             "update" => {
                 let Some(id) = id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return err_tool("missing_param", "missing 'id'");
                 };
                 let Ok(Some(mut rec)) = self.suite.get_record::<GoalRecord>(KIND_GOAL, id) else {
-                    return ToolExecutionResult::err_structured(
-                        "not_found",
-                        format!("goal '{id}' not found"),
-                        None,
-                    );
+                    return err_tool("not_found", format!("goal '{id}' not found"));
                 };
                 let previous = rec.clone();
-                if let Some(title) = args
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                if let Some(title) = a.str_trimmed("title") {
                     rec.title = title.to_string();
                 }
-                if let Some(objective) = args
-                    .get("objective")
-                    .or_else(|| args.get("description"))
-                    .and_then(|v| v.as_str())
-                {
+                if let Some(objective) = a.str_any(&["objective", "description"]) {
                     rec.objective = objective.to_string();
                 }
-                if let Some(st) = args.get("status").and_then(|v| v.as_str()) {
-                    let norm_st = st.trim().to_ascii_lowercase();
-                    match norm_st.as_str() {
+                if let Some(st) = a.str("status") {
+                    match st.trim().to_ascii_lowercase().as_str() {
                         "pending" | "todo" => {
                             rec.status = GoalStatus::Pending;
                             rec.lease_until_ms = None;
@@ -288,102 +225,70 @@ impl ToolHandler for GoalManageTool {
                         "needs_user" => {
                             rec.status = GoalStatus::Paused;
                             rec.lease_until_ms = None;
-                            let q = args
-                                .get("needs_user_question")
-                                .or_else(|| args.get("note"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("Additional user input required to proceed.");
-                            rec.needs_user_question = Some(q.to_string());
+                            rec.needs_user_question = Some(
+                                a.str_any(&["needs_user_question", "note"])
+                                    .unwrap_or("Additional user input required to proceed.")
+                                    .to_string(),
+                            );
                         }
                         "paused" => {
                             rec.status = GoalStatus::Paused;
                             rec.lease_until_ms = None;
                         }
                         "completed" | "done" | "complete" => {
-                            return ToolExecutionResult::err_structured("goal_acceptance_required",
-                                "Declare completion with goal_complete in the active Goal run.", None);
+                            return err_tool(
+                                "goal_acceptance_required",
+                                "Declare completion with goal_complete in the active Goal run.",
+                            );
                         }
                         "failed" => {
                             rec.status = GoalStatus::Failed;
                             rec.lease_until_ms = None;
                         }
-                        other => {
-                            return ToolExecutionResult::err_structured(
-                                "invalid_status",
-                                format!("unrecognized goal status '{other}'"),
-                                None,
-                            );
-                        }
+                        other => return err_tool("invalid_status", format!("unrecognized goal status '{other}'")),
                     }
                 }
-                if let Some(q) = args.get("needs_user_question").and_then(|v| v.as_str()) {
-                    if !q.trim().is_empty() {
-                        rec.needs_user_question = Some(q.trim().to_string());
-                        rec.status = GoalStatus::Paused;
-                        rec.lease_until_ms = None;
-                    }
+                if let Some(q) = a.str_trimmed("needs_user_question") {
+                    rec.needs_user_question = Some(q.to_string());
+                    rec.status = GoalStatus::Paused;
+                    rec.lease_until_ms = None;
                 }
-                if let Some(arr) = args.get("acceptance_criteria").and_then(|v| v.as_array()) {
-                    rec.acceptance_criteria = arr
-                        .iter()
-                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                        .collect();
+                if args.get("acceptance_criteria").and_then(Value::as_array).is_some() {
+                    rec.acceptance_criteria = a.str_list("acceptance_criteria");
                 }
-                if let Some(note) = args.get("note").and_then(|v| v.as_str()) {
+                if let Some(note) = a.str("note") {
                     rec.progress_notes.push(note.to_string());
                 }
                 rec.updated_at_ms = now_ms();
                 match self.suite.store.update_module_record(KIND_GOAL, id, |current| {
-                    if current != &previous { return false; }
+                    if current != &previous {
+                        return false;
+                    }
                     *current = rec.clone();
                     true
                 }) {
-                    Ok(None) => ToolExecutionResult::err_structured("goal_changed", "Goal changed concurrently; reload before updating.", None),
-                    Ok(Some(_)) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!("Updated goal '{}'", rec.title),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("goal_error", e.to_string(), None),
+                    Ok(None) => err_tool("goal_changed", "Goal changed concurrently; reload before updating."),
+                    Ok(Some(_)) => ok_val(&rec, format!("Updated goal '{}'", rec.title)),
+                    Err(e) => err_tool("goal_error", e.to_string()),
                 }
             }
             "resume" => {
                 let Some(id) = id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return err_tool("missing_param", "missing 'id'");
                 };
-                let answer = args
-                    .get("user_answer")
-                    .or_else(|| args.get("note"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                match crate::goal_worker::GoalWorker::resume_from_user_input(
-                    &self.suite.store,
-                    id,
-                    answer,
-                ) {
-                    Ok(rec) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!("Resumed goal '{}'", rec.title),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("goal_error", e, None),
+                let answer = a.str_any(&["user_answer", "note"]).unwrap_or("");
+                match crate::goal_worker::GoalWorker::resume_from_user_input(&self.suite.store, id, answer) {
+                    Ok(rec) => ok_val(&rec, format!("Resumed goal '{}'", rec.title)),
+                    Err(e) => err_tool("goal_error", e),
                 }
             }
             "delete" => {
                 let Some(id) = id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return err_tool("missing_param", "missing 'id'");
                 };
-                match self.suite.delete_record(KIND_GOAL, id) {
-                    Ok(deleted) => ToolExecutionResult::ok_structured(
-                        json!({"id": id, "deleted": deleted}),
-                        format!("Deleted goal '{id}'"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("goal_error", e.to_string(), None),
-                }
+                delete_record_res(&self.suite, KIND_GOAL, id, "goal", "goal_error")
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported goal action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("goal", other),
         }
     }
 }
@@ -409,98 +314,65 @@ impl GoalCompleteTool {
 
 impl ToolHandler for GoalCompleteTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "goal_complete".into(),
-                description: "Declare completion of this Goal. For each frozen criterion cite a successful tool call ID from this worker run. If the ID is hidden, submit the criterion to obtain available_evidence, then retry goal_complete with the matching call_id. When available_evidence is empty, perform the required verification in this run first.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "goal_id": { "type": "string", "description": "Target Goal ID" },
-                        "summary": { "type": "string", "description": "Final completion summary" },
-                        "criteria_results": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "criterion": { "type": "string" },
-                                    "passed": { "type": "boolean" },
-                                    "evidence": { "type": "string", "description": "Successful tool call ID from this run" }
-                                },
-                                "required": ["criterion", "passed"]
-                            }
-                        },
-                        "accepted": { "type": "boolean", "description": "Explicit acceptance override; defaults to true when all criteria pass" }
+        deferred_spec(
+            "goal_complete",
+            "Declare completion of this Goal. For each frozen criterion cite a successful tool call ID from this worker run. If the ID is hidden, submit the criterion to obtain available_evidence, then retry goal_complete with the matching call_id. When available_evidence is empty, perform the required verification in this run first.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal_id": { "type": "string", "description": "Target Goal ID" },
+                    "summary": { "type": "string", "description": "Final completion summary" },
+                    "criteria_results": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "criterion": { "type": "string" },
+                                "passed": { "type": "boolean" },
+                                "evidence": { "type": "string", "description": "Successful tool call ID from this run" }
+                            },
+                            "required": ["criterion", "passed"]
+                        }
                     },
-                    "required": ["goal_id", "summary"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+                    "accepted": { "type": "boolean", "description": "Explicit acceptance override; defaults to true when all criteria pass" }
+                },
+                "required": ["goal_id", "summary"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(goal_id) = args
-            .get("goal_id")
-            .or_else(|| args.get("id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'goal_id'", None);
+        let a = Args(&args);
+        let Some(goal_id) = a.str_any_trimmed(&["goal_id", "id"]) else {
+            return err_tool("missing_param", "missing 'goal_id'");
         };
-        let Some(summary) = args
-            .get("summary")
-            .or_else(|| args.get("note"))
-            .or_else(|| args.get("result"))
-            .or_else(|| args.get("message"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'summary'", None);
+        let Some(summary) = a.str_any_trimmed(&["summary", "note", "result", "message"]) else {
+            return err_tool("missing_param", "missing 'summary'");
         };
         let Some((rec, evidence)) = &self.scope else {
-            return ToolExecutionResult::err_structured("goal_run_required", "Only the active Goal worker can declare completion.", None);
+            return err_tool("goal_run_required", "Only the active Goal worker can declare completion.");
         };
         if rec.id != goal_id {
-            return ToolExecutionResult::err_structured("goal_run_mismatch", "The Goal belongs to a different run.", None);
+            return err_tool("goal_run_mismatch", "The Goal belongs to a different run.");
         }
         let mut run = evidence.lock().unwrap_or_else(|e| e.into_inner());
         run.declaration = None;
         let mut passed_count = 0usize;
         let mut failed_count = 0usize;
         let mut passed_criteria_norm = std::collections::HashSet::new();
-        if let Some(arr) = args.get("criteria_results").and_then(|v| v.as_array()) {
+        if let Some(arr) = args.get("criteria_results").and_then(Value::as_array) {
             for item in arr {
-                let crit = item
-                    .get("criterion")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim();
+                let crit = item["criterion"].as_str().unwrap_or("").trim();
                 let passed = match item.get("passed") {
                     Some(Value::Bool(b)) => *b,
-                    Some(Value::String(s)) => matches!(
-                        s.trim().to_ascii_lowercase().as_str(),
-                        "true" | "pass" | "passed" | "yes" | "1"
-                    ),
-                    _ => item
-                        .get("status")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| {
-                            matches!(
-                                s.trim().to_ascii_lowercase().as_str(),
-                                "passed" | "pass" | "true" | "ok"
-                            )
-                        }),
+                    Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "pass" | "passed" | "yes" | "1"),
+                    _ => item["status"].as_str().is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "passed" | "pass" | "true" | "ok")),
                 };
-                let evidence = item.get("evidence").and_then(|v| v.as_str()).unwrap_or("");
-                if !crit.is_empty() {
-                    if passed && run.receipts.contains_key(evidence) {
-                        passed_criteria_norm.insert(crit.to_ascii_lowercase());
-                    }
+                let evidence_id = item["evidence"].as_str().unwrap_or("");
+                if !crit.is_empty() && passed && run.receipts.contains_key(evidence_id) {
+                    passed_criteria_norm.insert(crit.to_ascii_lowercase());
                 }
                 if passed {
                     passed_count += 1;
@@ -515,7 +387,9 @@ impl ToolHandler for GoalCompleteTool {
             .filter(|c| !passed_criteria_norm.contains(&c.trim().to_ascii_lowercase()))
             .cloned()
             .collect();
-        let accepted = missing_criteria.is_empty() && failed_count == 0 && !run.receipts.is_empty()
+        let accepted = missing_criteria.is_empty()
+            && failed_count == 0
+            && !run.receipts.is_empty()
             && args.get("accepted").and_then(Value::as_bool) != Some(false);
         if accepted {
             let mut note = summary.to_owned();
@@ -535,14 +409,18 @@ impl ToolHandler for GoalCompleteTool {
             "criteria_failed": failed_count, "missing_criteria": missing_criteria
         });
         if !accepted {
-            // Some model protocols hide call IDs from the model. Let it cite its own
-            // successful work on retry without re-running the tool for a new receipt.
-            result["available_evidence"] = run.receipts.iter().take(32)
+            result["available_evidence"] = run
+                .receipts
+                .iter()
+                .take(32)
                 .map(|(id, tool)| json!({"call_id": id, "tool": tool}))
-                .collect::<Vec<_>>().into();
+                .collect::<Vec<_>>()
+                .into();
         }
-        ToolExecutionResult::ok_structured(result, if accepted { "Goal completion declared" } else { "Goal requires successful tool evidence" })
-
+        ok_json(
+            result,
+            if accepted { "Goal completion declared" } else { "Goal requires successful tool evidence" },
+        )
     }
 }
 
@@ -552,90 +430,55 @@ struct SopManageTool {
 
 impl ToolHandler for SopManageTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "sop_manage".into(),
-                description: "Create, list, or delete reusable Standard Operating Procedures (SOPs).".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["create", "list", "delete"] },
-                        "id": { "type": "string" },
-                        "name": { "type": "string" },
-                        "description": { "type": "string" },
-                        "steps": { "type": "array", "items": { "type": "string" } }
-                    },
-                    "required": ["action"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "sop_manage",
+            "Create, list, or delete reusable Standard Operating Procedures (SOPs).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "delete"] },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "steps": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["action"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let action_norm = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let a = Args(&args);
+        let action_norm = a.action_lower();
         let action = match action_norm.as_str() {
             "create" | "add" | "new" => "create",
             "list" | "ls" | "get" => "list",
             "delete" | "remove" => "delete",
-            other => {
-                return ToolExecutionResult::err_structured(
-                    "invalid_action",
-                    format!("unsupported sop action '{other}'"),
-                    None,
-                );
-            }
+            other => return unsupported_action("sop", other),
         };
-        let id_arg = args
-            .get("id")
-            .or_else(|| args.get("sop_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let id_arg = a.str_any_trimmed(&["id", "sop_id"]);
 
         match action {
             "create" => {
                 let rec = SopRecord {
-                    id: id_arg.map(ToString::to_string).unwrap_or_else(new_id),
-                    name: args
-                        .get("name")
-                        .or_else(|| args.get("title"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Untitled SOP")
-                        .to_string(),
-                    description: args
-                        .get("description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
+                    id: id_arg.map(str::to_string).unwrap_or_else(new_id),
+                    name: a.str_any_trimmed(&["name", "title"]).unwrap_or("Untitled SOP").to_string(),
+                    description: a.str_or("description", "").to_string(),
                     steps: args
                         .get("steps")
-                        .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
                                 .filter_map(|x| match x {
                                     Value::String(s) => {
                                         let t = s.trim();
                                         (!t.is_empty()).then(|| t.to_string())
                                     }
-                                    Value::Object(_) => ["title", "name", "step", "text", "description"]
-                                        .iter()
-                                        .find_map(|k| {
-                                            x.get(*k)
-                                                .and_then(|v| v.as_str())
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty())
-                                                .map(ToString::to_string)
-                                        }),
+                                    Value::Object(_) => Args(x)
+                                        .str_any_trimmed(&["title", "name", "step", "text", "description"])
+                                        .map(str::to_string),
                                     _ => None,
                                 })
                                 .collect()
@@ -643,41 +486,16 @@ impl ToolHandler for SopManageTool {
                         .unwrap_or_default(),
                     updated_at_ms: now_ms(),
                 };
-                match self.suite.upsert_record(KIND_SOP, &rec.id, &rec) {
-                    Ok(()) => ToolExecutionResult::ok_structured(
-                        serde_json::to_value(&rec).unwrap_or(json!({})),
-                        format!("Saved SOP '{}'", rec.name),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("sop_error", e.to_string(), None),
-                }
+                upsert_record_res(&self.suite, KIND_SOP, &rec.id, &rec, format!("Saved SOP '{}'", rec.name), "sop_error")
             }
-            "list" => match self.suite.list_records::<SopRecord>(KIND_SOP) {
-                Ok(items) => {
-                    let count = items.len();
-                    ToolExecutionResult::ok_structured(
-                        json!({"count": count, "sops": items}),
-                        format!("Listed {count} SOP(s)"),
-                    )
-                }
-                Err(e) => ToolExecutionResult::err_structured("sop_error", e.to_string(), None),
-            },
+            "list" => list_records_res::<SopRecord>(&self.suite, KIND_SOP, "sops", "SOP", "sop_error"),
             "delete" => {
                 let Some(id) = id_arg else {
-                    return ToolExecutionResult::err_structured("missing_param", "missing 'id'", None);
+                    return err_tool("missing_param", "missing 'id'");
                 };
-                match self.suite.delete_record(KIND_SOP, id) {
-                    Ok(deleted) => ToolExecutionResult::ok_structured(
-                        json!({"id": id, "deleted": deleted}),
-                        format!("Deleted SOP '{id}'"),
-                    ),
-                    Err(e) => ToolExecutionResult::err_structured("sop_error", e.to_string(), None),
-                }
+                delete_record_res(&self.suite, KIND_SOP, id, "SOP", "sop_error")
             }
-            other => ToolExecutionResult::err_structured(
-                "invalid_action",
-                format!("unsupported sop action '{other}'"),
-                None,
-            ),
+            other => unsupported_action("sop", other),
         }
     }
 }
@@ -695,70 +513,59 @@ impl SopRunUpdateTool {
 
 fn derive_sop_run_status(steps: &[SopStepProgress]) -> String {
     if steps.is_empty() {
-        return "pending".into();
+        "pending".into()
+    } else if steps.iter().any(|s| s.status == "failed") {
+        "failed".into()
+    } else if steps.iter().all(|s| matches!(s.status.as_str(), "completed" | "skipped")) {
+        "completed".into()
+    } else if steps.iter().any(|s| matches!(s.status.as_str(), "running" | "completed" | "skipped")) {
+        "running".into()
+    } else {
+        "pending".into()
     }
-    if steps.iter().any(|s| s.status == "failed") {
-        return "failed".into();
-    }
-    if steps
-        .iter()
-        .all(|s| s.status == "completed" || s.status == "skipped")
-    {
-        return "completed".into();
-    }
-    if steps
-        .iter()
-        .any(|s| s.status == "running" || s.status == "completed" || s.status == "skipped")
-    {
-        return "running".into();
-    }
-    "pending".into()
 }
 
 impl ToolHandler for SopRunUpdateTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "sop_run_update".into(),
-                description: "Create or update step progress (pending|running|completed|skipped|failed) for an SOP run in SQLite.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {
-                        "run_id": { "type": "string", "description": "Existing SOP run ID (omit to start a new run from sop_id)" },
-                        "sop_id": { "type": "string", "description": "SOP record ID (required when creating a new run)" },
-                        "step_index": { "type": "integer", "minimum": 0, "description": "Zero-based step index to update" },
-                        "status": { "type": "string", "enum": ["pending", "running", "completed", "skipped", "failed"] },
-                        "note": { "type": "string" }
-                    },
-                    "required": ["step_index", "status"]
-                }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::System,
-            read_only: false,
-        }
+        deferred_spec(
+            "sop_run_update",
+            "Create or update step progress (pending|running|completed|skipped|failed) for an SOP run in SQLite.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "run_id": { "type": "string", "description": "Existing SOP run ID (omit to start a new run from sop_id)" },
+                    "sop_id": { "type": "string", "description": "SOP record ID (required when creating a new run)" },
+                    "step_index": { "type": "integer", "minimum": 0, "description": "Zero-based step index to update" },
+                    "status": { "type": "string", "enum": ["pending", "running", "completed", "skipped", "failed"] },
+                    "note": { "type": "string" }
+                },
+                "required": ["step_index", "status"]
+            }),
+            CapabilityDomain::System,
+            false,
+        )
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(status_raw) = args.get("status").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'status'", None);
+        let a = Args(&args);
+        let status_raw = match a.req_str("status") {
+            Ok(v) => v,
+            Err(e) => return e,
         };
         let status = match status_raw.trim().to_ascii_lowercase().as_str() {
-            "pending" | "todo" => "pending".to_string(),
-            "running" | "in_progress" | "active" => "running".to_string(),
-            "completed" | "done" | "complete" => "completed".to_string(),
-            "skipped" | "skip" => "skipped".to_string(),
-            "failed" | "fail" | "error" => "failed".to_string(),
+            "pending" | "todo" => "pending",
+            "running" | "in_progress" | "active" => "running",
+            "completed" | "done" | "complete" => "completed",
+            "skipped" | "skip" => "skipped",
+            "failed" | "fail" | "error" => "failed",
             _ => {
-                return ToolExecutionResult::err_structured(
+                return err_tool(
                     "invalid_status",
-                    format!(
-                        "invalid step status '{status_raw}'; expected pending|running|completed|skipped|failed"
-                    ),
-                    None,
+                    format!("invalid step status '{status_raw}'; expected pending|running|completed|skipped|failed"),
                 );
             }
-        };
+        }
+        .to_string();
         let Some(step_index) = ["step_index", "step", "index"].iter().find_map(|k| {
             args.get(*k).and_then(|v| match v {
                 Value::Number(n) => n.as_u64().map(|u| u as usize),
@@ -766,52 +573,23 @@ impl ToolHandler for SopRunUpdateTool {
                 _ => None,
             })
         }) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'step_index'", None);
+            return err_tool("missing_param", "missing 'step_index'");
         };
-        let note = args
-            .get("note")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
+        let note = a.str("note").map(str::to_string);
         let ts = now_ms();
 
-        let mut run = if let Some(run_id) = args
-            .get("run_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        let mut run = if let Some(run_id) = a.str_trimmed("run_id") {
             match self.suite.get_record::<SopRunRecord>(KIND_SOP_RUN, run_id) {
                 Ok(Some(existing)) => existing,
-                Ok(None) => {
-                    return ToolExecutionResult::err_structured(
-                        "not_found",
-                        format!("SOP run '{run_id}' not found"),
-                        None,
-                    );
-                }
-                Err(e) => {
-                    return ToolExecutionResult::err_structured("sop_error", e.to_string(), None);
-                }
+                Ok(None) => return err_tool("not_found", format!("SOP run '{run_id}' not found")),
+                Err(e) => return err_tool("sop_error", e.to_string()),
             }
         } else {
-            let Some(sop_id) = args
-                .get("sop_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return ToolExecutionResult::err_structured(
-                    "missing_param",
-                    "provide either 'run_id' or 'sop_id'",
-                    None,
-                );
+            let Some(sop_id) = a.str_trimmed("sop_id") else {
+                return err_tool("missing_param", "provide either 'run_id' or 'sop_id'");
             };
             let Ok(Some(sop)) = self.suite.get_record::<SopRecord>(KIND_SOP, sop_id) else {
-                return ToolExecutionResult::err_structured(
-                    "not_found",
-                    format!("SOP '{sop_id}' not found"),
-                    None,
-                );
+                return err_tool("not_found", format!("SOP '{sop_id}' not found"));
             };
             let steps = sop
                 .steps
@@ -837,14 +615,9 @@ impl ToolHandler for SopRunUpdateTool {
         };
 
         if step_index >= run.steps.len() {
-            return ToolExecutionResult::err_structured(
+            return err_tool(
                 "invalid_step_index",
-                format!(
-                    "step_index {step_index} out of bounds for SOP '{}' ({} step(s))",
-                    run.sop_name,
-                    run.steps.len()
-                ),
-                None,
+                format!("step_index {step_index} out of bounds for SOP '{}' ({} step(s))", run.sop_name, run.steps.len()),
             );
         }
 
@@ -856,16 +629,14 @@ impl ToolHandler for SopRunUpdateTool {
         run.status = derive_sop_run_status(&run.steps);
         run.updated_at_ms = ts;
 
-        match self.suite.upsert_record(KIND_SOP_RUN, &run.id, &run) {
-            Ok(()) => ToolExecutionResult::ok_structured(
-                serde_json::to_value(&run).unwrap_or(json!({})),
-                format!(
-                    "Updated SOP run '{}' step {} -> {} (run status: {})",
-                    run.id, step_index, status, run.status
-                ),
-            ),
-            Err(e) => ToolExecutionResult::err_structured("sop_error", e.to_string(), None),
-        }
+        upsert_record_res(
+            &self.suite,
+            KIND_SOP_RUN,
+            &run.id,
+            &run,
+            format!("Updated SOP run '{}' step {} -> {} (run status: {})", run.id, step_index, status, run.status),
+            "sop_error",
+        )
     }
 }
 

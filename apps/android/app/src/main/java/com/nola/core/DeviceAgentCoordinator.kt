@@ -195,11 +195,7 @@ class DeviceAgentCoordinator internal constructor(
 ) {
     private val modelSupportsToolCalls: Boolean get() = modelCapability.nativeToolCalls
     private val runMutex = Mutex()
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = false
-    }
+    private val json = NolaJson.Lenient
 
     @Volatile
     private var permissionChannel: Channel<AndroidAgentPermissionDecision>? = null
@@ -928,33 +924,6 @@ class DeviceAgentCoordinator internal constructor(
             put("message", error.message ?: error::class.simpleName.orEmpty())
             put("retryable", retryable)
         })
-    }
-
-    private suspend fun emitMissingSuffix(
-        runtime: AgentCoreTransitionRuntime,
-        request: JsonObject,
-        channel: String,
-        partId: String,
-        streamed: String,
-        complete: String,
-        toolPlan: AgentCoreAndroidToolPlan,
-        state: RunState,
-        emitEvent: suspend (DeviceAgentCoordinatorEvent) -> Unit,
-    ) {
-        val suffix = when {
-            complete == streamed -> ""
-            complete.startsWith(streamed) -> complete.removePrefix(streamed)
-            streamed.isEmpty() -> complete
-            else -> ""
-        }
-        if (suffix.isEmpty()) return
-        val transition = submitHostResponse(
-            runtime,
-            request,
-            modelDeltaPayload(channel, partId, suffix),
-            state,
-        )
-        acceptTransition(transition, toolPlan, state, emitEvent)
     }
 
     private suspend fun executeTool(
@@ -1858,9 +1827,6 @@ class DeviceAgentCoordinator internal constructor(
     }
 
 }
-
-internal fun corePermissionDecisionWireValue(decision: AndroidAgentPermissionDecision): String =
-    decision.decision.wireValue
 
 internal fun androidAgentHostCallRequest(
     payload: JsonObject,

@@ -19,6 +19,9 @@ pub mod runtime;
 pub mod subagents;
 
 #[cfg(test)]
+pub(crate) mod test_support;
+
+#[cfg(test)]
 mod tests;
 
 pub use catalog::{ForceToolSet, ToolCatalog};

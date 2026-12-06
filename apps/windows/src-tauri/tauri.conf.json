@@ -21,7 +21,6 @@
       "../resources/native-runtime.json": "native-runtime.json",
       "../../web/app/static/ui/": "web/app/static/ui/",
       "../../web/app/static/vendor/": "web/app/static/vendor/",
-      "../../web/app/static/js/": "web/app/static/js/",
       "../../web/app/static/favicon.png": "web/app/static/favicon.png",
       "../../web/app/static/nola-icon.png": "web/app/static/nola-icon.png"
     },

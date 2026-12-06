@@ -485,123 +485,59 @@ pub fn evaluate_signed_feed(
 ) -> Result<UpdateCheckResult, String> {
     let (payload, release_id, signature_b64) =
         verify_signed_envelope(feed_bytes, public_key_b64, expected_channel, now_secs)?;
+    let make_res = |status: &str, latest: Option<UpdateManifest>| UpdateCheckResult {
+        current_build,
+        channel: payload.channel.clone(),
+        status: status.into(),
+        current_version: current_version.to_string(),
+        target: target.to_string(),
+        update_available: latest.is_some(),
+        latest,
+    };
 
     let cur_ver = parse_semver(current_version);
     let cand_ver = parse_semver(&payload.version);
 
-    // Monotonic version/build downgrade protection
     if cand_ver < cur_ver || (cand_ver == cur_ver && payload.build < current_build) {
-        return Ok(UpdateCheckResult {
-            current_build,
-            channel: payload.channel.clone(),
-            status: "downgrade_rejected".into(),
-            current_version: current_version.to_string(),
-            target: target.to_string(),
-            update_available: false,
-            latest: None,
-        });
+        return Ok(make_res("downgrade_rejected", None));
     }
-
-    // Store schema / epoch compatibility gate
     if payload.store_schema != current_store_schema || payload.store_epoch != current_store_epoch {
-        return Ok(UpdateCheckResult {
-            current_build,
-            channel: payload.channel.clone(),
-            status: "incompatible_data".into(),
-            current_version: current_version.to_string(),
-            target: target.to_string(),
-            update_available: false,
-            latest: None,
-        });
+        return Ok(make_res("incompatible_data", None));
     }
-
-    // Exact same version and build -> up to date
     if cand_ver == cur_ver && payload.build == current_build {
-        return Ok(UpdateCheckResult {
-            current_build,
-            channel: payload.channel.clone(),
-            status: "up_to_date".into(),
-            current_version: current_version.to_string(),
-            target: target.to_string(),
-            update_available: false,
-            latest: None,
-        });
+        return Ok(make_res("up_to_date", None));
     }
 
-    // Find matching target artifact (exact match first, then `cli-<target>` fallback)
-    let matched = payload
-        .targets
-        .iter()
-        .find(|t| t.target == target)
-        .or_else(|| {
-            let cli_target = format!("cli-{target}");
-            payload.targets.iter().find(|t| t.target == cli_target)
-        });
-
+    let matched = payload.targets.iter().find(|t| t.target == target).or_else(|| {
+        let cli_target = format!("cli-{target}");
+        payload.targets.iter().find(|t| t.target == cli_target)
+    });
     let Some(item) = matched else {
-        return Ok(UpdateCheckResult {
-            current_build,
-            channel: payload.channel.clone(),
-            status: "unavailable".into(),
-            current_version: current_version.to_string(),
-            target: target.to_string(),
-            update_available: false,
-            latest: None,
-        });
+        return Ok(make_res("unavailable", None));
     };
 
-    let manifest = match &item.artifact {
-        SignedArtifact::Installer {
-            url,
-            filename,
-            size,
-            sha256,
+    let (kind, download_url, sha256, size, filename) = match &item.artifact {
+        SignedArtifact::Installer { url, filename, size, sha256 } => {
+            ("installer", url.clone(), sha256.clone(), Some(*size), Some(filename.clone()))
         }
-        | SignedArtifact::Archive {
-            url,
-            filename,
-            size,
-            sha256,
-        } => UpdateManifest {
-            kind: if matches!(&item.artifact, SignedArtifact::Installer { .. }) {
-                "installer"
-            } else {
-                "archive"
-            }
-            .into(),
-            version: payload.version,
-            download_url: url.clone(),
-            sha256: sha256.clone(),
-            notes: payload.notes,
-            signature: Some(signature_b64),
-            build: Some(payload.build),
-            size: Some(*size),
-            filename: Some(filename.clone()),
-            release_id: Some(release_id),
-        },
-        SignedArtifact::Store { url } => UpdateManifest {
-            kind: "store".into(),
-            version: payload.version,
-            download_url: url.clone(),
-            sha256: String::new(),
-            notes: payload.notes,
-            signature: Some(signature_b64),
-            build: Some(payload.build),
-            size: None,
-            filename: None,
-            release_id: Some(release_id),
-        },
+        SignedArtifact::Archive { url, filename, size, sha256 } => {
+            ("archive", url.clone(), sha256.clone(), Some(*size), Some(filename.clone()))
+        }
+        SignedArtifact::Store { url } => ("store", url.clone(), String::new(), None, None),
     };
-
-    Ok(UpdateCheckResult {
-        current_build,
-        channel: payload.channel.clone(),
-        status: "available".into(),
-        current_version: current_version.to_string(),
-        target: target.to_string(),
-        update_available: true,
-        latest: Some(manifest),
-    })
+    let manifest = UpdateManifest {
+        kind: kind.into(),
+        version: payload.version,
+        download_url,
+        sha256,
+        notes: payload.notes,
+        signature: Some(signature_b64),
+        build: Some(payload.build),
+        size,
+        filename,
+        release_id: Some(release_id),
+    };
+    Ok(make_res("available", Some(manifest)))
 }
 
 /// Strict redirect host allowlist: only same-origin HTTPS redirects or GitHub release-assets CDN.
@@ -1055,18 +991,11 @@ mod tests {
         assert_eq!(verified["verified"], json!(true));
         assert_eq!(verified["version"], json!("2.1.0"));
 
-        let eval = evaluate_signed_feed(
-            &valid_feed,
-            &pk_b64,
-            Some("stable"),
-            "2.0.0",
-            10,
-            2,
-            1,
-            "macos-aarch64",
-            now,
-        )
-        .unwrap();
+        let eval_with = |ver: &str, build: u64, schema: i64| {
+            evaluate_signed_feed(&valid_feed, &pk_b64, Some("stable"), ver, build, schema, 1, "macos-aarch64", now)
+                .unwrap()
+        };
+        let eval = eval_with("2.0.0", 10, 2);
         assert_eq!(eval.status, "available");
         assert!(eval.update_available);
         assert_eq!(eval.latest.as_ref().unwrap().version, "2.1.0");
@@ -1087,74 +1016,31 @@ mod tests {
         assert!(err.contains("unsigned or malformed"), "got: {err}");
 
         // 4. Expired feed rejected
-        let expired_feed = sign_payload(
-            &kp,
-            &sample_payload("2.1.0", 12, now - 7_200, now - 10, 2, 1),
-        );
+        let expired_feed = sign_payload(&kp, &sample_payload("2.1.0", 12, now - 7_200, now - 10, 2, 1));
         let err = verify_signed_feed_bytes_at(&source_json, &expired_feed, now).unwrap_err();
         assert!(err.contains("expired"), "got: {err}");
 
         // 5. Lifetime > 31 days rejected
         let too_long_feed = sign_payload(
             &kp,
-            &sample_payload(
-                "2.1.0",
-                12,
-                now - 60,
-                now + MAX_FEED_LIFETIME_SECS + 1000,
-                2,
-                1,
-            ),
+            &sample_payload("2.1.0", 12, now - 60, now + MAX_FEED_LIFETIME_SECS + 1000, 2, 1),
         );
         let err = verify_signed_feed_bytes_at(&source_json, &too_long_feed, now).unwrap_err();
         assert!(err.contains("lifetime"), "got: {err}");
 
         // 6. Incompatible store_schema / store_epoch -> "incompatible_data"
-        let incompat = evaluate_signed_feed(
-            &valid_feed,
-            &pk_b64,
-            Some("stable"),
-            "2.0.0",
-            10,
-            1, // local schema 1 vs feed schema 2
-            1,
-            "macos-aarch64",
-            now,
-        )
-        .unwrap();
+        let incompat = eval_with("2.0.0", 10, 1);
         assert_eq!(incompat.status, "incompatible_data");
         assert!(!incompat.update_available);
         assert!(incompat.latest.is_none());
 
         // 7. Downgrade rejected
-        let downgrade = evaluate_signed_feed(
-            &valid_feed,
-            &pk_b64,
-            Some("stable"),
-            "2.2.0",
-            15,
-            2,
-            1,
-            "macos-aarch64",
-            now,
-        )
-        .unwrap();
+        let downgrade = eval_with("2.2.0", 15, 2);
         assert_eq!(downgrade.status, "downgrade_rejected");
         assert!(!downgrade.update_available);
 
         // 8. Same version + build -> "up_to_date"
-        let same = evaluate_signed_feed(
-            &valid_feed,
-            &pk_b64,
-            Some("stable"),
-            "2.1.0",
-            12,
-            2,
-            1,
-            "macos-aarch64",
-            now,
-        )
-        .unwrap();
+        let same = eval_with("2.1.0", 12, 2);
         assert_eq!(same.status, "up_to_date");
         assert!(!same.update_available);
     }

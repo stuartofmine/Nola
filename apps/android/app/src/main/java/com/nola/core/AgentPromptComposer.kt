@@ -6,7 +6,6 @@ import com.nola.domain.model.ModelInput
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -78,11 +77,7 @@ data class AgentPromptComposeResponse(
 )
 
 internal object AgentPromptComposerCodec {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = true
-    }
+    private val json = NolaJson.WireNoNulls
 
     fun encode(input: AgentPromptComposeInput): ByteArray =
         json.encodeToString(input).encodeToByteArray()

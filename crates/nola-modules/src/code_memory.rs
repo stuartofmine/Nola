@@ -17,13 +17,12 @@ use std::time::Instant;
 use ignore::WalkBuilder;
 use nola_store::{CodeEdgeRow, CodeFileRow, CodeSymbolRow, Store};
 use nola_tools::{path_within_workspace, ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{
-    now_ms, sha256_hex, CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier,
-};
+use nola_types::{now_ms, sha256_hex, CapabilityDomain, ToolExecutionResult, ToolSpec};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, Args};
 use crate::ModulesSuite;
 
 pub const KIND_CODE_MEMORY_INDEX: &str = "code_memory_index";
@@ -40,23 +39,8 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
 ];
 
 const SKIP_DIR_NAMES: &[&str] = &[
-    ".git",
-    "target",
-    "node_modules",
-    "build",
-    "dist",
-    "DerivedData",
-    ".build",
-    ".swiftpm",
-    ".gradle",
-    ".next",
-    ".svelte-kit",
-    ".cache",
-    ".venv",
-    "venv",
-    "Pods",
-    "vendor",
-    "__pycache__",
+    ".git", "target", "node_modules", "build", "dist", "DerivedData", ".build", ".swiftpm",
+    ".gradle", ".next", ".svelte-kit", ".cache", ".venv", "venv", "Pods", "vendor", "__pycache__",
 ];
 
 const MAX_WALK_DEPTH: usize = 32;
@@ -355,91 +339,67 @@ mod ts_ast {
                         }
                     }
 
+                    let push_sym = |symbols: &mut Vec<CodeSymbolRow>,
+                                    name: &str,
+                                    kind: &str,
+                                    sig: String,
+                                    qualified: String,
+                                    include_idx: bool| {
+                        let start_line = (node.start_position().row + 1) as i64;
+                        let end_line = (node.end_position().row + 1) as i64;
+                        let id_input = if include_idx {
+                            format!("{ws_key}:{rel_path}:{qualified}:{start_line}:{}", symbols.len())
+                        } else {
+                            format!("{ws_key}:{rel_path}:{qualified}:{start_line}")
+                        };
+                        symbols.push(CodeSymbolRow {
+                            id: sha256_hex(id_input.as_bytes()),
+                            workspace_root: ws_key.to_string(),
+                            rel_path: rel_path.to_string(),
+                            name: name.to_string(),
+                            qualified_name: qualified,
+                            kind: kind.to_string(),
+                            language: language.to_string(),
+                            start_line,
+                            end_line,
+                            signature: sig,
+                        });
+                    };
+
                     // JS/TS named arrow functions: `const foo = (...) => ...`
                     if node.kind() == "variable_declarator" {
                         if let Some(val) = node.child_by_field_name("value") {
-                            if val.kind() == "arrow_function" || val.kind() == "function_expression"
-                            {
-                                if let Some(name_node) = node.child_by_field_name("name") {
-                                    if let Ok(name) = name_node.utf8_text(source) {
-                                        let name = name.trim();
-                                        if !name.is_empty() {
-                                            let kind = if in_type { "method" } else { "function" };
-                                            let qualified =
-                                                build_qualified_name(rel_path, scope_stack, name);
-                                            let start_line = (node.start_position().row + 1) as i64;
-                                            let end_line = (node.end_position().row + 1) as i64;
-                                            let sig = first_line(node, source);
-                                            let id = sha256_hex(
-                                                format!(
-                                                    "{ws_key}:{rel_path}:{qualified}:{start_line}"
-                                                )
-                                                .as_bytes(),
-                                            );
-                                            symbols.push(CodeSymbolRow {
-                                                id,
-                                                workspace_root: ws_key.to_string(),
-                                                rel_path: rel_path.to_string(),
-                                                name: name.to_string(),
-                                                qualified_name: qualified,
-                                                kind: kind.to_string(),
-                                                language: language.to_string(),
-                                                start_line,
-                                                end_line,
-                                                signature: sig,
-                                            });
-                                            scope_stack.push((name.to_string(), false));
-                                            pushed_scope = true;
-                                        }
-                                    }
+                            if matches!(val.kind(), "arrow_function" | "function_expression") {
+                                if let Some(name) = node
+                                    .child_by_field_name("name")
+                                    .and_then(|n| n.utf8_text(source).ok())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let kind = if in_type { "method" } else { "function" };
+                                    let qualified = build_qualified_name(rel_path, scope_stack, name);
+                                    push_sym(symbols, name, kind, first_line(node, source), qualified, false);
+                                    scope_stack.push((name.to_string(), false));
+                                    pushed_scope = true;
                                 }
                             }
                         }
                     }
 
                     if let Some(raw_kind) = node_symbol_kind(node, language) {
-                        if let Some(name_node) = declaration_name_node(node) {
-                            if let Ok(raw_name) = name_node.utf8_text(source) {
-                                let name = raw_name.trim();
-                                if !name.is_empty() {
-                                    let refined = refine_swift_kind(node, source, raw_kind);
-                                    let effective_kind = if refined == "function" && in_type {
-                                        "method"
-                                    } else {
-                                        refined
-                                    };
-                                    let qualified =
-                                        build_qualified_name(rel_path, scope_stack, name);
-                                    let start_line = (node.start_position().row + 1) as i64;
-                                    let end_line = (node.end_position().row + 1) as i64;
-                                    let sig = callable_or_first_line(node, source, effective_kind);
-                                    let id = sha256_hex(
-                                        format!(
-                                            "{ws_key}:{rel_path}:{qualified}:{start_line}:{}",
-                                            symbols.len()
-                                        )
-                                        .as_bytes(),
-                                    );
-                                    symbols.push(CodeSymbolRow {
-                                        id,
-                                        workspace_root: ws_key.to_string(),
-                                        rel_path: rel_path.to_string(),
-                                        name: name.to_string(),
-                                        qualified_name: qualified,
-                                        kind: effective_kind.to_string(),
-                                        language: language.to_string(),
-                                        start_line,
-                                        end_line,
-                                        signature: sig,
-                                    });
-                                    if is_container_kind(node.kind()) && !pushed_scope {
-                                        scope_stack.push((
-                                            name.to_string(),
-                                            is_type_container(node.kind()),
-                                        ));
-                                        pushed_scope = true;
-                                    }
-                                }
+                        if let Some(name) = declaration_name_node(node)
+                            .and_then(|n| n.utf8_text(source).ok())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let refined = refine_swift_kind(node, source, raw_kind);
+                            let effective_kind = if refined == "function" && in_type { "method" } else { refined };
+                            let qualified = build_qualified_name(rel_path, scope_stack, name);
+                            let sig = callable_or_first_line(node, source, effective_kind);
+                            push_sym(symbols, name, effective_kind, sig, qualified, true);
+                            if is_container_kind(node.kind()) && !pushed_scope {
+                                scope_stack.push((name.to_string(), is_type_container(node.kind())));
+                                pushed_scope = true;
                             }
                         }
                     }
@@ -557,7 +517,10 @@ mod ts_ast {
         found.and_then(|n| find_identifier(n).or(Some(n)))
     }
 
-    fn find_identifier(root: Node<'_>) -> Option<Node<'_>> {
+    fn find_descendant<'a, T>(
+        root: Node<'a>,
+        mut check: impl FnMut(Node<'a>) -> Option<T>,
+    ) -> Option<T> {
         let mut stack = vec![root];
         let mut children_buf = Vec::new();
         let mut steps = 0usize;
@@ -566,17 +529,8 @@ mod ts_ast {
             if steps > 10_000 {
                 break;
             }
-            if matches!(
-                node.kind(),
-                "identifier"
-                    | "field_identifier"
-                    | "type_identifier"
-                    | "simple_identifier"
-                    | "property_identifier"
-                    | "name"
-                    | "constant"
-            ) {
-                return Some(node);
+            if let Some(found) = check(node) {
+                return Some(found);
             }
             children_buf.clear();
             let mut cursor = node.walk();
@@ -586,84 +540,49 @@ mod ts_ast {
             }
         }
         None
+    }
+
+    fn find_identifier(root: Node<'_>) -> Option<Node<'_>> {
+        find_descendant(root, |node| {
+            matches!(
+                node.kind(),
+                "identifier" | "field_identifier" | "type_identifier" | "simple_identifier"
+                    | "property_identifier" | "name" | "constant"
+            )
+            .then_some(node)
+        })
     }
 
     fn declared_type_name(root: Node<'_>, source: &[u8]) -> Option<String> {
-        let mut stack = vec![root];
-        let mut children_buf = Vec::new();
-        let mut steps = 0usize;
-        while let Some(node) = stack.pop() {
-            steps += 1;
-            if steps > 10_000 {
-                break;
-            }
-            if matches!(
-                node.kind(),
-                "type_identifier" | "identifier" | "simple_identifier"
-            ) {
-                if let Some(name) = node
-                    .utf8_text(source)
-                    .ok()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                {
-                    return Some(name);
-                }
-            }
-            children_buf.clear();
-            let mut cursor = node.walk();
-            children_buf.extend(node.named_children(&mut cursor));
-            for child in children_buf.drain(..).rev() {
-                stack.push(child);
-            }
-        }
-        None
+        find_descendant(root, |node| {
+            matches!(node.kind(), "type_identifier" | "identifier" | "simple_identifier")
+                .then(|| {
+                    node.utf8_text(source)
+                        .ok()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .flatten()
+        })
     }
 
     fn is_container_kind(kind: &str) -> bool {
-        matches!(
-            kind,
-            "struct_item"
-                | "struct_specifier"
-                | "enum_item"
-                | "enum_declaration"
-                | "trait_item"
-                | "class_definition"
-                | "class_declaration"
-                | "class_specifier"
-                | "class"
-                | "abstract_class_declaration"
-                | "interface_declaration"
-                | "protocol_declaration"
-                | "object_declaration"
-                | "mod_item"
-                | "module"
-                | "namespace_definition"
-                | "function_item"
-                | "function_definition"
-                | "function_declaration"
-                | "method_definition"
-                | "method_declaration"
-                | "method"
-        )
+        is_type_container(kind)
+            || matches!(
+                kind,
+                "mod_item" | "module" | "namespace_definition" | "function_item"
+                    | "function_definition" | "function_declaration" | "method_definition"
+                    | "method_declaration" | "method"
+            )
     }
 
     fn is_type_container(kind: &str) -> bool {
         matches!(
             kind,
-            "struct_item"
-                | "struct_specifier"
-                | "enum_item"
-                | "enum_declaration"
-                | "trait_item"
-                | "class_definition"
-                | "class_declaration"
-                | "class_specifier"
-                | "class"
-                | "abstract_class_declaration"
-                | "interface_declaration"
-                | "protocol_declaration"
+            "struct_item" | "struct_specifier" | "enum_item" | "enum_declaration" | "trait_item"
+                | "class_definition" | "class_declaration" | "class_specifier" | "class"
+                | "abstract_class_declaration" | "interface_declaration" | "protocol_declaration"
                 | "object_declaration"
         )
     }
@@ -722,87 +641,55 @@ mod ts_ast {
             .map(|(s, _)| s.clone())
             .unwrap_or_else(|| rel_path.to_string());
 
+        let mut push_edge = |from_symbol: String, to_symbol: String, line: i64, kind: &'static str| {
+            if seen_edges.insert((from_symbol.clone(), to_symbol.clone(), line, kind)) {
+                edges.push(CodeEdgeRow {
+                    workspace_root: ws_key.to_string(),
+                    from_symbol,
+                    to_symbol,
+                    rel_path: rel_path.to_string(),
+                    line,
+                    edge_kind: kind.to_string(),
+                });
+            }
+        };
+
         if matches!(
             node.kind(),
-            "call"
-                | "call_expression"
-                | "function_call"
-                | "method_invocation"
-                | "invocation_expression"
+            "call" | "call_expression" | "function_call" | "method_invocation" | "invocation_expression"
         ) {
-            let target = node
-                .child_by_field_name("function")
-                .or_else(|| node.child_by_field_name("callee"))
-                .or_else(|| node.child_by_field_name("name"))
-                .or_else(|| node.child_by_field_name("target"))
+            let target = ["function", "callee", "name", "target"]
+                .iter()
+                .find_map(|f| node.child_by_field_name(f))
                 .or_else(|| {
                     let mut c = node.walk();
                     let found = node.named_children(&mut c).next();
                     found
                 });
-            if let Some(target_node) = target {
-                if let Ok(text) = target_node.utf8_text(source) {
-                    if let Some(to_symbol) = terminal_identifier(text) {
-                        if to_symbol != from_symbol {
-                            let line = (node.start_position().row + 1) as i64;
-                            if seen_edges.insert((
-                                from_symbol.clone(),
-                                to_symbol.clone(),
-                                line,
-                                "calls",
-                            )) {
-                                edges.push(CodeEdgeRow {
-                                    workspace_root: ws_key.to_string(),
-                                    from_symbol,
-                                    to_symbol,
-                                    rel_path: rel_path.to_string(),
-                                    line,
-                                    edge_kind: "calls".to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
+            if let Some(to_symbol) = target
+                .and_then(|t| t.utf8_text(source).ok())
+                .and_then(terminal_identifier)
+                .filter(|to| to != &from_symbol)
+            {
+                push_edge(from_symbol, to_symbol, (node.start_position().row + 1) as i64, "calls");
             }
             return;
         }
 
         if matches!(
             node.kind(),
-            "use_declaration"
-                | "import_statement"
-                | "import_from_statement"
-                | "import_header"
-                | "import_declaration"
-                | "using_directive"
+            "use_declaration" | "import_statement" | "import_from_statement"
+                | "import_header" | "import_declaration" | "using_directive"
         ) {
             let mut stack = vec![node];
             while let Some(cur) = stack.pop() {
                 let mut cursor = cur.walk();
                 for child in cur.named_children(&mut cursor) {
-                    if matches!(
-                        child.kind(),
-                        "identifier" | "type_identifier" | "simple_identifier" | "name"
-                    ) {
+                    if matches!(child.kind(), "identifier" | "type_identifier" | "simple_identifier" | "name") {
                         if let Ok(text) = child.utf8_text(source) {
                             let to_symbol = text.trim().to_string();
-                            let line = (child.start_position().row + 1) as i64;
-                            if to_symbol.len() > 1
-                                && seen_edges.insert((
-                                    rel_path.to_string(),
-                                    to_symbol.clone(),
-                                    line,
-                                    "imports",
-                                ))
-                            {
-                                edges.push(CodeEdgeRow {
-                                    workspace_root: ws_key.to_string(),
-                                    from_symbol: rel_path.to_string(),
-                                    to_symbol,
-                                    rel_path: rel_path.to_string(),
-                                    line,
-                                    edge_kind: "imports".to_string(),
-                                });
+                            if to_symbol.len() > 1 {
+                                push_edge(rel_path.to_string(), to_symbol, (child.start_position().row + 1) as i64, "imports");
                             }
                         }
                     } else {
@@ -825,151 +712,59 @@ struct SymbolMatchers {
     c_cpp: Vec<(&'static str, Regex)>,
 }
 
+fn compile_rules(pairs: &[(&'static str, &str)]) -> Vec<(&'static str, Regex)> {
+    pairs.iter().map(|(k, pat)| (*k, Regex::new(pat).unwrap())).collect()
+}
+
 fn matchers() -> &'static SymbolMatchers {
     static MATCHERS: OnceLock<SymbolMatchers> = OnceLock::new();
     MATCHERS.get_or_init(|| SymbolMatchers {
-        rust: vec![
-            (
-                "function",
-                Regex::new(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern\s+\S+\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "struct",
-                Regex::new(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "enum",
-                Regex::new(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "trait",
-                Regex::new(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "type",
-                Regex::new(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "module",
-                Regex::new(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-        ],
-        ts_js: vec![
-            (
-                "function",
-                Regex::new(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)").unwrap(),
-            ),
-            (
-                "class",
-                Regex::new(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)").unwrap(),
-            ),
-            (
-                "interface",
-                Regex::new(r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)").unwrap(),
-            ),
-            (
-                "type",
-                Regex::new(r"^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*=").unwrap(),
-            ),
-            (
-                "enum",
-                Regex::new(r"^\s*(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)").unwrap(),
-            ),
-            (
-                "export",
-                Regex::new(r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)").unwrap(),
-            ),
-        ],
-        python: vec![
-            (
-                "function",
-                Regex::new(r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "class",
-                Regex::new(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-        ],
-        go: vec![
-            (
-                "method",
-                Regex::new(r"^\s*func\s*\([^)]+\)\s*([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "function",
-                Regex::new(r"^\s*func\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "struct",
-                Regex::new(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+struct\b").unwrap(),
-            ),
-            (
-                "interface",
-                Regex::new(r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+interface\b").unwrap(),
-            ),
-        ],
-        java_kt: vec![
-            (
-                "class",
-                Regex::new(r"^\s*(?:(?:public|private|protected|internal|abstract|final|open|data|sealed|static)\s+)*(?:class|object)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "interface",
-                Regex::new(r"^\s*(?:(?:public|private|protected|internal|sealed)\s+)*interface\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "enum",
-                Regex::new(r"^\s*(?:(?:public|private|protected|internal)\s+)*enum\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "function",
-                Regex::new(r"^\s*(?:(?:public|private|protected|internal|override|suspend|inline|open|final|static)\s+)*fun\s+(?:<[^>]+>\s+)?(?:[A-Za-z0-9_<>?]+\.)?([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "method",
-                Regex::new(r"^\s*(?:(?:public|private|protected|static|final|synchronized|abstract)\s+)+[A-Za-z0-9_<>\[\]?]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(").unwrap(),
-            ),
-        ],
-        swift: vec![
-            (
-                "function",
-                Regex::new(r"^\s*(?:(?:public|private|fileprivate|internal|open|static|class|mutating|nonmutating|override|final)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "struct",
-                Regex::new(r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*struct\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "class",
-                Regex::new(r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*(?:class|actor)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "enum",
-                Regex::new(r"^\s*(?:(?:public|private|fileprivate|internal|open|indirect)\s+)*enum\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "interface",
-                Regex::new(r"^\s*(?:(?:public|private|fileprivate|internal|open)\s+)*protocol\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-        ],
-        c_cpp: vec![
-            (
-                "struct",
-                Regex::new(r"^\s*(?:typedef\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "class",
-                Regex::new(r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "enum",
-                Regex::new(r"^\s*(?:typedef\s+)?enum\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)").unwrap(),
-            ),
-            (
-                "function",
-                Regex::new(r"^\s*(?:static\s+|inline\s+|extern\s+|virtual\s+|constexpr\s+)*[A-Za-z_][A-Za-z0-9_:<>*&\s]{0,60}\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)").unwrap(),
-            ),
-        ],
+        rust: compile_rules(&[
+            ("function", r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern\s+\S+\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("struct", r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("enum", r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("trait", r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("type", r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("module", r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ]),
+        ts_js: compile_rules(&[
+            ("function", r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+            ("class", r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+            ("interface", r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+            ("type", r"^\s*(?:export\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*="),
+            ("enum", r"^\s*(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+            ("export", r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)"),
+        ]),
+        python: compile_rules(&[
+            ("function", r"^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("class", r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ]),
+        go: compile_rules(&[
+            ("method", r"^\s*func\s*\([^)]+\)\s*([A-Za-z_][A-Za-z0-9_]*)"),
+            ("function", r"^\s*func\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("struct", r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+struct\b"),
+            ("interface", r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s+interface\b"),
+        ]),
+        java_kt: compile_rules(&[
+            ("class", r"^\s*(?:(?:public|private|protected|internal|abstract|final|open|data|sealed|static)\s+)*(?:class|object)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("interface", r"^\s*(?:(?:public|private|protected|internal|sealed)\s+)*interface\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("enum", r"^\s*(?:(?:public|private|protected|internal)\s+)*enum\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)"),
+            ("function", r"^\s*(?:(?:public|private|protected|internal|override|suspend|inline|open|final|static)\s+)*fun\s+(?:<[^>]+>\s+)?(?:[A-Za-z0-9_<>?]+\.)?([A-Za-z_][A-Za-z0-9_]*)"),
+            ("method", r"^\s*(?:(?:public|private|protected|static|final|synchronized|abstract)\s+)+[A-Za-z0-9_<>\[\]?]+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("),
+        ]),
+        swift: compile_rules(&[
+            ("function", r"^\s*(?:(?:public|private|fileprivate|internal|open|static|class|mutating|nonmutating|override|final)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("struct", r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*struct\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("class", r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*(?:class|actor)\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("enum", r"^\s*(?:(?:public|private|fileprivate|internal|open|indirect)\s+)*enum\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("interface", r"^\s*(?:(?:public|private|fileprivate|internal|open)\s+)*protocol\s+([A-Za-z_][A-Za-z0-9_]*)"),
+        ]),
+        c_cpp: compile_rules(&[
+            ("struct", r"^\s*(?:typedef\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("class", r"^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)"),
+            ("enum", r"^\s*(?:typedef\s+)?enum\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)"),
+            ("function", r"^\s*(?:static\s+|inline\s+|extern\s+|virtual\s+|constexpr\s+)*[A-Za-z_][A-Za-z0-9_:<>*&\s]{0,60}\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)"),
+        ]),
     })
 }
 
@@ -1426,24 +1221,23 @@ pub fn trace_symbol(
         }
     }
 
-    let mut callers: Vec<Value> = Vec::new();
-    let mut callees: Vec<Value> = Vec::new();
-    let mut seen_caller_edges: HashSet<(String, String, String, i64)> = HashSet::new();
-    let mut seen_callee_edges: HashSet<(String, String, String, i64)> = HashSet::new();
-
-    if matches!(dir, "callers" | "both") {
-        let mut queue: VecDeque<(String, usize)> =
-            seed_names.iter().map(|s| (s.clone(), 0)).collect();
+    let traverse = |is_callers: bool| -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut seen_edges: HashSet<(String, String, String, i64)> = HashSet::new();
+        let mut queue: VecDeque<(String, usize)> = seed_names.iter().map(|s| (s.clone(), 0)).collect();
         let mut visited: HashSet<String> = seed_names.iter().cloned().collect();
         while let Some((cur, d)) = queue.pop_front() {
-            if d >= max_depth || callers.len() >= edge_cap {
+            if d >= max_depth || out.len() >= edge_cap {
                 break;
             }
-            let incoming = store
-                .list_code_edges_to(&ws_key, &cur, edge_cap)
-                .map_err(|e| e.to_string())?;
-            for edge in incoming {
-                if callers.len() >= edge_cap {
+            let batch = if is_callers {
+                store.list_code_edges_to(&ws_key, &cur, edge_cap)
+            } else {
+                store.list_code_edges_from(&ws_key, &cur, edge_cap)
+            }
+            .map_err(|e| e.to_string())?;
+            for edge in batch {
+                if out.len() >= edge_cap {
                     break;
                 }
                 let dedup_key = (
@@ -1452,8 +1246,9 @@ pub fn trace_symbol(
                     edge.rel_path.clone(),
                     edge.line,
                 );
-                if seen_caller_edges.insert(dedup_key) {
-                    callers.push(json!({
+                if seen_edges.insert(dedup_key) {
+                    let next = if is_callers { edge.from_symbol.clone() } else { edge.to_symbol.clone() };
+                    out.push(json!({
                         "depth": d + 1,
                         "from": edge.from_symbol,
                         "to": edge.to_symbol,
@@ -1461,51 +1256,17 @@ pub fn trace_symbol(
                         "line": edge.line,
                         "kind": edge.edge_kind
                     }));
-                    if d + 1 < max_depth && visited.insert(edge.from_symbol.clone()) {
-                        queue.push_back((edge.from_symbol, d + 1));
+                    if d + 1 < max_depth && visited.insert(next.clone()) {
+                        queue.push_back((next, d + 1));
                     }
                 }
             }
         }
-    }
+        Ok(out)
+    };
 
-    if matches!(dir, "callees" | "both") {
-        let mut queue: VecDeque<(String, usize)> =
-            seed_names.iter().map(|s| (s.clone(), 0)).collect();
-        let mut visited: HashSet<String> = seed_names.iter().cloned().collect();
-        while let Some((cur, d)) = queue.pop_front() {
-            if d >= max_depth || callees.len() >= edge_cap {
-                break;
-            }
-            let outgoing = store
-                .list_code_edges_from(&ws_key, &cur, edge_cap)
-                .map_err(|e| e.to_string())?;
-            for edge in outgoing {
-                if callees.len() >= edge_cap {
-                    break;
-                }
-                let dedup_key = (
-                    edge.from_symbol.clone(),
-                    edge.to_symbol.clone(),
-                    edge.rel_path.clone(),
-                    edge.line,
-                );
-                if seen_callee_edges.insert(dedup_key) {
-                    callees.push(json!({
-                        "depth": d + 1,
-                        "from": edge.from_symbol,
-                        "to": edge.to_symbol,
-                        "file": edge.rel_path,
-                        "line": edge.line,
-                        "kind": edge.edge_kind
-                    }));
-                    if d + 1 < max_depth && visited.insert(edge.to_symbol.clone()) {
-                        queue.push_back((edge.to_symbol, d + 1));
-                    }
-                }
-            }
-        }
-    }
+    let callers = if matches!(dir, "callers" | "both") { traverse(true)? } else { Vec::new() };
+    let callees = if matches!(dir, "callees" | "both") { traverse(false)? } else { Vec::new() };
 
     Ok(json!({
         "symbol": trimmed,
@@ -1576,39 +1337,28 @@ pub fn codebase_architecture(
 
     // Compute cross-file dependencies from indexed edges (bounded)
     let mut cross_file_deps: BTreeMap<(String, String), usize> = BTreeMap::new();
-    let mut checked_sources: HashSet<String> = HashSet::new();
-    for sym in symbols.iter().take(500) {
-        if !checked_sources.insert(sym.name.clone()) {
-            continue;
-        }
-        if let Ok(edges) = store.list_code_edges_from(&ws_key, &sym.name, 50) {
+    let mut record_from = |from_sym: &str, origin_override: Option<&str>| {
+        if let Ok(edges) = store.list_code_edges_from(&ws_key, from_sym, 50) {
             for edge in edges {
+                let src_file = origin_override.unwrap_or(&edge.rel_path);
                 if let Some(target_files) = sym_to_files.get(&edge.to_symbol) {
                     for tf in target_files {
-                        if tf != &edge.rel_path {
-                            *cross_file_deps
-                                .entry((edge.rel_path.clone(), tf.clone()))
-                                .or_insert(0) += 1;
+                        if tf != src_file {
+                            *cross_file_deps.entry((src_file.to_string(), tf.clone())).or_insert(0) += 1;
                         }
                     }
                 }
             }
+        }
+    };
+    let mut checked_sources: HashSet<String> = HashSet::new();
+    for sym in symbols.iter().take(500) {
+        if checked_sources.insert(sym.name.clone()) {
+            record_from(&sym.name, None);
         }
     }
     for rel_path in file_hashes.keys().take(500) {
-        if let Ok(edges) = store.list_code_edges_from(&ws_key, rel_path, 50) {
-            for edge in edges {
-                if let Some(target_files) = sym_to_files.get(&edge.to_symbol) {
-                    for tf in target_files {
-                        if tf != rel_path {
-                            *cross_file_deps
-                                .entry((rel_path.clone(), tf.clone()))
-                                .or_insert(0) += 1;
-                        }
-                    }
-                }
-            }
-        }
+        record_from(rel_path, Some(rel_path));
     }
 
     let mut modules: Vec<Value> = dir_files
@@ -1741,90 +1491,58 @@ fn register_code_memory_tools_internal(
     store: Arc<Store>,
     fallback_workspace: Option<PathBuf>,
 ) {
-    registry.register(Arc::new(CodebaseIndexTool {
-        store: Arc::clone(&store),
-        fallback_workspace: fallback_workspace.clone(),
-    }));
-    registry.register(Arc::new(CodebaseSearchTool {
-        store: Arc::clone(&store),
-        fallback_workspace: fallback_workspace.clone(),
-    }));
-    registry.register(Arc::new(CodebaseTextSearchTool {
-        fallback_workspace: fallback_workspace.clone(),
-    }));
-    registry.register(Arc::new(CodebaseReadSymbolTool {
-        store: Arc::clone(&store),
-        fallback_workspace: fallback_workspace.clone(),
-    }));
-    registry.register(Arc::new(CodebaseTraceTool {
-        store: Arc::clone(&store),
-        fallback_workspace: fallback_workspace.clone(),
-    }));
-    registry.register(Arc::new(CodebaseArchitectureTool {
-        store: Arc::clone(&store),
-        fallback_workspace: fallback_workspace.clone(),
-    }));
-    registry.register(Arc::new(CodebaseCoverageTool {
-        store,
-        fallback_workspace,
-    }));
+    for kind in [
+        CodeMemoryToolKind::Index,
+        CodeMemoryToolKind::Search,
+        CodeMemoryToolKind::TextSearch,
+        CodeMemoryToolKind::ReadSymbol,
+        CodeMemoryToolKind::Trace,
+        CodeMemoryToolKind::Architecture,
+        CodeMemoryToolKind::Coverage,
+    ] {
+        registry.register(Arc::new(CodeMemoryTool {
+            kind,
+            store: Arc::clone(&store),
+            fallback_workspace: fallback_workspace.clone(),
+        }));
+    }
 }
 
-struct CodebaseIndexTool {
+#[derive(Clone, Copy)]
+enum CodeMemoryToolKind {
+    Index,
+    Search,
+    TextSearch,
+    ReadSymbol,
+    Trace,
+    Architecture,
+    Coverage,
+}
+
+struct CodeMemoryTool {
+    kind: CodeMemoryToolKind,
     store: Arc<Store>,
     fallback_workspace: Option<PathBuf>,
 }
 
-impl ToolHandler for CodebaseIndexTool {
+impl ToolHandler for CodeMemoryTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_index".into(),
-                description: "Index or incrementally update workspace source symbols & call graph into SQLite Code-Memory using Tree-sitter AST.".into(),
-                parameters: json!({
+        let (name, desc, params, read_only) = match self.kind {
+            CodeMemoryToolKind::Index => (
+                "codebase_index",
+                "Index or incrementally update workspace source symbols & call graph into SQLite Code-Memory using Tree-sitter AST.",
+                json!({
                     "type": "object",
                     "properties": {
                         "force_full": { "type": "boolean", "description": "Re-parse all files ignoring cached SHA-256 hashes (default false)" }
                     }
                 }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: false,
-        }
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let force_full = args
-            .get("force_full")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match index_workspace(&self.store, root, force_full) {
-            Ok(stats) => ToolExecutionResult::ok_structured(
-                serde_json::to_value(&stats).unwrap_or(json!({})),
-                format!(
-                    "Indexed {} files ({} symbols, {} reused) in {}ms",
-                    stats.total_files, stats.total_symbols, stats.files_reused, stats.duration_ms
-                ),
+                false,
             ),
-            Err(e) => ToolExecutionResult::err_structured("codebase_index_error", e, None),
-        }
-    }
-}
-
-struct CodebaseSearchTool {
-    store: Arc<Store>,
-    fallback_workspace: Option<PathBuf>,
-}
-
-impl ToolHandler for CodebaseSearchTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_search".into(),
-                description: "Search indexed workspace AST symbols via FTS5 by name, kind, or path with ranked matches.".into(),
-                parameters: json!({
+            CodeMemoryToolKind::Search => (
+                "codebase_search",
+                "Search indexed workspace AST symbols via FTS5 by name, kind, or path with ranked matches.",
+                json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Symbol name or substring" },
@@ -1834,52 +1552,12 @@ impl ToolHandler for CodebaseSearchTool {
                     },
                     "required": ["query"]
                 }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-        let kind = args.get("kind").and_then(|v| v.as_str());
-        let path_filter = args.get("path").and_then(|v| v.as_str());
-        let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
-        let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match search_symbols(&self.store, root, query, kind, path_filter, limit) {
-            Ok(matches) => {
-                let count = matches.len();
-                let files: BTreeSet<&str> = matches
-                    .iter()
-                    .filter_map(|m| m.get("file").and_then(|v| v.as_str()))
-                    .collect();
-                ToolExecutionResult::ok_structured(
-                    json!({
-                        "query": query,
-                        "count": count,
-                        "files_matched": files.len(),
-                        "matches": matches
-                    }),
-                    format!("Found {count} symbol match(es) for '{query}'"),
-                )
-            }
-            Err(e) => ToolExecutionResult::err_structured("codebase_search_error", e, None),
-        }
-    }
-}
-
-struct CodebaseTextSearchTool {
-    fallback_workspace: Option<PathBuf>,
-}
-
-impl ToolHandler for CodebaseTextSearchTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_text_search".into(),
-                description: "Fast bounded literal or regex text search across indexed workspace source files.".into(),
-                parameters: json!({
+                true,
+            ),
+            CodeMemoryToolKind::TextSearch => (
+                "codebase_text_search",
+                "Fast bounded literal or regex text search across indexed workspace source files.",
+                json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
@@ -1889,50 +1567,12 @@ impl ToolHandler for CodebaseTextSearchTool {
                     },
                     "required": ["query"]
                 }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-        let is_regex = args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false);
-        let path_filter = args.get("path").and_then(|v| v.as_str());
-        let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(30) as usize;
-        let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match search_text(root, query, is_regex, path_filter, limit) {
-            Ok(matches) => {
-                let count = matches.len();
-                ToolExecutionResult::ok_structured(
-                    json!({
-                        "query": query,
-                        "regex": is_regex,
-                        "count": count,
-                        "matches": matches
-                    }),
-                    format!("Found {count} text match(es) for '{query}'"),
-                )
-            }
-            Err(e) => ToolExecutionResult::err_structured("codebase_text_search_error", e, None),
-        }
-    }
-}
-
-struct CodebaseReadSymbolTool {
-    store: Arc<Store>,
-    fallback_workspace: Option<PathBuf>,
-}
-
-impl ToolHandler for CodebaseReadSymbolTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_read_symbol".into(),
-                description: "Read the exact source snippet around a symbol's file and line range."
-                    .into(),
-                parameters: json!({
+                true,
+            ),
+            CodeMemoryToolKind::ReadSymbol => (
+                "codebase_read_symbol",
+                "Read the exact source snippet around a symbol's file and line range.",
+                json!({
                     "type": "object",
                     "properties": {
                         "name": { "type": "string", "description": "Symbol name to resolve in the index" },
@@ -1941,51 +1581,12 @@ impl ToolHandler for CodebaseReadSymbolTool {
                         "context_lines": { "type": "integer", "description": "Lines of snippet context (default 30)" }
                     }
                 }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let name = args.get("name").and_then(|v| v.as_str());
-        let file = args.get("file").and_then(|v| v.as_str());
-        let line = args
-            .get("line")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize);
-        let context_lines = args
-            .get("context_lines")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(30) as usize;
-        let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match read_symbol_snippet(&self.store, root, name, file, line, context_lines) {
-            Ok(data) => {
-                let target_file = data["file"].as_str().unwrap_or("").to_string();
-                let target_line = data["target_line"].as_u64().unwrap_or(1);
-                ToolExecutionResult::ok_structured(
-                    data,
-                    format!("Read symbol snippet at {target_file}:{target_line}"),
-                )
-            }
-            Err(e) => ToolExecutionResult::err_structured("codebase_read_symbol_error", e, None),
-        }
-    }
-}
-
-struct CodebaseTraceTool {
-    store: Arc<Store>,
-    fallback_workspace: Option<PathBuf>,
-}
-
-impl ToolHandler for CodebaseTraceTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_trace".into(),
-                description: "Trace callers and/or callees of a symbol across the indexed AST call graph.".into(),
-                parameters: json!({
+                true,
+            ),
+            CodeMemoryToolKind::Trace => (
+                "codebase_trace",
+                "Trace callers and/or callees of a symbol across the indexed AST call graph.",
+                json!({
                     "type": "object",
                     "properties": {
                         "symbol": { "type": "string", "description": "Symbol name to trace" },
@@ -1995,121 +1596,125 @@ impl ToolHandler for CodebaseTraceTool {
                     },
                     "required": ["symbol"]
                 }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let symbol = args.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
-        let direction = args
-            .get("direction")
-            .and_then(|v| v.as_str())
-            .unwrap_or("both");
-        let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
-        let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-        let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match trace_symbol(&self.store, root, symbol, direction, depth, limit) {
-            Ok(data) => {
-                let callers = data["caller_count"].as_u64().unwrap_or(0);
-                let callees = data["callee_count"].as_u64().unwrap_or(0);
-                ToolExecutionResult::ok_structured(
-                    data,
-                    format!(
-                        "Traced '{symbol}' ({direction}, depth {}): {callers} caller(s), {callees} callee(s)",
-                        depth.clamp(1, 4)
-                    ),
-                )
-            }
-            Err(e) => ToolExecutionResult::err_structured("codebase_trace_error", e, None),
-        }
-    }
-}
-
-struct CodebaseArchitectureTool {
-    store: Arc<Store>,
-    fallback_workspace: Option<PathBuf>,
-}
-
-impl ToolHandler for CodebaseArchitectureTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_architecture".into(),
-                description: "Summarize directory/module symbol distribution, languages, and cross-file dependencies.".into(),
-                parameters: json!({
+                true,
+            ),
+            CodeMemoryToolKind::Architecture => (
+                "codebase_architecture",
+                "Summarize directory/module symbol distribution, languages, and cross-file dependencies.",
+                json!({
                     "type": "object",
                     "properties": {
                         "max_modules": { "type": "integer", "description": "Maximum modules to return (default 50)" }
                     }
                 }),
-            },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
+                true,
+            ),
+            CodeMemoryToolKind::Coverage => (
+                "codebase_coverage",
+                "Report indexed file, symbol, edge counts and language breakdown from SQLite Code-Memory.",
+                json!({ "type": "object", "properties": {} }),
+                true,
+            ),
+        };
+        deferred_spec(name, desc, params, CapabilityDomain::Memory, read_only)
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let max_modules = args
-            .get("max_modules")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(50) as usize;
+        let a = Args(&args);
         let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match codebase_architecture(&self.store, root, max_modules) {
-            Ok(data) => {
-                let mods = data["modules"].as_array().map(|a| a.len()).unwrap_or(0);
-                let deps = data["cross_file_dependencies"]
-                    .as_array()
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                ToolExecutionResult::ok_structured(
-                    data,
-                    format!("Architecture summary: {mods} module(s), {deps} cross-file dep(s)"),
-                )
-            }
-            Err(e) => ToolExecutionResult::err_structured("codebase_architecture_error", e, None),
-        }
-    }
-}
-
-struct CodebaseCoverageTool {
-    store: Arc<Store>,
-    fallback_workspace: Option<PathBuf>,
-}
-
-impl ToolHandler for CodebaseCoverageTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            schema: ToolSchema {
-                name: "codebase_coverage".into(),
-                description: "Report indexed file, symbol, edge counts and language breakdown from SQLite Code-Memory.".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": {}
-                }),
+        match self.kind {
+            CodeMemoryToolKind::Index => match index_workspace(&self.store, root, a.bool("force_full", false)) {
+                Ok(stats) => ok_val(
+                    &stats,
+                    format!(
+                        "Indexed {} files ({} symbols, {} reused) in {}ms",
+                        stats.total_files, stats.total_symbols, stats.files_reused, stats.duration_ms
+                    ),
+                ),
+                Err(e) => err_tool("codebase_index_error", e),
             },
-            tier: ToolTier::Deferred,
-            domain: CapabilityDomain::Memory,
-            read_only: true,
-        }
-    }
-
-    fn execute(&self, ctx: &ToolContext, _args: Value) -> ToolExecutionResult {
-        let root = resolve_workspace_root(ctx, &self.fallback_workspace);
-        match codebase_coverage(&self.store, root) {
-            Ok(data) => {
-                let files = data["indexed_files"].as_u64().unwrap_or(0);
-                let syms = data["indexed_symbols"].as_u64().unwrap_or(0);
-                let edges = data["indexed_edges"].as_u64().unwrap_or(0);
-                ToolExecutionResult::ok_structured(
-                    data,
-                    format!("Code-Memory coverage: {files} file(s), {syms} symbol(s), {edges} edge(s)"),
-                )
+            CodeMemoryToolKind::Search => {
+                let query = a.str_or("query", "");
+                match search_symbols(&self.store, root, query, a.str("kind"), a.str("path"), a.usize("limit", 20)) {
+                    Ok(matches) => {
+                        let count = matches.len();
+                        let files: BTreeSet<&str> = matches.iter().filter_map(|m| m["file"].as_str()).collect();
+                        ok_json(
+                            json!({"query": query, "count": count, "files_matched": files.len(), "matches": matches}),
+                            format!("Found {count} symbol match(es) for '{query}'"),
+                        )
+                    }
+                    Err(e) => err_tool("codebase_search_error", e),
+                }
             }
-            Err(e) => ToolExecutionResult::err_structured("codebase_coverage_error", e, None),
+            CodeMemoryToolKind::TextSearch => {
+                let query = a.str_or("query", "");
+                let is_regex = a.bool("regex", false);
+                match search_text(root, query, is_regex, a.str("path"), a.usize("limit", 30)) {
+                    Ok(matches) => {
+                        let count = matches.len();
+                        ok_json(
+                            json!({"query": query, "regex": is_regex, "count": count, "matches": matches}),
+                            format!("Found {count} text match(es) for '{query}'"),
+                        )
+                    }
+                    Err(e) => err_tool("codebase_text_search_error", e),
+                }
+            }
+            CodeMemoryToolKind::ReadSymbol => match read_symbol_snippet(
+                &self.store,
+                root,
+                a.str("name"),
+                a.str("file"),
+                a.u64("line").map(|n| n as usize),
+                a.usize("context_lines", 30),
+            ) {
+                Ok(data) => {
+                    let target_file = data["file"].as_str().unwrap_or("").to_string();
+                    let target_line = data["target_line"].as_u64().unwrap_or(1);
+                    ok_json(data, format!("Read symbol snippet at {target_file}:{target_line}"))
+                }
+                Err(e) => err_tool("codebase_read_symbol_error", e),
+            },
+            CodeMemoryToolKind::Trace => {
+                let symbol = a.str_or("symbol", "");
+                let direction = a.str_or("direction", "both");
+                let depth = a.usize("depth", 2);
+                match trace_symbol(&self.store, root, symbol, direction, depth, a.usize("limit", 50)) {
+                    Ok(data) => {
+                        let callers = data["caller_count"].as_u64().unwrap_or(0);
+                        let callees = data["callee_count"].as_u64().unwrap_or(0);
+                        ok_json(
+                            data,
+                            format!(
+                                "Traced '{symbol}' ({direction}, depth {}): {callers} caller(s), {callees} callee(s)",
+                                depth.clamp(1, 4)
+                            ),
+                        )
+                    }
+                    Err(e) => err_tool("codebase_trace_error", e),
+                }
+            }
+            CodeMemoryToolKind::Architecture => match codebase_architecture(&self.store, root, a.usize("max_modules", 50)) {
+                Ok(data) => {
+                    let mods = data["modules"].as_array().map_or(0, Vec::len);
+                    let deps = data["cross_file_dependencies"].as_array().map_or(0, Vec::len);
+                    ok_json(data, format!("Architecture summary: {mods} module(s), {deps} cross-file dep(s)"))
+                }
+                Err(e) => err_tool("codebase_architecture_error", e),
+            },
+            CodeMemoryToolKind::Coverage => match codebase_coverage(&self.store, root) {
+                Ok(data) => {
+                    let files = data["indexed_files"].as_u64().unwrap_or(0);
+                    let syms = data["indexed_symbols"].as_u64().unwrap_or(0);
+                    let edges = data["indexed_edges"].as_u64().unwrap_or(0);
+                    ok_json(
+                        data,
+                        format!("Code-Memory coverage: {files} file(s), {syms} symbol(s), {edges} edge(s)"),
+                    )
+                }
+                Err(e) => err_tool("codebase_coverage_error", e),
+            },
         }
     }
 }

@@ -9,7 +9,6 @@
 //!   and `cachedContentTokenCount` -> `cache_read_tokens`.
 //! - Atomically discards truncated `functionCall` parts on `MAX_TOKENS` or safety `ContentFilter`.
 
-use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -17,18 +16,30 @@ use std::sync::Arc;
 use nola_types::{
     GenerationParams, HistoryMessage, MediaAttachment, ModelProtocol, ModelRouteConfig,
     ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse,
-    ProviderContinuation, StructuredModelRequest, TokenUsage,
+    StructuredModelRequest, TokenUsage,
 };
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    collect_request_media, finalize_response, format_tail_reminders, join_frozen_system_prefix,
+    finalize_response, format_tail_reminders, join_frozen_system_prefix,
     normalized_wire_reasoning_effort, BuiltHttpRequest, LlmError, ProtocolMediaLimits,
     ProviderWireAdapter,
 };
-use crate::sse::{ReasoningProgressGuard, SseReader};
+use crate::streaming::{
+    allows_tool_calls, build_continuation, for_each_sse_frame, json_headers, non_empty_string,
+    normalized_media_mime, owned_str, str_field, strip_json_keys, u64_field,
+    validate_request_media, SseFrame, SseResponseAccumulator,
+};
 
 pub struct GeminiAdapter;
+
+const GEMINI_STRIPPED_SCHEMA_KEYS: &[&str] = &[
+    "additionalProperties",
+    "$schema",
+    "$id",
+    "default",
+    "x-nola-read-only",
+];
 
 fn gemini_endpoint(base: &str, model: &str, stream: bool) -> String {
     let trimmed = base.trim().trim_end_matches('/');
@@ -58,24 +69,24 @@ fn gemini_endpoint(base: &str, model: &str, stream: bool) -> String {
 }
 
 fn sanitize_gemini_schema(val: &mut Value) {
-    match val {
-        Value::Object(map) => {
-            map.remove("additionalProperties");
-            map.remove("$schema");
-            map.remove("$id");
-            map.remove("default");
-            map.remove("x-nola-read-only");
-            for v in map.values_mut() {
-                sanitize_gemini_schema(v);
-            }
-        }
-        Value::Array(arr) => {
-            for v in arr.iter_mut() {
-                sanitize_gemini_schema(v);
-            }
-        }
-        _ => {}
+    strip_json_keys(val, GEMINI_STRIPPED_SCHEMA_KEYS);
+}
+
+fn parse_gemini_function_call(fc: &Value, fallback_idx: usize) -> Option<ModelToolCall> {
+    let name = str_field(fc, "name").unwrap_or("").to_string();
+    if name.is_empty() {
+        return None;
     }
+    let arguments = match fc.get("args") {
+        Some(v @ Value::Object(_)) => v.clone(),
+        _ => json!({}),
+    };
+    let call_id = owned_str(fc, "id").unwrap_or_else(|| format!("gemini_call_{fallback_idx}"));
+    Some(ModelToolCall {
+        call_id,
+        name,
+        arguments,
+    })
 }
 
 fn push_gemini_cont_part(cont_parts: &mut Vec<Value>, part: &Value) {
@@ -127,15 +138,9 @@ fn media_parts(media: &[MediaAttachment]) -> Vec<Value> {
     media
         .iter()
         .map(|att| {
-            let raw_mime = att.mime_type.trim().to_ascii_lowercase();
-            let mime = if raw_mime == "image/jpg" {
-                "image/jpeg"
-            } else {
-                raw_mime.as_str()
-            };
             json!({
                 "inlineData": {
-                    "mimeType": mime,
+                    "mimeType": normalized_media_mime(&att.mime_type),
                     "data": att.bytes_base64
                 }
             })
@@ -158,23 +163,11 @@ fn parse_gemini_usage(v: Option<&Value>) -> TokenUsage {
         return TokenUsage::default();
     };
     TokenUsage {
-        input_tokens: u
-            .get("promptTokenCount")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0),
-        output_tokens: u
-            .get("candidatesTokenCount")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0),
-        cache_read_tokens: u
-            .get("cachedContentTokenCount")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0),
+        input_tokens: u64_field(u, "promptTokenCount"),
+        output_tokens: u64_field(u, "candidatesTokenCount"),
+        cache_read_tokens: u64_field(u, "cachedContentTokenCount"),
         cache_write_tokens: 0,
-        reasoning_tokens: u
-            .get("thoughtsTokenCount")
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0),
+        reasoning_tokens: u64_field(u, "thoughtsTokenCount"),
         usage_reported: true,
     }
 }
@@ -188,15 +181,6 @@ impl ProviderWireAdapter for GeminiAdapter {
         ProtocolMediaLimits::GEMINI
     }
 
-    fn build_request(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-    ) -> Result<BuiltHttpRequest, LlmError> {
-        self.build_request_with_params(route, req, &GenerationParams::default(), stream)
-    }
-
     fn build_request_with_params(
         &self,
         route: &ModelRouteConfig,
@@ -204,9 +188,7 @@ impl ProviderWireAdapter for GeminiAdapter {
         params: &GenerationParams,
         stream: bool,
     ) -> Result<BuiltHttpRequest, LlmError> {
-        let all_media = collect_request_media(req);
-        self.media_limits()
-            .validate_all(&all_media, &route.capabilities)?;
+        validate_request_media(self.media_limits(), req, &route.capabilities)?;
 
         let mut body = serde_json::Map::new();
         let system_text = join_frozen_system_prefix(req);
@@ -375,11 +357,11 @@ impl ProviderWireAdapter for GeminiAdapter {
         }
         body.insert("generationConfig".into(), Value::Object(gen_cfg));
 
-        let mut headers = BTreeMap::new();
-        headers.insert("content-type".into(), "application/json".into());
-        if !route.api_key.trim().is_empty() {
-            headers.insert("x-goog-api-key".into(), route.api_key.trim().to_string());
-        }
+        let key = route.api_key.trim();
+        let headers = json_headers(
+            &[],
+            (!key.is_empty()).then(|| ("x-goog-api-key", key.to_string())),
+        );
 
         Ok(BuiltHttpRequest {
             url: gemini_endpoint(&route.endpoint, &route.model, stream),
@@ -393,20 +375,13 @@ impl ProviderWireAdapter for GeminiAdapter {
         route: &ModelRouteConfig,
         body: &Value,
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let response_id = body
-            .get("responseId")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        let response_model = body
-            .get("modelVersion")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .or_else(|| Some(route.model.clone()));
+        let response_id = owned_str(body, "responseId");
+        let response_model = owned_str(body, "modelVersion").or_else(|| Some(route.model.clone()));
         let usage = parse_gemini_usage(body.get("usageMetadata"));
 
         let Some(candidate) = body
             .get("candidates")
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_array)
             .and_then(|arr| arr.first())
         else {
             return Err(LlmError::Wire(
@@ -414,9 +389,7 @@ impl ProviderWireAdapter for GeminiAdapter {
             ));
         };
 
-        let stop_reason = candidate
-            .get("finishReason")
-            .and_then(|v| v.as_str())
+        let stop_reason = str_field(candidate, "finishReason")
             .map(map_gemini_finish_reason)
             .unwrap_or(ModelStopReason::Stop);
 
@@ -424,85 +397,45 @@ impl ProviderWireAdapter for GeminiAdapter {
         let mut reasoning = String::new();
         let mut tool_calls = Vec::new();
         let mut cont_parts = Vec::new();
-        let allow_tool_calls = !matches!(
-            stop_reason,
-            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-        );
+        let allow_tools = allows_tool_calls(stop_reason);
         if let Some(parts) = candidate
             .get("content")
             .and_then(|c| c.get("parts"))
-            .and_then(|p| p.as_array())
+            .and_then(Value::as_array)
         {
             for (idx, part) in parts.iter().enumerate() {
                 cont_parts.push(part.clone());
-                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                    if part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(text) = str_field(part, "text") {
+                    if part.get("thought").and_then(Value::as_bool).unwrap_or(false) {
                         reasoning.push_str(text);
                     } else {
                         content.push_str(text);
                     }
-                } else if let Some(fc) = part.get("functionCall") {
-                    if allow_tool_calls {
-                        let name = fc
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let args = match fc.get("args") {
-                            Some(v @ Value::Object(_)) => v.clone(),
-                            _ => json!({}),
-                        };
-                        let call_id = fc
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("gemini_call_{idx}"));
-                        if !name.is_empty() {
-                            tool_calls.push(ModelToolCall {
-                                call_id,
-                                name,
-                                arguments: args,
-                            });
-                        }
+                } else if let Some(fc) = part.get("functionCall").filter(|_| allow_tools) {
+                    if let Some(tc) = parse_gemini_function_call(fc, idx) {
+                        tool_calls.push(tc);
                     }
                 }
             }
         }
 
-        let continuation = if cont_parts.is_empty() || !allow_tool_calls {
-            None
-        } else {
-            Some(ProviderContinuation {
-                protocol: ModelProtocol::Gemini,
-                model: route.model.clone(),
-                response_id: response_id.clone(),
-                items: cont_parts,
-            })
-        };
-
+        let continuation = build_continuation(
+            ModelProtocol::Gemini,
+            &route.model,
+            response_id.as_deref(),
+            cont_parts,
+            stop_reason,
+        );
         Ok(finalize_response(
             response_id,
             response_model,
             content,
-            if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning)
-            },
+            non_empty_string(reasoning),
             tool_calls,
             stop_reason,
             usage,
             continuation,
         ))
-    }
-
-    fn parse_sse_stream(
-        &self,
-        route: &ModelRouteConfig,
-        reader: &mut dyn BufRead,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        self.parse_sse_stream_cancellable(route, reader, None, on_delta)
     }
 
     fn parse_sse_stream_cancellable(
@@ -512,156 +445,81 @@ impl ProviderWireAdapter for GeminiAdapter {
         cancel: Option<Arc<AtomicBool>>,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let mut sse = SseReader::new(reader).with_cancel(cancel);
-        let mut reasoning_guard = ReasoningProgressGuard::new();
-        let mut response_id: Option<String> = None;
-        let mut response_model: Option<String> = None;
-        let mut content = String::new();
-        let mut reasoning = String::new();
+        let mut acc = SseResponseAccumulator::new();
         let mut tool_calls = Vec::new();
         let mut cont_parts = Vec::new();
-        let mut stop_reason = ModelStopReason::Stop;
-        let mut usage = TokenUsage::default();
         let mut saw_any_chunk = false;
-        let mut saw_terminal = false;
 
-        while let Some(ev) = sse.next_event()? {
-            let trimmed = ev.data.trim();
-            if trimmed.is_empty() || trimmed == "[DONE]" {
-                continue;
-            }
-            let chunk: Value = serde_json::from_str(trimmed)?;
+        for_each_sse_frame(reader, cancel, |frame| {
+            let SseFrame::Json { payload: chunk, .. } = frame else {
+                return Ok(());
+            };
             saw_any_chunk = true;
             if let Some(err) = chunk.get("error").filter(|v| !v.is_null()) {
                 return Err(LlmError::Wire(format!("gemini SSE error: {err}")));
             }
-            if response_id.is_none() {
-                response_id = chunk
-                    .get("responseId")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-            }
-            if response_model.is_none() {
-                response_model = chunk
-                    .get("modelVersion")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-            }
+            acc.set_id_if_none(str_field(&chunk, "responseId"));
+            acc.set_model_if_none(str_field(&chunk, "modelVersion"));
             if let Some(u) = chunk.get("usageMetadata").filter(|v| v.is_object()) {
-                usage = parse_gemini_usage(Some(u));
+                acc.usage = parse_gemini_usage(Some(u));
             }
-            if let Some(cand) = chunk
+            let Some(cand) = chunk
                 .get("candidates")
-                .and_then(|v| v.as_array())
+                .and_then(Value::as_array)
                 .and_then(|a| a.first())
+            else {
+                return Ok(());
+            };
+            if let Some(fr) = str_field(cand, "finishReason").filter(|s| !s.trim().is_empty()) {
+                acc.stop_reason = map_gemini_finish_reason(fr);
+                acc.saw_terminal = true;
+            }
+            if let Some(parts) = cand
+                .get("content")
+                .and_then(|c| c.get("parts"))
+                .and_then(Value::as_array)
             {
-                if let Some(fr) = cand
-                    .get("finishReason")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    stop_reason = map_gemini_finish_reason(fr);
-                    saw_terminal = true;
-                }
-                if let Some(parts) = cand
-                    .get("content")
-                    .and_then(|c| c.get("parts"))
-                    .and_then(|p| p.as_array())
-                {
-                    for part in parts {
-                        push_gemini_cont_part(&mut cont_parts, part);
-                        if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                            if !text.is_empty() {
-                                if part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
-                                    reasoning_guard.observe_reasoning(text)?;
-                                    reasoning.push_str(text);
-                                    on_delta(ModelStreamDelta::Reasoning(text.to_string()));
-                                } else {
-                                    content.push_str(text);
-                                    on_delta(ModelStreamDelta::Text(text.to_string()));
-                                }
-                            }
-                        } else if let Some(fc) = part.get("functionCall") {
-                            if !matches!(
-                                stop_reason,
-                                ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-                            ) {
-                                let name = fc
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let args = match fc.get("args") {
-                                    Some(v @ Value::Object(_)) => v.clone(),
-                                    _ => json!({}),
-                                };
-                                let call_id = fc
-                                    .get("id")
-                                    .and_then(|v| v.as_str())
-                                    .map(ToString::to_string)
-                                    .unwrap_or_else(|| format!("gemini_call_{}", tool_calls.len()));
-                                if !name.is_empty() {
-                                    on_delta(ModelStreamDelta::ToolCallStart {
-                                        call_id: call_id.clone(),
-                                        name: name.clone(),
-                                    });
-                                    tool_calls.push(ModelToolCall {
-                                        call_id,
-                                        name,
-                                        arguments: args,
-                                    });
-                                }
-                            }
+                for part in parts {
+                    push_gemini_cont_part(&mut cont_parts, part);
+                    if let Some(text) = str_field(part, "text") {
+                        if part.get("thought").and_then(Value::as_bool).unwrap_or(false) {
+                            acc.push_reasoning(text, on_delta)?;
+                        } else {
+                            acc.push_text(text, on_delta);
+                        }
+                    } else if let Some(fc) = part
+                        .get("functionCall")
+                        .filter(|_| allows_tool_calls(acc.stop_reason))
+                    {
+                        if let Some(tc) = parse_gemini_function_call(fc, tool_calls.len()) {
+                            on_delta(ModelStreamDelta::ToolCallStart {
+                                call_id: tc.call_id.clone(),
+                                name: tc.name.clone(),
+                            });
+                            tool_calls.push(tc);
                         }
                     }
                 }
             }
-        }
+            Ok(())
+        })?;
 
         if !saw_any_chunk {
             return Err(LlmError::Wire("gemini SSE stream ended empty".into()));
         }
-        if !saw_terminal {
-            return Err(LlmError::Wire(
-                "gemini SSE stream ended prematurely without finishReason".into(),
-            ));
-        }
-
-        if matches!(
-            stop_reason,
-            ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-        ) {
+        acc.require_terminal("gemini SSE stream ended prematurely without finishReason")?;
+        if !allows_tool_calls(acc.stop_reason) {
             tool_calls.clear();
         }
 
-        let continuation = if cont_parts.is_empty()
-            || matches!(
-                stop_reason,
-                ModelStopReason::OutputLimit | ModelStopReason::ContentFilter
-            ) {
-            None
-        } else {
-            Some(ProviderContinuation {
-                protocol: ModelProtocol::Gemini,
-                model: route.model.clone(),
-                response_id: response_id.clone(),
-                items: cont_parts,
-            })
-        };
-
-        Ok(finalize_response(
-            response_id,
-            response_model.or_else(|| Some(route.model.clone())),
-            content,
-            if reasoning.is_empty() {
-                None
-            } else {
-                Some(reasoning)
-            },
-            tool_calls,
-            stop_reason,
-            usage,
-            continuation,
-        ))
+        let continuation = build_continuation(
+            ModelProtocol::Gemini,
+            &route.model,
+            acc.response_id.as_deref(),
+            cont_parts,
+            acc.stop_reason,
+        );
+        acc.set_model_if_none(Some(&route.model));
+        Ok(acc.finalize(tool_calls, continuation))
     }
 }

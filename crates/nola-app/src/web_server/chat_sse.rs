@@ -2,6 +2,7 @@
 //! Live SSE chat turn execution, paired-host turn streaming, hybrid device-tool bridging,
 //! and cancellation-safe turn lifecycle guards.
 
+use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -212,28 +213,22 @@ pub(super) fn handle_sse_chat_turn(
         return;
     }
 
-    let mut raw_prompt = body
-        .get("content")
-        .or_else(|| body.get("prompt"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
+    let mut raw_prompt = body.str_or(&["content", "prompt"], "")
         .to_string();
     if raw_prompt.trim().is_empty() {
-        if let Some(msgs) = body.get("messages").and_then(|v| v.as_array()) {
+        if let Some(msgs) = body.arr_any(&["messages"]) {
             if let Some(last_user) = msgs
                 .iter()
                 .rev()
-                .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+                .find(|m| m.str_any(&["role"]) == Some("user"))
             {
-                if let Some(s) = last_user.get("content").and_then(|v| v.as_str()) {
+                if let Some(s) = last_user.str_any(&["content"]) {
                     raw_prompt = s.to_string();
-                } else if let Some(parts) = last_user.get("content").and_then(|v| v.as_array()) {
+                } else if let Some(parts) = last_user.arr_any(&["content"]) {
                     let joined: Vec<&str> = parts
                         .iter()
                         .filter_map(|p| {
-                            p.get("text")
-                                .or_else(|| p.get("content"))
-                                .and_then(|v| v.as_str())
+                            p.str_any(&["text", "content"])
                         })
                         .collect();
                     raw_prompt = joined.join("\n");
@@ -255,9 +250,7 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     }
-    let attachments = body
-        .get("attachments")
-        .and_then(|v| v.as_array())
+    let attachments = body.arr_any(&["attachments"])
         .cloned()
         .unwrap_or_default();
 
@@ -277,33 +270,23 @@ pub(super) fn handle_sse_chat_turn(
     let mut prompt = raw_prompt.clone();
     let mut user_media: Vec<MediaAttachment> = Vec::new();
     for att in &attachments {
-        let name = att
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("attachment");
+        let name = att.str_or(&["name"], "attachment");
         if let Some(media) = decode_attachment_media(att) {
             user_media.push(media);
-        } else if let Some(text) = att.get("text").and_then(|v| v.as_str()) {
+        } else if let Some(text) = att.str_any(&["text"]) {
             prompt.push_str(&format!("\n\n[Attached file: {name}]\n{text}"));
-        } else if let Some(mime) = att.get("mimeType").and_then(|v| v.as_str()) {
+        } else if let Some(mime) = att.str_any(&["mimeType"]) {
             prompt.push_str(&format!("\n\n[Attached media: {name} ({mime})]"));
         }
     }
 
     // Honor `selected_experts` / `selectedExperts` (accepting strings AND `{agent_id}`/`{id}`/`{expert_id}` objects!)
-    let selected_expert_ids: Vec<String> = body
-        .get("selected_experts")
-        .or_else(|| body.get("selectedExperts"))
-        .and_then(|v| v.as_array())
+    let selected_expert_ids: Vec<String> = body.arr_any(&["selected_experts", "selectedExperts"])
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| {
                     v.as_str().or_else(|| {
-                        v.get("agent_id")
-                            .or_else(|| v.get("agentId"))
-                            .or_else(|| v.get("expert_id"))
-                            .or_else(|| v.get("id"))
-                            .and_then(|s| s.as_str())
+                        v.str_any(&["agent_id", "agentId", "expert_id", "id"])
                     })
                 })
                 .map(str::trim)
@@ -367,11 +350,8 @@ pub(super) fn handle_sse_chat_turn(
             return;
         }
     };
-    let effort_override = body
-        .get("reasoningEffort")
-        .or_else(|| body.get("reasoning_effort"))
-        .and_then(|v| v.as_str())
-        .or_else(|| conv_meta.get("reasoningEffort").and_then(|v| v.as_str()));
+    let effort_override = body.str_any(&["reasoningEffort", "reasoning_effort"])
+        .or_else(|| conv_meta.str_any(&["reasoningEffort"]));
     if let Some(eff) = effort_override.filter(|s| !s.is_empty() && *s != "automatic") {
         route.reasoning_effort = Some(eff.to_string());
     }
@@ -497,9 +477,7 @@ pub(super) fn handle_sse_chat_turn(
         true,
     );
     crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
-    let enable_local_dev_tools = settings
-        .get("enable_local_dev_tools")
-        .and_then(|v| v.as_bool())
+    let enable_local_dev_tools = settings.bool_any(&["enable_local_dev_tools"])
         .unwrap_or(true);
     if !enable_local_dev_tools {
         for tool_pat in [
@@ -540,8 +518,7 @@ pub(super) fn handle_sse_chat_turn(
         .ok()
         .flatten()
         .and_then(|v| {
-            v.get("enabled")
-                .and_then(|b| b.as_bool())
+            v.bool_any(&["enabled"])
                 .or_else(|| v.as_bool())
         })
         .unwrap_or(true);
@@ -558,26 +535,19 @@ pub(super) fn handle_sse_chat_turn(
                     continue;
                 }
                 if let Some(found) = saved_experts.iter().find(|e| {
-                    let avail = e
-                        .get("availability")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("active");
+                    let avail = e.str_or(&["availability"], "active");
                     if matches!(avail, "disabled" | "archived") {
                         return false;
                     }
-                    let id_match = e
-                        .get("id")
-                        .and_then(|v| v.as_str())
+                    let id_match = e.str_any(&["id"])
                         .map(|s| s.eq_ignore_ascii_case(&needle))
                         .unwrap_or(false);
-                    let name_match = e
-                        .get("name")
-                        .and_then(|v| v.as_str())
+                    let name_match = e.str_any(&["name"])
                         .map(|s| s.eq_ignore_ascii_case(&needle))
                         .unwrap_or(false);
                     id_match || name_match
                 }) {
-                    if let Some(eid) = found.get("id").and_then(|v| v.as_str()) {
+                    if let Some(eid) = found.str_any(&["id"]) {
                         if !selected_expert_ids.iter().any(|x| x == eid) {
                             selected_expert_ids.push(eid.to_string());
                         }
@@ -596,12 +566,7 @@ pub(super) fn handle_sse_chat_turn(
         let store_room = store.clone();
         let pending_room = Arc::clone(&pending);
         let crypto_for_room = crypto_tok;
-        let requested_room_id = body
-            .get("roomId")
-            .or_else(|| body.get("room_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let requested_room_id = body.str_non_empty(&["roomId", "room_id"])
             .map(ToString::to_string);
         let (tx_room, rx_room) = mpsc::channel::<Vec<u8>>();
         if let Some(turn) = &paired_turn {
@@ -637,12 +602,8 @@ pub(super) fn handle_sse_chat_turn(
                         pending_room
                             .runtime
                             .record_expert_reply(&conv_id_room, reply.clone());
-                        let expert_name = reply
-                            .get("expert_name")
-                            .or_else(|| reply.get("name"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Expert");
-                        let content = reply.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                        let expert_name = reply.str_or(&["expert_name", "name"], "Expert");
+                        let content = reply.str_or(&["content"], "");
                         let expert_frame = json!({
                             "type": "expert_reply",
                             "session_id": conv_id_room,

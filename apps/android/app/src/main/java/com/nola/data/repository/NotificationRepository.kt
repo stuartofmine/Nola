@@ -1,5 +1,6 @@
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.local.db.dao.NotificationDao
 import com.nola.data.local.db.entity.NotificationEntity
@@ -7,7 +8,6 @@ import com.nola.data.remote.api.BackendApiService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -28,7 +28,7 @@ class NotificationRepositoryImpl @Inject constructor(
     private val api: BackendApiService,
     private val preferences: PreferenceDataStore
 ) : NotificationRepository {
-    private val json = Json { prettyPrint = false }
+    private val json = NolaJson.Strict
 
     override suspend fun getNotifications(limit: Int): List<NotificationEntity> =
         notificationDao.getRecent(limit)

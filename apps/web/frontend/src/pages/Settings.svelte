@@ -24,8 +24,7 @@
     import MessagingSettings from '../components/MessagingSettings.svelte';
     import HostDiagnostics from '../components/HostDiagnostics.svelte';
     import ProviderSettings from '../components/ProviderSettings.svelte';
-    import MemoryDefaultSettings from '../components/MemoryDefaultSettings.svelte';
-    import RetrievalDefaultSettings from '../components/RetrievalDefaultSettings.svelte';
+    import AssistantDefaultToggleSettings from '../components/AssistantDefaultToggleSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
     let confirmation: ConfirmationDialog;
     let session = $state<SettingsSession>();
@@ -170,7 +169,25 @@
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
         {#if narrow}<nav class="settings-child-links" aria-label={t($locale, 'settings.workspace')}><a class="button" href="/capabilities">{t($locale, 'shell.nav.capabilities')}</a><a class="button" href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a></nav>{/if}
-        {#if visited.has('agent')}<MemoryDefaultSettings /><RetrievalDefaultSettings /><div id="agent-access"><AgentAccessSettings /></div>{/if}
+        {#if visited.has('agent')}
+            <AssistantDefaultToggleSettings
+                endpoint="/api/assistant/memory-default"
+                titleId="memory-default-title"
+                titleKey="settings.memory.title"
+                scopeKeys={['settings.memory.scope']}
+                enabledKey="settings.memory.enabled"
+                deniedKey="settings.memory.denied"
+                requireHostAllowed
+            />
+            <AssistantDefaultToggleSettings
+                endpoint="/api/assistant/retrieval-default"
+                titleId="retrieval-default-title"
+                titleKey="chatSession.retrieval"
+                scopeKeys={['settings.retrieval.scope', 'chatSession.retrievalScope']}
+                enabledKey="settings.retrieval.enabled"
+            />
+            <div id="agent-access"><AgentAccessSettings /></div>
+        {/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}

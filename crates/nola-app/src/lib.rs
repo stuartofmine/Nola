@@ -8,10 +8,14 @@ pub mod core_llm_bridge;
 pub mod daemon;
 mod execution_backends;
 pub mod ffi;
+pub(crate) mod json_args;
 pub mod lan_discovery;
 pub mod model_catalog;
+pub(crate) mod model_import;
 pub mod remote_host_client;
 pub mod runtime_state;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod tui;
 pub mod web_api;
 pub mod web_server;

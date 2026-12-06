@@ -37,14 +37,6 @@ export function updatePageContentLocation(state: ConversationContentTabs, key: s
 }
 export const conversationTabKey = 'conversation';
 export const emptyContentTabs = (): ConversationContentTabs => ({selected: conversationTabKey, items: []});
-export const pdfTabKey = (id: string) => JSON.stringify(['pdf', id]);
-export function openPdfContentTab(state: ConversationContentTabs, conversationId: string, resource: ConversationPdfResource): ConversationContentTabs {
-    if (resource.conversationId !== conversationId) throw new Error('Content tab belongs to another conversation');
-    const key = pdfTabKey(resource.resourceId);
-    const existing = state.items.find(item => item.key === key);
-    return {selected: key, items: existing ? state.items.map(item => item.key === key && item.kind === 'pdf' ? {...item, resource: {...resource}} : item)
-        : [...state.items, {key, kind: 'pdf', resource: {...resource}}]};
-}
 export function selectContentTab(state: ConversationContentTabs, key: string): ConversationContentTabs {
     if (key !== conversationTabKey && !state.items.some(item => item.key === key)) return state;
     return {...state, selected: key};

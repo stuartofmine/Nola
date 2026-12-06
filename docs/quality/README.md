@@ -6,7 +6,7 @@
 - [客户端交互验收](UI_INTERACTION_ACCEPTANCE.md)：正常、失败、恢复流程以及多平台界面状态的判定标准。
 - [测试架构](../architecture/模块/15-观测与验收/TESTING_ARCHITECTURE.md)、[真实模型验收方法](../architecture/模块/15-观测与验收/REAL_E2E_TESTING.md)。
 - [测量合同](../architecture/模块/15-观测与验收/MEASUREMENT.md)、[隐私发布检查](../architecture/模块/15-观测与验收/privacy-release-checklist.md)。
-- [原型状态回放范围](../design/prototype/docs/VALIDATION.md)、[原型场景清单](../design/prototype/docs/BUSINESS-SCENARIOS.md)。
+- [验收范围总账](VALIDATION_SCOPE.md)（历史静态原型已归档退役）。
 
 ## 验证范围与本地工作记录
 

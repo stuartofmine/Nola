@@ -735,44 +735,6 @@ fun NolaStatCard(
 }
 
 @Composable
-fun NolaChip(
-    label: String,
-    icon: ImageVector? = null,
-    selected: Boolean = false,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isDark = NolaColors.isDark
-    val bg = when {
-        selected && isDark -> Color.White.copy(alpha = 0.13f)
-        selected -> MaterialTheme.colorScheme.surface
-        isDark -> Color.White.copy(alpha = 0.045f)
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val border = if (selected) NolaColors.composerBorderFocused else NolaColors.glassBorder
-    val fg = if (selected) MaterialTheme.colorScheme.onSurface
-             else MaterialTheme.colorScheme.onSurfaceVariant
-    val shape = RoundedCornerShape(NolaRadius.pill)
-
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, border, shape)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button) { onClick() }
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .padding(horizontal = NolaSpacing.md, vertical = NolaSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (icon != null) {
-            Icon(icon, null, Modifier.size(14.dp), tint = fg)
-            Spacer(Modifier.width(4.dp))
-        }
-        Text(label, style = MaterialTheme.typography.labelMedium, color = fg)
-    }
-}
-
-@Composable
 fun NolaHeroCard(
     icon: ImageVector,
     title: String,
@@ -1012,34 +974,4 @@ fun NolaAlertDialog(
         textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         tonalElevation = 0.dp,
     )
-}
-
-@Composable
-fun NolaProcessingPill(
-    text: String,
-    modifier: Modifier = Modifier,
-    isError: Boolean = false
-) {
-    val bg = if (isError) NolaColors.danger.copy(alpha = 0.12f)
-             else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-    val fg = if (isError) NolaColors.danger
-             else MaterialTheme.colorScheme.primary
-
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(NolaRadius.pill))
-            .background(bg)
-            .padding(horizontal = NolaSpacing.md, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!isError) {
-            androidx.compose.material3.CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.5.dp,
-                color = fg
-            )
-            Spacer(Modifier.width(NolaSpacing.xs))
-        }
-        Text(text, style = MaterialTheme.typography.labelSmall, color = fg)
-    }
 }

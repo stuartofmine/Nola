@@ -16,7 +16,7 @@
 
 ## 可操作原型与原型图
 
-[Mac 共享](../prototype/scenarios.html?scene=share-host&platform=mac) · [Mac 连接另一台宿主机](../prototype/scenarios.html?scene=host-pair&platform=mac) · [iPhone / iPad 配对](../prototype/scenarios.html?scene=host-pair&platform=ios) · [Android 配对](../prototype/scenarios.html?scene=host-pair&platform=android) · [Web 登录](../prototype/scenarios.html?scene=web-login&platform=web)
+涵盖平台：Mac 共享 · Mac 连接另一台宿主机 · iPhone / iPad 配对 · Android 配对 · Web 登录（历史静态原型已归档退役）。
 
 从仓库根目录运行 `python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype`，打开 `http://127.0.0.1:8071/scenarios.html?scene=share-host&platform=mac`。开启共享、复制，再选手机继续预览。直接进入手机原型也可点「粘贴连接信息」，它会填入同一个「书房 Mac」样例。所有样例都留在页面内存，复制和粘贴不会接触系统剪贴板。
 

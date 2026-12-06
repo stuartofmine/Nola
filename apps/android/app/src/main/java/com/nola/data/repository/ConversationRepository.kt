@@ -1,5 +1,6 @@
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.data.local.CanonicalDataSourceOverrides
@@ -91,7 +92,7 @@ class ConversationRepositoryImpl @Inject constructor(
     private val assistantJournal: com.nola.data.local.AndroidAssistantJournal,
     private val deviceModelStore: com.nola.llm.local.DeviceModelStore,
 ) : ConversationRepository {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = NolaJson.Default
     private val sourceOverrides = CanonicalDataSourceOverrides { applicationRuntime.execute(it.jsonObject) }
 
     override suspend fun createConversation(title: String?, language: String?, modelInfo: ModelInfo?, promptResponseStyle: String?, permissionMode: String?, parameters: com.nola.domain.model.ModelParameters?, hostBinding: com.nola.domain.model.ExecutionHostBinding?, id: String): Conversation = withContext(Dispatchers.IO) {
@@ -399,7 +400,7 @@ internal fun transformConversationSettings(
     stored: String?,
     transform: AndroidConversationSettings.() -> AndroidConversationSettings,
 ): String {
-    val json = Json { ignoreUnknownKeys = true }
+    val json = NolaJson.Default
     val original = stored?.let { json.parseToJsonElement(it).jsonObject }
         ?: kotlinx.serialization.json.JsonObject(emptyMap())
     val current = json.decodeFromString<AndroidConversationSettings>(original.toString())
@@ -446,7 +447,7 @@ internal fun readConversationGenerationOverrides(stored: String?): Map<String, C
 }
 
 internal fun decodeConversationSettings(settingsJson: String?): AndroidConversationSettings {
-    val decoder = Json { ignoreUnknownKeys = true }
+    val decoder = NolaJson.Default
     val base = settingsJson
         ?.let { runCatching { decoder.decodeFromString<AndroidConversationSettings>(it) }.getOrNull() }
         ?: AndroidConversationSettings()
@@ -499,14 +500,6 @@ private fun CanonicalConversation.toDomain(model: ModelInfo?): Conversation {
         compactedMemoryEntries = settings.compactedMemoryEntries,
     )
 }
-
-private fun ConversationMessage.toCanonical(): CanonicalConversationMessage = CanonicalConversationMessage(
-    id = id,
-    role = role.name,
-    text = text,
-    metadataJson = meta?.let { Json.encodeToString(it) },
-    createdAtMs = createdAt,
-)
 
 private fun CanonicalConversationMessage.toDomain(conversationId: String): ConversationMessage = ConversationMessage(
     id = id,

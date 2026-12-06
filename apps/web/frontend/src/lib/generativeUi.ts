@@ -54,34 +54,6 @@ export type UiSubmissionOutcome =
 
 export interface UiSurfaceRevisionRef { identity: UiSurfaceIdentity; revision: number }
 
-/** A user action references the original Surface, not its new user-message ID.
- * The envelope belongs to Core/model context and is never a display fallback. */
-export function validateUiActionPart(value: Record<string, unknown>, conversationId: string): void {
-    if (value.kind !== 'ui_action') throw new Error('Invalid UI action kind');
-    const reference = value.surface as UiSurfaceRevisionRef | undefined;
-    uiSurfaceReference({kind: 'ui_surface', surface: reference}, conversationId,
-        reference?.identity?.owner?.message_id ?? '');
-    if (typeof value.summary !== 'string' || !value.summary.trim()
-        || value.envelope === null || typeof value.envelope !== 'object' || Array.isArray(value.envelope)) {
-        throw new Error('Invalid UI action projection');
-    }
-}
-
-export async function readUiSurfaceRevision(reference: UiSurfaceRevisionRef, signal?: AbortSignal): Promise<UiSnapshot | null> {
-    if (!Number.isSafeInteger(reference.revision) || reference.revision <= 0) throw new Error('Invalid UI revision');
-    const result = await api<{ snapshot: UiSnapshot | null }>(
-        `/api/chat/conversations/${encodeURIComponent(reference.identity.owner.conversation_id)}/ui-surface-revision`,
-        { method: 'POST', body: JSON.stringify(reference), signal },
-    );
-    const snapshot = result.snapshot;
-    if (snapshot !== null && (uiIdentityKey(snapshot.identity) !== uiIdentityKey(reference.identity)
-        || snapshot.revision !== reference.revision || !['read_only', 'deleted'].includes(snapshot.phase)
-        || Object.values(snapshot.nodes).some(node => Object.keys(node.actions).length || Object.keys(node.bindings).length))) {
-        throw new Error('Historical UI projection identity mismatch');
-    }
-    return snapshot;
-}
-
 /** Typed message anchor; part revision and surface revision are independent clocks. */
 export function uiSurfaceReference(value: Record<string, unknown>, conversationId: string, messageId: string): UiSurfaceRevisionRef | null {
     if (value.kind === 'historical') {
@@ -136,12 +108,6 @@ export function applyUiSurfaceUpdate(identity: UiSurfaceIdentity, baseline: UiSn
     for (const node of change.upserted_nodes) nodes[node.instance_id] = node;
     if (change.root_instance_id !== null && !nodes[change.root_instance_id]) throw new Error('UI root is missing');
     return {...baseline, revision: change.revision, phase: change.phase, root_instance_id: change.root_instance_id, nodes, summary: change.summary};
-}
-export async function readUiSurfaceChanges(identity: UiSurfaceIdentity, baseline?: UiSnapshot, signal?: AbortSignal): Promise<UiSnapshot | null> {
-    const {update} = await api<{update: UiSurfaceUpdate}>(
-        `/api/chat/conversations/${encodeURIComponent(identity.owner.conversation_id)}/ui-surface-changes`,
-        {method: 'POST', body: JSON.stringify({identity, base_revision: baseline?.revision ?? null}), signal});
-    return applyUiSurfaceUpdate(identity, baseline, update);
 }
 
 export interface UiDraftPreviewInput {

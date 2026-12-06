@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.ui.screen.home
 
+import com.nola.core.NolaJson
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.TodayFactsSnapshot
 import kotlinx.serialization.json.*
@@ -11,11 +12,7 @@ import javax.inject.Inject
 internal class TodayPendingResponseReader(private val query: (JsonObject) -> JsonElement) {
     @Inject constructor(runtime: AndroidApplicationRuntime) : this(runtime::executeQuery)
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-    }
+    private val json = NolaJson.WireCoerced
 
     fun read(): TodayFactsSnapshot = json.decodeFromJsonElement(query(buildJsonObject {
         put("type", "load_today_facts")

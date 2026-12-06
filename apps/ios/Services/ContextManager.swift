@@ -1506,20 +1506,6 @@ public final class DefaultContextManager {
         )
     }
 
-    public func prepareOutboundContext(
-        for conversationId: UUID,
-        maxTokens: Int,
-        preserveRecentMessages: Int = 8
-    ) async throws -> [PromptSegment] {
-        try await prepareOutboundPayload(
-            for: conversationId,
-            maxTokens: maxTokens,
-            preserveRecentMessages: preserveRecentMessages,
-            additionalComponents: [],
-            tools: []
-        ).segments
-    }
-
     public func prepareOutboundPayload(
         for conversationId: UUID,
         maxTokens: Int,
@@ -1552,33 +1538,6 @@ public final class DefaultContextManager {
                 tools: tools, disclosesToCloud: disclosesToCloud
             )
         }
-    }
-
-    static func outboundPromptSegments(
-        from prepared: AgentCoreContextPrepareResponse
-    ) throws -> [PromptSegment] {
-        switch prepared.action {
-        case "ready":
-            return prepared.messages.map {
-                PromptSegment(role: $0.role, content: $0.content)
-            }
-        case "summary_required":
-            throw ContextOutboundPreparationError.summaryStillRequired
-        case "cannot_fit":
-            throw ContextOutboundPreparationError.cannotFit
-        default:
-            throw ContextOutboundPreparationError.invalidCoreAction(prepared.action)
-        }
-    }
-
-    public func buildContext(for conversationId: UUID, maxTokens: Int) async throws -> [PromptSegment] {
-        try await buildOutboundPayload(
-            for: conversationId,
-            maxTokens: maxTokens,
-            preserveRecentMessages: 8,
-            additionalComponents: [],
-            tools: []
-        ).segments
     }
 
     private func buildContextSuggestionDetails(

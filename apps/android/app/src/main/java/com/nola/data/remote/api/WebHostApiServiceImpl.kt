@@ -1,5 +1,6 @@
 package com.nola.data.remote.api
 
+import com.nola.core.NolaJson
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.core.CanonicalError
 import com.nola.core.CanonicalErrorParser
@@ -20,9 +21,9 @@ import io.ktor.client.call.body
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
-import io.ktor.client.request.patch
-import io.ktor.client.request.post
 import io.ktor.client.request.preparePost
+import io.ktor.client.request.request
+import io.ktor.http.HttpMethod
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.utils.io.readRemaining
 import io.ktor.utils.io.core.readBytes
@@ -76,10 +77,7 @@ class WebHostApiServiceImpl @Inject constructor(
     private val sseClient: SseClient,
     private val httpClientFactory: WebHostHttpClientFactory
 ) : WebHostApiService {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = NolaJson.Wire
 
     private fun decryptOrParseJsonObject(text: String, token: String): JsonObject {
         if (token.isNotBlank()) {
@@ -100,7 +98,8 @@ class WebHostApiServiceImpl @Inject constructor(
         }.getOrDefault(text)
     }
 
-    private suspend fun postV2Json(
+    private suspend fun sendV2Json(
+        method: HttpMethod,
         hostBaseUrl: String,
         token: String,
         path: String,
@@ -114,10 +113,11 @@ class WebHostApiServiceImpl @Inject constructor(
         } else {
             body.toString()
         }
-        val response = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256).post(url) {
+        val response = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256).request(url) {
+            this.method = method
             header("X-Nola-Client", "android")
             if (useMobileCrypto) {
-                mobileAuthHeaders(token, "POST", url, body = bodyText).forEach { (k, v) -> header(k, v) }
+                mobileAuthHeaders(token, method.value, url, body = bodyText).forEach { (k, v) -> header(k, v) }
                 header("X-Nola-Mobile-Crypto", "aes-gcm-v1")
             }
             header("Accept", "application/json")
@@ -134,10 +134,27 @@ class WebHostApiServiceImpl @Inject constructor(
                     canonicalError = canonicalError,
                 )
             }
-            error("WebHost v2 rejected $path (${response.status.value}): $decryptedBody")
+            val label = if (method == HttpMethod.Post) "rejected $path" else "${method.value} $path failed"
+            error("WebHost v2 $label (${response.status.value}): $decryptedBody")
         }
         return decryptOrParseJsonObject(text, token)
     }
+
+    private suspend fun postV2Json(
+        hostBaseUrl: String,
+        token: String,
+        path: String,
+        body: JsonObject,
+        pinnedCertificateSha256: String,
+    ): JsonObject = sendV2Json(HttpMethod.Post, hostBaseUrl, token, path, body, pinnedCertificateSha256)
+
+    private suspend fun patchV2Json(
+        hostBaseUrl: String,
+        token: String,
+        path: String,
+        body: JsonObject,
+        pinnedCertificateSha256: String,
+    ): JsonObject = sendV2Json(HttpMethod.Patch, hostBaseUrl, token, path, body, pinnedCertificateSha256)
 
     private suspend fun getV2Json(
         hostBaseUrl: String,
@@ -185,45 +202,6 @@ class WebHostApiServiceImpl @Inject constructor(
             error("WebHost v2 GET $path failed (${response.status.value}): $decryptedBody")
         }
         if (route != null) onRoute?.invoke(route)
-        return decryptOrParseJsonObject(text, token)
-    }
-
-    private suspend fun patchV2Json(
-        hostBaseUrl: String,
-        token: String,
-        path: String,
-        body: JsonObject,
-        pinnedCertificateSha256: String,
-    ): JsonObject {
-        val url = webHostV2ApiUrl(hostBaseUrl, path)
-        val useMobileCrypto = token.isNotBlank()
-        val bodyText = if (useMobileCrypto) {
-            json.encodeToString(MobileCrypto.encryptJsonObject(body, token))
-        } else {
-            body.toString()
-        }
-        val response = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256).patch(url) {
-            header("X-Nola-Client", "android")
-            if (useMobileCrypto) {
-                mobileAuthHeaders(token, "PATCH", url, body = bodyText).forEach { (k, v) -> header(k, v) }
-                header("X-Nola-Mobile-Crypto", "aes-gcm-v1")
-            }
-            header("Accept", "application/json")
-            setBody(TextContent(bodyText, ContentType.Application.Json))
-        }
-        val text = response.body<String>()
-        if (response.status.value !in 200..299) {
-            val decryptedBody = decryptErrorText(text, token)
-            val canonicalError = CanonicalErrorParser.parseFromJson(decryptedBody, response.status.value)
-            if (canonicalError != null) {
-                throw WebHostStatusException(
-                    statusCode = response.status.value,
-                    errorCode = canonicalError.code,
-                    canonicalError = canonicalError,
-                )
-            }
-            error("WebHost v2 PATCH $path failed (${response.status.value}): $decryptedBody")
-        }
         return decryptOrParseJsonObject(text, token)
     }
 
@@ -417,32 +395,6 @@ class WebHostApiServiceImpl @Inject constructor(
         pinnedCertificateSha256,
     )
 
-    override suspend fun v2ListUiSurfaces(
-        hostBaseUrl: String,
-        token: String,
-        conversationId: String,
-        pinnedCertificateSha256: String,
-    ): JsonObject = getV2Json(
-        hostBaseUrl,
-        token,
-        "chat/conversations/$conversationId/ui-surfaces",
-        pinnedCertificateSha256,
-    )
-
-    override suspend fun v2PreviewUiSurface(
-        hostBaseUrl: String,
-        token: String,
-        conversationId: String,
-        input: JsonObject,
-        pinnedCertificateSha256: String,
-    ): JsonObject = postV2Json(
-        hostBaseUrl,
-        token,
-        "chat/conversations/$conversationId/ui-surface-preview",
-        input,
-        pinnedCertificateSha256,
-    )
-
     override suspend fun v2SubmitUiInteraction(
         hostBaseUrl: String,
         token: String,
@@ -612,6 +564,30 @@ class WebHostApiServiceImpl @Inject constructor(
         )
     }
 
+    private suspend inline fun runGitHubSkillRequest(
+        fallbackMessage: String,
+        block: () -> JsonObject,
+    ): JsonObject {
+        val body = try {
+            block()
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            val detail = (error as? WebHostStatusException)?.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
+                ?: extractGitHubSkillErrorMessage(error.message)
+                ?: error.localizedMessage
+                ?: fallbackMessage
+            throw IllegalStateException(detail, error)
+        }
+        if (body["ok"]?.jsonPrimitive?.booleanOrNull == false) {
+            val detail = body["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: fallbackMessage
+            throw IllegalStateException(detail)
+        }
+        return body
+    }
+
     override suspend fun searchGitHubSkills(
         hostBaseUrl: String,
         token: String,
@@ -621,27 +597,13 @@ class WebHostApiServiceImpl @Inject constructor(
     ): List<GitHubSkillSearchItem> {
         val encodedQuery = java.net.URLEncoder.encode(query.trim(), Charsets.UTF_8.name())
         val clampedLimit = limit.coerceIn(1, 30)
-        val body = try {
+        val body = runGitHubSkillRequest("GitHub skill search failed") {
             getV2Json(
                 hostBaseUrl = hostBaseUrl,
                 token = token,
                 path = "skills/github/search?q=$encodedQuery&limit=$clampedLimit",
                 pinnedCertificateSha256 = pinnedCertificateSha256,
             )
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            val detail = (error as? WebHostStatusException)?.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
-                ?: extractGitHubSkillErrorMessage(error.message)
-                ?: error.localizedMessage
-                ?: "GitHub skill search failed"
-            throw IllegalStateException(detail, error)
-        }
-        if (body["ok"]?.jsonPrimitive?.booleanOrNull == false) {
-            val detail = body["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: "GitHub skill search failed"
-            throw IllegalStateException(detail)
         }
         return parseGitHubSkillSearchResults(body)
     }
@@ -660,7 +622,7 @@ class WebHostApiServiceImpl @Inject constructor(
                 put("skill_path", normalizedPath)
             }
         }
-        val body = try {
+        val body = runGitHubSkillRequest("GitHub skill install failed") {
             postV2Json(
                 hostBaseUrl = hostBaseUrl,
                 token = token,
@@ -668,20 +630,6 @@ class WebHostApiServiceImpl @Inject constructor(
                 body = requestBody,
                 pinnedCertificateSha256 = pinnedCertificateSha256,
             )
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            val detail = (error as? WebHostStatusException)?.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
-                ?: extractGitHubSkillErrorMessage(error.message)
-                ?: error.localizedMessage
-                ?: "GitHub skill install failed"
-            throw IllegalStateException(detail, error)
-        }
-        if (body["ok"]?.jsonPrimitive?.booleanOrNull == false) {
-            val detail = body["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: "GitHub skill install failed"
-            throw IllegalStateException(detail)
         }
         return parseGitHubSkillInstallResult(body)
     }
@@ -1154,7 +1102,7 @@ internal suspend fun postEncryptedWebHostRequest(client: HttpClient, url: String
     maximumResponseBytes: Int = 16 * 1024 * 1024): JsonObject {
     require(maximumResponseBytes in 1..16 * 1024 * 1024)
     require(request.toString().toByteArray(Charsets.UTF_8).size <= maximumRequestBytes)
-    val body = Json { encodeDefaults = true }.encodeToString(MobileCrypto.encryptJsonObject(request, token))
+    val body = NolaJson.Wire.encodeToString(MobileCrypto.encryptJsonObject(request, token))
     return client.preparePost(url) {
         mobileAuthHeaders(token, "POST", url, body = body).forEach { (name, value) -> header(name, value) }
         header("Accept", "application/json")

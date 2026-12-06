@@ -31,6 +31,8 @@ use crate::file_pipeline::{path_within_workspace, resolve_path};
 #[cfg(unix)]
 use crate::output_store::utf8_byte_slice;
 #[cfg(unix)]
+use crate::process_util::prune_exited_entries;
+#[cfg(unix)]
 use crate::sandbox::SandboxMode;
 use crate::{ToolContext, ToolHandler};
 
@@ -156,31 +158,16 @@ impl PtyManager {
 
     #[cfg(unix)]
     fn prune_exited_locked(sessions: &mut BTreeMap<String, Arc<unix_pty::PtySession>>) {
-        let mut exited: Vec<(i64, i64, u64, String)> = sessions
-            .iter()
-            .filter(|(_, s)| !s.is_running())
-            .map(|(id, s)| {
+        prune_exited_entries(sessions, MAX_RETAINED_EXITED_PTY_SESSIONS, |id, s| {
+            (!s.is_running()).then(|| {
                 let ended = s.ended_at_ms().unwrap_or(s.started_at_ms);
                 let seq = id
                     .strip_prefix("pty_")
                     .and_then(|n| n.parse::<u64>().ok())
                     .unwrap_or(u64::MAX);
-                (ended, s.started_at_ms, seq, id.clone())
+                (ended, s.started_at_ms, seq)
             })
-            .collect();
-        if exited.len() <= MAX_RETAINED_EXITED_PTY_SESSIONS {
-            return;
-        }
-        exited.sort_unstable_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
         });
-        let to_evict = exited.len() - MAX_RETAINED_EXITED_PTY_SESSIONS;
-        for (_, _, _, id) in exited.into_iter().take(to_evict) {
-            sessions.remove(&id);
-        }
     }
 }
 
@@ -571,50 +558,7 @@ mod unix_pty {
                 }
                 // Reap under `reaped_bg` lock using WNOHANG so `close()` can never race
                 // between `waitpid` and `reaped = true` and signal a recycled PID.
-                loop {
-                    let mut status: libc::c_int = 0;
-                    let done = {
-                        let mut r_guard = reaped_bg.lock().unwrap();
-                        if *r_guard {
-                            true
-                        } else {
-                            let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                            if rc == pid {
-                                *r_guard = true;
-                                let code = if libc::WIFEXITED(status) {
-                                    libc::WEXITSTATUS(status)
-                                } else {
-                                    -1
-                                };
-                                *ec_bg.lock().unwrap() = Some(code);
-                                *ended_bg.lock().unwrap() = Some(now_ms());
-                                run_bg.store(false, Ordering::SeqCst);
-                                true
-                            } else if rc < 0 {
-                                let err = std::io::Error::last_os_error().raw_os_error();
-                                if err == Some(libc::EINTR) {
-                                    false
-                                } else {
-                                    *r_guard = true;
-                                    let mut ec = ec_bg.lock().unwrap();
-                                    if ec.is_none() {
-                                        *ec = Some(-1);
-                                    }
-                                    let mut ended = ended_bg.lock().unwrap();
-                                    if ended.is_none() {
-                                        *ended = Some(now_ms());
-                                    }
-                                    run_bg.store(false, Ordering::SeqCst);
-                                    true
-                                }
-                            } else {
-                                false
-                            }
-                        }
-                    };
-                    if done {
-                        break;
-                    }
+                while !try_reap_pid_locked(pid, &reaped_bg, &ec_bg, &ended_bg, &run_bg) {
                     thread::sleep(Duration::from_millis(10));
                 }
             });
@@ -724,82 +668,74 @@ mod unix_pty {
         }
 
         fn try_reap_locked(&self, reaped: &mut bool) -> bool {
-            if *reaped {
-                return true;
-            }
-            let mut status: libc::c_int = 0;
-            let rc = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
-            if rc == self.pid {
-                *reaped = true;
-                let code = if libc::WIFEXITED(status) {
-                    libc::WEXITSTATUS(status)
-                } else {
-                    -1
-                };
-                *self.exit_code.lock().unwrap() = Some(code);
-                *self.ended_at_ms.lock().unwrap() = Some(now_ms());
-                self.running.store(false, Ordering::SeqCst);
-                true
-            } else if rc < 0
-                && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+            try_reap_pid_inner(self.pid, reaped, &self.exit_code, &self.ended_at_ms, &self.running)
+        }
+
+        fn signal_and_wait(&self, sig: libc::c_int, wait: Duration) -> bool {
             {
-                *reaped = true;
-                let mut ec = self.exit_code.lock().unwrap();
-                if ec.is_none() {
-                    *ec = Some(-1);
+                let mut reaped = self.reaped.lock().unwrap();
+                if self.try_reap_locked(&mut reaped) || !self.is_running() {
+                    return true;
                 }
-                let mut ended = self.ended_at_ms.lock().unwrap();
-                if ended.is_none() {
-                    *ended = Some(now_ms());
+                unsafe {
+                    libc::kill(-self.pid, sig);
+                    libc::kill(self.pid, sig);
                 }
-                self.running.store(false, Ordering::SeqCst);
-                true
-            } else {
-                false
             }
+            let deadline = Instant::now() + wait;
+            while Instant::now() < deadline {
+                if self.try_reap_locked(&mut self.reaped.lock().unwrap()) || !self.is_running() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
         }
 
         pub fn close(&self) {
-            {
-                let mut reaped = self.reaped.lock().unwrap();
-                if self.try_reap_locked(&mut reaped) || !self.is_running() {
-                    return;
-                }
-                unsafe {
-                    libc::kill(-self.pid, libc::SIGTERM);
-                    libc::kill(self.pid, libc::SIGTERM);
-                }
+            if !self.signal_and_wait(libc::SIGTERM, Duration::from_millis(50)) {
+                self.signal_and_wait(libc::SIGKILL, Duration::from_millis(500));
             }
-            let term_deadline = Instant::now() + Duration::from_millis(50);
-            while Instant::now() < term_deadline {
-                {
-                    let mut reaped = self.reaped.lock().unwrap();
-                    if self.try_reap_locked(&mut reaped) || !self.is_running() {
-                        return;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            {
-                let mut reaped = self.reaped.lock().unwrap();
-                if self.try_reap_locked(&mut reaped) || !self.is_running() {
-                    return;
-                }
-                unsafe {
-                    libc::kill(-self.pid, libc::SIGKILL);
-                    libc::kill(self.pid, libc::SIGKILL);
-                }
-            }
-            let kill_deadline = Instant::now() + Duration::from_millis(500);
-            while Instant::now() < kill_deadline {
-                {
-                    let mut reaped = self.reaped.lock().unwrap();
-                    if self.try_reap_locked(&mut reaped) || !self.is_running() {
-                        return;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+        }
+    }
+
+    fn try_reap_pid_locked(
+        pid: libc::pid_t,
+        reaped: &Mutex<bool>,
+        exit_code: &Mutex<Option<i32>>,
+        ended_at_ms: &Mutex<Option<i64>>,
+        running: &AtomicBool,
+    ) -> bool {
+        try_reap_pid_inner(pid, &mut reaped.lock().unwrap(), exit_code, ended_at_ms, running)
+    }
+
+    fn try_reap_pid_inner(
+        pid: libc::pid_t,
+        reaped: &mut bool,
+        exit_code: &Mutex<Option<i32>>,
+        ended_at_ms: &Mutex<Option<i64>>,
+        running: &AtomicBool,
+    ) -> bool {
+        if *reaped {
+            return true;
+        }
+        let mut status: libc::c_int = 0;
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if rc == pid {
+            *reaped = true;
+            let code = if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { -1 };
+            *exit_code.lock().unwrap() = Some(code);
+            *ended_at_ms.lock().unwrap() = Some(now_ms());
+            running.store(false, Ordering::SeqCst);
+            true
+        } else if rc < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            *reaped = true;
+            exit_code.lock().unwrap().get_or_insert(-1);
+            ended_at_ms.lock().unwrap().get_or_insert_with(now_ms);
+            running.store(false, Ordering::SeqCst);
+            true
+        } else {
+            false
         }
     }
 
@@ -917,14 +853,16 @@ impl ToolHandler for PtyExecTool {
                 .unwrap_or(DEFAULT_READ_MAX_BYTES as u64) as usize;
             // The engine supplies the owner through ToolContext, never through model arguments.
             let owner = (!ctx.session_id.trim().is_empty()).then_some(ctx.session_id.as_str());
-            if !matches!(action, "exec" | "list") {
-                if let Some(id) = args.get("session_id").and_then(Value::as_str) {
-                    let sessions = ctx.pty.sessions.lock().unwrap();
-                    if !sessions.get(id).is_some_and(|s| s.owner_session_id.as_deref() == owner) {
-                        return ToolExecutionResult::err_structured("not_found", format!("unknown PTY '{id}'"), None);
-                    }
+            let get_owned = |args: &Value| -> Result<(String, Arc<unix_pty::PtySession>), ToolExecutionResult> {
+                let Some(id) = args.get("session_id").and_then(Value::as_str) else {
+                    return Err(ToolExecutionResult::err_structured("missing_param", "missing 'session_id'", None));
+                };
+                let session = ctx.pty.sessions.lock().unwrap().get(id).cloned();
+                match session {
+                    Some(s) if s.owner_session_id.as_deref() == owner => Ok((id.to_string(), s)),
+                    _ => Err(ToolExecutionResult::err_structured("not_found", format!("unknown PTY '{id}'"), None)),
                 }
-            }
+            };
             match action {
                 "list" => {
                     let list: Vec<_> = ctx.pty.list_session_infos().into_iter()
@@ -1070,23 +1008,12 @@ impl ToolHandler for PtyExecTool {
                     }
                 }
                 "write" => {
-                    let Some(id) = args.get("session_id").and_then(|v| v.as_str()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "missing 'session_id'",
-                            None,
-                        );
+                    let (id, session) = match get_owned(&args) {
+                        Ok(v) => v,
+                        Err(e) => return e,
                     };
-                    let input = args.get("input").and_then(|v| v.as_str()).unwrap_or("");
-                    let yield_ms = args.get("yield_ms").and_then(|v| v.as_u64()).unwrap_or(300);
-                    let session = ctx.pty.sessions.lock().unwrap().get(id).cloned();
-                    let Some(session) = session else {
-                        return ToolExecutionResult::err_structured(
-                            "not_found",
-                            format!("unknown PTY '{id}'"),
-                            None,
-                        );
-                    };
+                    let input = args.get("input").and_then(Value::as_str).unwrap_or("");
+                    let yield_ms = args.get("yield_ms").and_then(Value::as_u64).unwrap_or(300);
                     if let Err(e) = session.write_input(input) {
                         return ToolExecutionResult::err_structured("pty_write_error", e, None);
                     }
@@ -1108,20 +1035,9 @@ impl ToolHandler for PtyExecTool {
                     )
                 }
                 "read" => {
-                    let Some(id) = args.get("session_id").and_then(|v| v.as_str()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "missing 'session_id'",
-                            None,
-                        );
-                    };
-                    let session = ctx.pty.sessions.lock().unwrap().get(id).cloned();
-                    let Some(session) = session else {
-                        return ToolExecutionResult::err_structured(
-                            "not_found",
-                            format!("unknown PTY '{id}'"),
-                            None,
-                        );
+                    let (id, session) = match get_owned(&args) {
+                        Ok(v) => v,
+                        Err(e) => return e,
                     };
                     let log_slice = session.read_log(offset, max_bytes);
                     ToolExecutionResult::ok_structured(
@@ -1137,58 +1053,27 @@ impl ToolHandler for PtyExecTool {
                             "total_bytes": log_slice["total_bytes"],
                             "has_more": log_slice["has_more"]
                         }),
-                        format!(
-                            "Read {} bytes from PTY {id} output log",
-                            log_slice["bytes_returned"]
-                        ),
+                        format!("Read {} bytes from PTY {id} output log", log_slice["bytes_returned"]),
                     )
                 }
                 "resize" => {
-                    let Some(id) = args.get("session_id").and_then(|v| v.as_str()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "missing 'session_id'",
-                            None,
-                        );
+                    let (id, session) = match get_owned(&args) {
+                        Ok(v) => v,
+                        Err(e) => return e,
                     };
-                    let Some(cols_raw) = args.get("cols").and_then(|v| v.as_u64()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "pty_exec action=resize requires 'cols'",
-                            None,
-                        );
+                    let Some(cols_raw) = args.get("cols").and_then(Value::as_u64) else {
+                        return ToolExecutionResult::err_structured("missing_param", "pty_exec action=resize requires 'cols'", None);
                     };
-                    let Some(rows_raw) = args.get("rows").and_then(|v| v.as_u64()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "pty_exec action=resize requires 'rows'",
-                            None,
-                        );
+                    let Some(rows_raw) = args.get("rows").and_then(Value::as_u64) else {
+                        return ToolExecutionResult::err_structured("missing_param", "pty_exec action=resize requires 'rows'", None);
                     };
                     let cols = cols_raw.clamp(20, 300) as u16;
                     let rows = rows_raw.clamp(5, 120) as u16;
-                    let session = ctx.pty.sessions.lock().unwrap().get(id).cloned();
-                    let Some(session) = session else {
-                        return ToolExecutionResult::err_structured(
-                            "not_found",
-                            format!("unknown PTY '{id}'"),
-                            None,
-                        );
-                    };
-                    match session.resize(PtySize {
-                        rows,
-                        cols,
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    }) {
+                    match session.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }) {
                         Ok(()) => ToolExecutionResult::ok_structured(
                             json!({
-                                "session_id": id,
-                                "resized": true,
-                                "cols": cols,
-                                "rows": rows,
-                                "running": session.is_running(),
-                                "screen": session.screen_text()
+                                "session_id": id, "resized": true, "cols": cols, "rows": rows,
+                                "running": session.is_running(), "screen": session.screen_text()
                             }),
                             format!("Resized PTY {id} to {cols}x{rows}"),
                         ),
@@ -1196,59 +1081,30 @@ impl ToolHandler for PtyExecTool {
                     }
                 }
                 "screenshot" => {
-                    let Some(id) = args.get("session_id").and_then(|v| v.as_str()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "missing 'session_id'",
-                            None,
-                        );
-                    };
-                    let session = ctx.pty.sessions.lock().unwrap().get(id).cloned();
-                    let Some(session) = session else {
-                        return ToolExecutionResult::err_structured(
-                            "not_found",
-                            format!("unknown PTY '{id}'"),
-                            None,
-                        );
+                    let (id, session) = match get_owned(&args) {
+                        Ok(v) => v,
+                        Err(e) => return e,
                     };
                     let sz = session.size();
                     let mut payload = json!({
-                        "session_id": id,
-                        "running": session.is_running(),
-                        "exit_code": session.exit_code(),
-                        "cols": sz.cols,
-                        "rows": sz.rows,
-                        "screen": session.screen_text()
+                        "session_id": id, "running": session.is_running(), "exit_code": session.exit_code(),
+                        "cols": sz.cols, "rows": sz.rows, "screen": session.screen_text()
                     });
                     if offset.is_some() {
-                        let log_slice = session.read_log(offset, max_bytes);
-                        payload["output"] = log_slice;
+                        payload["output"] = session.read_log(offset, max_bytes);
                     }
-                    ToolExecutionResult::ok_structured(
-                        payload,
-                        format!("Captured VT100 screen of PTY {id}"),
-                    )
+                    ToolExecutionResult::ok_structured(payload, format!("Captured VT100 screen of PTY {id}"))
                 }
                 "close" => {
-                    let Some(id) = args.get("session_id").and_then(|v| v.as_str()) else {
-                        return ToolExecutionResult::err_structured(
-                            "missing_param",
-                            "missing 'session_id'",
-                            None,
-                        );
+                    let (id, _) = match get_owned(&args) {
+                        Ok(v) => v,
+                        Err(e) => return e,
                     };
-                    if let Some(session) = ctx.pty.sessions.lock().unwrap().remove(id) {
+                    if let Some(session) = ctx.pty.sessions.lock().unwrap().remove(&id) {
                         session.close();
-                        ToolExecutionResult::ok_structured(
-                            json!({"session_id": id, "closed": true}),
-                            format!("Closed PTY {id}"),
-                        )
+                        ToolExecutionResult::ok_structured(json!({"session_id": id, "closed": true}), format!("Closed PTY {id}"))
                     } else {
-                        ToolExecutionResult::err_structured(
-                            "not_found",
-                            format!("unknown PTY '{id}'"),
-                            None,
-                        )
+                        ToolExecutionResult::err_structured("not_found", format!("unknown PTY '{id}'"), None)
                     }
                 }
                 other => ToolExecutionResult::err_structured(

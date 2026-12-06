@@ -110,8 +110,6 @@ class ScheduledActionScheduler @Inject constructor(
             ?: error("The schedule has no future occurrence")
     }
 
-    private fun parseTime(value: String?): LocalTime? = parseLocalScheduleTime(value)
-
     companion object {
         private const val TAG = "scheduled_actions"
 

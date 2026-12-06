@@ -21,219 +21,57 @@ MAX_ELEMENT_OFFSET = 10000
 DEFAULT_PASTE_SETTLE_MS = 120
 CG_MOUSE_EVENT_CLICK_STATE_FIELD = 1
 ALLOWED_ELEMENT_ACTIONS = {
-    "AXPress",
-    "AXShowMenu",
-    "AXIncrement",
-    "AXDecrement",
-    "AXConfirm",
-    "AXCancel",
-    "AXRaise",
-    "AXShowAlternateUI",
-    "AXShowDefaultUI",
+    "AXPress", "AXShowMenu", "AXIncrement", "AXDecrement",
+    "AXConfirm", "AXCancel", "AXRaise", "AXShowAlternateUI", "AXShowDefaultUI",
 }
 ALLOWED_WINDOW_ACTIONS = {
-    "raise",
-    "minimize",
-    "zoom",
-    "enter_full_screen",
-    "exit_full_screen",
-    "toggle_full_screen",
+    "raise", "minimize", "zoom", "enter_full_screen", "exit_full_screen", "toggle_full_screen",
 }
 COMPUTER_ACTIONS = [
-    "status",
-    "observe",
-    "list_displays",
-    "screenshot",
-    "screenshot_element",
-    "screenshot_window",
-    "zoom",
-    "read_text",
-    "find_text",
-    "move_to_text",
-    "click_text",
-    "select_text",
-    "assert_text",
-    "wait_for_text",
-    "wait",
-    "accessibility_snapshot",
-    "element_at",
-    "press_at",
-    "type_at",
-    "scroll_at",
-    "move_to_element",
-    "click_element",
-    "press_element",
-    "focus_element",
-    "perform_element_action",
-    "type_element",
-    "set_element_value",
-    "assert_element",
-    "wait_for_element",
-    "get_position",
-    "move_mouse",
-    "mouse_down",
-    "mouse_up",
-    "click",
-    "drag",
-    "drag_element",
-    "type_text",
-    "get_clipboard",
-    "set_clipboard",
-    "copy_selection",
-    "assert_clipboard",
-    "wait_for_clipboard",
-    "press_key",
-    "hotkey",
-    "key_down",
-    "key_up",
-    "scroll",
-    "scroll_element",
-    "list_apps",
-    "assert_app",
-    "wait_for_app",
-    "list_windows",
-    "focus_window",
-    "set_window_bounds",
-    "perform_window_action",
-    "close_window",
-    "assert_window",
-    "wait_for_window",
-    "list_menus",
-    "select_menu",
-    "activate_app",
-    "quit_app",
-    "open_item",
+    "status", "observe", "list_displays", "screenshot", "screenshot_element", "screenshot_window",
+    "zoom", "read_text", "find_text", "move_to_text", "click_text", "select_text",
+    "assert_text", "wait_for_text", "wait", "accessibility_snapshot", "element_at", "press_at",
+    "type_at", "scroll_at", "move_to_element", "click_element", "press_element", "focus_element",
+    "perform_element_action", "type_element", "set_element_value", "assert_element", "wait_for_element",
+    "get_position", "move_mouse", "mouse_down", "mouse_up", "click", "drag", "drag_element",
+    "type_text", "get_clipboard", "set_clipboard", "copy_selection", "assert_clipboard",
+    "wait_for_clipboard", "press_key", "hotkey", "key_down", "key_up", "scroll", "scroll_element",
+    "list_apps", "assert_app", "wait_for_app", "list_windows", "focus_window", "set_window_bounds",
+    "perform_window_action", "close_window", "assert_window", "wait_for_window", "list_menus",
+    "select_menu", "activate_app", "quit_app", "open_item",
 ]
 
 KEY_CODES = {
-    "Enter": 36,
-    "Tab": 48,
-    "Escape": 53,
-    "Backspace": 51,
-    "Delete": 117,
-    "Space": 49,
-    "Home": 115,
-    "End": 119,
-    "PageUp": 116,
-    "PageDown": 121,
-    "ArrowLeft": 123,
-    "ArrowRight": 124,
-    "ArrowDown": 125,
-    "ArrowUp": 126,
-    "F1": 122,
-    "F2": 120,
-    "F3": 99,
-    "F4": 118,
-    "F5": 96,
-    "F6": 97,
-    "F7": 98,
-    "F8": 100,
-    "F9": 101,
-    "F10": 109,
-    "F11": 103,
-    "F12": 111,
-    "F13": 105,
-    "F14": 107,
-    "F15": 113,
-    "F16": 106,
-    "F17": 64,
-    "F18": 79,
-    "F19": 80,
-    "F20": 90,
+    "Enter": 36, "Tab": 48, "Escape": 53, "Backspace": 51, "Delete": 117, "Space": 49,
+    "Home": 115, "End": 119, "PageUp": 116, "PageDown": 121,
+    "ArrowLeft": 123, "ArrowRight": 124, "ArrowDown": 125, "ArrowUp": 126,
+    "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100,
+    "F9": 101, "F10": 109, "F11": 103, "F12": 111, "F13": 105, "F14": 107, "F15": 113,
+    "F16": 106, "F17": 64, "F18": 79, "F19": 80, "F20": 90,
 }
 MODIFIERS = {
-    "Control": "control down",
-    "Meta": "command down",
-    "Command": "command down",
-    "Shift": "shift down",
-    "Alt": "option down",
-    "Option": "option down",
+    "Control": "control down", "Meta": "command down", "Command": "command down",
+    "Shift": "shift down", "Alt": "option down", "Option": "option down",
 }
 ALPHANUMERIC_KEY_CODES = {
-    "a": 0,
-    "s": 1,
-    "d": 2,
-    "f": 3,
-    "h": 4,
-    "g": 5,
-    "z": 6,
-    "x": 7,
-    "c": 8,
-    "v": 9,
-    "b": 11,
-    "q": 12,
-    "w": 13,
-    "e": 14,
-    "r": 15,
-    "y": 16,
-    "t": 17,
-    "1": 18,
-    "2": 19,
-    "3": 20,
-    "4": 21,
-    "6": 22,
-    "5": 23,
-    "=": 24,
-    "9": 25,
-    "7": 26,
-    "-": 27,
-    "8": 28,
-    "0": 29,
-    "]": 30,
-    "o": 31,
-    "u": 32,
-    "[": 33,
-    "i": 34,
-    "p": 35,
-    "l": 37,
-    "j": 38,
-    "'": 39,
-    "k": 40,
-    ";": 41,
-    "\\": 42,
-    ",": 43,
-    "/": 44,
-    "n": 45,
-    "m": 46,
-    ".": 47,
-    "`": 50,
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
+    "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21,
+    "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31,
+    "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42,
+    ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "`": 50,
 }
 PUNCTUATION_KEYS = {"/", ".", ",", "-", "=", "[", "]", ";", "'", "`", "\\"}
-MODIFIER_KEY_CODES = {
-    "Command": 55,
-    "Shift": 56,
-    "Option": 58,
-    "Control": 59,
+MODIFIER_KEY_CODES = {"Command": 55, "Shift": 56, "Option": 58, "Control": 59}
+KEY_STATE_ALIASES = {"Meta": "Command", "Alt": "Option"}
+_KEY_NAME_CI_MAP = {
+    **{k.lower(): k for k in KEY_CODES},
+    "return": "Enter", "esc": "Escape", "left": "ArrowLeft", "left_arrow": "ArrowLeft",
+    "right": "ArrowRight", "right_arrow": "ArrowRight", "up": "ArrowUp", "up_arrow": "ArrowUp",
+    "down": "ArrowDown", "down_arrow": "ArrowDown", "page_up": "PageUp", "page_down": "PageDown",
 }
-KEY_STATE_ALIASES = {
-    "Meta": "Command",
-    "Alt": "Option",
-}
-_KEY_NAME_CI_MAP = {k.lower(): k for k in KEY_CODES}
-_KEY_NAME_CI_MAP.update({
-    "return": "Enter",
-    "esc": "Escape",
-    "left": "ArrowLeft",
-    "left_arrow": "ArrowLeft",
-    "right": "ArrowRight",
-    "right_arrow": "ArrowRight",
-    "up": "ArrowUp",
-    "up_arrow": "ArrowUp",
-    "down": "ArrowDown",
-    "down_arrow": "ArrowDown",
-    "page_up": "PageUp",
-    "page_down": "PageDown",
-})
 _MODIFIER_CI_MAP = {
-    "command": "Command",
-    "cmd": "Command",
-    "meta": "Command",
-    "control": "Control",
-    "ctrl": "Control",
-    "shift": "Shift",
-    "option": "Option",
-    "opt": "Option",
-    "alt": "Option",
+    "command": "Command", "cmd": "Command", "meta": "Command", "control": "Control",
+    "ctrl": "Control", "shift": "Shift", "option": "Option", "opt": "Option", "alt": "Option",
 }
 
 
@@ -256,12 +94,18 @@ def normalize_key_name(raw_key):
     return cleaned
 
 
-def ok(text, display):
-    return {"ok": True, "text": text, "display": display}
+def ok(text, display, details=None):
+    res = {"ok": True, "text": text, "display": display}
+    if details is not None:
+        res["details"] = details
+    return res
 
 
-def err(text, display="Computer action failed"):
-    return {"ok": False, "text": text, "display": display}
+def err(text, display="Computer action failed", details=None):
+    res = {"ok": False, "text": text, "display": display}
+    if details is not None:
+        res["details"] = details
+    return res
 
 
 def is_macos():
@@ -273,15 +117,15 @@ def ensure_macos(action):
         raise RuntimeError(f"computer {action} is currently supported on macOS only")
 
 
+def _framework_path(name):
+    return ctypes.util.find_library(name) or f"/System/Library/Frameworks/{name}.framework/{name}"
+
+
 def accessibility_permission(prompt=False):
     if not is_macos():
         return True, "not-macos"
-    framework_path = ctypes.util.find_library("ApplicationServices") or (
-        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
-    )
-    corefoundation_path = ctypes.util.find_library("CoreFoundation") or (
-        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-    )
+    framework_path = _framework_path("ApplicationServices")
+    corefoundation_path = _framework_path("CoreFoundation")
     if not framework_path or not corefoundation_path:
         return False, "application services framework not available"
     try:
@@ -289,18 +133,9 @@ def accessibility_permission(prompt=False):
         core_foundation = ctypes.CDLL(corefoundation_path)
         app_services_lib.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
         app_services_lib.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
-        core_foundation.CFDictionaryCreateMutable.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_long,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ]
+        core_foundation.CFDictionaryCreateMutable.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
         core_foundation.CFDictionaryCreateMutable.restype = ctypes.c_void_p
-        core_foundation.CFDictionarySetValue.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ]
+        core_foundation.CFDictionarySetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
         core_foundation.CFDictionarySetValue.restype = None
         core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
         core_foundation.CFRelease.restype = None
@@ -312,11 +147,7 @@ def accessibility_permission(prompt=False):
         if not options:
             return False, "failed to build AX options dictionary"
         try:
-            core_foundation.CFDictionarySetValue(
-                options,
-                key_ref.value,
-                true_ref.value if prompt else false_ref.value,
-            )
+            core_foundation.CFDictionarySetValue(options, key_ref.value, true_ref.value if prompt else false_ref.value)
             trusted = bool(app_services_lib.AXIsProcessTrustedWithOptions(options))
         finally:
             core_foundation.CFRelease(options)
@@ -328,9 +159,7 @@ def accessibility_permission(prompt=False):
 def screen_capture_permission(prompt=False):
     if not is_macos():
         return True, "not-macos"
-    framework_path = ctypes.util.find_library("CoreGraphics") or (
-        "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
-    )
+    framework_path = _framework_path("CoreGraphics")
     if not framework_path:
         return False, "core graphics framework not available"
     try:
@@ -344,9 +173,7 @@ def screen_capture_permission(prompt=False):
         if request is not None:
             request.argtypes = []
             request.restype = ctypes.c_bool
-        if bool(preflight()):
-            return True, ""
-        if prompt and request is not None and bool(request()):
+        if bool(preflight()) or (prompt and request is not None and bool(request())):
             return True, ""
         return False, "screen recording permission is not granted"
     except Exception as exc:
@@ -385,8 +212,12 @@ def float_arg(args, key, low, high):
     return value
 
 
+def _has_arg(args, key):
+    return args.get(key) is not None and args.get(key) != ""
+
+
 def optional_int_arg(args, key, low, high):
-    if args.get(key) is None or args.get(key) == "":
+    if not _has_arg(args, key):
         return None
     return int_arg(args, key, low, low, high)
 
@@ -409,9 +240,197 @@ def bool_arg(args, key, default):
 
 
 def optional_bool_arg(args, key):
-    if key not in args or args.get(key) is None or args.get(key) == "":
+    if key not in args or not _has_arg(args, key):
         return None
     return bool_arg(args, key, False)
+
+
+def _validated_str(args, key, max_len, *, required=False, aliases=()):
+    raw = args.get(key)
+    for alias in aliases:
+        if raw is None or raw == "":
+            raw = args.get(alias)
+    value = str(raw or "").strip()
+    if required and not value:
+        raise RuntimeError(f"{key} is required")
+    if len(value) > max_len or "\n" in value or "\r" in value:
+        raise RuntimeError(f"{key} is invalid")
+    return value
+
+
+def _match_mode_arg(args, key="match_mode", default="contains", *, normalize=True):
+    raw = str(args.get(key) or default)
+    mode = raw.strip().lower() if normalize else raw
+    if mode not in {"contains", "exact"}:
+        raise RuntimeError(f"{key} must be contains/exact")
+    return mode
+
+
+def _confidence_arg(args, key="min_confidence", default=0.25):
+    raw = args.get(key, default)
+    value = float(default if raw is None or raw == "" else raw)
+    if value < 0 or value > 1:
+        raise RuntimeError(f"{key} must be between 0 and 1")
+    return value
+
+
+def _required_text_arg(args, key="text", max_len=10000):
+    value = args.get(key)
+    if not isinstance(value, str):
+        raise RuntimeError(f"{key} is required")
+    if len(value) > max_len:
+        raise RuntimeError(f"{key} must be <= {max_len} characters")
+    return value
+
+
+def _sleep_ms(ms):
+    if ms:
+        time.sleep(ms / 1000)
+
+
+def _append_screenshot(text, args, state_dir, *, use_bool_arg=False, default=True):
+    enabled = bool_arg(args, "screenshot", default) if use_bool_arg else bool(args.get("screenshot", default))
+    if enabled:
+        shot = take_screenshot({}, state_dir)
+        text += f"\nScreenshot: {shot}"
+    return text
+
+
+def _rect_dict(x, y, width, height):
+    return {
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "center_x": x + width / 2,
+        "center_y": y + height / 2,
+    }
+
+
+def _xywh(src, xk="x", yk="y", wk="width", hk="height"):
+    return {
+        "x": float(src.get(xk) or 0),
+        "y": float(src.get(yk) or 0),
+        "width": float(src.get(wk) or 0),
+        "height": float(src.get(hk) or 0),
+    }
+
+
+def _extract_screenshot_args(args, *, include_timeout=False, timeout_sec=None):
+    keys = ("x", "y", "width", "height", "display_index", "display_id", "path")
+    if include_timeout:
+        keys = (*keys, "timeout_sec")
+    extracted = {key: args.get(key) for key in keys if _has_arg(args, key)}
+    if timeout_sec is not None:
+        extracted["timeout_sec"] = timeout_sec
+    return extracted
+
+
+def _apply_screen_rect_metadata(res, source, *, always_scale=True):
+    res["logical_width"] = float(source.get("width") or source.get("coordinate_width") or 0)
+    res["logical_height"] = float(source.get("height") or source.get("coordinate_height") or 0)
+    res["origin_x"] = float(source.get("origin_x") or source.get("coordinate_x") or 0)
+    res["origin_y"] = float(source.get("origin_y") or source.get("coordinate_y") or 0)
+    if always_scale:
+        res["backing_scale"] = float(source.get("backing_scale") or source.get("scale_x") or 1.0)
+    elif source.get("backing_scale"):
+        res["backing_scale"] = float(source["backing_scale"])
+
+
+def _require_accessibility_permission(purpose):
+    ax_ok, ax_detail = accessibility_permission(False)
+    if not ax_ok:
+        raise RuntimeError(
+            f"Accessibility permission required for {purpose} ({ax_detail or 'not granted'}). "
+            "Grant access in System Settings > Privacy & Security > Accessibility."
+        )
+
+
+def _screen_recording_error_message(purpose, detail):
+    return (
+        f"Screen Recording permission required for {purpose} ({detail or 'not granted'}). "
+        "Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
+    )
+
+
+def _poll_until(timeout_ms, interval_ms, probe):
+    started = time.monotonic()
+    deadline = started + (timeout_ms / 1000)
+    attempts = 0
+    last = None
+    while True:
+        attempts += 1
+        done, last = probe(attempts)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        if done:
+            return True, last, attempts, elapsed_ms
+        now = time.monotonic()
+        if now >= deadline:
+            return False, last, attempts, elapsed_ms
+        time.sleep(min(interval_ms / 1000, max(0, deadline - now)))
+
+
+def _perform_text_input(text_value, *, clear, paste, paste_settle_ms, press_enter):
+    if clear:
+        clear_focused_text()
+    if paste:
+        paste_text_with_clipboard(text_value, settle_ms=paste_settle_ms, timeout=8)
+    else:
+        run_osascript(f'tell application "System Events" to keystroke "{quote_applescript(text_value)}"', timeout=20)
+    if press_enter:
+        press_enter_key()
+
+
+def _prepend_result_header(result, header, *, skip_if_empty=False):
+    existing = str(result.get("text") or "")
+    if skip_if_empty and not existing:
+        return header
+    tail = "\n".join(existing.splitlines()[1:])
+    return f"{header}\n{tail}"
+
+
+def _parse_modifiers(raw_modifiers, mapping, *, min_count=0, max_count=4):
+    if not isinstance(raw_modifiers, list):
+        raise RuntimeError("modifiers must be an array")
+    if len(raw_modifiers) < min_count or len(raw_modifiers) > max_count:
+        if min_count == 0:
+            raise RuntimeError(f"modifiers must contain at most {max_count} items")
+        raise RuntimeError(f"modifiers must contain {min_count} to {max_count} items")
+    labels, values, seen = [], [], set()
+    for raw_modifier in raw_modifiers:
+        canonical = normalize_modifier_name(raw_modifier)
+        mapped = mapping.get(canonical) if canonical else None
+        if mapped is None:
+            raise RuntimeError("modifier is not supported")
+        if canonical in seen:
+            continue
+        seen.add(canonical)
+        labels.append(canonical)
+        values.append(mapped)
+    return labels, values
+
+
+def _format_list_result(action, label, items, frontmost, item_noun):
+    lines = [f"Frontmost app: {frontmost}"] if frontmost else []
+    lines.append(f"{label}: {json.dumps(items, ensure_ascii=False)}")
+    return ok(_action_text(action, *lines), f"listed {len(items)} {item_noun}")
+
+
+def _parse_list_result(listed, marker, *, strip_frontmost=True):
+    text = str(listed.get("text") or "")
+    frontmost = ""
+    for line in text.splitlines():
+        if line.startswith("Frontmost app: "):
+            raw = line.split(": ", 1)[1]
+            frontmost = raw.strip() if strip_frontmost else raw
+            break
+    items = []
+    if marker in text:
+        try:
+            items = json.loads(text.split(marker, 1)[1].splitlines()[0])
+        except Exception:
+            items = []
+    return frontmost, items
 
 
 def state_expectations(args):
@@ -498,24 +517,29 @@ def _utf8_clipboard_env():
     return env
 
 
+def _run_pb_tool(tool, *, input_text=None, check=False):
+    return subprocess.run(
+        [tool],
+        input=input_text,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_utf8_clipboard_env(),
+        check=check,
+        timeout=5,
+    )
+
+
 def paste_text_with_clipboard(text, settle_ms=DEFAULT_PASTE_SETTLE_MS, timeout=8):
-    env = _utf8_clipboard_env()
-    old = subprocess.run(
-        ["pbpaste"], capture_output=True, text=True, encoding="utf-8", env=env, check=False, timeout=5
-    ).stdout
+    old = _run_pb_tool("pbpaste").stdout
     try:
-        subprocess.run(
-            ["pbcopy"], input=text, text=True, encoding="utf-8", env=env, check=True, timeout=5
-        )
+        _run_pb_tool("pbcopy", input_text=text, check=True)
         output = run_osascript('tell application "System Events" to keystroke "v" using command down', timeout=timeout)
-        if settle_ms:
-            time.sleep(settle_ms / 1000)
+        _sleep_ms(settle_ms)
         return output
     finally:
         try:
-            subprocess.run(
-                ["pbcopy"], input=old, text=True, encoding="utf-8", env=env, check=False, timeout=5
-            )
+            _run_pb_tool("pbcopy", input_text=old)
         except Exception:
             pass
 
@@ -541,19 +565,22 @@ def screen_size():
     return f"{details['pixel_width']}x{details['pixel_height']}"
 
 
+class CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class _CGRect(ctypes.Structure):
+    _fields_ = [("origin", CGPoint), ("size", _CGSize)]
+
+
 def screen_details():
     if not is_macos():
         return {}
     try:
-        class LocalCGPoint(ctypes.Structure):
-            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
-
-        class LocalCGSize(ctypes.Structure):
-            _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
-
-        class LocalCGRect(ctypes.Structure):
-            _fields_ = [("origin", LocalCGPoint), ("size", LocalCGSize)]
-
         cg = app_services()
         cg.CGMainDisplayID.restype = ctypes.c_uint32
         main_display_id = cg.CGMainDisplayID()
@@ -562,7 +589,7 @@ def screen_details():
         cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
         cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
         cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
-        cg.CGDisplayBounds.restype = LocalCGRect
+        cg.CGDisplayBounds.restype = _CGRect
 
         copy_mode = getattr(cg, "CGDisplayCopyDisplayMode", None)
         mode_pixel_w = getattr(cg, "CGDisplayModeGetPixelWidth", None)
@@ -614,21 +641,13 @@ def screen_details():
             backing_scale = (pixel_width / coordinate_width) if coordinate_width else 1.0
             scale_y = (pixel_height / coordinate_height) if coordinate_height else backing_scale
             displays.append({
-                "display_id": display_id,
-                "is_main": display_id == int(main_display_id),
-                "width": coordinate_width,
-                "height": coordinate_height,
-                "origin_x": float(bounds.origin.x),
-                "origin_y": float(bounds.origin.y),
-                "backing_scale": backing_scale,
-                "pixel_width": pixel_width,
-                "pixel_height": pixel_height,
-                "coordinate_x": float(bounds.origin.x),
-                "coordinate_y": float(bounds.origin.y),
-                "coordinate_width": coordinate_width,
-                "coordinate_height": coordinate_height,
-                "scale_x": backing_scale,
-                "scale_y": scale_y,
+                "display_id": display_id, "is_main": display_id == int(main_display_id),
+                "width": coordinate_width, "height": coordinate_height,
+                "origin_x": float(bounds.origin.x), "origin_y": float(bounds.origin.y),
+                "backing_scale": backing_scale, "pixel_width": pixel_width, "pixel_height": pixel_height,
+                "coordinate_x": float(bounds.origin.x), "coordinate_y": float(bounds.origin.y),
+                "coordinate_width": coordinate_width, "coordinate_height": coordinate_height,
+                "scale_x": backing_scale, "scale_y": scale_y,
             })
         main = next((item for item in displays if item.get("is_main")), displays[0] if displays else {})
         if not main:
@@ -638,19 +657,14 @@ def screen_details():
         max_x = max(float(item["coordinate_x"]) + float(item["coordinate_width"]) for item in displays)
         max_y = max(float(item["coordinate_y"]) + float(item["coordinate_height"]) for item in displays)
         return {
-            "width": float(main["width"]),
-            "height": float(main["height"]),
-            "origin_x": float(main["origin_x"]),
-            "origin_y": float(main["origin_y"]),
-            "backing_scale": float(main["backing_scale"]),
-            "pixel_width": int(main["pixel_width"]),
-            "pixel_height": int(main["pixel_height"]),
-            "coordinate_x": float(main["coordinate_x"]),
-            "coordinate_y": float(main["coordinate_y"]),
-            "coordinate_width": float(main["coordinate_width"]),
-            "coordinate_height": float(main["coordinate_height"]),
-            "scale_x": float(main["scale_x"]),
-            "scale_y": float(main["scale_y"]),
+            **{
+                k: main[k]
+                for k in (
+                    "width", "height", "origin_x", "origin_y", "backing_scale",
+                    "pixel_width", "pixel_height", "coordinate_x", "coordinate_y",
+                    "coordinate_width", "coordinate_height", "scale_x", "scale_y",
+                )
+            },
             "coordinate_bounds": {
                 "x": min_x,
                 "y": min_y,
@@ -720,25 +734,59 @@ def computer_status():
     return result
 
 
+def _visible_text_summary(rows, max_results, sources, **extra):
+    clipped = rows[:max_results]
+    return {
+        "texts": clipped,
+        "text_count": len(clipped),
+        "full_text": "\n".join(str(item.get("text") or "") for item in clipped),
+        "sources": sources,
+        **extra,
+    }
+
+
+def _extract_positive_rect(obj, noun, bounds_label="bounds"):
+    try:
+        x, y, width, height = (float(obj.get(k)) for k in ("x", "y", "width", "height"))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"matched {noun} has no usable {bounds_label}") from exc
+    if width <= 0 or height <= 0:
+        raise RuntimeError(f"matched {noun} has invalid {bounds_label}")
+    return x, y, width, height
+
+
+def _parse_bounds_csv(raw, *, include_center=False):
+    x_text, y_text, width_text, height_text = raw.split(",", 3)
+    x, y, width, height = int(float(x_text)), int(float(y_text)), int(float(width_text)), int(float(height_text))
+    return _rect_dict(x, y, width, height) if include_center else {"x": x, "y": y, "width": width, "height": height}
+
+
+def _action_text(action, *lines, output=None):
+    parts = [f"Computer action: {action}", *lines]
+    if output:
+        parts.append(f"Output: {output}")
+    return "\n".join(parts)
+
+
 def observe(args, state_dir):
-    include_screenshot = bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", True))
-    include_accessibility = bool_arg(args, "include_accessibility", True)
-    include_windows = bool_arg(args, "include_windows", True)
-    include_apps = bool_arg(args, "include_apps", False)
-    include_position = bool_arg(args, "include_position", True)
+    flags = {
+        "include_screenshot": bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", True)),
+        "include_accessibility": bool_arg(args, "include_accessibility", True),
+        "include_windows": bool_arg(args, "include_windows", True),
+        "include_apps": bool_arg(args, "include_apps", False),
+        "include_position": bool_arg(args, "include_position", True),
+        "include_text": bool_arg(args, "include_text", True),
+        "include_ocr_text": bool_arg(args, "include_ocr_text", False),
+    }
     include_values = bool_arg(args, "include_values", True)
     include_actions = bool_arg(args, "include_actions", True)
     include_state = bool_arg(args, "include_state", True)
     include_background_apps = bool_arg(args, "include_background_apps", False)
-    include_text = bool_arg(args, "include_text", True)
-    include_ocr_text = bool_arg(args, "include_ocr_text", False)
     max_elements = int_arg(args, "max_elements", 80, 1, 500)
     max_windows = int_arg(args, "max_windows", 30, 1, 200)
     max_apps = int_arg(args, "max_apps", 50, 1, 500)
     max_text_results = int_arg(args, "max_text_results", 80, 1, 500)
-    text_min_confidence = float(args.get("text_min_confidence", 0.25) if args.get("text_min_confidence") not in (None, "") else 0.25)
-    if text_min_confidence < 0 or text_min_confidence > 1:
-        raise RuntimeError("text_min_confidence must be between 0 and 1")
+    text_min_confidence = _confidence_arg(args, "text_min_confidence", 0.25)
     timeout_sec = int_arg(args, "timeout_sec", 20, 1, 120)
 
     details = {
@@ -750,31 +798,19 @@ def observe(args, state_dir):
             "supported_actions": COMPUTER_ACTIONS,
             **computer_permission_status(),
         },
-        "include_screenshot": include_screenshot,
-        "include_accessibility": include_accessibility,
-        "include_windows": include_windows,
-        "include_apps": include_apps,
-        "include_position": include_position,
-        "include_text": include_text,
-        "include_ocr_text": include_ocr_text,
+        **flags,
     }
-    observed = ["status"]
-    warnings = []
-    visible_text_rows = []
-    visible_text_seen = set()
-    visible_text_sources = []
+    observed, warnings, visible_text_rows, visible_text_seen, visible_text_sources = ["status"], [], [], set(), []
 
     screen = screen_details()
     if screen:
         displays = screen.get("displays") if isinstance(screen.get("displays"), list) else []
-        details["screen"] = screen
-        details["displays"] = displays
-        details["display_count"] = len(displays)
+        details.update({"screen": screen, "displays": displays, "display_count": len(displays)})
         observed.append("displays")
     else:
         warnings.append("displays failed: screen details are unavailable")
 
-    if include_position:
+    if flags["include_position"]:
         try:
             x, y = current_position()
             details["cursor"] = {"x": x, "y": y}
@@ -782,17 +818,9 @@ def observe(args, state_dir):
         except Exception as exc:
             warnings.append(f"cursor failed: {exc}")
 
-    if include_windows:
+    if flags["include_windows"]:
         try:
-            listed = list_windows({"max_windows": max_windows}, state_dir)
-            windows = []
-            frontmost = ""
-            text = str(listed.get("text") or "")
-            for line in text.splitlines():
-                if line.startswith("Frontmost app: "):
-                    frontmost = line.split(": ", 1)[1].strip()
-                if line.startswith("Windows: "):
-                    windows = json.loads(line.split(": ", 1)[1])
+            frontmost, windows = _parse_list_result(list_windows({"max_windows": max_windows}, state_dir), "Windows: ")
             details["windows"] = windows
             if frontmost:
                 details["frontmost_app"] = frontmost
@@ -800,45 +828,35 @@ def observe(args, state_dir):
         except Exception as exc:
             warnings.append(f"windows failed: {exc}")
 
-    if include_accessibility:
+    if flags["include_accessibility"]:
         try:
-            meta, elements = accessibility_snapshot_elements({
-                "max_elements": max_elements,
-                "include_values": include_values,
-                "include_actions": include_actions,
-                "include_state": include_state,
-            })
+            ax_opts = {
+                "max_elements": max_elements, "include_values": include_values,
+                "include_actions": include_actions, "include_state": include_state,
+            }
+            meta, elements = accessibility_snapshot_elements(ax_opts)
             details["accessibility"] = {
                 "frontmost_app": meta.get("frontmost_app") or "",
                 "front_window": meta.get("front_window") or "",
                 "elements": elements,
-                "max_elements": max_elements,
-                "include_values": include_values,
-                "include_actions": include_actions,
-                "include_state": include_state,
+                **ax_opts,
             }
-            if meta.get("frontmost_app"):
-                details["frontmost_app"] = meta.get("frontmost_app")
-            if meta.get("front_window"):
-                details["front_window"] = meta.get("front_window")
+            for key in ("frontmost_app", "front_window"):
+                if meta.get(key):
+                    details[key] = meta.get(key)
             observed.append("accessibility")
-            if include_text:
+            if flags["include_text"]:
                 visible_text_sources.append("accessibility")
-                ax_rows, visible_text_seen = visible_text_rows_from_accessibility_elements(
-                    elements,
-                    max_text_results,
-                )
+                ax_rows, visible_text_seen = visible_text_rows_from_accessibility_elements(elements, max_text_results)
                 visible_text_rows.extend(ax_rows)
         except Exception as exc:
             warnings.append(f"accessibility failed: {exc}")
 
-    if include_apps:
+    if flags["include_apps"]:
         try:
-            listed = list_apps(
-                {"include_background": include_background_apps, "max_apps": max_apps},
-                state_dir,
+            frontmost, apps = apps_from_list_result(
+                list_apps({"include_background": include_background_apps, "max_apps": max_apps}, state_dir)
             )
-            frontmost, apps = apps_from_list_result(listed)
             details["apps"] = apps
             if frontmost:
                 details["frontmost_app"] = frontmost
@@ -847,14 +865,9 @@ def observe(args, state_dir):
             warnings.append(f"apps failed: {exc}")
 
     screenshot = None
-    if include_screenshot:
+    if flags["include_screenshot"]:
         try:
-            screenshot_args = {
-                key: args.get(key)
-                for key in ("x", "y", "width", "height", "display_index", "display_id", "path")
-                if args.get(key) is not None and args.get(key) != ""
-            }
-            screenshot_args["timeout_sec"] = timeout_sec
+            screenshot_args = _extract_screenshot_args(args, timeout_sec=timeout_sec)
             screenshot = take_screenshot(screenshot_args, state_dir)
             shot_details = {"path": str(screenshot), "pixel_size": png_dimensions(screenshot)}
             region = screenshot_region(screenshot_args)
@@ -868,89 +881,42 @@ def observe(args, state_dir):
         except Exception as exc:
             warnings.append(f"screenshot failed: {exc}")
 
-    if include_text and include_ocr_text and len(visible_text_rows) < max_text_results:
+    if flags["include_text"] and flags["include_ocr_text"] and len(visible_text_rows) < max_text_results:
         visible_text_sources.append("ocr")
         ocr_screenshot = screenshot
         if ocr_screenshot is None:
-            screenshot_args = {
-                key: args.get(key)
-                for key in ("x", "y", "width", "height", "display_index", "display_id", "path")
-                if args.get(key) is not None and args.get(key) != ""
-            }
-            screenshot_args["timeout_sec"] = timeout_sec
             try:
-                ocr_screenshot = take_screenshot(screenshot_args, state_dir)
+                ocr_screenshot = take_screenshot(_extract_screenshot_args(args, timeout_sec=timeout_sec), state_dir)
             except Exception as exc:
                 warnings.append(f"ocr text screenshot failed: {exc}")
                 ocr_screenshot = None
         if ocr_screenshot is not None:
             try:
-                region = ocr_source_region(args, ocr_screenshot)
-                for row in run_vision_text_recognition(ocr_screenshot, timeout_sec):
-                    text_value = str(row.get("text") or "").strip()
-                    if not text_value:
-                        continue
-                    confidence = float(row.get("confidence") or 0)
-                    if confidence < text_min_confidence:
-                        continue
-                    nx = float(row.get("x") or 0)
-                    ny = float(row.get("y") or 0)
-                    nw = float(row.get("width") or 0)
-                    nh = float(row.get("height") or 0)
-                    x = region["x"] + nx * region["width"]
-                    y = region["y"] + (1.0 - ny - nh) * region["height"]
-                    width = nw * region["width"]
-                    height = nh * region["height"]
-                    append_visible_text_row(
-                        visible_text_rows,
-                        visible_text_seen,
-                        {
-                            "source": "ocr",
-                            "text": text_value,
-                            "confidence": confidence,
-                            "x": x,
-                            "y": y,
-                            "width": width,
-                            "height": height,
-                            "center_x": x + width / 2,
-                            "center_y": y + height / 2,
-                        },
-                        max_text_results,
-                    )
-                    if len(visible_text_rows) >= max_text_results:
-                        break
+                _collect_ocr_visible_rows(
+                    ocr_screenshot, args, timeout_sec, text_min_confidence,
+                    visible_text_rows, visible_text_seen, max_text_results,
+                )
             except Exception as exc:
                 warnings.append(f"ocr text failed: {exc}")
 
-    if include_text:
-        details["visible_text"] = {
-            "texts": visible_text_rows[:max_text_results],
-            "text_count": len(visible_text_rows[:max_text_results]),
-            "full_text": "\n".join(str(item.get("text") or "") for item in visible_text_rows[:max_text_results]),
-            "sources": visible_text_sources,
-            "max_text_results": max_text_results,
-            "include_ocr_text": include_ocr_text,
-        }
+    if flags["include_text"]:
+        details["visible_text"] = _visible_text_summary(
+            visible_text_rows, max_text_results, visible_text_sources,
+            max_text_results=max_text_results, include_ocr_text=flags["include_ocr_text"],
+        )
         if visible_text_rows:
             observed.append("text")
 
-    details["observed_components"] = observed
-    details["warnings"] = warnings
-    output_lines = []
-    if include_text:
-        output_lines.append(f"Visible text: {json.dumps(visible_text_rows[:max_text_results], ensure_ascii=False)}")
-    output_lines.append(f"Observation: {json.dumps(details, ensure_ascii=False)}")
-    text = (
-        "Computer action: observe\n"
-        f"Observed components: {', '.join(observed)}\n"
-        + "\n".join(output_lines)
-    )
+    details.update({"observed_components": observed, "warnings": warnings})
+    lines = [f"Observed components: {', '.join(observed)}"]
+    if flags["include_text"]:
+        lines.append(f"Visible text: {json.dumps(visible_text_rows[:max_text_results], ensure_ascii=False)}")
+    lines.append(f"Observation: {json.dumps(details, ensure_ascii=False)}")
     if screenshot is not None:
-        text += f"\nScreenshot: {screenshot}"
+        lines.append(f"Screenshot: {screenshot}")
     if warnings:
-        text += f"\nWarnings: {json.dumps(warnings, ensure_ascii=False)}"
-    result = ok(text, f"observed desktop components: {', '.join(observed)}")
-    result["details"] = details
+        lines.append(f"Warnings: {json.dumps(warnings, ensure_ascii=False)}")
+    result = ok(_action_text("observe", *lines), f"observed desktop components: {', '.join(observed)}", details=details)
     if screenshot is not None:
         result["screenshot"] = str(screenshot)
     return result
@@ -964,17 +930,15 @@ def list_displays(args, state_dir):
     displays = details.get("displays") if isinstance(details.get("displays"), list) else []
     main_display = next((item for item in displays if item.get("is_main")), displays[0] if displays else {})
     summary = {
-        "display_count": len(displays),
-        "main_display": main_display,
+        "display_count": len(displays), "main_display": main_display,
         "coordinate_bounds": details.get("coordinate_bounds") or {},
-        "displays": displays,
-        "screen": details,
+        "displays": displays, "screen": details,
     }
-    text = (
-        "Computer action: list_displays"
-        f"\nScreen size: {screen_size() or '(unknown)'}"
-        f"\nDisplay count: {len(displays)}"
-        f"\nDisplay details: {json.dumps(summary, ensure_ascii=False)}"
+    text = _action_text(
+        "list_displays",
+        f"Screen size: {screen_size() or '(unknown)'}",
+        f"Display count: {len(displays)}",
+        f"Display details: {json.dumps(summary, ensure_ascii=False)}",
     )
     return ok(text, f"listed {len(displays)} displays")
 
@@ -1004,17 +968,15 @@ def crop_int(args, key, low, high):
 
 def screenshot_region(args):
     keys = ("x", "y", "width", "height")
-    has_any = any(args.get(key) is not None and args.get(key) != "" for key in keys)
-    has_display_index = args.get("display_index") is not None and args.get("display_index") != ""
-    has_display_id = args.get("display_id") is not None and args.get("display_id") != ""
-    if has_display_index or has_display_id:
+    has_any = any(_has_arg(args, key) for key in keys)
+    if _has_arg(args, "display_index") or _has_arg(args, "display_id"):
         if has_any:
             raise RuntimeError("display_index/display_id cannot be combined with x/y/width/height")
         region, _display = screenshot_display_region(args)
         return region
     if not has_any:
         return None
-    if any(args.get(key) is None or args.get(key) == "" for key in keys):
+    if any(not _has_arg(args, key) for key in keys):
         raise RuntimeError("x, y, width, and height must be provided together")
     return {
         "x": crop_int(args, "x", MIN_SCREEN_COORDINATE, MAX_SCREEN_COORDINATE),
@@ -1025,8 +987,8 @@ def screenshot_region(args):
 
 
 def screenshot_display_region(args):
-    has_display_index = args.get("display_index") is not None and args.get("display_index") != ""
-    has_display_id = args.get("display_id") is not None and args.get("display_id") != ""
+    has_display_index = _has_arg(args, "display_index")
+    has_display_id = _has_arg(args, "display_id")
     if has_display_index and has_display_id:
         raise RuntimeError("provide display_index or display_id, not both")
     details = screen_details()
@@ -1034,18 +996,15 @@ def screenshot_display_region(args):
     if not displays:
         raise RuntimeError("display details are unavailable")
     if has_display_index:
-        index = int_arg(args, "display_index", 1, 1, len(displays))
-        display = displays[index - 1]
+        display = displays[int_arg(args, "display_index", 1, 1, len(displays)) - 1]
     else:
         display_id = int_arg(args, "display_id", 1, 1, 2147483647)
         display = next((item for item in displays if int(item.get("display_id") or 0) == display_id), None)
         if display is None:
             raise RuntimeError(f"display_id {display_id} was not found")
     region = {
-        "x": int(round(float(display.get("coordinate_x") or 0))),
-        "y": int(round(float(display.get("coordinate_y") or 0))),
-        "width": int(round(float(display.get("coordinate_width") or 0))),
-        "height": int(round(float(display.get("coordinate_height") or 0))),
+        k: int(round(float(display.get(f"coordinate_{k}") or 0)))
+        for k in ("x", "y", "width", "height")
     }
     if region["width"] <= 0 or region["height"] <= 0:
         raise RuntimeError("selected display has invalid bounds")
@@ -1053,9 +1012,7 @@ def screenshot_display_region(args):
 
 
 def screenshot_display_selection(args):
-    has_display_index = args.get("display_index") is not None and args.get("display_index") != ""
-    has_display_id = args.get("display_id") is not None and args.get("display_id") != ""
-    if not has_display_index and not has_display_id:
+    if not _has_arg(args, "display_index") and not _has_arg(args, "display_id"):
         return None
     _region, display = screenshot_display_region(args)
     return display
@@ -1065,10 +1022,7 @@ def take_screenshot(args, state_dir):
     ensure_macos("screenshot")
     sc_ok, sc_detail = screen_capture_permission(False)
     if not sc_ok:
-        raise RuntimeError(
-            f"Screen Recording permission required for screenshots ({sc_detail or 'not granted'}). "
-            "Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
-        )
+        raise RuntimeError(_screen_recording_error_message("screenshots", sc_detail))
     path = screenshot_path(args.get("path"), state_dir)
     region = screenshot_region(args)
     command = ["screencapture", "-x"]
@@ -1119,30 +1073,15 @@ def screenshot_result(args, state_dir, action="screenshot"):
         if details.get("backing_scale"):
             res["backing_scale"] = float(details["backing_scale"])
     elif selected_display:
-        res["logical_width"] = float(selected_display.get("width") or selected_display.get("coordinate_width") or 0)
-        res["logical_height"] = float(selected_display.get("height") or selected_display.get("coordinate_height") or 0)
-        res["origin_x"] = float(selected_display.get("origin_x") or selected_display.get("coordinate_x") or 0)
-        res["origin_y"] = float(selected_display.get("origin_y") or selected_display.get("coordinate_y") or 0)
-        res["backing_scale"] = float(selected_display.get("backing_scale") or selected_display.get("scale_x") or 1.0)
+        _apply_screen_rect_metadata(res, selected_display)
     elif details:
-        res["logical_width"] = float(details.get("width") or details.get("coordinate_width") or 0)
-        res["logical_height"] = float(details.get("height") or details.get("coordinate_height") or 0)
-        res["origin_x"] = float(details.get("origin_x") or details.get("coordinate_x") or 0)
-        res["origin_y"] = float(details.get("origin_y") or details.get("coordinate_y") or 0)
-        res["backing_scale"] = float(details.get("backing_scale") or details.get("scale_x") or 1.0)
+        _apply_screen_rect_metadata(res, details)
     return res
 
 
 def text_search_query(args):
-    query = str(args.get("text") or "").strip()
-    if not query:
-        raise RuntimeError("text is required")
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("text is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    return query, match_mode, bool_arg(args, "case_sensitive", False)
+    query = _validated_str(args, "text", 200, required=True)
+    return query, _match_mode_arg(args), bool_arg(args, "case_sensitive", False)
 
 
 def text_search_matches(value, query, match_mode, case_sensitive=False):
@@ -1151,9 +1090,7 @@ def text_search_matches(value, query, match_mode, case_sensitive=False):
         return False
     expected = query if case_sensitive else query.lower()
     candidate = text if case_sensitive else text.lower()
-    if match_mode == "exact":
-        return candidate == expected
-    return expected in candidate
+    return candidate == expected if match_mode == "exact" else expected in candidate
 
 
 def ocr_source_region(args, screenshot_path):
@@ -1162,27 +1099,12 @@ def ocr_source_region(args, screenshot_path):
         return {key: float(value) for key, value in region.items()}
     display = screenshot_display_selection(args)
     if display:
-        return {
-            "x": float(display.get("coordinate_x") or 0),
-            "y": float(display.get("coordinate_y") or 0),
-            "width": float(display.get("coordinate_width") or 0),
-            "height": float(display.get("coordinate_height") or 0),
-        }
+        return _xywh(display, "coordinate_x", "coordinate_y", "coordinate_width", "coordinate_height")
     details = screen_details()
     bounds = details.get("coordinate_bounds") if isinstance(details.get("coordinate_bounds"), dict) else None
     if bounds:
-        return {
-            "x": float(bounds.get("x") or 0),
-            "y": float(bounds.get("y") or 0),
-            "width": float(bounds.get("width") or 0),
-            "height": float(bounds.get("height") or 0),
-        }
-    return {
-        "x": float(details.get("coordinate_x") or 0),
-        "y": float(details.get("coordinate_y") or 0),
-        "width": float(details.get("coordinate_width") or 0),
-        "height": float(details.get("coordinate_height") or 0),
-    }
+        return _xywh(bounds)
+    return _xywh(details, "coordinate_x", "coordinate_y", "coordinate_width", "coordinate_height")
 
 
 def run_vision_text_recognition(path, timeout_sec):
@@ -1235,18 +1157,46 @@ FileHandle.standardOutput.write(data)
     return [row for row in rows if isinstance(row, dict)]
 
 
-def find_text(args, state_dir):
-    query, match_mode, case_sensitive = text_search_query(args)
-    max_results = int_arg(args, "max_results", 20, 1, 100)
-    max_elements = int_arg(args, "max_elements", 160, 1, 500)
-    raw_confidence = args.get("min_confidence", 0.25)
-    min_confidence = float(0.25 if raw_confidence is None or raw_confidence == "" else raw_confidence)
-    if min_confidence < 0 or min_confidence > 1:
-        raise RuntimeError("min_confidence must be between 0 and 1")
+def _ocr_row_to_item(row, region, text, confidence):
+    nx = float(row.get("x") or 0)
+    ny = float(row.get("y") or 0)
+    nw = float(row.get("width") or 0)
+    nh = float(row.get("height") or 0)
+    x = region["x"] + nx * region["width"]
+    y = region["y"] + (1.0 - ny - nh) * region["height"]
+    width = nw * region["width"]
+    height = nh * region["height"]
+    return {"source": "ocr", "text": text, "confidence": confidence, **_rect_dict(x, y, width, height)}
+
+
+def _collect_ocr_visible_rows(screenshot, region_args, timeout_sec, min_confidence, rows, seen, max_results):
+    region = ocr_source_region(region_args, screenshot)
+    for row in run_vision_text_recognition(screenshot, timeout_sec):
+        text_value = str(row.get("text") or "").strip()
+        if not text_value:
+            continue
+        confidence = float(row.get("confidence") or 0)
+        if confidence < min_confidence:
+            continue
+        append_visible_text_row(rows, seen, _ocr_row_to_item(row, region, text_value, confidence), max_results)
+        if len(rows) >= max_results:
+            break
+
+
+def _text_source_flags(args):
     include_accessibility = bool_arg(args, "include_accessibility", True)
     include_ocr = bool_arg(args, "include_ocr", True)
     if not include_accessibility and not include_ocr:
         raise RuntimeError("include_accessibility or include_ocr must be enabled")
+    return include_accessibility, include_ocr
+
+
+def find_text(args, state_dir):
+    query, match_mode, case_sensitive = text_search_query(args)
+    max_results = int_arg(args, "max_results", 20, 1, 100)
+    max_elements = int_arg(args, "max_elements", 160, 1, 500)
+    min_confidence = _confidence_arg(args, "min_confidence", 0.25)
+    include_accessibility, include_ocr = _text_source_flags(args)
 
     matches = []
     candidates = []
@@ -1267,11 +1217,7 @@ def find_text(args, state_dir):
                 ]
                 candidates.extend(text_parts[:2])
                 matched = next(
-                    (
-                        text
-                        for text in text_parts
-                        if text_search_matches(text, query, match_mode, case_sensitive)
-                    ),
+                    (text for text in text_parts if text_search_matches(text, query, match_mode, case_sensitive)),
                     "",
                 )
                 if not matched:
@@ -1284,15 +1230,7 @@ def find_text(args, state_dir):
                 }
                 bounds = element_bounds(element)
                 if bounds:
-                    x, y, width, height = bounds
-                    item.update({
-                        "x": x,
-                        "y": y,
-                        "width": width,
-                        "height": height,
-                        "center_x": x + width / 2,
-                        "center_y": y + height / 2,
-                    })
+                    item.update(_rect_dict(*bounds))
                 matches.append({key: value for key, value in item.items() if value not in ("", None)})
                 if len(matches) >= max_results:
                     break
@@ -1300,11 +1238,7 @@ def find_text(args, state_dir):
             warnings.append(f"accessibility search failed: {exc}")
 
     if include_ocr and len(matches) < max_results:
-        screenshot_args = {
-            key: args.get(key)
-            for key in ("x", "y", "width", "height", "display_index", "display_id", "path", "timeout_sec")
-            if args.get(key) is not None and args.get(key) != ""
-        }
+        screenshot_args = _extract_screenshot_args(args, include_timeout=True)
         try:
             screenshot = take_screenshot(screenshot_args, state_dir)
             region = ocr_source_region(screenshot_args, screenshot)
@@ -1317,25 +1251,7 @@ def find_text(args, state_dir):
                 confidence = float(row.get("confidence") or 0)
                 if confidence < min_confidence:
                     continue
-                nx = float(row.get("x") or 0)
-                ny = float(row.get("y") or 0)
-                nw = float(row.get("width") or 0)
-                nh = float(row.get("height") or 0)
-                x = region["x"] + nx * region["width"]
-                y = region["y"] + (1.0 - ny - nh) * region["height"]
-                width = nw * region["width"]
-                height = nh * region["height"]
-                matches.append({
-                    "source": "ocr",
-                    "text": text,
-                    "confidence": confidence,
-                    "x": x,
-                    "y": y,
-                    "width": width,
-                    "height": height,
-                    "center_x": x + width / 2,
-                    "center_y": y + height / 2,
-                })
+                matches.append(_ocr_row_to_item(row, region, text, confidence))
                 if len(matches) >= max_results:
                     break
         except Exception as exc:
@@ -1350,21 +1266,21 @@ def find_text(args, state_dir):
         "candidate_texts": candidates[:20],
         "warnings": warnings,
     }
-    text = (
-        f"Computer action: find_text\n"
-        f"Query: {query}\n"
-        f"Matches: {json.dumps(matches[:max_results], ensure_ascii=False)}\n"
-        f"Candidate text: {json.dumps(candidates[:20], ensure_ascii=False)}"
+    text = _action_text(
+        "find_text",
+        f"Query: {query}",
+        f"Matches: {json.dumps(matches[:max_results], ensure_ascii=False)}",
+        f"Candidate text: {json.dumps(candidates[:20], ensure_ascii=False)}",
     )
     if warnings:
         text += f"\nWarnings: {json.dumps(warnings, ensure_ascii=False)}"
     if screenshot is not None and args.get("screenshot", False):
         text += f"\nScreenshot: {screenshot}"
-    if not matches:
-        outcome = err(text, f'no text matched "{query}"')
-    else:
-        outcome = ok(text, f"found {len(matches[:max_results])} text match(es)")
-    outcome["details"] = details
+    outcome = (
+        err(text, f'no text matched "{query}"', details=details)
+        if not matches
+        else ok(text, f"found {len(matches[:max_results])} text match(es)", details=details)
+    )
     if screenshot is not None:
         outcome["screenshot"] = str(screenshot)
     return outcome
@@ -1422,15 +1338,7 @@ def visible_text_rows_from_accessibility_elements(elements, max_results):
         }
         bounds = element_bounds(element)
         if bounds:
-            x, y, width, height = bounds
-            item.update({
-                "x": x,
-                "y": y,
-                "width": width,
-                "height": height,
-                "center_x": x + width / 2,
-                "center_y": y + height / 2,
-            })
+            item.update(_rect_dict(*bounds))
         append_visible_text_row(rows, seen, item, max_results)
         if len(rows) >= max_results:
             break
@@ -1440,14 +1348,8 @@ def visible_text_rows_from_accessibility_elements(elements, max_results):
 def read_text(args, state_dir):
     max_results = int_arg(args, "max_results", 120, 1, 500)
     max_elements = int_arg(args, "max_elements", 200, 1, 500)
-    raw_confidence = args.get("min_confidence", 0.25)
-    min_confidence = float(0.25 if raw_confidence is None or raw_confidence == "" else raw_confidence)
-    if min_confidence < 0 or min_confidence > 1:
-        raise RuntimeError("min_confidence must be between 0 and 1")
-    include_accessibility = bool_arg(args, "include_accessibility", True)
-    include_ocr = bool_arg(args, "include_ocr", True)
-    if not include_accessibility and not include_ocr:
-        raise RuntimeError("include_accessibility or include_ocr must be enabled")
+    min_confidence = _confidence_arg(args, "min_confidence", 0.25)
+    include_accessibility, include_ocr = _text_source_flags(args)
 
     rows = []
     seen = set()
@@ -1476,92 +1378,52 @@ def read_text(args, state_dir):
 
     if include_ocr and len(rows) < max_results:
         sources.append("ocr")
-        screenshot_args = {
-            key: args.get(key)
-            for key in ("x", "y", "width", "height", "display_index", "display_id", "path", "timeout_sec")
-            if args.get(key) is not None and args.get(key) != ""
-        }
+        screenshot_args = _extract_screenshot_args(args, include_timeout=True)
         try:
             screenshot = take_screenshot(screenshot_args, state_dir)
-            region = ocr_source_region(screenshot_args, screenshot)
-            for row in run_vision_text_recognition(screenshot, int_arg(args, "timeout_sec", 20, 1, 120)):
-                text = str(row.get("text") or "").strip()
-                if not text:
-                    continue
-                confidence = float(row.get("confidence") or 0)
-                if confidence < min_confidence:
-                    continue
-                nx = float(row.get("x") or 0)
-                ny = float(row.get("y") or 0)
-                nw = float(row.get("width") or 0)
-                nh = float(row.get("height") or 0)
-                x = region["x"] + nx * region["width"]
-                y = region["y"] + (1.0 - ny - nh) * region["height"]
-                width = nw * region["width"]
-                height = nh * region["height"]
-                append_visible_text_row(
-                    rows,
-                    seen,
-                    {
-                        "source": "ocr",
-                        "text": text,
-                        "confidence": confidence,
-                        "x": x,
-                        "y": y,
-                        "width": width,
-                        "height": height,
-                        "center_x": x + width / 2,
-                        "center_y": y + height / 2,
-                    },
-                    max_results,
-                )
-                if len(rows) >= max_results:
-                    break
+            _collect_ocr_visible_rows(
+                screenshot, screenshot_args, int_arg(args, "timeout_sec", 20, 1, 120),
+                min_confidence, rows, seen, max_results,
+            )
         except Exception as exc:
             warnings.append(f"ocr read failed: {exc}")
 
-    details = {
-        "texts": rows[:max_results],
-        "text_count": len(rows[:max_results]),
-        "full_text": "\n".join(str(item.get("text") or "") for item in rows[:max_results]),
-        "sources": sources,
-        "frontmost_app": frontmost_app,
-        "front_window": front_window,
-        "warnings": warnings,
-    }
-    text = (
-        "Computer action: read_text\n"
-        f"Text count: {len(rows[:max_results])}\n"
-        f"Visible text: {json.dumps(rows[:max_results], ensure_ascii=False)}"
+    details = _visible_text_summary(
+        rows, max_results, sources,
+        frontmost_app=frontmost_app, front_window=front_window, warnings=warnings,
+    )
+    text = _action_text(
+        "read_text",
+        f"Text count: {details['text_count']}",
+        f"Visible text: {json.dumps(details['texts'], ensure_ascii=False)}",
     )
     if warnings:
         text += f"\nWarnings: {json.dumps(warnings, ensure_ascii=False)}"
     if screenshot is not None and bool_arg(args, "screenshot", False):
         text += f"\nScreenshot: {screenshot}"
     if not rows and warnings and len(warnings) >= len(sources):
-        outcome = err(text, "read text failed")
+        outcome = err(text, "read text failed", details=details)
     else:
-        outcome = ok(text, f"read {len(rows[:max_results])} visible text item(s)")
-    outcome["details"] = details
+        outcome = ok(text, f"read {details['text_count']} visible text item(s)", details=details)
     if screenshot is not None:
         outcome["screenshot"] = str(screenshot)
     return outcome
 
 
-def click_text(args, state_dir):
-    ensure_macos("click text")
+def _parse_text_match_source(args):
     source = str(args.get("source") or "any").strip().lower()
     if source not in {"any", "accessibility", "ocr"}:
         raise RuntimeError("source must be any/accessibility/ocr")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    offset_x = element_offset(args, "offset_x")
-    offset_y = element_offset(args, "offset_y")
+    return source, int_arg(args, "occurrence", 1, 1, 20)
+
+
+def _resolve_text_match(args, state_dir, action_name, source, occurrence):
     find_args = dict(args)
     find_args["max_results"] = max(occurrence, int_arg(args, "max_results", 20, 1, 100))
     find_args["screenshot"] = False
     found = find_text(find_args, state_dir)
     if not found.get("ok"):
-        return found
+        return None, None, found
     details = found.get("details") if isinstance(found.get("details"), dict) else {}
     raw_matches = details.get("matches") if isinstance(details.get("matches"), list) else []
     matches = [
@@ -1570,225 +1432,127 @@ def click_text(args, state_dir):
         if isinstance(match, dict) and (source == "any" or str(match.get("source") or "").lower() == source)
     ]
     if len(matches) < occurrence:
-        result = err(
-            "Computer action: click_text\n"
-            f"Query: {details.get('text') or args.get('text')}\n"
-            f"Occurrence: {occurrence}\n"
-            f"Source: {source}\n"
-            f"Matches: {json.dumps(matches, ensure_ascii=False)}",
+        return None, None, err(
+            _action_text(
+                action_name,
+                f"Query: {details.get('text') or args.get('text')}",
+                f"Occurrence: {occurrence}",
+                f"Source: {source}",
+                f"Matches: {json.dumps(matches, ensure_ascii=False)}",
+            ),
             f"text match occurrence {occurrence} was not found",
+            details={**details, "source": source, "occurrence": occurrence, "filtered_match_count": len(matches)},
         )
-        result["details"] = {**details, "source": source, "occurrence": occurrence, "filtered_match_count": len(matches)}
-        return result
-    target = matches[occurrence - 1]
+    return details, matches[occurrence - 1], None
+
+
+def _point_text_action(args, state_dir, *, macos_action, action_name, point_noun, verb_label, display_verb, forward_keys, handler):
+    ensure_macos(macos_action)
+    source, occurrence = _parse_text_match_source(args)
+    offset_x = element_offset(args, "offset_x")
+    offset_y = element_offset(args, "offset_y")
+    details, target, error_outcome = _resolve_text_match(args, state_dir, action_name, source, occurrence)
+    if error_outcome is not None:
+        return error_outcome
     try:
         x = float(target.get("center_x")) + offset_x
         y = float(target.get("center_y")) + offset_y
     except (TypeError, ValueError) as exc:
-        raise RuntimeError("matched text has no usable click point") from exc
-    click_args = {
-        key: args.get(key)
-        for key in ("button", "clicks", "modifiers", "wait_after_ms", "screenshot")
-        if args.get(key) is not None
-    }
-    click_args["x"] = x
-    click_args["y"] = y
-    clicked = click(click_args, state_dir)
-    text = (
-        "Computer action: click_text\n"
+        raise RuntimeError(f"matched text has no usable {point_noun} point") from exc
+    sub_args = {key: args.get(key) for key in forward_keys if args.get(key) is not None}
+    sub_args.update({"x": x, "y": y})
+    result = handler(sub_args, state_dir)
+    header = (
+        f"Computer action: {action_name}\n"
         f"Query: {details.get('text') or args.get('text')}\n"
-        f"Clicked: {x:g},{y:g}\n"
+        f"{verb_label}: {x:g},{y:g}\n"
         f"Target: {json.dumps(target, ensure_ascii=False)}"
     )
-    if clicked.get("text"):
-        text += "\n" + "\n".join(str(clicked.get("text") or "").splitlines()[1:])
-    clicked["text"] = text
-    clicked["display"] = f"clicked text {target.get('text') or details.get('text')}"
-    clicked["details"] = {
-        "target_text": target,
-        "text": details.get("text"),
-        "source": source,
-        "occurrence": occurrence,
-        "x": x,
-        "y": y,
-        "offset_x": offset_x,
-        "offset_y": offset_y,
-        "match_count": details.get("match_count") or 0,
-        "warnings": details.get("warnings") or [],
+    result["text"] = _prepend_result_header(result, header, skip_if_empty=True)
+    result["display"] = f"{display_verb} {target.get('text') or details.get('text')}"
+    result["details"] = {
+        "target_text": target, "text": details.get("text"), "source": source, "occurrence": occurrence,
+        "x": x, "y": y, "offset_x": offset_x, "offset_y": offset_y,
+        "match_count": details.get("match_count") or 0, "warnings": details.get("warnings") or [],
     }
-    return clicked
+    return result
+
+
+def click_text(args, state_dir):
+    return _point_text_action(
+        args,
+        state_dir,
+        macos_action="click text",
+        action_name="click_text",
+        point_noun="click",
+        verb_label="Clicked",
+        display_verb="clicked text",
+        forward_keys=("button", "clicks", "modifiers", "wait_after_ms", "screenshot"),
+        handler=click,
+    )
 
 
 def select_text(args, state_dir):
     ensure_macos("select text")
-    source = str(args.get("source") or "any").strip().lower()
-    if source not in {"any", "accessibility", "ocr"}:
-        raise RuntimeError("source must be any/accessibility/ocr")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
+    source, occurrence = _parse_text_match_source(args)
     start_offset_x = element_offset_default(args, "start_offset_x", 2.0)
     end_offset_x = element_offset_default(args, "end_offset_x", -2.0)
     offset_y = element_offset(args, "offset_y")
     duration_ms = int_arg(args, "duration_ms", 350, 0, 10000)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    find_args = dict(args)
-    find_args["max_results"] = max(occurrence, int_arg(args, "max_results", 20, 1, 100))
-    find_args["screenshot"] = False
-    found = find_text(find_args, state_dir)
-    if not found.get("ok"):
-        return found
-    details = found.get("details") if isinstance(found.get("details"), dict) else {}
-    raw_matches = details.get("matches") if isinstance(details.get("matches"), list) else []
-    matches = [
-        match
-        for match in raw_matches
-        if isinstance(match, dict) and (source == "any" or str(match.get("source") or "").lower() == source)
-    ]
-    if len(matches) < occurrence:
-        result = err(
-            "Computer action: select_text\n"
-            f"Query: {details.get('text') or args.get('text')}\n"
-            f"Occurrence: {occurrence}\n"
-            f"Source: {source}\n"
-            f"Matches: {json.dumps(matches, ensure_ascii=False)}",
-            f"text match occurrence {occurrence} was not found",
-        )
-        result["details"] = {**details, "source": source, "occurrence": occurrence, "filtered_match_count": len(matches)}
-        return result
-    target = matches[occurrence - 1]
-    try:
-        x = float(target.get("x"))
-        y = float(target.get("y"))
-        width = float(target.get("width"))
-        height = float(target.get("height"))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError("matched text has no usable selection bounds") from exc
-    if width <= 0 or height <= 0:
-        raise RuntimeError("matched text has invalid selection bounds")
+    details, target, error_outcome = _resolve_text_match(args, state_dir, "select_text", source, occurrence)
+    if error_outcome is not None:
+        return error_outcome
+    x, y, width, height = _extract_positive_rect(target, "text", "selection bounds")
     start_x = x + start_offset_x
     end_x = x + width + end_offset_x
     if abs(end_x - start_x) < 1:
-        start_x = x
-        end_x = x + width
+        start_x, end_x = x, x + width
     if start_x > end_x:
         start_x, end_x = end_x, start_x
     line_y = y + height / 2 + offset_y
-    drag_args = {
-        "start_x": start_x,
-        "start_y": line_y,
-        "end_x": end_x,
-        "end_y": line_y,
-        "duration_ms": duration_ms,
-        "wait_after_ms": wait_after_ms,
-        "modifiers": args.get("modifiers"),
-        "screenshot": args.get("screenshot", True),
-    }
-    selected = drag(drag_args, state_dir)
+    selected = drag({
+        "start_x": start_x, "start_y": line_y, "end_x": end_x, "end_y": line_y,
+        "duration_ms": duration_ms, "wait_after_ms": wait_after_ms,
+        "modifiers": args.get("modifiers"), "screenshot": args.get("screenshot", True),
+    }, state_dir)
     if not selected.get("ok"):
         selected["details"] = {
             **(selected.get("details") if isinstance(selected.get("details"), dict) else {}),
-            "target_text": target,
-            "source": source,
-            "occurrence": occurrence,
+            "target_text": target, "source": source, "occurrence": occurrence,
         }
         return selected
-    text = (
-        "Computer action: select_text\n"
-        f"Query: {details.get('text') or args.get('text')}\n"
-        f"From: {start_x:g},{line_y:g}\n"
-        f"To: {end_x:g},{line_y:g}\n"
-        f"Target: {json.dumps(target, ensure_ascii=False)}"
+    header = _action_text(
+        "select_text",
+        f"Query: {details.get('text') or args.get('text')}",
+        f"From: {start_x:g},{line_y:g}",
+        f"To: {end_x:g},{line_y:g}",
+        f"Target: {json.dumps(target, ensure_ascii=False)}",
     )
-    if selected.get("text"):
-        text += "\n" + "\n".join(str(selected.get("text") or "").splitlines()[1:])
-    selected["text"] = text
+    selected["text"] = _prepend_result_header(selected, header, skip_if_empty=True)
     selected["display"] = f"selected text {target.get('text') or details.get('text')}"
     selected["details"] = {
-        "target_text": target,
-        "text": details.get("text"),
-        "source": source,
-        "occurrence": occurrence,
-        "selection_start": {"x": start_x, "y": line_y},
-        "selection_end": {"x": end_x, "y": line_y},
-        "start_offset_x": start_offset_x,
-        "end_offset_x": end_offset_x,
-        "offset_y": offset_y,
-        "duration_ms": duration_ms,
-        "wait_after_ms": wait_after_ms,
-        "match_count": details.get("match_count") or 0,
-        "warnings": details.get("warnings") or [],
+        "target_text": target, "text": details.get("text"), "source": source, "occurrence": occurrence,
+        "selection_start": {"x": start_x, "y": line_y}, "selection_end": {"x": end_x, "y": line_y},
+        "start_offset_x": start_offset_x, "end_offset_x": end_offset_x, "offset_y": offset_y,
+        "duration_ms": duration_ms, "wait_after_ms": wait_after_ms,
+        "match_count": details.get("match_count") or 0, "warnings": details.get("warnings") or [],
     }
     return selected
 
 
 def move_to_text(args, state_dir):
-    ensure_macos("move to text")
-    source = str(args.get("source") or "any").strip().lower()
-    if source not in {"any", "accessibility", "ocr"}:
-        raise RuntimeError("source must be any/accessibility/ocr")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    offset_x = element_offset(args, "offset_x")
-    offset_y = element_offset(args, "offset_y")
-    find_args = dict(args)
-    find_args["max_results"] = max(occurrence, int_arg(args, "max_results", 20, 1, 100))
-    find_args["screenshot"] = False
-    found = find_text(find_args, state_dir)
-    if not found.get("ok"):
-        return found
-    details = found.get("details") if isinstance(found.get("details"), dict) else {}
-    raw_matches = details.get("matches") if isinstance(details.get("matches"), list) else []
-    matches = [
-        match
-        for match in raw_matches
-        if isinstance(match, dict) and (source == "any" or str(match.get("source") or "").lower() == source)
-    ]
-    if len(matches) < occurrence:
-        result = err(
-            "Computer action: move_to_text\n"
-            f"Query: {details.get('text') or args.get('text')}\n"
-            f"Occurrence: {occurrence}\n"
-            f"Source: {source}\n"
-            f"Matches: {json.dumps(matches, ensure_ascii=False)}",
-            f"text match occurrence {occurrence} was not found",
-        )
-        result["details"] = {**details, "source": source, "occurrence": occurrence, "filtered_match_count": len(matches)}
-        return result
-    target = matches[occurrence - 1]
-    try:
-        x = float(target.get("center_x")) + offset_x
-        y = float(target.get("center_y")) + offset_y
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError("matched text has no usable move point") from exc
-    move_args = {
-        key: args.get(key)
-        for key in ("wait_after_ms", "screenshot")
-        if args.get(key) is not None
-    }
-    move_args["x"] = x
-    move_args["y"] = y
-    moved = move_mouse(move_args, state_dir)
-    text = (
-        "Computer action: move_to_text\n"
-        f"Query: {details.get('text') or args.get('text')}\n"
-        f"Moved: {x:g},{y:g}\n"
-        f"Target: {json.dumps(target, ensure_ascii=False)}"
+    return _point_text_action(
+        args,
+        state_dir,
+        macos_action="move to text",
+        action_name="move_to_text",
+        point_noun="move",
+        verb_label="Moved",
+        display_verb="moved to text",
+        forward_keys=("wait_after_ms", "screenshot"),
+        handler=move_mouse,
     )
-    if moved.get("text"):
-        text += "\n" + "\n".join(str(moved.get("text") or "").splitlines()[1:])
-    moved["text"] = text
-    moved["display"] = f"moved to text {target.get('text') or details.get('text')}"
-    moved["details"] = {
-        "target_text": target,
-        "text": details.get("text"),
-        "source": source,
-        "occurrence": occurrence,
-        "x": x,
-        "y": y,
-        "offset_x": offset_x,
-        "offset_y": offset_y,
-        "match_count": details.get("match_count") or 0,
-        "warnings": details.get("warnings") or [],
-    }
-    return moved
 
 
 def assert_text(args, state_dir):
@@ -1799,20 +1563,20 @@ def assert_text(args, state_dir):
         return outcome
     found = int(details.get("match_count") or 0) > 0
     details = {**details, "exists": expected_exists, "found": found}
-    text = (
-        "Computer action: assert_text\n"
-        f"Query: {details.get('text')}\n"
-        f"Exists: {str(expected_exists).lower()}\n"
-        f"Found: {str(found).lower()}\n"
-        f"Matches: {json.dumps(details.get('matches') or [], ensure_ascii=False)}"
+    text = _action_text(
+        "assert_text",
+        f"Query: {details.get('text')}",
+        f"Exists: {str(expected_exists).lower()}",
+        f"Found: {str(found).lower()}",
+        f"Matches: {json.dumps(details.get('matches') or [], ensure_ascii=False)}",
     )
     if details.get("warnings"):
         text += f"\nWarnings: {json.dumps(details.get('warnings'), ensure_ascii=False)}"
-    if found == expected_exists:
-        result = ok(text, "text condition matched")
-    else:
-        result = err(text, f"expected text found={str(expected_exists).lower()}")
-    result["details"] = details
+    result = (
+        ok(text, "text condition matched", details=details)
+        if found == expected_exists
+        else err(text, f"expected text found={str(expected_exists).lower()}", details=details)
+    )
     if outcome.get("screenshot"):
         result["screenshot"] = outcome.get("screenshot")
     return result
@@ -1822,59 +1586,38 @@ def wait_for_text(args, state_dir):
     timeout_ms = int_arg(args, "timeout_ms", 5000, 0, 60000)
     interval_ms = int_arg(args, "interval_ms", 500, 100, 5000)
     expected_exists = bool_arg(args, "exists", True)
-    started = time.monotonic()
-    deadline = started + (timeout_ms / 1000)
-    attempts = 0
-    last = None
-    while True:
-        attempts += 1
+
+    def _probe(_attempts):
         attempt_args = dict(args)
         attempt_args["screenshot"] = False
         last = assert_text(attempt_args, state_dir)
-        details = last.get("details")
-        if not isinstance(details, dict):
-            return last
-        if last.get("ok"):
-            details = {
-                **details,
-                "attempts": attempts,
-                "elapsed_ms": int((time.monotonic() - started) * 1000),
-                "timeout_ms": timeout_ms,
-                "interval_ms": interval_ms,
-            }
-            text = (
-                "Computer action: wait_for_text\n"
-                f"Query: {details.get('text')}\n"
-                f"Exists: {str(expected_exists).lower()}\n"
-                f"Attempts: {attempts}\n"
-                f"Matches: {json.dumps(details.get('matches') or [], ensure_ascii=False)}"
-            )
-            result = ok(text, "text condition matched")
-            result["details"] = details
-            return result
-        now = time.monotonic()
-        if now >= deadline:
-            break
-        time.sleep(min(interval_ms / 1000, max(0, deadline - now)))
-    details = last.get("details") if isinstance(last, dict) and isinstance(last.get("details"), dict) else {}
+        return (not isinstance(last.get("details"), dict)) or bool(last.get("ok")), last
+
+    matched, last, attempts, elapsed_ms = _poll_until(timeout_ms, interval_ms, _probe)
+    if matched and not isinstance(last.get("details"), dict):
+        return last
+    raw_details = last.get("details") if isinstance(last, dict) and isinstance(last.get("details"), dict) else {}
     details = {
-        **details,
+        **raw_details,
         "attempts": attempts,
-        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "elapsed_ms": elapsed_ms,
         "timeout_ms": timeout_ms,
         "interval_ms": interval_ms,
     }
-    query = str(args.get("text") or "").strip()
-    text = (
-        "Computer action: wait_for_text\n"
-        f"Query: {query}\n"
-        f"Exists: {str(expected_exists).lower()}\n"
-        f"Attempts: {attempts}\n"
-        f"Last matches: {json.dumps(details.get('matches') or [], ensure_ascii=False)}"
+    query = details.get("text") if matched else str(args.get("text") or "").strip()
+    matches_label = "Matches" if matched else "Last matches"
+    text = _action_text(
+        "wait_for_text",
+        f"Query: {query}",
+        f"Exists: {str(expected_exists).lower()}",
+        f"Attempts: {attempts}",
+        f"{matches_label}: {json.dumps(details.get('matches') or [], ensure_ascii=False)}",
     )
-    result = err(text, f'timed out waiting for text "{query}"')
-    result["details"] = details
-    return result
+    return (
+        ok(text, "text condition matched", details=details)
+        if matched
+        else err(text, f'timed out waiting for text "{query}"', details=details)
+    )
 
 
 def screenshot_signature(path):
@@ -1887,13 +1630,7 @@ def screenshot_signature(path):
 
 
 def stable_screenshot_args(args):
-    screenshot_args = {
-        key: args.get(key)
-        for key in ("x", "y", "width", "height", "display_index", "display_id", "path")
-        if args.get(key) is not None and args.get(key) != ""
-    }
-    screenshot_args["timeout_sec"] = int_arg(args, "timeout_sec", 20, 1, 120)
-    return screenshot_args
+    return _extract_screenshot_args(args, timeout_sec=int_arg(args, "timeout_sec", 20, 1, 120))
 
 
 def wait_for_stable_screenshot(args, state_dir):
@@ -1917,21 +1654,9 @@ def wait_for_stable_screenshot(args, state_dir):
             last_signature = signature
             last_changed_at = now
         stable_for_ms = int(max(0, (now - last_changed_at) * 1000))
-        if stable_for_ms >= stable_ms:
+        if stable_for_ms >= stable_ms or now >= deadline:
             return {
-                "stable": True,
-                "attempts": attempts,
-                "stable_for_ms": stable_for_ms,
-                "timeout_ms": timeout_ms,
-                "stable_ms": stable_ms,
-                "interval_ms": interval_ms,
-                "screenshot": str(last_path),
-                "signature": last_signature,
-                "screenshot_pixel_size": png_dimensions(last_path),
-            }
-        if now >= deadline:
-            return {
-                "stable": False,
+                "stable": stable_for_ms >= stable_ms,
                 "attempts": attempts,
                 "stable_for_ms": stable_for_ms,
                 "timeout_ms": timeout_ms,
@@ -1993,19 +1718,7 @@ def parse_accessibility_snapshot(output, limit):
             item["enabled"] = parts[5].strip().lower() == "true"
         if parts[6]:
             try:
-                x_text, y_text, width_text, height_text = parts[6].split(",", 3)
-                x = int(float(x_text))
-                y = int(float(y_text))
-                width = int(float(width_text))
-                height = int(float(height_text))
-                item.update({
-                    "x": x,
-                    "y": y,
-                    "width": width,
-                    "height": height,
-                    "center_x": x + (width / 2),
-                    "center_y": y + (height / 2),
-                })
+                item.update(_parse_bounds_csv(parts[6], include_center=True))
             except (TypeError, ValueError):
                 item["bounds"] = parts[6]
         if parts[7]:
@@ -2025,20 +1738,22 @@ def parse_accessibility_snapshot(output, limit):
 def accessibility_snapshot(args, state_dir):
     ensure_macos("accessibility snapshot")
     meta, elements = accessibility_snapshot_elements(args)
-    text = (
-        "Computer action: accessibility_snapshot\n"
-        f"Frontmost app: {meta.get('frontmost_app') or '(unknown)'}\n"
-        f"Front window: {meta.get('front_window') or ''}\n"
-        f"Elements: {json.dumps(elements, ensure_ascii=False)}\n"
-        f"Screen size: {screen_size() or '(unknown)'}"
+    text = _action_text(
+        "accessibility_snapshot",
+        f"Frontmost app: {meta.get('frontmost_app') or '(unknown)'}",
+        f"Front window: {meta.get('front_window') or ''}",
+        f"Elements: {json.dumps(elements, ensure_ascii=False)}",
+        f"Screen size: {screen_size() or '(unknown)'}",
     )
-    res = ok(text, f"captured {len(elements)} accessibility elements")
-    res["details"] = {
-        "frontmost_app": meta.get("frontmost_app") or "",
-        "front_window": meta.get("front_window") or "",
-        "elements": elements,
-    }
-    return res
+    return ok(
+        text,
+        f"captured {len(elements)} accessibility elements",
+        details={
+            "frontmost_app": meta.get("frontmost_app") or "",
+            "front_window": meta.get("front_window") or "",
+            "elements": elements,
+        },
+    )
 
 
 def accessibility_snapshot_elements(args):
@@ -2159,14 +1874,8 @@ return outputText
     return meta, elements
 
 
-class CGPoint(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
-
-
 def app_services():
-    path = ctypes.util.find_library("ApplicationServices") or (
-        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
-    )
+    path = _framework_path("ApplicationServices")
     if not path:
         raise RuntimeError("ApplicationServices framework is unavailable")
     return ctypes.CDLL(path)
@@ -2181,61 +1890,35 @@ def cf_release(ptr):
         pass
 
 
+_BUTTON_EVENTS = {"left": (0, 1, 2), "right": (1, 3, 4), "middle": (2, 25, 26)}
+
+
 def button_events(button):
     value = str(button or "left").lower()
-    if value == "left":
-        return 0, 1, 2
-    if value == "right":
-        return 1, 3, 4
-    if value == "middle":
-        return 2, 25, 26
-    raise RuntimeError("button must be left/right/middle")
+    if value not in _BUTTON_EVENTS:
+        raise RuntimeError("button must be left/right/middle")
+    return _BUTTON_EVENTS[value]
 
 
 MOUSE_MODIFIER_FLAGS = {
-    "Shift": 1 << 17,
-    "Control": 1 << 18,
-    "Alt": 1 << 19,
-    "Option": 1 << 19,
-    "Meta": 1 << 20,
-    "Command": 1 << 20,
+    "Shift": 1 << 17, "Control": 1 << 18, "Alt": 1 << 19,
+    "Option": 1 << 19, "Meta": 1 << 20, "Command": 1 << 20,
 }
-MOUSE_MODIFIER_ALIASES = {
-    "Alt": "Option",
-    "Meta": "Command",
-}
+MOUSE_MODIFIER_ALIASES = {"Alt": "Option", "Meta": "Command"}
 
 
 def mouse_modifier_flags(raw_modifiers):
     if raw_modifiers is None or raw_modifiers == "":
         return 0, []
-    if not isinstance(raw_modifiers, list):
-        raise RuntimeError("modifiers must be an array")
-    if len(raw_modifiers) > 4:
-        raise RuntimeError("modifiers must contain at most 4 items")
+    labels, values = _parse_modifiers(raw_modifiers, MOUSE_MODIFIER_FLAGS, min_count=0, max_count=4)
     flags = 0
-    labels = []
-    seen = set()
-    for raw_modifier in raw_modifiers:
-        canonical = normalize_modifier_name(raw_modifier)
-        if not canonical or canonical not in MOUSE_MODIFIER_FLAGS:
-            raise RuntimeError("modifier is not supported")
-        if canonical in seen:
-            continue
-        seen.add(canonical)
-        labels.append(canonical)
-        flags |= MOUSE_MODIFIER_FLAGS[canonical]
+    for bit in values:
+        flags |= bit
     return flags, labels
 
 
 def coord(args, key):
-    try:
-        value = float(args.get(key))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError(f"{key} must be a number") from exc
-    if value < MIN_SCREEN_COORDINATE or value > MAX_SCREEN_COORDINATE:
-        raise RuntimeError(f"{key} must be between {MIN_SCREEN_COORDINATE} and {MAX_SCREEN_COORDINATE}")
-    return value
+    return float_arg(args, key, MIN_SCREEN_COORDINATE, MAX_SCREEN_COORDINATE)
 
 
 def element_offset(args, key):
@@ -2250,56 +1933,50 @@ def element_offset(args, key):
 
 
 def element_offset_default(args, key, default):
-    raw = args.get(key)
-    if raw is None or raw == "":
-        return default
-    return element_offset(args, key)
+    return element_offset(args, key) if _has_arg(args, key) else default
+
+
+def _post_cg_event(cg, event, err_msg, *, flags=0, click_count=0):
+    if not event:
+        raise RuntimeError(err_msg)
+    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    try:
+        if flags:
+            cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+            cg.CGEventSetFlags(event, flags)
+        if click_count > 0:
+            set_integer = getattr(cg, "CGEventSetIntegerValueField", None)
+            if set_integer is not None:
+                set_integer.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+                set_integer(event, CG_MOUSE_EVENT_CLICK_STATE_FIELD, int(click_count))
+        cg.CGEventPost(0, event)
+    finally:
+        cf_release(event)
 
 
 def post_mouse(cg, event_type, point, button, flags=0, click_count=0):
-    ax_ok, ax_detail = accessibility_permission(False)
-    if not ax_ok:
-        raise RuntimeError(
-            f"Accessibility permission required for mouse input ({ax_detail or 'not granted'}). "
-            "Grant access in System Settings > Privacy & Security > Accessibility."
-        )
+    _require_accessibility_permission("mouse input")
     cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, CGPoint, ctypes.c_uint32]
     cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
-    cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-    set_integer = getattr(cg, "CGEventSetIntegerValueField", None)
-    if set_integer is not None:
-        set_integer.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
-    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     event = cg.CGEventCreateMouseEvent(None, event_type, point, button)
-    if not event:
-        raise RuntimeError("failed to create mouse event")
-    try:
-        if flags:
-            cg.CGEventSetFlags(event, flags)
-        if set_integer is not None and click_count > 0:
-            set_integer(event, CG_MOUSE_EVENT_CLICK_STATE_FIELD, int(click_count))
-        cg.CGEventPost(0, event)
-    finally:
-        cf_release(event)
+    _post_cg_event(cg, event, "failed to create mouse event", flags=flags, click_count=click_count)
+
+
+def _click_point(x, y, *, clicks=1, button=0, down=1, up=2, modifier_flags=0):
+    cg = app_services()
+    point = CGPoint(x, y)
+    for click_index in range(1, clicks + 1):
+        post_mouse(cg, down, point, button, modifier_flags, click_count=click_index)
+        post_mouse(cg, up, point, button, modifier_flags, click_count=click_index)
+        time.sleep(0.08)
 
 
 def post_keyboard(cg, key_code, pressed):
-    ax_ok, ax_detail = accessibility_permission(False)
-    if not ax_ok:
-        raise RuntimeError(
-            f"Accessibility permission required for keyboard input ({ax_detail or 'not granted'}). "
-            "Grant access in System Settings > Privacy & Security > Accessibility."
-        )
+    _require_accessibility_permission("keyboard input")
     cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
     cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
-    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     event = cg.CGEventCreateKeyboardEvent(None, key_code, bool(pressed))
-    if not event:
-        raise RuntimeError("failed to create keyboard event")
-    try:
-        cg.CGEventPost(0, event)
-    finally:
-        cf_release(event)
+    _post_cg_event(cg, event, "failed to create keyboard event")
 
 
 def current_position():
@@ -2334,20 +2011,15 @@ def move_mouse(args, state_dir):
     x = coord(args, "x")
     y = coord(args, "y")
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
-    cg = app_services()
-    post_mouse(cg, 5, CGPoint(x, y), 0)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
+    post_mouse(app_services(), 5, CGPoint(x, y), 0)
+    _sleep_ms(wait_after_ms)
     text = f"Computer action: move_mouse\nMoved: {x:g},{y:g}\nWait after ms: {wait_after_ms}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, "moved host mouse")
+    return ok(_append_screenshot(text, args, state_dir), "moved host mouse")
 
 
 def optional_mouse_point(args):
-    has_x = args.get("x") is not None and args.get("x") != ""
-    has_y = args.get("y") is not None and args.get("y") != ""
+    has_x = _has_arg(args, "x")
+    has_y = _has_arg(args, "y")
     if has_x != has_y:
         raise RuntimeError("x and y must be provided together")
     if has_x:
@@ -2365,8 +2037,7 @@ def mouse_button_state(args, state_dir, pressed):
     point = CGPoint(x, y)
     post_mouse(cg, 5, point, button, modifier_flags)
     post_mouse(cg, down if pressed else up, point, button, modifier_flags)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
+    _sleep_ms(wait_after_ms)
     action = "mouse_down" if pressed else "mouse_up"
     state = "Pressed" if pressed else "Released"
     text = (
@@ -2377,10 +2048,7 @@ def mouse_button_state(args, state_dir, pressed):
     )
     if modifiers:
         text += f"\nModifiers: {', '.join(modifiers)}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, "pressed host mouse" if pressed else "released host mouse")
+    return ok(_append_screenshot(text, args, state_dir), "pressed host mouse" if pressed else "released host mouse")
 
 
 def mouse_down(args, state_dir):
@@ -2399,22 +2067,13 @@ def click(args, state_dir):
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     button, down, up = button_events(args.get("button"))
     modifier_flags, modifiers = mouse_modifier_flags(args.get("modifiers"))
-    cg = app_services()
-    point = CGPoint(x, y)
-    for click_index in range(1, clicks + 1):
-        post_mouse(cg, down, point, button, modifier_flags, click_count=click_index)
-        post_mouse(cg, up, point, button, modifier_flags, click_count=click_index)
-        time.sleep(0.08)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
+    _click_point(x, y, clicks=clicks, button=button, down=down, up=up, modifier_flags=modifier_flags)
+    _sleep_ms(wait_after_ms)
     text = f"Computer action: click\nClicked: {x:g},{y:g}\nClicks: {clicks}"
     if modifiers:
         text += f"\nModifiers: {', '.join(modifiers)}"
     text += f"\nWait after ms: {wait_after_ms}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, "clicked host screen")
+    return ok(_append_screenshot(text, args, state_dir), "clicked host screen")
 
 
 def element_text_match(value, query, match_mode):
@@ -2475,37 +2134,30 @@ def element_target_label(query, index):
     return f'"{query}"'
 
 
+def _element_rect_floats(element):
+    if not all(element.get(key) is not None for key in ("x", "y", "width", "height")):
+        return None
+    try:
+        return tuple(float(element[key]) for key in ("x", "y", "width", "height"))
+    except (TypeError, ValueError):
+        return None
+
+
 def element_center(element):
     if element.get("center_x") is not None and element.get("center_y") is not None:
         try:
             return float(element["center_x"]), float(element["center_y"])
         except (TypeError, ValueError):
             return None
-    if all(element.get(key) is not None for key in ("x", "y", "width", "height")):
-        try:
-            x = float(element["x"])
-            y = float(element["y"])
-            width = float(element["width"])
-            height = float(element["height"])
-            return x + (width / 2), y + (height / 2)
-        except (TypeError, ValueError):
-            return None
-    return None
+    rect = _element_rect_floats(element)
+    return (rect[0] + rect[2] / 2, rect[1] + rect[3] / 2) if rect is not None else None
 
 
 def element_bounds(element):
-    if not all(element.get(key) is not None for key in ("x", "y", "width", "height")):
+    rect = _element_rect_floats(element)
+    if rect is None or rect[2] <= 0 or rect[3] <= 0:
         return None
-    try:
-        x = float(element["x"])
-        y = float(element["y"])
-        width = float(element["width"])
-        height = float(element["height"])
-    except (TypeError, ValueError):
-        return None
-    if width <= 0 or height <= 0:
-        return None
-    return x, y, width, height
+    return rect
 
 
 def element_contains_point(element, x, y):
@@ -2520,323 +2172,145 @@ def element_contains_point(element, x, y):
     return width * height, {"x": left, "y": top, "width": width, "height": height}
 
 
+def _resolve_element_at_point(x, y, max_elements, action_name, *, include_values=True, include_actions=True, include_state=True):
+    meta, elements = accessibility_snapshot_elements({
+        "max_elements": max_elements,
+        "include_values": include_values,
+        "include_actions": include_actions,
+        "include_state": include_state,
+    })
+    matches = []
+    for element in elements:
+        contained = element_contains_point(element, x, y)
+        if contained is None:
+            continue
+        area, bounds = contained
+        matches.append({"area": area, "bounds": bounds, "element": element})
+    matches.sort(key=lambda item: (float(item.get("area") or 0), int(item.get("element", {}).get("index") or 0)))
+    if not matches:
+        details = {
+            "x": x, "y": y, "max_elements": max_elements,
+            "candidate_elements": candidate_summary(elements),
+            "frontmost_app": meta.get("frontmost_app"), "front_window": meta.get("front_window"),
+        }
+        return None, err(
+            f"Computer action: {action_name}\nPoint: {x:g},{y:g}\nMatched element: none\n"
+            f"Candidate elements: {json.dumps(details['candidate_elements'], ensure_ascii=False)}",
+            f"no element at {x:g},{y:g}",
+            details=details,
+        )
+    matched = matches[0]
+    element = matched.get("element") or {}
+    base_details = {
+        "x": x, "y": y, "matched_element": element, "matched_bounds": matched.get("bounds") or {},
+        "match_count": len(matches), "matches": matches[:10],
+        "frontmost_app": meta.get("frontmost_app"), "front_window": meta.get("front_window"),
+        "max_elements": max_elements,
+    }
+    return {"element": element, "matches": matches, "base_details": base_details}, None
+
+
 def element_at(args, state_dir):
     ensure_macos("element at point")
-    x = coord(args, "x")
-    y = coord(args, "y")
+    x, y = coord(args, "x"), coord(args, "y")
     max_elements = int_arg(args, "max_elements", 200, 1, 500)
     include_values = bool_arg(args, "include_values", True)
     include_actions = bool_arg(args, "include_actions", True)
     include_state = bool_arg(args, "include_state", True)
-    meta, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": include_values,
-        "include_actions": include_actions,
-        "include_state": include_state,
-    })
-    matches = []
-    for element in elements:
-        contained = element_contains_point(element, x, y)
-        if contained is None:
-            continue
-        area, bounds = contained
-        matches.append({"area": area, "bounds": bounds, "element": element})
-    matches.sort(key=lambda item: (float(item.get("area") or 0), int(item.get("element", {}).get("index") or 0)))
-    if not matches:
-        details = {
-            "x": x,
-            "y": y,
-            "max_elements": max_elements,
-            "candidate_elements": candidate_summary(elements),
-            "frontmost_app": meta.get("frontmost_app"),
-            "front_window": meta.get("front_window"),
-        }
-        outcome = err(
-            "Computer action: element_at\n"
-            f"Point: {x:g},{y:g}\n"
-            "Matched element: none\n"
-            f"Candidate elements: {json.dumps(details['candidate_elements'], ensure_ascii=False)}",
-            f"no element at {x:g},{y:g}",
-        )
-        outcome["details"] = details
-        return outcome
-
-    matched = matches[0]
-    element = matched.get("element") or {}
-    details = {
-        "x": x,
-        "y": y,
-        "matched_element": element,
-        "matched_bounds": matched.get("bounds") or {},
-        "match_count": len(matches),
-        "matches": matches[:10],
-        "frontmost_app": meta.get("frontmost_app"),
-        "front_window": meta.get("front_window"),
-        "max_elements": max_elements,
-        "include_values": include_values,
-        "include_actions": include_actions,
-        "include_state": include_state,
-    }
-    text = (
-        "Computer action: element_at\n"
-        f"Point: {x:g},{y:g}\n"
-        f"Matched element: {json.dumps(element, ensure_ascii=False)}\n"
-        f"Matches: {json.dumps(matches[:10], ensure_ascii=False)}"
+    resolved, error_outcome = _resolve_element_at_point(
+        x, y, max_elements, "element_at",
+        include_values=include_values, include_actions=include_actions, include_state=include_state,
     )
-    outcome = ok(text, f"found element at {x:g},{y:g}")
-    outcome["details"] = details
-    return outcome
+    if error_outcome is not None:
+        return error_outcome
+    element = resolved["element"]
+    text = (
+        f"Computer action: element_at\nPoint: {x:g},{y:g}\n"
+        f"Matched element: {json.dumps(element, ensure_ascii=False)}\n"
+        f"Matches: {json.dumps(resolved['matches'][:10], ensure_ascii=False)}"
+    )
+    return ok(
+        text, f"found element at {x:g},{y:g}",
+        details={**resolved["base_details"], "include_values": include_values, "include_actions": include_actions, "include_state": include_state},
+    )
 
 
 def press_at(args, state_dir):
     ensure_macos("press element at point")
-    x = coord(args, "x")
-    y = coord(args, "y")
+    x, y = coord(args, "x"), coord(args, "y")
     max_elements = int_arg(args, "max_elements", 200, 1, 500)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     screenshot_enabled = bool_arg(args, "screenshot", True)
-    meta, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": True,
-        "include_actions": True,
-        "include_state": True,
-    })
-    matches = []
-    for element in elements:
-        contained = element_contains_point(element, x, y)
-        if contained is None:
-            continue
-        area, bounds = contained
-        matches.append({"area": area, "bounds": bounds, "element": element})
-    matches.sort(key=lambda item: (float(item.get("area") or 0), int(item.get("element", {}).get("index") or 0)))
-    if not matches:
-        details = {
-            "x": x,
-            "y": y,
-            "max_elements": max_elements,
-            "candidate_elements": candidate_summary(elements),
-            "frontmost_app": meta.get("frontmost_app"),
-            "front_window": meta.get("front_window"),
-        }
-        outcome = err(
-            "Computer action: press_at\n"
-            f"Point: {x:g},{y:g}\n"
-            "Matched element: none\n"
-            f"Candidate elements: {json.dumps(details['candidate_elements'], ensure_ascii=False)}",
-            f"no element at {x:g},{y:g}",
-        )
-        outcome["details"] = details
-        return outcome
-
-    matched = matches[0]
-    element = matched.get("element") or {}
+    resolved, error_outcome = _resolve_element_at_point(x, y, max_elements, "press_at")
+    if error_outcome is not None:
+        return error_outcome
+    element = resolved["element"]
     try:
         pressed_index = int(element.get("index"))
     except (TypeError, ValueError) as exc:
         raise RuntimeError("matched accessibility element has no stable index") from exc
     method = press_accessibility_element_by_index(pressed_index)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000.0)
-    details = {
-        "x": x,
-        "y": y,
-        "pressed_index": pressed_index,
-        "method": method,
-        "matched_element": element,
-        "matched_bounds": matched.get("bounds") or {},
-        "match_count": len(matches),
-        "matches": matches[:10],
-        "frontmost_app": meta.get("frontmost_app"),
-        "front_window": meta.get("front_window"),
-        "max_elements": max_elements,
-        "wait_after_ms": wait_after_ms,
-    }
+    _sleep_ms(wait_after_ms)
     text = (
-        "Computer action: press_at\n"
-        f"Point: {x:g},{y:g}\n"
-        f"Pressed index: {pressed_index}\n"
-        f"Method: {method}\n"
-        f"Matched element: {json.dumps(element, ensure_ascii=False)}"
+        f"Computer action: press_at\nPoint: {x:g},{y:g}\nPressed index: {pressed_index}\n"
+        f"Method: {method}\nMatched element: {json.dumps(element, ensure_ascii=False)}"
     )
     if screenshot_enabled:
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    outcome = ok(text, f"pressed element at {x:g},{y:g}")
-    outcome["details"] = details
-    return outcome
+        text += f"\nScreenshot: {take_screenshot({}, state_dir)}"
+    return ok(
+        text, f"pressed element at {x:g},{y:g}",
+        details={**resolved["base_details"], "pressed_index": pressed_index, "method": method, "wait_after_ms": wait_after_ms},
+    )
 
 
 def type_at(args, state_dir):
     ensure_macos("type at point")
-    x = coord(args, "x")
-    y = coord(args, "y")
-    text_value = args.get("text")
-    if not isinstance(text_value, str):
-        raise RuntimeError("text is required")
-    if len(text_value) > 10000:
-        raise RuntimeError("text must be <= 10000 characters")
+    x, y = coord(args, "x"), coord(args, "y")
+    text_value = _required_text_arg(args, "text", 10000)
     max_elements = int_arg(args, "max_elements", 200, 1, 500)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     paste_settle_ms = int_arg(args, "paste_settle_ms", DEFAULT_PASTE_SETTLE_MS, 0, 2000)
-    paste = bool_arg(args, "paste", True)
-    clear = bool_arg(args, "clear", True)
-    press_enter = bool_arg(args, "press_enter", False)
+    paste, clear, press_enter = bool_arg(args, "paste", True), bool_arg(args, "clear", True), bool_arg(args, "press_enter", False)
     screenshot_enabled = bool_arg(args, "screenshot", True)
-    meta, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": True,
-        "include_actions": True,
-        "include_state": True,
-    })
-    matches = []
-    for element in elements:
-        contained = element_contains_point(element, x, y)
-        if contained is None:
-            continue
-        area, bounds = contained
-        matches.append({"area": area, "bounds": bounds, "element": element})
-    matches.sort(key=lambda item: (float(item.get("area") or 0), int(item.get("element", {}).get("index") or 0)))
-    if not matches:
-        details = {
-            "x": x,
-            "y": y,
-            "max_elements": max_elements,
-            "candidate_elements": candidate_summary(elements),
-            "frontmost_app": meta.get("frontmost_app"),
-            "front_window": meta.get("front_window"),
-        }
-        outcome = err(
-            "Computer action: type_at\n"
-            f"Point: {x:g},{y:g}\n"
-            "Matched element: none\n"
-            f"Candidate elements: {json.dumps(details['candidate_elements'], ensure_ascii=False)}",
-            f"no element at {x:g},{y:g}",
-        )
-        outcome["details"] = details
-        return outcome
-
-    matched = matches[0]
-    element = matched.get("element") or {}
-    cg = app_services()
-    point = CGPoint(x, y)
+    resolved, error_outcome = _resolve_element_at_point(x, y, max_elements, "type_at")
+    if error_outcome is not None:
+        return error_outcome
+    element = resolved["element"]
     _, down, up = button_events("left")
-    post_mouse(cg, down, point, 0, click_count=1)
-    post_mouse(cg, up, point, 0, click_count=1)
-    time.sleep(0.08)
-    if clear:
-        clear_focused_text()
-    if paste:
-        paste_text_with_clipboard(text_value, settle_ms=paste_settle_ms, timeout=8)
-    else:
-        run_osascript(f'tell application "System Events" to keystroke "{quote_applescript(text_value)}"', timeout=20)
-    if press_enter:
-        press_enter_key()
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000.0)
-    details = {
-        "x": x,
-        "y": y,
-        "typed_x": x,
-        "typed_y": y,
-        "typed_characters": len(text_value),
-        "paste": paste,
-        "paste_settle_ms": paste_settle_ms,
-        "clear": clear,
-        "press_enter": press_enter,
-        "wait_after_ms": wait_after_ms,
-        "matched_element": element,
-        "matched_bounds": matched.get("bounds") or {},
-        "match_count": len(matches),
-        "matches": matches[:10],
-        "frontmost_app": meta.get("frontmost_app"),
-        "front_window": meta.get("front_window"),
-        "max_elements": max_elements,
-    }
+    _click_point(x, y, clicks=1, button=0, down=down, up=up)
+    _perform_text_input(text_value, clear=clear, paste=paste, paste_settle_ms=paste_settle_ms, press_enter=press_enter)
+    _sleep_ms(wait_after_ms)
     text = (
-        "Computer action: type_at\n"
-        f"Point: {x:g},{y:g}\n"
-        f"Typed characters: {len(text_value)}\n"
-        f"Paste: {str(paste).lower()}\n"
-        f"Clear: {str(clear).lower()}\n"
-        f"Press enter: {str(press_enter).lower()}\n"
+        f"Computer action: type_at\nPoint: {x:g},{y:g}\nTyped characters: {len(text_value)}\n"
+        f"Paste: {str(paste).lower()}\nClear: {str(clear).lower()}\nPress enter: {str(press_enter).lower()}\n"
         f"Matched element: {json.dumps(element, ensure_ascii=False)}"
     )
     if screenshot_enabled:
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    outcome = ok(text, f"typed at {x:g},{y:g}")
-    outcome["details"] = details
-    return outcome
+        text += f"\nScreenshot: {take_screenshot({}, state_dir)}"
+    return ok(
+        text, f"typed at {x:g},{y:g}",
+        details={
+            **resolved["base_details"], "typed_x": x, "typed_y": y, "typed_characters": len(text_value),
+            "paste": paste, "paste_settle_ms": paste_settle_ms, "clear": clear,
+            "press_enter": press_enter, "wait_after_ms": wait_after_ms,
+        },
+    )
 
 
 def scroll_at(args, state_dir):
     ensure_macos("scroll at point")
-    x = coord(args, "x")
-    y = coord(args, "y")
+    x, y = coord(args, "x"), coord(args, "y")
     max_elements = int_arg(args, "max_elements", 200, 1, 500)
-    meta, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": True,
-        "include_actions": True,
-        "include_state": True,
-    })
-    matches = []
-    for element in elements:
-        contained = element_contains_point(element, x, y)
-        if contained is None:
-            continue
-        area, bounds = contained
-        matches.append({"area": area, "bounds": bounds, "element": element})
-    matches.sort(key=lambda item: (float(item.get("area") or 0), int(item.get("element", {}).get("index") or 0)))
-    if not matches:
-        details = {
-            "x": x,
-            "y": y,
-            "max_elements": max_elements,
-            "candidate_elements": candidate_summary(elements),
-            "frontmost_app": meta.get("frontmost_app"),
-            "front_window": meta.get("front_window"),
-        }
-        outcome = err(
-            "Computer action: scroll_at\n"
-            f"Point: {x:g},{y:g}\n"
-            "Matched element: none\n"
-            f"Candidate elements: {json.dumps(details['candidate_elements'], ensure_ascii=False)}",
-            f"no element at {x:g},{y:g}",
-        )
-        outcome["details"] = details
-        return outcome
-
-    matched = matches[0]
-    element = matched.get("element") or {}
-    scroll_args = dict(args)
-    scroll_args["x"] = x
-    scroll_args["y"] = y
-    result = scroll(scroll_args, state_dir)
-    result["text"] = (
-        "Computer action: scroll_at\n"
-        f"Point: {x:g},{y:g}\n"
-        f"Matched element: {json.dumps(element, ensure_ascii=False)}\n"
-        + "\n".join(str(result.get("text") or "").splitlines()[1:])
+    resolved, error_outcome = _resolve_element_at_point(x, y, max_elements, "scroll_at")
+    if error_outcome is not None:
+        return error_outcome
+    element = resolved["element"]
+    result = scroll({**args, "x": x, "y": y}, state_dir)
+    result["text"] = _prepend_result_header(
+        result, f"Computer action: scroll_at\nPoint: {x:g},{y:g}\nMatched element: {json.dumps(element, ensure_ascii=False)}",
     )
-    details = {
-        "x": x,
-        "y": y,
-        "scrolled_x": x,
-        "scrolled_y": y,
-        "matched_element": element,
-        "matched_bounds": matched.get("bounds") or {},
-        "match_count": len(matches),
-        "matches": matches[:10],
-        "frontmost_app": meta.get("frontmost_app"),
-        "front_window": meta.get("front_window"),
-        "max_elements": max_elements,
-    }
-    result.setdefault("details", {})
-    if isinstance(result.get("details"), dict):
-        result["details"].update(details)
-    else:
-        result["details"] = details
+    details = {**resolved["base_details"], "scrolled_x": x, "scrolled_y": y}
+    result["details"] = {**result["details"], **details} if isinstance(result.get("details"), dict) else details
     result["display"] = f"scrolled at {x:g},{y:g}"
     return result
 
@@ -2859,61 +2333,161 @@ def candidate_summary(elements):
     return summary
 
 
-def screenshot_element(args, state_dir):
-    ensure_macos("screenshot element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
+def _padded_region_screenshot_args(args, x, y, width, height, padding, timeout_sec):
+    return {
+        **args,
+        "x": int(round(x - padding)),
+        "y": int(round(y - padding)),
+        "width": int(round(width + (padding * 2))),
+        "height": int(round(height + (padding * 2))),
+        "timeout_sec": timeout_sec,
+    }
+
+
+def _parse_element_target_query(args):
+    query = _validated_str(args, "query", 200)
     index = optional_element_index(args)
     if not query and index is None:
         raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    padding = int_arg(args, "padding", 0, 0, 5000)
-    timeout_sec = int_arg(args, "timeout_sec", 20, 1, 120)
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
+    return query, index, element_target_label(query, index)
 
+
+def _parse_element_filter_args(args, *, include_occurrence=True):
+    role = _validated_str(args, "role", 80)
+    match_mode = _match_mode_arg(args)
+    occurrence = int_arg(args, "occurrence", 1, 1, 20) if include_occurrence else 1
+    max_elements = int_arg(args, "max_elements", 120, 1, 500)
+    return role, match_mode, occurrence, max_elements
+
+
+def _find_matching_element(
+    elements,
+    query,
+    index,
+    role,
+    match_mode,
+    occurrence,
+    target_label,
+    *,
+    need_bounds=False,
+    need_point=False,
+    offset_x=0,
+    offset_y=0,
+    need_index=False,
+    required_action=None,
+    no_bounds_msg="matching accessibility element has no bounds",
+    not_found_prefix="",
+):
     matches = []
     unbounded = None
+    first_without_action = None
     for element in elements:
         if not element_matches_target(element, query, index, role, match_mode):
             continue
-        bounds = element_bounds(element)
-        if bounds is None:
-            if unbounded is None:
-                unbounded = element
-            continue
+        extra = None
+        if required_action is not None:
+            element_actions = element.get("actions") if isinstance(element.get("actions"), list) else []
+            if required_action not in element_actions:
+                if first_without_action is None:
+                    first_without_action = element
+                continue
+            extra = element_actions
+        if need_bounds:
+            bounds = element_bounds(element)
+            if bounds is None:
+                if unbounded is None:
+                    unbounded = element
+                continue
+            extra = bounds
+        elif need_point:
+            point = element_point(element, offset_x, offset_y)
+            if point is None:
+                if unbounded is None:
+                    unbounded = element
+                continue
+            extra = point
         matches.append(element)
         if len(matches) < occurrence:
             continue
-        x, y, width, height = bounds
-        screenshot_args = dict(args)
-        screenshot_args["x"] = int(round(x - padding))
-        screenshot_args["y"] = int(round(y - padding))
-        screenshot_args["width"] = int(round(width + (padding * 2)))
-        screenshot_args["height"] = int(round(height + (padding * 2)))
-        screenshot_args["timeout_sec"] = timeout_sec
-        result = screenshot_result(screenshot_args, state_dir, action="screenshot_element")
-        result["text"] = (
-            "Computer action: screenshot_element\n"
-            f"Target element: {target_label}\n"
-            f"Element bounds: {x:g},{y:g},{width:g},{height:g}\n"
-            f"Padding: {padding}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}\n"
-            + "\n".join(str(result.get("text") or "").splitlines()[1:])
-        )
-        result["display"] = f"screenshot element {target_label}"
-        return result
+        if need_index:
+            try:
+                matched_index = int(element.get("index"))
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("matching accessibility element has no stable index") from exc
+            extra = (matched_index, extra) if required_action is not None else matched_index
+        return element, extra
+    if first_without_action is not None:
+        raise RuntimeError(f"matching accessibility element does not advertise {required_action}")
     if unbounded is not None:
-        raise RuntimeError("matching accessibility element has no bounds")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+        raise RuntimeError(no_bounds_msg)
+    raise RuntimeError(f"no {not_found_prefix}accessibility element matched {target_label}")
+
+
+def _resolve_element_target(
+    args,
+    action_name,
+    *,
+    before_filter=None,
+    after_filter=None,
+    include_actions=False,
+    include_state=False,
+    need_bounds=False,
+    need_point=False,
+    need_index=False,
+    required_action=None,
+):
+    ensure_macos(action_name)
+    query, index, target_label = _parse_element_target_query(args)
+    before_val = before_filter() if before_filter else None
+    role, match_mode, occurrence, max_elements = _parse_element_filter_args(args)
+    after_val = after_filter() if after_filter else None
+    offset_x, offset_y = (after_val["offset_x"], after_val["offset_y"]) if isinstance(after_val, dict) and "offset_x" in after_val else (0, 0)
+    snap_args = {"max_elements": max_elements, "include_values": True}
+    if include_actions:
+        snap_args["include_actions"] = True
+    if include_state:
+        snap_args["include_state"] = True
+    _, elements = accessibility_snapshot_elements(snap_args)
+    element, extra = _find_matching_element(
+        elements, query, index, role, match_mode, occurrence, target_label,
+        need_bounds=need_bounds, need_point=need_point, offset_x=offset_x, offset_y=offset_y,
+        need_index=need_index, required_action=before_val if required_action is True else required_action,
+    )
+    return {
+        "target_label": target_label,
+        "element": element,
+        "extra": extra,
+        "before": before_val,
+        "after": after_val,
+    }
+
+
+def screenshot_element(args, state_dir):
+    resolved = _resolve_element_target(
+        args,
+        "screenshot element",
+        after_filter=lambda: {
+            "padding": int_arg(args, "padding", 0, 0, 5000),
+            "timeout_sec": int_arg(args, "timeout_sec", 20, 1, 120),
+        },
+        need_bounds=True,
+    )
+    target_label = resolved["target_label"]
+    element = resolved["element"]
+    x, y, width, height = resolved["extra"]
+    padding = resolved["after"]["padding"]
+    screenshot_args = _padded_region_screenshot_args(args, x, y, width, height, padding, resolved["after"]["timeout_sec"])
+    result = screenshot_result(screenshot_args, state_dir, action="screenshot_element")
+    result["text"] = _prepend_result_header(
+        result,
+        "Computer action: screenshot_element\n"
+        f"Target element: {target_label}\n"
+        f"Element bounds: {x:g},{y:g},{width:g},{height:g}\n"
+        f"Padding: {padding}\n"
+        f"Matched element: {json.dumps(element, ensure_ascii=False)}",
+    )
+    result["display"] = f"screenshot element {target_label}"
+    return result
 
 
 def screenshot_window(args, state_dir):
@@ -2923,104 +2497,62 @@ def screenshot_window(args, state_dir):
     matches, matched = find_window_match(args, state_dir)
     if matched.get("minimized") is True:
         raise RuntimeError("matched window is minimized; restore it before taking a window screenshot")
-    try:
-        x = float(matched["x"])
-        y = float(matched["y"])
-        width = float(matched["width"])
-        height = float(matched["height"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError("matched window has no usable bounds") from exc
-    if width <= 0 or height <= 0:
-        raise RuntimeError("matched window has invalid bounds")
-    screenshot_args = dict(args)
-    screenshot_args["x"] = int(round(x - padding))
-    screenshot_args["y"] = int(round(y - padding))
-    screenshot_args["width"] = int(round(width + (padding * 2)))
-    screenshot_args["height"] = int(round(height + (padding * 2)))
-    screenshot_args["timeout_sec"] = timeout_sec
+    x, y, width, height = _extract_positive_rect(matched, "window")
+    screenshot_args = _padded_region_screenshot_args(args, x, y, width, height, padding, timeout_sec)
     result = screenshot_result(screenshot_args, state_dir, action="screenshot_window")
-    result["text"] = (
-        "Computer action: screenshot_window\n"
-        f"Target window: {json.dumps(matched, ensure_ascii=False)}\n"
-        f"Match count: {len(matches)}\n"
-        f"Window bounds: {x:g},{y:g},{width:g},{height:g}\n"
-        f"Padding: {padding}\n"
-        + "\n".join(str(result.get("text") or "").splitlines()[1:])
+    result["text"] = _prepend_result_header(
+        result,
+        _action_text(
+            "screenshot_window",
+            f"Target window: {json.dumps(matched, ensure_ascii=False)}",
+            f"Match count: {len(matches)}",
+            f"Window bounds: {x:g},{y:g},{width:g},{height:g}",
+            f"Padding: {padding}",
+        ),
     )
     result["display"] = f"screenshot window {matched.get('app') or ''} {matched.get('title') or ''}".strip()
     return result
 
 
 def click_element(args, state_dir):
-    ensure_macos("click element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    clicks = int_arg(args, "clicks", 1, 1, 3)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    offset_x = element_offset(args, "offset_x")
-    offset_y = element_offset(args, "offset_y")
-    button, down, up = button_events(args.get("button"))
-    modifier_flags, modifiers = mouse_modifier_flags(args.get("modifiers"))
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
-
-    matches = []
-    unbounded = None
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        point = element_point(element, offset_x, offset_y)
-        if point is None:
-            if unbounded is None:
-                unbounded = element
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        x, y = point
-        cg = app_services()
-        point = CGPoint(x, y)
-        for click_index in range(1, clicks + 1):
-            post_mouse(cg, down, point, button, modifier_flags, click_count=click_index)
-            post_mouse(cg, up, point, button, modifier_flags, click_count=click_index)
-            time.sleep(0.08)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: click_element\n"
-            f"Target: {target_label}\n"
-            f"Clicked: {x:g},{y:g}\n"
-            f"Offset: {offset_x:g},{offset_y:g}\n"
-            f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"clicked element {target_label}")
-    if unbounded is not None:
-        raise RuntimeError("matching accessibility element has no bounds")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    resolved = _resolve_element_target(
+        args,
+        "click element",
+        after_filter=lambda: {
+            "clicks": int_arg(args, "clicks", 1, 1, 3),
+            "wait_after_ms": int_arg(args, "wait_after_ms", 500, 0, 5000),
+            "offset_x": element_offset(args, "offset_x"),
+            "offset_y": element_offset(args, "offset_y"),
+            "button_events": button_events(args.get("button")),
+            "modifiers": mouse_modifier_flags(args.get("modifiers")),
+        },
+        need_point=True,
+    )
+    opts = resolved["after"]
+    target_label = resolved["target_label"]
+    x, y = resolved["extra"]
+    button, down, up = opts["button_events"]
+    modifier_flags, modifiers = opts["modifiers"]
+    _click_point(x, y, clicks=opts["clicks"], button=button, down=down, up=up, modifier_flags=modifier_flags)
+    _sleep_ms(opts["wait_after_ms"])
+    text = (
+        "Computer action: click_element\n"
+        f"Target: {target_label}\n"
+        f"Clicked: {x:g},{y:g}\n"
+        f"Offset: {opts['offset_x']:g},{opts['offset_y']:g}\n"
+        f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}\n"
+        f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"clicked element {target_label}")
 
 
-def press_accessibility_element_by_index(index):
+def _run_ax_element_by_index(index, body_script, default_result, preamble=""):
     if index < 1 or index > 500:
         raise RuntimeError("element index must be between 1 and 500")
+    prefix = f"{preamble}\n" if preamble else ""
     script = f'''
 set targetIndex to {index}
-tell application "System Events"
+{prefix}tell application "System Events"
     set frontProc to first application process whose frontmost is true
     set elementIndex to 0
     repeat with uiElement in entire contents of frontProc
@@ -3049,7 +2581,20 @@ tell application "System Events"
         if roleText is not "" or titleText is not "" or descriptionText is not "" or valueText is not "" or boundsText is not "" then
             set elementIndex to elementIndex + 1
             if elementIndex is targetIndex then
-                try
+{body_script}
+            end if
+        end if
+    end repeat
+end tell
+error "accessibility element index was not found"
+'''
+    return run_osascript(script, timeout=12).strip() or default_result
+
+
+def press_accessibility_element_by_index(index):
+    return _run_ax_element_by_index(
+        index,
+        '''                try
                     perform action "AXPress" of uiElement
                     return "AXPress"
                 on error axError
@@ -3059,51 +2604,15 @@ tell application "System Events"
                     on error clickError
                         error axError & " | click fallback failed: " & clickError
                     end try
-                end try
-            end if
-        end if
-    end repeat
-end tell
-error "accessibility element index was not found"
-'''
-    return (run_osascript(script, timeout=12).strip() or "AXPress")
+                end try''',
+        "AXPress",
+    )
 
 
 def focus_accessibility_element_by_index(index):
-    if index < 1 or index > 500:
-        raise RuntimeError("element index must be between 1 and 500")
-    script = f'''
-set targetIndex to {index}
-tell application "System Events"
-    set frontProc to first application process whose frontmost is true
-    set elementIndex to 0
-    repeat with uiElement in entire contents of frontProc
-        set roleText to ""
-        set titleText to ""
-        set descriptionText to ""
-        set valueText to ""
-        set boundsText to ""
-        try
-            set roleText to role of uiElement as text
-        end try
-        try
-            set titleText to name of uiElement as text
-        end try
-        try
-            set descriptionText to description of uiElement as text
-        end try
-        try
-            set valueText to value of uiElement as text
-        end try
-        try
-            set elementPosition to position of uiElement
-            set elementSize to size of uiElement
-            set boundsText to ((item 1 of elementPosition) as text) & "," & ((item 2 of elementPosition) as text) & "," & ((item 1 of elementSize) as text) & "," & ((item 2 of elementSize) as text)
-        end try
-        if roleText is not "" or titleText is not "" or descriptionText is not "" or valueText is not "" or boundsText is not "" then
-            set elementIndex to elementIndex + 1
-            if elementIndex is targetIndex then
-                try
+    return _run_ax_element_by_index(
+        index,
+        '''                try
                     set focused of uiElement to true
                     return "AXFocused"
                 on error focusError
@@ -3116,14 +2625,9 @@ tell application "System Events"
                     on error retryError
                         error focusError & " | retry failed: " & retryError
                     end try
-                end try
-            end if
-        end if
-    end repeat
-end tell
-error "accessibility element index was not found"
-'''
-    return (run_osascript(script, timeout=12).strip() or "AXFocused")
+                end try''',
+        "AXFocused",
+    )
 
 
 def perform_accessibility_element_action_by_index(index, action):
@@ -3131,86 +2635,19 @@ def perform_accessibility_element_action_by_index(index, action):
         raise RuntimeError("element index must be between 1 and 500")
     if action not in ALLOWED_ELEMENT_ACTIONS:
         raise RuntimeError("action is not allowed")
-    script = f'''
-set targetIndex to {index}
-tell application "System Events"
-    set frontProc to first application process whose frontmost is true
-    set elementIndex to 0
-    repeat with uiElement in entire contents of frontProc
-        set roleText to ""
-        set titleText to ""
-        set descriptionText to ""
-        set valueText to ""
-        set boundsText to ""
-        try
-            set roleText to role of uiElement as text
-        end try
-        try
-            set titleText to name of uiElement as text
-        end try
-        try
-            set descriptionText to description of uiElement as text
-        end try
-        try
-            set valueText to value of uiElement as text
-        end try
-        try
-            set elementPosition to position of uiElement
-            set elementSize to size of uiElement
-            set boundsText to ((item 1 of elementPosition) as text) & "," & ((item 2 of elementPosition) as text) & "," & ((item 1 of elementSize) as text) & "," & ((item 2 of elementSize) as text)
-        end try
-        if roleText is not "" or titleText is not "" or descriptionText is not "" or valueText is not "" or boundsText is not "" then
-            set elementIndex to elementIndex + 1
-            if elementIndex is targetIndex then
-                perform action "{action}" of uiElement
-                return "{action}"
-            end if
-        end if
-    end repeat
-end tell
-error "accessibility element index was not found"
-'''
-    return (run_osascript(script, timeout=12).strip() or action)
+    return _run_ax_element_by_index(
+        index,
+        f'''                perform action "{action}" of uiElement
+                return "{action}"''',
+        action,
+    )
 
 
 def set_accessibility_element_value_by_index(index, value, press_enter=False):
-    if index < 1 or index > 500:
-        raise RuntimeError("element index must be between 1 and 500")
     should_press_return = "true" if press_enter else "false"
-    script = f'''
-set targetIndex to {index}
-set newValue to {applescript_string_expr(value)}
-set shouldPressReturn to {should_press_return}
-tell application "System Events"
-    set frontProc to first application process whose frontmost is true
-    set elementIndex to 0
-    repeat with uiElement in entire contents of frontProc
-        set roleText to ""
-        set titleText to ""
-        set descriptionText to ""
-        set valueText to ""
-        set boundsText to ""
-        try
-            set roleText to role of uiElement as text
-        end try
-        try
-            set titleText to name of uiElement as text
-        end try
-        try
-            set descriptionText to description of uiElement as text
-        end try
-        try
-            set valueText to value of uiElement as text
-        end try
-        try
-            set elementPosition to position of uiElement
-            set elementSize to size of uiElement
-            set boundsText to ((item 1 of elementPosition) as text) & "," & ((item 2 of elementPosition) as text) & "," & ((item 1 of elementSize) as text) & "," & ((item 2 of elementSize) as text)
-        end try
-        if roleText is not "" or titleText is not "" or descriptionText is not "" or valueText is not "" or boundsText is not "" then
-            set elementIndex to elementIndex + 1
-            if elementIndex is targetIndex then
-                try
+    return _run_ax_element_by_index(
+        index,
+        '''                try
                     set focused of uiElement to true
                 end try
                 try
@@ -3219,558 +2656,322 @@ tell application "System Events"
                     return "AXValue"
                 on error valueError
                     error valueError
-                end try
-            end if
-        end if
-    end repeat
-end tell
-error "accessibility element index was not found"
-'''
-    return (run_osascript(script, timeout=12).strip() or "AXValue")
+                end try''',
+        "AXValue",
+        preamble=f"set newValue to {applescript_string_expr(value)}\nset shouldPressReturn to {should_press_return}",
+    )
+
+
+def _run_indexed_element_action(args, state_dir, *, macos_action, action_name, index_label, display_verb, runner, include_state=False):
+    resolved = _resolve_element_target(
+        args,
+        macos_action,
+        after_filter=lambda: int_arg(args, "wait_after_ms", 500, 0, 5000),
+        include_state=include_state,
+        need_index=True,
+    )
+    target_label = resolved["target_label"]
+    matched_index = resolved["extra"]
+    method = runner(matched_index)
+    _sleep_ms(resolved["after"])
+    text = (
+        f"Computer action: {action_name}\n"
+        f"Target: {target_label}\n"
+        f"{index_label}: {matched_index}\n"
+        f"Method: {method}\n"
+        f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"{display_verb} {target_label}")
 
 
 def press_element(args, state_dir):
-    ensure_macos("press element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
-
-    matches = []
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        try:
-            pressed_index = int(element.get("index"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("matching accessibility element has no stable index") from exc
-        method = press_accessibility_element_by_index(pressed_index)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: press_element\n"
-            f"Target: {target_label}\n"
-            f"Pressed index: {pressed_index}\n"
-            f"Method: {method}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"pressed element {target_label}")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    return _run_indexed_element_action(
+        args, state_dir,
+        macos_action="press element", action_name="press_element",
+        index_label="Pressed index", display_verb="pressed element",
+        runner=press_accessibility_element_by_index,
+    )
 
 
 def focus_element(args, state_dir):
-    ensure_macos("focus element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    _, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": True,
-        "include_state": True,
-    })
-
-    matches = []
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        try:
-            focused_index = int(element.get("index"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("matching accessibility element has no stable index") from exc
-        method = focus_accessibility_element_by_index(focused_index)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: focus_element\n"
-            f"Target: {target_label}\n"
-            f"Focused index: {focused_index}\n"
-            f"Method: {method}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"focused element {target_label}")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    return _run_indexed_element_action(
+        args, state_dir,
+        macos_action="focus element", action_name="focus_element",
+        index_label="Focused index", display_verb="focused element",
+        runner=focus_accessibility_element_by_index,
+        include_state=True,
+    )
 
 
 def perform_element_action(args, state_dir):
-    ensure_macos("perform element action")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    action = str(args.get("element_action") or args.get("action") or "").strip()
-    if action not in ALLOWED_ELEMENT_ACTIONS:
-        raise RuntimeError("action is invalid")
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    _, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": True,
-        "include_actions": True,
-    })
+    def _validate_action():
+        action = str(args.get("element_action") or args.get("action") or "").strip()
+        if action not in ALLOWED_ELEMENT_ACTIONS:
+            raise RuntimeError("action is invalid")
+        return action
 
-    matches = []
-    first_without_action = None
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        element_actions = element.get("actions") if isinstance(element.get("actions"), list) else []
-        if action not in element_actions:
-            if first_without_action is None:
-                first_without_action = element
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        try:
-            matched_index = int(element.get("index"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("matching accessibility element has no stable index") from exc
-        method = perform_accessibility_element_action_by_index(matched_index, action)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: perform_element_action\n"
-            f"Target: {target_label}\n"
-            f"Action: {action}\n"
-            f"Matched index: {matched_index}\n"
-            f"Method: {method}\n"
-            f"Available actions: {', '.join(element_actions) if element_actions else '(none)'}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"performed {action} on element {target_label}")
-    if first_without_action is not None:
-        raise RuntimeError(f"matching accessibility element does not advertise {action}")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    resolved = _resolve_element_target(
+        args,
+        "perform element action",
+        before_filter=_validate_action,
+        after_filter=lambda: int_arg(args, "wait_after_ms", 500, 0, 5000),
+        include_actions=True,
+        need_index=True,
+        required_action=True,
+    )
+    target_label = resolved["target_label"]
+    action = resolved["before"]
+    matched_index, element_actions = resolved["extra"]
+    method = perform_accessibility_element_action_by_index(matched_index, action)
+    _sleep_ms(resolved["after"])
+    text = (
+        "Computer action: perform_element_action\n"
+        f"Target: {target_label}\n"
+        f"Action: {action}\n"
+        f"Matched index: {matched_index}\n"
+        f"Method: {method}\n"
+        f"Available actions: {', '.join(element_actions) if element_actions else '(none)'}\n"
+        f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"performed {action} on element {target_label}")
 
 
 def set_element_value(args, state_dir):
-    ensure_macos("set element value")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    value = args.get("value")
-    if not isinstance(value, str):
-        raise RuntimeError("value is required")
-    if len(value) > 10000:
-        raise RuntimeError("value must be <= 10000 characters")
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    press_enter = bool_arg(args, "press_enter", False)
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
-
-    matches = []
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        try:
-            matched_index = int(element.get("index"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("matching accessibility element has no stable index") from exc
-        method = set_accessibility_element_value_by_index(matched_index, value, press_enter=press_enter)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: set_element_value\n"
-            f"Target: {target_label}\n"
-            f"Matched index: {matched_index}\n"
-            f"Value characters: {len(value)}\n"
-            f"Press enter: {press_enter}\n"
-            f"Method: {method}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"set element value {target_label}")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    resolved = _resolve_element_target(
+        args,
+        "set element value",
+        before_filter=lambda: _required_text_arg(args, "value", 10000),
+        after_filter=lambda: {
+            "wait_after_ms": int_arg(args, "wait_after_ms", 500, 0, 5000),
+            "press_enter": bool_arg(args, "press_enter", False),
+        },
+        need_index=True,
+    )
+    target_label = resolved["target_label"]
+    value = resolved["before"]
+    opts = resolved["after"]
+    matched_index = resolved["extra"]
+    method = set_accessibility_element_value_by_index(matched_index, value, press_enter=opts["press_enter"])
+    _sleep_ms(opts["wait_after_ms"])
+    text = (
+        "Computer action: set_element_value\n"
+        f"Target: {target_label}\n"
+        f"Matched index: {matched_index}\n"
+        f"Value characters: {len(value)}\n"
+        f"Press enter: {opts['press_enter']}\n"
+        f"Method: {method}\n"
+        f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"set element value {target_label}")
 
 
 def move_to_element(args, state_dir):
-    ensure_macos("move to element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
-    offset_x = element_offset(args, "offset_x")
-    offset_y = element_offset(args, "offset_y")
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
-
-    matches = []
-    unbounded = None
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        point = element_point(element, offset_x, offset_y)
-        if point is None:
-            if unbounded is None:
-                unbounded = element
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        x, y = point
-        post_mouse(app_services(), 5, CGPoint(x, y), 0)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: move_to_element\n"
-            f"Target: {target_label}\n"
-            f"Moved: {x:g},{y:g}\n"
-            f"Offset: {offset_x:g},{offset_y:g}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"moved to element {target_label}")
-    if unbounded is not None:
-        raise RuntimeError("matching accessibility element has no bounds")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    resolved = _resolve_element_target(
+        args,
+        "move to element",
+        after_filter=lambda: {
+            "wait_after_ms": int_arg(args, "wait_after_ms", 250, 0, 5000),
+            "offset_x": element_offset(args, "offset_x"),
+            "offset_y": element_offset(args, "offset_y"),
+        },
+        need_point=True,
+    )
+    opts = resolved["after"]
+    target_label = resolved["target_label"]
+    x, y = resolved["extra"]
+    post_mouse(app_services(), 5, CGPoint(x, y), 0)
+    _sleep_ms(opts["wait_after_ms"])
+    text = (
+        "Computer action: move_to_element\n"
+        f"Target: {target_label}\n"
+        f"Moved: {x:g},{y:g}\n"
+        f"Offset: {opts['offset_x']:g},{opts['offset_y']:g}\n"
+        f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"moved to element {target_label}")
 
 
 def type_element(args, state_dir):
-    ensure_macos("type element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    text_value = args.get("text")
-    if not isinstance(text_value, str):
-        raise RuntimeError("text is required")
-    if len(text_value) > 10000:
-        raise RuntimeError("text must be <= 10000 characters")
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    paste_settle_ms = int_arg(args, "paste_settle_ms", DEFAULT_PASTE_SETTLE_MS, 0, 2000)
-    offset_x = element_offset(args, "offset_x")
-    offset_y = element_offset(args, "offset_y")
-    paste = bool_arg(args, "paste", True)
-    clear = bool_arg(args, "clear", True)
-    press_enter = bool_arg(args, "press_enter", False)
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
+    resolved = _resolve_element_target(
+        args,
+        "type element",
+        before_filter=lambda: _required_text_arg(args, "text", 10000),
+        after_filter=lambda: {
+            "wait_after_ms": int_arg(args, "wait_after_ms", 500, 0, 5000),
+            "paste_settle_ms": int_arg(args, "paste_settle_ms", DEFAULT_PASTE_SETTLE_MS, 0, 2000),
+            "offset_x": element_offset(args, "offset_x"),
+            "offset_y": element_offset(args, "offset_y"),
+            "paste": bool_arg(args, "paste", True),
+            "clear": bool_arg(args, "clear", True),
+            "press_enter": bool_arg(args, "press_enter", False),
+        },
+        need_point=True,
+    )
+    opts = resolved["after"]
+    text_value = resolved["before"]
+    target_label = resolved["target_label"]
+    x, y = resolved["extra"]
+    _, down, up = button_events("left")
+    _click_point(x, y, clicks=1, button=0, down=down, up=up)
+    _perform_text_input(
+        text_value,
+        clear=opts["clear"],
+        paste=opts["paste"],
+        paste_settle_ms=opts["paste_settle_ms"],
+        press_enter=opts["press_enter"],
+    )
+    _sleep_ms(opts["wait_after_ms"])
+    text = (
+        "Computer action: type_element\n"
+        f"Target: {target_label}\n"
+        f"Focused: {x:g},{y:g}\n"
+        f"Offset: {opts['offset_x']:g},{opts['offset_y']:g}\n"
+        f"Typed characters: {len(text_value)}\n"
+        f"Paste settle ms: {opts['paste_settle_ms']}\n"
+        f"Wait after ms: {opts['wait_after_ms']}\n"
+        f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"typed into element {target_label}")
 
-    matches = []
-    unbounded = None
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        point = element_point(element, offset_x, offset_y)
-        if point is None:
-            if unbounded is None:
-                unbounded = element
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        x, y = point
-        cg = app_services()
-        point = CGPoint(x, y)
-        _, down, up = button_events("left")
-        post_mouse(cg, down, point, 0, click_count=1)
-        post_mouse(cg, up, point, 0, click_count=1)
-        time.sleep(0.08)
-        if clear:
-            clear_focused_text()
-        if paste:
-            paste_text_with_clipboard(text_value, settle_ms=paste_settle_ms, timeout=8)
+
+def _parse_element_assertion(args):
+    query, index, target_label = _parse_element_target_query(args)
+    role = _validated_str(args, "role", 80)
+    match_mode = _match_mode_arg(args)
+    value_contains = _validated_str(args, "value_contains", 200)
+    expected_exists = bool_arg(args, "exists", True)
+    expected_state = state_expectations(args)
+    max_elements = int_arg(args, "max_elements", 120, 1, 500)
+    return {
+        "query": query,
+        "index": index,
+        "target_label": target_label,
+        "role": role,
+        "match_mode": match_mode,
+        "value_contains": value_contains,
+        "expected_exists": expected_exists,
+        "expected_state": expected_state,
+        "max_elements": max_elements,
+    }
+
+
+def _evaluate_element_assertion(spec):
+    meta, elements = accessibility_snapshot_elements({
+        "max_elements": spec["max_elements"],
+        "include_values": True,
+        "include_state": bool({"focused", "selected"} & set(spec["expected_state"].keys())),
+    })
+    target_matches = [
+        element
+        for element in elements
+        if element_matches_target(element, spec["query"], spec["index"], spec["role"], spec["match_mode"])
+    ]
+    if spec["value_contains"]:
+        needle = spec["value_contains"].lower()
+        target_matches = [
+            element for element in target_matches if needle in str(element.get("value") or "").lower()
+        ]
+    matches = [
+        element for element in target_matches if element_matches_state_expectations(element, spec["expected_state"])
+    ]
+    return meta, elements, target_matches, matches
+
+
+def _format_element_assertion_result(
+    action_name,
+    spec,
+    meta,
+    elements,
+    target_matches,
+    matches,
+    *,
+    matched,
+    attempts=None,
+    elapsed_ms=None,
+    timeout_ms=None,
+):
+    target_label = spec["target_label"]
+    expected_exists = spec["expected_exists"]
+    expected_state = spec["expected_state"]
+    frontmost = meta.get("frontmost_app") or "(unknown)"
+    front_window = meta.get("front_window") or ""
+    is_wait = attempts is not None
+    if matched:
+        state = ("appeared" if expected_exists else "disappeared") if is_wait else ("exists" if expected_exists else "does not exist")
+        lines = [
+            f"Computer action: {action_name}",
+            f"Target: {target_label}",
+            f"Expected exists: {str(expected_exists).lower()}",
+            f"Expected state: {json.dumps(expected_state, ensure_ascii=False)}",
+            f"State: {state}",
+        ]
+        if is_wait:
+            lines.extend([f"Attempts: {attempts}", f"Elapsed ms: {elapsed_ms}"])
+        lines.extend([
+            f"Target match count: {len(target_matches)}",
+            f"Match count: {len(matches)}",
+            f"Frontmost app: {frontmost}",
+            f"Front window: {front_window}",
+            f"Matches: {json.dumps(matches[:10], ensure_ascii=False)}",
+        ])
+        display_verb = "waited for element" if is_wait else "asserted element"
+        return ok("\n".join(lines), f"{display_verb} {target_label}")
+
+    fail_display = "element wait timed out" if is_wait else "element assertion failed"
+    lines = [f"Computer action: {action_name}"]
+    if expected_exists:
+        state_clause = f" with state {json.dumps(expected_state, ensure_ascii=False)}" if expected_state else ""
+        if is_wait:
+            lines.append(f"Timed out after {timeout_ms}ms waiting for accessibility element {target_label}{state_clause} to exist.")
+            lines.append(f"Attempts: {attempts}")
         else:
-            run_osascript(f'tell application "System Events" to keystroke "{quote_applescript(text_value)}"', timeout=20)
-        if press_enter:
-            press_enter_key()
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: type_element\n"
-            f"Target: {target_label}\n"
-            f"Focused: {x:g},{y:g}\n"
-            f"Offset: {offset_x:g},{offset_y:g}\n"
-            f"Typed characters: {len(text_value)}\n"
-            f"Paste settle ms: {paste_settle_ms}\n"
-            f"Wait after ms: {wait_after_ms}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"typed into element {target_label}")
-    if unbounded is not None:
-        raise RuntimeError("matching accessibility element has no bounds")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+            lines.append(f"Assertion failed: expected accessibility element {target_label}{state_clause} to exist but found none.")
+        lines.extend([f"Frontmost app: {frontmost}", f"Front window: {front_window}"])
+        if not is_wait:
+            lines.append(f"Target matches: {json.dumps(target_matches[:10], ensure_ascii=False)}")
+        lines.append(f"Candidates: {json.dumps(candidate_summary(elements), ensure_ascii=False)}")
+        return err("\n".join(lines), fail_display)
+
+    if is_wait:
+        lines.append(f"Timed out after {timeout_ms}ms waiting for no accessibility element matching {target_label}.")
+        lines.append(f"Attempts: {attempts}")
+    else:
+        lines.append(f"Assertion failed: expected no accessibility element matching {target_label} but found {len(matches)}.")
+    lines.extend([
+        f"Frontmost app: {frontmost}",
+        f"Front window: {front_window}",
+        f"Matches: {json.dumps(matches[:10], ensure_ascii=False)}",
+    ])
+    return err("\n".join(lines), fail_display)
 
 
 def assert_element(args, state_dir):
     ensure_macos("assert element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    value_contains = str(args.get("value_contains") or "").strip()
-    if len(value_contains) > 200 or "\n" in value_contains or "\r" in value_contains:
-        raise RuntimeError("value_contains is invalid")
-    expected_exists = bool_arg(args, "exists", True)
-    expected_state = state_expectations(args)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    meta, elements = accessibility_snapshot_elements({
-        "max_elements": max_elements,
-        "include_values": True,
-        "include_state": bool({"focused", "selected"} & set(expected_state.keys())),
-    })
-
-    target_matches = [
-        element
-        for element in elements
-        if element_matches_target(element, query, index, role, match_mode)
-    ]
-    if value_contains:
-        needle = value_contains.lower()
-        target_matches = [
-            element
-            for element in target_matches
-            if needle in str(element.get("value") or "").lower()
-        ]
-    matches = [
-        element
-        for element in target_matches
-        if element_matches_state_expectations(element, expected_state)
-    ]
-
-    frontmost = meta.get("frontmost_app") or "(unknown)"
-    front_window = meta.get("front_window") or ""
-    if bool(matches) == expected_exists:
-        state = "exists" if expected_exists else "does not exist"
-        text = (
-            "Computer action: assert_element\n"
-            f"Target: {target_label}\n"
-            f"Expected exists: {str(expected_exists).lower()}\n"
-            f"Expected state: {json.dumps(expected_state, ensure_ascii=False)}\n"
-            f"State: {state}\n"
-            f"Target match count: {len(target_matches)}\n"
-            f"Match count: {len(matches)}\n"
-            f"Frontmost app: {frontmost}\n"
-            f"Front window: {front_window}\n"
-            f"Matches: {json.dumps(matches[:10], ensure_ascii=False)}"
-        )
-        return ok(text, f"asserted element {target_label}")
-
-    if expected_exists:
-        state_clause = f" with state {json.dumps(expected_state, ensure_ascii=False)}" if expected_state else ""
-        candidates = candidate_summary(elements)
-        text = (
-            "Computer action: assert_element\n"
-            f"Assertion failed: expected accessibility element {target_label}{state_clause} to exist but found none.\n"
-            f"Frontmost app: {frontmost}\n"
-            f"Front window: {front_window}\n"
-            f"Target matches: {json.dumps(target_matches[:10], ensure_ascii=False)}\n"
-            f"Candidates: {json.dumps(candidates, ensure_ascii=False)}"
-        )
-        return err(text, "element assertion failed")
-
-    text = (
-        "Computer action: assert_element\n"
-        f"Assertion failed: expected no accessibility element matching {target_label} but found {len(matches)}.\n"
-        f"Frontmost app: {frontmost}\n"
-        f"Front window: {front_window}\n"
-        f"Matches: {json.dumps(matches[:10], ensure_ascii=False)}"
+    spec = _parse_element_assertion(args)
+    meta, elements, target_matches, matches = _evaluate_element_assertion(spec)
+    return _format_element_assertion_result(
+        "assert_element", spec, meta, elements, target_matches, matches,
+        matched=bool(matches) == spec["expected_exists"],
     )
-    return err(text, "element assertion failed")
 
 
 def wait_for_element(args, state_dir):
     ensure_macos("wait for element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    value_contains = str(args.get("value_contains") or "").strip()
-    if len(value_contains) > 200 or "\n" in value_contains or "\r" in value_contains:
-        raise RuntimeError("value_contains is invalid")
-    expected_exists = bool_arg(args, "exists", True)
-    expected_state = state_expectations(args)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
+    spec = _parse_element_assertion(args)
     timeout_ms = int_arg(args, "timeout_ms", 5000, 0, 60000)
     interval_ms = int_arg(args, "interval_ms", 500, 100, 5000)
 
-    started = time.monotonic()
-    deadline = started + (timeout_ms / 1000)
-    attempts = 0
-    last_matches = []
-    last_elements = []
-    last_meta = {}
-    while True:
-        attempts += 1
-        last_meta, elements = accessibility_snapshot_elements({
-            "max_elements": max_elements,
-            "include_values": True,
-            "include_state": bool({"focused", "selected"} & set(expected_state.keys())),
-        })
-        last_elements = elements
-        target_matches = [
-            element
-            for element in elements
-            if element_matches_target(element, query, index, role, match_mode)
-        ]
-        if value_contains:
-            needle = value_contains.lower()
-            target_matches = [
-                element
-                for element in target_matches
-                if needle in str(element.get("value") or "").lower()
-            ]
-        matches = [
-            element
-            for element in target_matches
-            if element_matches_state_expectations(element, expected_state)
-        ]
-        last_matches = matches
-        if bool(matches) == expected_exists:
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            state = "appeared" if expected_exists else "disappeared"
-            text = (
-                "Computer action: wait_for_element\n"
-                f"Target: {target_label}\n"
-                f"Expected exists: {str(expected_exists).lower()}\n"
-                f"Expected state: {json.dumps(expected_state, ensure_ascii=False)}\n"
-                f"State: {state}\n"
-                f"Attempts: {attempts}\n"
-                f"Elapsed ms: {elapsed_ms}\n"
-                f"Target match count: {len(target_matches)}\n"
-                f"Match count: {len(matches)}\n"
-                f"Frontmost app: {last_meta.get('frontmost_app') or '(unknown)'}\n"
-                f"Front window: {last_meta.get('front_window') or ''}\n"
-                f"Matches: {json.dumps(matches[:10], ensure_ascii=False)}"
-            )
-            return ok(text, f"waited for element {target_label}")
-        now = time.monotonic()
-        if now >= deadline:
-            break
-        time.sleep(min(interval_ms / 1000, max(0, deadline - now)))
+    def _probe(_attempts):
+        outcome = _evaluate_element_assertion(spec)
+        return bool(outcome[3]) == spec["expected_exists"], outcome
 
-    if expected_exists:
-        state_clause = f" with state {json.dumps(expected_state, ensure_ascii=False)}" if expected_state else ""
-        text = (
-            "Computer action: wait_for_element\n"
-            f"Timed out after {timeout_ms}ms waiting for accessibility element {target_label}{state_clause} to exist.\n"
-            f"Attempts: {attempts}\n"
-            f"Frontmost app: {last_meta.get('frontmost_app') or '(unknown)'}\n"
-            f"Front window: {last_meta.get('front_window') or ''}\n"
-            f"Candidates: {json.dumps(candidate_summary(last_elements), ensure_ascii=False)}"
-        )
-        return err(text, "element wait timed out")
-
-    text = (
-        "Computer action: wait_for_element\n"
-        f"Timed out after {timeout_ms}ms waiting for no accessibility element matching {target_label}.\n"
-        f"Attempts: {attempts}\n"
-        f"Frontmost app: {last_meta.get('frontmost_app') or '(unknown)'}\n"
-        f"Front window: {last_meta.get('front_window') or ''}\n"
-        f"Matches: {json.dumps(last_matches[:10], ensure_ascii=False)}"
+    matched, (last_meta, last_elements, target_matches, last_matches), attempts, elapsed_ms = _poll_until(
+        timeout_ms, interval_ms, _probe,
     )
-    return err(text, "element wait timed out")
+    return _format_element_assertion_result(
+        "wait_for_element", spec, last_meta, last_elements, target_matches, last_matches,
+        matched=matched, attempts=attempts, elapsed_ms=elapsed_ms, timeout_ms=timeout_ms,
+    )
 
 
 def dragged_event(button):
@@ -3800,20 +3001,16 @@ def perform_mouse_drag(cg, start_x, start_y, end_x, end_y, button, down, up, dur
 
 def drag(args, state_dir):
     ensure_macos("drag")
-    start_x_key = "start_x" if args.get("start_x") is not None else "x"
-    start_y_key = "start_y" if args.get("start_y") is not None else "y"
-    start_x = coord(args, start_x_key)
-    start_y = coord(args, start_y_key)
+    start_x = coord(args, "start_x" if args.get("start_x") is not None else "x")
+    start_y = coord(args, "start_y" if args.get("start_y") is not None else "y")
     end_x = coord(args, "end_x")
     end_y = coord(args, "end_y")
     duration_ms = int_arg(args, "duration_ms", 500, 0, 10000)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     button, down, up = button_events(args.get("button"))
     modifier_flags, modifiers = mouse_modifier_flags(args.get("modifiers"))
-    cg = app_services()
-    perform_mouse_drag(cg, start_x, start_y, end_x, end_y, button, down, up, duration_ms, modifier_flags)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
+    perform_mouse_drag(app_services(), start_x, start_y, end_x, end_y, button, down, up, duration_ms, modifier_flags)
+    _sleep_ms(wait_after_ms)
     text = (
         "Computer action: drag\n"
         f"From: {start_x:g},{start_y:g}\n"
@@ -3822,17 +3019,14 @@ def drag(args, state_dir):
         f"Wait after ms: {wait_after_ms}\n"
         f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}"
     )
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, "dragged host mouse")
+    return ok(_append_screenshot(text, args, state_dir), "dragged host mouse")
 
 
 def drag_element_target(args, elements, match_mode):
     has_target_x = args.get("target_x") is not None
     has_target_y = args.get("target_y") is not None
-    has_target_offset_x = args.get("target_offset_x") is not None and args.get("target_offset_x") != ""
-    has_target_offset_y = args.get("target_offset_y") is not None and args.get("target_offset_y") != ""
+    has_target_offset_x = _has_arg(args, "target_offset_x")
+    has_target_offset_y = _has_arg(args, "target_offset_y")
     target_query = str(args.get("target_query") or "").strip()
     target_index = optional_element_index(args, "target_index")
     if has_target_x or has_target_y:
@@ -3847,53 +3041,26 @@ def drag_element_target(args, elements, match_mode):
         return target_x, target_y, None, f"{target_x:g},{target_y:g}", 0, 0
     if not target_query and target_index is None:
         raise RuntimeError("target_x/target_y or target_query/target_index is required")
-    if len(target_query) > 200 or "\n" in target_query or "\r" in target_query:
-        raise RuntimeError("target_query is invalid")
-    target_role = str(args.get("target_role") or "").strip()
-    if len(target_role) > 80 or "\n" in target_role or "\r" in target_role:
-        raise RuntimeError("target_role is invalid")
-    target_match_mode = str(args.get("target_match_mode") or match_mode).strip().lower()
-    if target_match_mode not in {"contains", "exact"}:
-        raise RuntimeError("target_match_mode must be contains/exact")
+    target_query = _validated_str(args, "target_query", 200)
+    target_role = _validated_str(args, "target_role", 80)
+    target_match_mode = _match_mode_arg(args, "target_match_mode", match_mode)
     target_occurrence = int_arg(args, "target_occurrence", 1, 1, 20)
     target_offset_x = element_offset(args, "target_offset_x")
     target_offset_y = element_offset(args, "target_offset_y")
     target_label = element_target_label(target_query, target_index)
-    seen = 0
-    unbounded = None
-    for element in elements:
-        if not element_matches_target(element, target_query, target_index, target_role, target_match_mode):
-            continue
-        point = element_point(element, target_offset_x, target_offset_y)
-        if point is None:
-            if unbounded is None:
-                unbounded = element
-            continue
-        seen += 1
-        if seen >= target_occurrence:
-            return point[0], point[1], element, target_label, target_offset_x, target_offset_y
-    if unbounded is not None:
-        raise RuntimeError(f"target accessibility element {target_label} has no bounds")
-    raise RuntimeError(f"no target accessibility element matched {target_label}")
+    element, point = _find_matching_element(
+        elements, target_query, target_index, target_role, target_match_mode, target_occurrence, target_label,
+        need_point=True, offset_x=target_offset_x, offset_y=target_offset_y,
+        no_bounds_msg=f"target accessibility element {target_label} has no bounds",
+        not_found_prefix="target ",
+    )
+    return point[0], point[1], element, target_label, target_offset_x, target_offset_y
 
 
 def drag_element(args, state_dir):
     ensure_macos("drag element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    source_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
+    query, index, source_label = _parse_element_target_query(args)
+    role, match_mode, occurrence, max_elements = _parse_element_filter_args(args)
     duration_ms = int_arg(args, "duration_ms", 500, 0, 10000)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     offset_x = element_offset(args, "offset_x")
@@ -3902,45 +3069,35 @@ def drag_element(args, state_dir):
     modifier_flags, modifiers = mouse_modifier_flags(args.get("modifiers"))
     _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
     target_x, target_y, target_element, target_label, target_offset_x, target_offset_y = drag_element_target(args, elements, match_mode)
-    matches = []
-    unbounded = None
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        point = element_point(element, offset_x, offset_y)
-        if point is None:
-            if unbounded is None:
-                unbounded = element
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        start_x, start_y = point
-        cg = app_services()
-        perform_mouse_drag(cg, start_x, start_y, target_x, target_y, button, down, up, duration_ms, modifier_flags)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
-        text = (
-            "Computer action: drag_element\n"
-            f"Source: {source_label}\n"
-            f"Target: {target_label}\n"
-            f"From: {start_x:g},{start_y:g}\n"
-            f"To: {target_x:g},{target_y:g}\n"
-            f"Source offset: {offset_x:g},{offset_y:g}\n"
-            f"Target offset: {target_offset_x:g},{target_offset_y:g}\n"
-            f"Duration ms: {duration_ms}\n"
-            f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}"
-        )
-        if target_element is not None:
-            text += f"\nMatched target element: {json.dumps(target_element, ensure_ascii=False)}"
-        if args.get("screenshot", True):
-            shot = take_screenshot({}, state_dir)
-            text += f"\nScreenshot: {shot}"
-        return ok(text, f"dragged element {source_label}")
-    if unbounded is not None:
-        raise RuntimeError("matching accessibility element has no bounds")
-    raise RuntimeError(f"no accessibility element matched {source_label}")
+    element, (start_x, start_y) = _find_matching_element(
+        elements, query, index, role, match_mode, occurrence, source_label,
+        need_point=True, offset_x=offset_x, offset_y=offset_y,
+    )
+    perform_mouse_drag(app_services(), start_x, start_y, target_x, target_y, button, down, up, duration_ms, modifier_flags)
+    _sleep_ms(wait_after_ms)
+    text = (
+        "Computer action: drag_element\n"
+        f"Source: {source_label}\n"
+        f"Target: {target_label}\n"
+        f"From: {start_x:g},{start_y:g}\n"
+        f"To: {target_x:g},{target_y:g}\n"
+        f"Source offset: {offset_x:g},{offset_y:g}\n"
+        f"Target offset: {target_offset_x:g},{target_offset_y:g}\n"
+        f"Duration ms: {duration_ms}\n"
+        f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}\n"
+        f"Matched element: {json.dumps(element, ensure_ascii=False)}"
+    )
+    if target_element is not None:
+        text += f"\nMatched target element: {json.dumps(target_element, ensure_ascii=False)}"
+    return ok(_append_screenshot(text, args, state_dir), f"dragged element {source_label}")
+
+
+def _key_event_applescript(final_key, using):
+    if final_key in KEY_CODES:
+        return f'tell application "System Events" to key code {KEY_CODES[final_key]}{using}'
+    if len(final_key) == 1 and (final_key.isalnum() or final_key in PUNCTUATION_KEYS):
+        return f'tell application "System Events" to keystroke "{quote_applescript(final_key)}"{using}'
+    raise RuntimeError("key is not supported")
 
 
 def key_script(key):
@@ -3954,11 +3111,7 @@ def key_script(key):
             raise RuntimeError("key modifier is not supported")
         modifiers.append(mapped)
     using = f" using {{{', '.join(modifiers)}}}" if modifiers else ""
-    if final_key in KEY_CODES:
-        return f'tell application "System Events" to key code {KEY_CODES[final_key]}{using}'
-    if len(final_key) == 1 and (final_key.isalnum() or final_key in PUNCTUATION_KEYS):
-        return f'tell application "System Events" to keystroke "{quote_applescript(final_key)}"{using}'
-    raise RuntimeError("key is not supported")
+    return _key_event_applescript(final_key, using)
 
 
 def press_key(args, state_dir):
@@ -3966,16 +3119,9 @@ def press_key(args, state_dir):
     key = str(args.get("key") or "").strip()
     output = run_osascript(key_script(key), timeout=8)
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    text = f"Computer action: press_key\nPressed: {key}"
-    text += f"\nWait after ms: {wait_after_ms}"
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"pressed {key}")
+    _sleep_ms(wait_after_ms)
+    text = _action_text("press_key", f"Pressed: {key}", f"Wait after ms: {wait_after_ms}", output=output)
+    return ok(_append_screenshot(text, args, state_dir), f"pressed {key}")
 
 
 def hotkey_script(key, raw_modifiers):
@@ -3984,29 +3130,9 @@ def hotkey_script(key, raw_modifiers):
         raise RuntimeError("key is required")
     if final_key in MODIFIERS:
         raise RuntimeError("key must be a non-modifier key")
-    if not isinstance(raw_modifiers, list):
-        raise RuntimeError("modifiers must be an array")
-    if len(raw_modifiers) < 1 or len(raw_modifiers) > 4:
-        raise RuntimeError("modifiers must contain 1 to 4 items")
-    modifier_labels = []
-    modifier_values = []
-    seen = set()
-    for raw_modifier in raw_modifiers:
-        canonical = normalize_modifier_name(raw_modifier)
-        mapped = MODIFIERS.get(canonical) if canonical else None
-        if mapped is None:
-            raise RuntimeError("modifier is not supported")
-        if canonical in seen:
-            continue
-        seen.add(canonical)
-        modifier_labels.append(canonical)
-        modifier_values.append(mapped)
+    modifier_labels, modifier_values = _parse_modifiers(raw_modifiers, MODIFIERS, min_count=1, max_count=4)
     using = f" using {{{', '.join(modifier_values)}}}"
-    if final_key in KEY_CODES:
-        return f'tell application "System Events" to key code {KEY_CODES[final_key]}{using}', final_key, modifier_labels
-    if len(final_key) == 1 and (final_key.isalnum() or final_key in PUNCTUATION_KEYS):
-        return f'tell application "System Events" to keystroke "{quote_applescript(final_key)}"{using}', final_key, modifier_labels
-    raise RuntimeError("key is not supported")
+    return _key_event_applescript(final_key, using), final_key, modifier_labels
 
 
 def hotkey(args, state_dir):
@@ -4024,20 +3150,11 @@ def hotkey(args, state_dir):
     script, key, modifiers = hotkey_script(raw_key, raw_modifiers)
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
     output = run_osascript(script, timeout=8)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    text = (
-        "Computer action: hotkey\n"
-        f"Key: {key}\n"
-        f"Modifiers: {', '.join(modifiers)}\n"
-        f"Wait after ms: {wait_after_ms}"
+    _sleep_ms(wait_after_ms)
+    text = _action_text(
+        "hotkey", f"Key: {key}", f"Modifiers: {', '.join(modifiers)}", f"Wait after ms: {wait_after_ms}", output=output,
     )
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"pressed hotkey {'+'.join([*modifiers, key])}")
+    return ok(_append_screenshot(text, args, state_dir), f"pressed hotkey {'+'.join([*modifiers, key])}")
 
 
 def key_state_code(key):
@@ -4062,8 +3179,7 @@ def key_state(args, state_dir, pressed):
     key_code, key = key_state_code(raw_key)
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
     post_keyboard(app_services(), key_code, pressed)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
+    _sleep_ms(wait_after_ms)
     action = "key_down" if pressed else "key_up"
     text = (
         f"Computer action: {action}\n"
@@ -4072,10 +3188,7 @@ def key_state(args, state_dir, pressed):
         f"Pressed: {str(pressed).lower()}\n"
         f"Wait after ms: {wait_after_ms}"
     )
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"{'pressed' if pressed else 'released'} key {key}")
+    return ok(_append_screenshot(text, args, state_dir), f"{'pressed' if pressed else 'released'} key {key}")
 
 
 def key_down(args, state_dir):
@@ -4088,48 +3201,27 @@ def key_up(args, state_dir):
 
 def type_text(args, state_dir):
     ensure_macos("type text")
-    text_value = args.get("text")
-    if not isinstance(text_value, str):
-        raise RuntimeError("text is required")
-    if len(text_value) > 10000:
-        raise RuntimeError("text must be <= 10000 characters")
+    text_value = _required_text_arg(args, "text", 10000)
     paste = bool_arg(args, "paste", True)
     paste_settle_ms = int_arg(args, "paste_settle_ms", DEFAULT_PASTE_SETTLE_MS, 0, 2000)
     clear = bool_arg(args, "clear", False)
     press_enter = bool_arg(args, "press_enter", False)
-    if clear:
-        clear_focused_text()
-    if paste:
-        paste_text_with_clipboard(text_value, settle_ms=paste_settle_ms, timeout=8)
-    else:
-        run_osascript(f'tell application "System Events" to keystroke "{quote_applescript(text_value)}"', timeout=20)
-    if press_enter:
-        press_enter_key()
+    _perform_text_input(text_value, clear=clear, paste=paste, paste_settle_ms=paste_settle_ms, press_enter=press_enter)
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    result = f"Computer action: type_text\nTyped characters: {len(text_value)}"
-    result += f"\nPaste settle ms: {paste_settle_ms}"
-    result += f"\nClear: {str(clear).lower()}"
-    result += f"\nPress enter: {str(press_enter).lower()}"
-    result += f"\nWait after ms: {wait_after_ms}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        result += f"\nScreenshot: {shot}"
-    return ok(result, "typed into focused app")
+    _sleep_ms(wait_after_ms)
+    result = (
+        f"Computer action: type_text\nTyped characters: {len(text_value)}"
+        f"\nPaste settle ms: {paste_settle_ms}"
+        f"\nClear: {str(clear).lower()}"
+        f"\nPress enter: {str(press_enter).lower()}"
+        f"\nWait after ms: {wait_after_ms}"
+    )
+    return ok(_append_screenshot(result, args, state_dir), "typed into focused app")
 
 
 def read_clipboard_text():
     ensure_macos("clipboard")
-    completed = subprocess.run(
-        ["pbpaste"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=_utf8_clipboard_env(),
-        check=False,
-        timeout=5,
-    )
+    completed = _run_pb_tool("pbpaste")
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip()
         raise RuntimeError(detail or f"pbpaste exited with code {completed.returncode}")
@@ -4139,16 +3231,7 @@ def read_clipboard_text():
 def write_clipboard_text(text):
     ensure_macos("clipboard")
     try:
-        subprocess.run(
-            ["pbcopy"],
-            input=text,
-            text=True,
-            encoding="utf-8",
-            env=_utf8_clipboard_env(),
-            capture_output=True,
-            check=True,
-            timeout=5,
-        )
+        _run_pb_tool("pbcopy", input_text=text, check=True)
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "").strip()
         raise RuntimeError(detail or f"pbcopy exited with code {exc.returncode}") from exc
@@ -4174,11 +3257,7 @@ def get_clipboard(args, state_dir):
 
 
 def set_clipboard(args, state_dir):
-    text_value = args.get("text")
-    if not isinstance(text_value, str):
-        raise RuntimeError("text is required")
-    if len(text_value) > 100000:
-        raise RuntimeError("text must be <= 100000 characters")
+    text_value = _required_text_arg(args, "text", 100000)
     write_clipboard_text(text_value)
     text = f"Computer action: set_clipboard\nClipboard characters: {len(text_value)}"
     return ok(text, "set host clipboard")
@@ -4193,8 +3272,7 @@ def copy_selection(args, state_dir):
     restore_error = ""
     try:
         run_osascript('tell application "System Events" to keystroke "c" using command down', timeout=8)
-        if wait_after_ms:
-            time.sleep(wait_after_ms / 1000)
+        _sleep_ms(wait_after_ms)
         selected = read_clipboard_text()
     finally:
         if restore_clipboard:
@@ -4219,9 +3297,7 @@ def clipboard_condition(args):
     expected = args.get("text")
     if not isinstance(expected, str):
         raise RuntimeError("text is required")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
+    match_mode = _match_mode_arg(args)
     if not expected and match_mode != "exact":
         raise RuntimeError("text is required unless match_mode is exact")
     expected_exists = bool_arg(args, "exists", True)
@@ -4230,9 +3306,7 @@ def clipboard_condition(args):
 
 
 def clipboard_matches(value, expected, match_mode):
-    if match_mode == "exact":
-        return value == expected
-    return expected in value
+    return value == expected if match_mode == "exact" else expected in value
 
 
 def clipboard_condition_text(action, value, output, truncated, found, expected, match_mode, expected_exists, extra=None):
@@ -4258,76 +3332,37 @@ def assert_clipboard(args, state_dir):
     found = clipboard_matches(value, expected, match_mode)
     output, truncated = clip_text(value, max_chars)
     text = clipboard_condition_text(
-        "assert_clipboard",
-        value,
-        output,
-        truncated,
-        found,
-        expected,
-        match_mode,
-        expected_exists,
+        "assert_clipboard", value, output, truncated, found, expected, match_mode, expected_exists,
     )
-    if found == expected_exists:
-        return ok(text, "asserted host clipboard")
-    return err(text, "clipboard assertion failed")
+    return ok(text, "asserted host clipboard") if found == expected_exists else err(text, "clipboard assertion failed")
 
 
 def wait_for_clipboard(args, state_dir):
     expected, match_mode, expected_exists, max_chars = clipboard_condition(args)
     timeout_ms = int_arg(args, "timeout_ms", 5000, 0, 60000)
     interval_ms = int_arg(args, "interval_ms", 250, 100, 5000)
-    started = time.monotonic()
-    deadline = started + (timeout_ms / 1000)
-    attempts = 0
-    value = ""
-    found = False
-    while True:
-        attempts += 1
+
+    def _probe(_attempts):
         value = read_clipboard_text()
         found = clipboard_matches(value, expected, match_mode)
-        if found == expected_exists:
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            output, truncated = clip_text(value, max_chars)
-            text = clipboard_condition_text(
-                "wait_for_clipboard",
-                value,
-                output,
-                truncated,
-                found,
-                expected,
-                match_mode,
-                expected_exists,
-                {"Attempts": attempts, "Elapsed ms": elapsed_ms},
-            )
-            return ok(text, "waited for host clipboard")
-        now = time.monotonic()
-        if now >= deadline:
-            break
-        time.sleep(min(interval_ms / 1000, max(0, deadline - now)))
+        return found == expected_exists, (value, found)
 
+    matched, (value, found), attempts, elapsed_ms = _poll_until(timeout_ms, interval_ms, _probe)
     output, truncated = clip_text(value, max_chars)
-    text = clipboard_condition_text(
-        "wait_for_clipboard",
-        value,
-        output,
-        truncated,
-        found,
-        expected,
-        match_mode,
-        expected_exists,
-        {"Attempts": attempts, "Timeout ms": timeout_ms, "Interval ms": interval_ms},
+    extra = (
+        {"Attempts": attempts, "Elapsed ms": elapsed_ms}
+        if matched
+        else {"Attempts": attempts, "Timeout ms": timeout_ms, "Interval ms": interval_ms}
     )
-    return err(text, "clipboard wait timed out")
+    text = clipboard_condition_text(
+        "wait_for_clipboard", value, output, truncated, found, expected, match_mode, expected_exists, extra,
+    )
+    return ok(text, "waited for host clipboard") if matched else err(text, "clipboard wait timed out")
 
 
 def scroll(args, state_dir):
     ensure_macos("scroll")
-    ax_ok, ax_detail = accessibility_permission(False)
-    if not ax_ok:
-        raise RuntimeError(
-            f"Accessibility permission required for scroll input ({ax_detail or 'not granted'}). "
-            "Grant access in System Settings > Privacy & Security > Accessibility."
-        )
+    _require_accessibility_permission("scroll input")
     has_delta = args.get("delta_x") is not None or args.get("delta_y") is not None
     dx = dy = 0
     if has_delta:
@@ -4347,16 +3382,10 @@ def scroll(args, state_dir):
     else:
         direction = str(args.get("direction") or "down").lower()
         amount = int_arg(args, "amount", 600, 1, 5000)
-        if direction == "down":
-            dy = -amount
-        elif direction == "up":
-            dy = amount
-        elif direction == "left":
-            dx = amount
-        elif direction == "right":
-            dx = -amount
-        else:
+        delta_map = {"down": (0, -amount), "up": (0, amount), "left": (amount, 0), "right": (-amount, 0)}
+        if direction not in delta_map:
             raise RuntimeError("direction must be down/up/left/right")
+        dx, dy = delta_map[direction]
     target_x = target_y = None
     if args.get("x") is not None or args.get("y") is not None:
         if args.get("x") is None or args.get("y") is None:
@@ -4369,91 +3398,38 @@ def scroll(args, state_dir):
     if target_x is not None and target_y is not None:
         post_mouse(cg, 5, CGPoint(target_x, target_y), 0)
     cg.CGEventCreateScrollWheelEvent.restype = ctypes.c_void_p
-    cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-    cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     event = cg.CGEventCreateScrollWheelEvent(None, 0, 2, int(dy), int(dx))
-    if not event:
-        raise RuntimeError("failed to create scroll event")
-    try:
-        if modifier_flags:
-            cg.CGEventSetFlags(event, modifier_flags)
-        cg.CGEventPost(0, event)
-    finally:
-        cf_release(event)
+    _post_cg_event(cg, event, "failed to create scroll event", flags=modifier_flags)
     text = f"Computer action: scroll\nDirection: {direction}\nAmount: {amount}\nDelta: {dx},{dy}"
     if target_x is not None and target_y is not None:
         text += f"\nTarget: {target_x:g},{target_y:g}"
     if modifiers:
         text += f"\nModifiers: {', '.join(modifiers)}"
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"scrolled {direction}")
+    _sleep_ms(wait_after_ms)
+    return ok(_append_screenshot(text, args, state_dir), f"scrolled {direction}")
 
 
 def scroll_element(args, state_dir):
-    ensure_macos("scroll element")
-    query = str(args.get("query") or "").strip()
-    if len(query) > 200 or "\n" in query or "\r" in query:
-        raise RuntimeError("query is invalid")
-    index = optional_element_index(args)
-    if not query and index is None:
-        raise RuntimeError("query or index is required")
-    target_label = element_target_label(query, index)
-    role = str(args.get("role") or "").strip()
-    if len(role) > 80 or "\n" in role or "\r" in role:
-        raise RuntimeError("role is invalid")
-    match_mode = str(args.get("match_mode") or "contains").strip().lower()
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_elements = int_arg(args, "max_elements", 120, 1, 500)
-    offset_x = element_offset(args, "offset_x")
-    offset_y = element_offset(args, "offset_y")
-    direction = str(args.get("direction") or "down").lower()
-    if direction not in {"down", "up", "left", "right"}:
-        raise RuntimeError("direction must be down/up/left/right")
-    amount = int_arg(args, "amount", 600, 1, 5000)
-    wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
-    mouse_modifier_flags(args.get("modifiers"))
-    _, elements = accessibility_snapshot_elements({"max_elements": max_elements, "include_values": True})
+    def _validate_scroll():
+        offset_x, offset_y = element_offset(args, "offset_x"), element_offset(args, "offset_y")
+        direction = str(args.get("direction") or "down").lower()
+        if direction not in {"down", "up", "left", "right"}:
+            raise RuntimeError("direction must be down/up/left/right")
+        amount = int_arg(args, "amount", 600, 1, 5000)
+        wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
+        mouse_modifier_flags(args.get("modifiers"))
+        return {"offset_x": offset_x, "offset_y": offset_y, "direction": direction, "amount": amount, "wait_after_ms": wait_after_ms}
 
-    matches = []
-    unbounded = None
-    for element in elements:
-        if not element_matches_target(element, query, index, role, match_mode):
-            continue
-        point = element_point(element, offset_x, offset_y)
-        if point is None:
-            if unbounded is None:
-                unbounded = element
-            continue
-        matches.append(element)
-        if len(matches) < occurrence:
-            continue
-        x, y = point
-        scroll_args = dict(args)
-        scroll_args["direction"] = direction
-        scroll_args["amount"] = amount
-        scroll_args["wait_after_ms"] = wait_after_ms
-        scroll_args["x"] = x
-        scroll_args["y"] = y
-        result = scroll(scroll_args, state_dir)
-        result["text"] = (
-            "Computer action: scroll_element\n"
-            f"Target element: {target_label}\n"
-            f"Point: {x:g},{y:g}\n"
-            f"Offset: {offset_x:g},{offset_y:g}\n"
-            f"Matched element: {json.dumps(element, ensure_ascii=False)}\n"
-            + "\n".join(str(result.get("text") or "").splitlines()[1:])
-        )
-        result["display"] = f"scrolled element {target_label}"
-        return result
-    if unbounded is not None:
-        raise RuntimeError("matching accessibility element has no bounds")
-    raise RuntimeError(f"no accessibility element matched {target_label}")
+    resolved = _resolve_element_target(args, "scroll element", after_filter=_validate_scroll, need_point=True)
+    opts, target_label, (x, y) = resolved["after"], resolved["target_label"], resolved["extra"]
+    result = scroll({**args, "direction": opts["direction"], "amount": opts["amount"], "wait_after_ms": opts["wait_after_ms"], "x": x, "y": y}, state_dir)
+    result["text"] = _prepend_result_header(
+        result,
+        f"Computer action: scroll_element\nTarget element: {target_label}\nPoint: {x:g},{y:g}\n"
+        f"Offset: {opts['offset_x']:g},{opts['offset_y']:g}\nMatched element: {json.dumps(resolved['element'], ensure_ascii=False)}",
+    )
+    result["display"] = f"scrolled element {target_label}"
+    return result
 
 
 def list_apps(args, state_dir):
@@ -4521,28 +3497,11 @@ return outputText
             break
     if not frontmost:
         frontmost = next((app["name"] for app in apps if app.get("frontmost")), "")
-    text = "Computer action: list_apps"
-    if frontmost:
-        text += f"\nFrontmost app: {frontmost}"
-    text += f"\nApps: {json.dumps(apps, ensure_ascii=False)}"
-    return ok(text, f"listed {len(apps)} apps")
+    return _format_list_result("list_apps", "Apps", apps, frontmost, "apps")
 
 
 def apps_from_list_result(listed):
-    text = str(listed.get("text") or "")
-    frontmost = ""
-    for line in text.splitlines():
-        if line.startswith("Frontmost app: "):
-            frontmost = line.split(": ", 1)[1].strip()
-            break
-    marker = "Apps: "
-    apps = []
-    if marker in text:
-        try:
-            apps = json.loads(text.split(marker, 1)[1].splitlines()[0])
-        except Exception:
-            apps = []
-    return frontmost, apps
+    return _parse_list_result(listed, "Apps: ", strip_frontmost=True)
 
 
 def app_query_parts(args):
@@ -4572,9 +3531,7 @@ def app_matches(app, app_query, bundle_query, match_mode):
 
 def app_condition_state(args, state_dir):
     app_query, bundle_query = app_query_parts(args)
-    match_mode = str(args.get("match_mode") or "contains")
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
+    match_mode = _match_mode_arg(args, normalize=False)
     expected_running = bool_arg(args, "running", True)
     visible_expected = args.get("visible")
     frontmost_expected = args.get("frontmost")
@@ -4590,67 +3547,59 @@ def app_condition_state(args, state_dir):
     found = matched is not None
     visible_actual = bool(matched.get("visible")) if matched else None
     frontmost_actual = bool(matched.get("frontmost")) if matched else None
-    visible_ok = True
-    frontmost_ok = True
-    if found and isinstance(visible_expected, bool):
-        visible_ok = visible_actual == visible_expected
-    if found and isinstance(frontmost_expected, bool):
-        frontmost_ok = frontmost_actual == frontmost_expected
+    visible_ok = visible_actual == visible_expected if found and isinstance(visible_expected, bool) else True
+    frontmost_ok = frontmost_actual == frontmost_expected if found and isinstance(frontmost_expected, bool) else True
     condition_met = found == expected_running
     if expected_running and found:
         condition_met = condition_met and visible_ok and frontmost_ok
     return {
-        "found": found,
-        "condition_met": condition_met,
-        "expected_running": expected_running,
-        "app_query": app_query,
-        "bundle_id_query": bundle_query,
-        "match_mode": match_mode,
-        "match_count": len(matches),
-        "matched_app": matched or {},
-        "frontmost_app": frontmost,
+        "found": found, "condition_met": condition_met, "expected_running": expected_running,
+        "app_query": app_query, "bundle_id_query": bundle_query, "match_mode": match_mode,
+        "match_count": len(matches), "matched_app": matched or {}, "frontmost_app": frontmost,
         "visible_expected": visible_expected if isinstance(visible_expected, bool) else None,
         "visible_actual": visible_actual,
         "frontmost_expected": frontmost_expected if isinstance(frontmost_expected, bool) else None,
-        "frontmost_actual": frontmost_actual,
-        "candidate_apps": apps[:20],
+        "frontmost_actual": frontmost_actual, "candidate_apps": apps[:20],
     }
 
 
-def assert_app(args, state_dir):
-    ensure_macos("assert app")
-    state = app_condition_state(args, state_dir)
-    text = "Computer action: assert_app\n" + json.dumps(state, ensure_ascii=False, indent=2)
-    if state.get("condition_met"):
-        return ok(text, "app condition matched")
-    raise RuntimeError("expected app condition was not met\n" + text)
+def _assert_state(macos_action, kind, state_fn, args, state_dir, prefix, *, indent=None):
+    ensure_macos(macos_action)
+    state = state_fn(args, state_dir)
+    text = prefix + json.dumps(state, ensure_ascii=False, indent=indent)
+    if not state.get("condition_met"):
+        raise RuntimeError(f"expected {kind} condition was not met\n" + text)
+    return ok(text, f"{kind} condition matched")
 
 
-def wait_for_app(args, state_dir):
-    ensure_macos("wait for app")
+def _wait_for_state(macos_action, kind, state_fn, args, state_dir, prefix, *, indent=None):
+    ensure_macos(macos_action)
     timeout_ms = int_arg(args, "timeout_ms", 5000, 0, 60000)
     interval_ms = int_arg(args, "interval_ms", 500, 100, 5000)
     started = time.monotonic()
-    deadline = started + (timeout_ms / 1000)
-    attempts = 0
-    last_state = {}
-    while True:
-        attempts += 1
-        state = app_condition_state(args, state_dir)
+
+    def _probe(attempts):
+        state = state_fn(args, state_dir)
         state["attempts"] = attempts
         state["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        last_state = state
-        if state.get("condition_met"):
-            text = "Computer action: wait_for_app\n" + json.dumps(state, ensure_ascii=False, indent=2)
-            return ok(text, "app condition matched")
-        now = time.monotonic()
-        if now >= deadline:
-            break
-        time.sleep(min(interval_ms / 1000, max(0, deadline - now)))
+        return bool(state.get("condition_met")), state
+
+    matched, last_state, _attempts, _elapsed_ms = _poll_until(timeout_ms, interval_ms, _probe)
+    if matched:
+        text = prefix + json.dumps(last_state, ensure_ascii=False, indent=indent)
+        return ok(text, f"{kind} condition matched")
     raise RuntimeError(
-        f"app condition timed out after {timeout_ms}ms\n"
+        f"{kind} condition timed out after {timeout_ms}ms\n"
         + json.dumps(last_state, ensure_ascii=False)
     )
+
+
+def assert_app(args, state_dir):
+    return _assert_state("assert app", "app", app_condition_state, args, state_dir, "Computer action: assert_app\n", indent=2)
+
+
+def wait_for_app(args, state_dir):
+    return _wait_for_state("wait for app", "app", app_condition_state, args, state_dir, "Computer action: wait_for_app\n", indent=2)
 
 
 def list_windows(args, state_dir):
@@ -4721,13 +3670,7 @@ return outputText
         if app_window_index is not None:
             item["app_window_index"] = app_window_index
         try:
-            x_text, y_text, width_text, height_text = bounds.split(",", 3)
-            item.update({
-                "x": int(float(x_text)),
-                "y": int(float(y_text)),
-                "width": int(float(width_text)),
-                "height": int(float(height_text)),
-            })
+            item.update(_parse_bounds_csv(bounds, include_center=False))
         except (TypeError, ValueError):
             item["bounds"] = bounds
         minimized = parse_optional_bool_text(minimized_text)
@@ -4739,11 +3682,7 @@ return outputText
         windows.append(item)
         if len(windows) >= limit:
             break
-    text = "Computer action: list_windows"
-    if frontmost:
-        text += f"\nFrontmost app: {frontmost}"
-    text += f"\nWindows: {json.dumps(windows, ensure_ascii=False)}"
-    return ok(text, f"listed {len(windows)} windows")
+    return _format_list_result("list_windows", "Windows", windows, frontmost, "windows")
 
 
 def parse_optional_bool_text(value):
@@ -4758,74 +3697,51 @@ def parse_optional_bool_text(value):
 def window_text_matches(value, expected, match_mode):
     haystack = re.sub(r"\s+", " ", str(value or "")).strip().casefold()
     needle = re.sub(r"\s+", " ", str(expected or "")).strip().casefold()
-    if match_mode == "exact":
-        return haystack == needle
-    return needle in haystack
+    return haystack == needle if match_mode == "exact" else needle in haystack
 
 
-def find_window_match(args, state_dir):
+def _match_windows(args, state_dir, *, validate_lengths=False):
     index = optional_int_arg(args, "index", 1, 500)
     app = str(args.get("app") or "").strip()
     title = str(args.get("title") or args.get("window") or "").strip()
     if index is None and not app and not title:
         raise RuntimeError("app, title, or index is required")
-    if len(app) > 120 or "\n" in app or "\r" in app:
-        raise RuntimeError("app is invalid")
-    if len(title) > 300 or "\n" in title or "\r" in title:
-        raise RuntimeError("title is invalid")
-    match_mode = str(args.get("match_mode") or "contains")
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
+    if validate_lengths:
+        if len(app) > 120 or "\n" in app or "\r" in app:
+            raise RuntimeError("app is invalid")
+        if len(title) > 300 or "\n" in title or "\r" in title:
+            raise RuntimeError("title is invalid")
+    match_mode = _match_mode_arg(args, normalize=False)
     occurrence = int_arg(args, "occurrence", 1, 1, 20)
     max_windows = int_arg(args, "max_windows", 50, 1, 200)
+    frontmost, windows = windows_from_list_result(list_windows({"max_windows": max_windows}, state_dir))
+    matches = [
+        window
+        for window in windows
+        if isinstance(window, dict)
+        and (index is None or int(window.get("index") or 0) == index)
+        and (not app or window_text_matches(window.get("app"), app, match_mode))
+        and (not title or window_text_matches(window.get("title"), title, match_mode))
+    ]
+    return frontmost, windows, matches, occurrence
 
-    listed = list_windows({"max_windows": max_windows}, state_dir)
-    windows_text = listed.get("text") or ""
-    marker = "Windows: "
-    windows = []
-    if marker in windows_text:
-        try:
-            windows = json.loads(windows_text.split(marker, 1)[1].splitlines()[0])
-        except Exception:
-            windows = []
-    matches = []
-    for window in windows:
-        if not isinstance(window, dict):
-            continue
-        if index is not None and int(window.get("index") or 0) != index:
-            continue
-        if app and not window_text_matches(window.get("app"), app, match_mode):
-            continue
-        if title and not window_text_matches(window.get("title"), title, match_mode):
-            continue
-        matches.append(window)
+
+def find_window_match(args, state_dir):
+    _frontmost, _windows, matches, occurrence = _match_windows(args, state_dir, validate_lengths=True)
     if len(matches) < occurrence:
         raise RuntimeError("no visible window matched app/title/index")
     return matches, matches[occurrence - 1]
 
 
 def windows_from_list_result(listed):
-    text = listed.get("text") or ""
-    frontmost = ""
-    for line in text.splitlines():
-        if line.startswith("Frontmost app: "):
-            frontmost = line.split(": ", 1)[1]
-            break
-    marker = "Windows: "
-    windows = []
-    if marker in text:
-        try:
-            windows = json.loads(text.split(marker, 1)[1].splitlines()[0])
-        except Exception:
-            windows = []
-    return frontmost, windows
+    return _parse_list_result(listed, "Windows: ", strip_frontmost=False)
 
 
 def window_bounds_state(window, args):
     keys = ("x", "y", "width", "height")
-    if not any(args.get(key) is not None and args.get(key) != "" for key in keys):
+    if not any(_has_arg(args, key) for key in keys):
         return True, {}
-    if any(args.get(key) is None or args.get(key) == "" for key in keys):
+    if any(not _has_arg(args, key) for key in keys):
         raise RuntimeError("x, y, width, and height must be provided together")
     expected = {
         "x": int(round(float_arg(args, "x", MIN_SCREEN_COORDINATE, MAX_SCREEN_COORDINATE))),
@@ -4848,113 +3764,48 @@ def window_bounds_state(window, args):
     return matched, {"expected": expected, "actual": actual, "tolerance": tolerance, "deltas": deltas}
 
 
+def _check_optional_bool_attr(matched, args, key):
+    expected = optional_bool_arg(args, key)
+    if matched is not None and isinstance(expected, bool):
+        actual = matched.get(key) if isinstance(matched.get(key), bool) else None
+        return expected, actual, actual == expected
+    return expected, None, True
+
+
 def window_condition_state(args, state_dir):
     expected_exists = bool_arg(args, "exists", True)
-    index = optional_int_arg(args, "index", 1, 500)
-    app = str(args.get("app") or "").strip()
-    title = str(args.get("title") or args.get("window") or "").strip()
-    if index is None and not app and not title:
-        raise RuntimeError("app, title, or index is required")
-    match_mode = str(args.get("match_mode") or "contains")
-    if match_mode not in {"contains", "exact"}:
-        raise RuntimeError("match_mode must be contains/exact")
-    occurrence = int_arg(args, "occurrence", 1, 1, 20)
-    max_windows = int_arg(args, "max_windows", 50, 1, 200)
-    frontmost, windows = windows_from_list_result(list_windows({"max_windows": max_windows}, state_dir))
-    matches = []
-    for window in windows:
-        if not isinstance(window, dict):
-            continue
-        if index is not None and int(window.get("index") or 0) != index:
-            continue
-        if app and not window_text_matches(window.get("app"), app, match_mode):
-            continue
-        if title and not window_text_matches(window.get("title"), title, match_mode):
-            continue
-        matches.append(window)
+    frontmost, windows, matches, occurrence = _match_windows(args, state_dir, validate_lengths=False)
     matched = matches[occurrence - 1] if len(matches) >= occurrence else None
     found = matched is not None
     focused_expected = args.get("focused")
-    focused_actual = None
-    focused_ok = True
-    if found and isinstance(focused_expected, bool):
-        focused_actual = str(matched.get("app") or "") == frontmost
-        focused_ok = focused_actual == focused_expected
-    minimized_expected = optional_bool_arg(args, "minimized")
-    minimized_actual = None
-    minimized_ok = True
-    if found and isinstance(minimized_expected, bool):
-        minimized_actual = matched.get("minimized") if isinstance(matched.get("minimized"), bool) else None
-        minimized_ok = minimized_actual == minimized_expected
-    full_screen_expected = optional_bool_arg(args, "full_screen")
-    full_screen_actual = None
-    full_screen_ok = True
-    if found and isinstance(full_screen_expected, bool):
-        full_screen_actual = matched.get("full_screen") if isinstance(matched.get("full_screen"), bool) else None
-        full_screen_ok = full_screen_actual == full_screen_expected
-    bounds_ok = True
-    bounds = {}
-    if found:
-        bounds_ok, bounds = window_bounds_state(matched, args)
-    condition_met = found == expected_exists
-    if expected_exists and found:
-        condition_met = condition_met and focused_ok and minimized_ok and full_screen_ok and bounds_ok
+    focused_actual = str(matched.get("app") or "") == frontmost if found and isinstance(focused_expected, bool) else None
+    focused_ok = focused_actual == focused_expected if found and isinstance(focused_expected, bool) else True
+    minimized_expected, minimized_actual, minimized_ok = _check_optional_bool_attr(matched, args, "minimized")
+    full_screen_expected, full_screen_actual, full_screen_ok = _check_optional_bool_attr(matched, args, "full_screen")
+    bounds_ok, bounds = window_bounds_state(matched, args) if found else (True, {})
+    condition_met = found == expected_exists and (
+        not (expected_exists and found) or (focused_ok and minimized_ok and full_screen_ok and bounds_ok)
+    )
     return {
-        "found": found,
-        "condition_met": condition_met,
-        "expected_exists": expected_exists,
-        "match_count": len(matches),
-        "matched_window": matched or {},
-        "frontmost_app": frontmost,
+        "found": found, "condition_met": condition_met, "expected_exists": expected_exists,
+        "match_count": len(matches), "matched_window": matched or {}, "frontmost_app": frontmost,
         "focused_expected": focused_expected if isinstance(focused_expected, bool) else None,
         "focused_actual": focused_actual,
-        "minimized_expected": minimized_expected,
-        "minimized_actual": minimized_actual,
-        "full_screen_expected": full_screen_expected,
-        "full_screen_actual": full_screen_actual,
-        "bounds": bounds,
-        "candidate_windows": windows[:20],
+        "minimized_expected": minimized_expected, "minimized_actual": minimized_actual,
+        "full_screen_expected": full_screen_expected, "full_screen_actual": full_screen_actual,
+        "bounds": bounds, "candidate_windows": windows[:20],
     }
 
 
 def assert_window(args, state_dir):
-    ensure_macos("assert window")
-    state = window_condition_state(args, state_dir)
-    text = "Computer action: assert_window\nWindow condition: " + json.dumps(state, ensure_ascii=False)
-    if not state.get("condition_met"):
-        raise RuntimeError("expected window condition was not met\n" + text)
-    return ok(text, "window condition matched")
+    return _assert_state("assert window", "window", window_condition_state, args, state_dir, "Computer action: assert_window\nWindow condition: ")
 
 
 def wait_for_window(args, state_dir):
-    ensure_macos("wait for window")
-    timeout_ms = int_arg(args, "timeout_ms", 5000, 0, 60000)
-    interval_ms = int_arg(args, "interval_ms", 500, 100, 5000)
-    started = time.monotonic()
-    deadline = started + (timeout_ms / 1000)
-    attempts = 0
-    last_state = {}
-    while True:
-        attempts += 1
-        state = window_condition_state(args, state_dir)
-        state["attempts"] = attempts
-        state["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        last_state = state
-        if state.get("condition_met"):
-            text = "Computer action: wait_for_window\nWindow condition: " + json.dumps(state, ensure_ascii=False)
-            return ok(text, "window condition matched")
-        now = time.monotonic()
-        if now >= deadline:
-            break
-        time.sleep(min(interval_ms / 1000, max(0, deadline - now)))
-    raise RuntimeError(
-        f"window condition timed out after {timeout_ms}ms\n"
-        + json.dumps(last_state, ensure_ascii=False)
-    )
+    return _wait_for_state("wait for window", "window", window_condition_state, args, state_dir, "Computer action: wait_for_window\nWindow condition: ")
 
 
-def focus_window(args, state_dir):
-    ensure_macos("focus window")
+def _run_window_script(args, state_dir, body_script):
     matches, matched = find_window_match(args, state_dir)
     app_name = str(matched.get("app") or "").strip()
     if not app_name:
@@ -4964,24 +3815,66 @@ def focus_window(args, state_dir):
 tell application "System Events"
     tell application process "{quote_applescript(app_name)}"
         set frontmost to true
-        try
-            perform action "AXRaise" of window {app_window_index}
-        end try
+        set targetWindow to window {app_window_index}
+{body_script}
     end tell
 end tell
 '''
-    output = run_osascript(script, timeout=12)
-    text = (
-        "Computer action: focus_window"
-        f"\nFocused window: {json.dumps(matched, ensure_ascii=False)}"
-        f"\nMatch count: {len(matches)}"
+    return matches, matched, app_name, run_osascript(script, timeout=12)
+
+
+_WINDOW_ACTION_SCRIPTS = {
+    "raise": '        perform action "AXRaise" of targetWindow\n        return "AXRaise"',
+    "minimize": '''        try
+            set value of attribute "AXMinimized" of targetWindow to true
+            return "AXMinimized=true"
+        on error minimizeError
+            try
+                perform action "AXPress" of button 2 of targetWindow
+                return "AXMinimizeButton"
+            on error buttonError
+                error minimizeError & " | minimize button failed: " & buttonError
+            end try
+        end try''',
+    "zoom": '''        try
+            perform action "AXZoomWindow" of targetWindow
+            return "AXZoomWindow"
+        on error zoomError
+            try
+                perform action "AXPress" of button 3 of targetWindow
+                return "AXZoomButton"
+            on error buttonError
+                error zoomError & " | zoom button failed: " & buttonError
+            end try
+        end try''',
+    "enter_full_screen": '        set value of attribute "AXFullScreen" of targetWindow to true\n        return "AXFullScreen=true"',
+    "exit_full_screen": '        set value of attribute "AXFullScreen" of targetWindow to false\n        return "AXFullScreen=false"',
+    "toggle_full_screen": '''        set isFullScreen to false
+        try
+            set isFullScreen to value of attribute "AXFullScreen" of targetWindow as boolean
+        end try
+        if isFullScreen then
+            set value of attribute "AXFullScreen" of targetWindow to false
+            return "AXFullScreen=false"
+        else
+            set value of attribute "AXFullScreen" of targetWindow to true
+            return "AXFullScreen=true"
+        end if''',
+}
+
+
+def focus_window(args, state_dir):
+    ensure_macos("focus window")
+    matches, matched, app_name, output = _run_window_script(
+        args, state_dir, '        try\n            perform action "AXRaise" of targetWindow\n        end try',
     )
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"focused {app_name}")
+    text = _action_text(
+        "focus_window",
+        f"Focused window: {json.dumps(matched, ensure_ascii=False)}",
+        f"Match count: {len(matches)}",
+        output=output,
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"focused {app_name}")
 
 
 def set_window_bounds(args, state_dir):
@@ -4990,37 +3883,21 @@ def set_window_bounds(args, state_dir):
     target_y = int(round(float_arg(args, "y", MIN_SCREEN_COORDINATE, MAX_SCREEN_COORDINATE)))
     width = int_arg(args, "width", 0, 1, 100000)
     height = int_arg(args, "height", 0, 1, 100000)
-    matches, matched = find_window_match(args, state_dir)
-    app_name = str(matched.get("app") or "").strip()
-    if not app_name:
-        raise RuntimeError("matched window did not include an app name")
-    app_window_index = int(matched.get("app_window_index") or 1)
-    script = f'''
-tell application "System Events"
-    tell application process "{quote_applescript(app_name)}"
-        set frontmost to true
-        set targetWindow to window {app_window_index}
-        try
-            perform action "AXRaise" of targetWindow
-        end try
-        set position of targetWindow to {{{target_x}, {target_y}}}
-        set size of targetWindow to {{{width}, {height}}}
-    end tell
-end tell
-'''
-    output = run_osascript(script, timeout=12)
-    text = (
-        "Computer action: set_window_bounds"
-        f"\nWindow: {json.dumps(matched, ensure_ascii=False)}"
-        f"\nRequested bounds: {target_x},{target_y},{width},{height}"
-        f"\nMatch count: {len(matches)}"
+    matches, matched, app_name, output = _run_window_script(
+        args,
+        state_dir,
+        '        try\n            perform action "AXRaise" of targetWindow\n        end try\n'
+        f"        set position of targetWindow to {{{target_x}, {target_y}}}\n"
+        f"        set size of targetWindow to {{{width}, {height}}}",
     )
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"set {app_name} window bounds")
+    text = _action_text(
+        "set_window_bounds",
+        f"Window: {json.dumps(matched, ensure_ascii=False)}",
+        f"Requested bounds: {target_x},{target_y},{width},{height}",
+        f"Match count: {len(matches)}",
+        output=output,
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"set {app_name} window bounds")
 
 
 def perform_window_action(args, state_dir):
@@ -5028,133 +3905,44 @@ def perform_window_action(args, state_dir):
     action = str(args.get("window_action") or args.get("action") or "").strip()
     if action not in ALLOWED_WINDOW_ACTIONS:
         raise RuntimeError("action is invalid")
-    matches, matched = find_window_match(args, state_dir)
-    app_name = str(matched.get("app") or "").strip()
-    if not app_name:
-        raise RuntimeError("matched window did not include an app name")
-    app_window_index = int(matched.get("app_window_index") or 1)
-    script = f'''
-set requestedAction to "{action}"
-tell application "System Events"
-    tell application process "{quote_applescript(app_name)}"
-        set frontmost to true
-        set targetWindow to window {app_window_index}
-        if requestedAction is "raise" then
-            perform action "AXRaise" of targetWindow
-            return "AXRaise"
-        else if requestedAction is "minimize" then
-            try
-                set value of attribute "AXMinimized" of targetWindow to true
-                return "AXMinimized=true"
-            on error minimizeError
-                try
-                    perform action "AXPress" of button 2 of targetWindow
-                    return "AXMinimizeButton"
-                on error buttonError
-                    error minimizeError & " | minimize button failed: " & buttonError
-                end try
-            end try
-        else if requestedAction is "zoom" then
-            try
-                perform action "AXZoomWindow" of targetWindow
-                return "AXZoomWindow"
-            on error zoomError
-                try
-                    perform action "AXPress" of button 3 of targetWindow
-                    return "AXZoomButton"
-                on error buttonError
-                    error zoomError & " | zoom button failed: " & buttonError
-                end try
-            end try
-        else if requestedAction is "enter_full_screen" then
-            set value of attribute "AXFullScreen" of targetWindow to true
-            return "AXFullScreen=true"
-        else if requestedAction is "exit_full_screen" then
-            set value of attribute "AXFullScreen" of targetWindow to false
-            return "AXFullScreen=false"
-        else if requestedAction is "toggle_full_screen" then
-            set isFullScreen to false
-            try
-                set isFullScreen to value of attribute "AXFullScreen" of targetWindow as boolean
-            end try
-            if isFullScreen then
-                set value of attribute "AXFullScreen" of targetWindow to false
-                return "AXFullScreen=false"
-            else
-                set value of attribute "AXFullScreen" of targetWindow to true
-                return "AXFullScreen=true"
-            end if
-        end if
-    end tell
-end tell
-error "unsupported window action"
-'''
-    method = run_osascript(script, timeout=12).strip() or action
+    matches, matched, app_name, raw_output = _run_window_script(args, state_dir, _WINDOW_ACTION_SCRIPTS[action])
+    method = raw_output.strip() or action
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    text = (
-        "Computer action: perform_window_action"
-        f"\nAction: {action}"
-        f"\nMethod: {method}"
-        f"\nWindow: {json.dumps(matched, ensure_ascii=False)}"
-        f"\nMatch count: {len(matches)}"
-        f"\nWait after ms: {wait_after_ms}"
+    _sleep_ms(wait_after_ms)
+    text = _action_text(
+        "perform_window_action",
+        f"Action: {action}",
+        f"Method: {method}",
+        f"Window: {json.dumps(matched, ensure_ascii=False)}",
+        f"Match count: {len(matches)}",
+        f"Wait after ms: {wait_after_ms}",
     )
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"performed {action} on {app_name} window")
+    return ok(_append_screenshot(text, args, state_dir), f"performed {action} on {app_name} window")
 
 
 def close_window(args, state_dir):
     ensure_macos("close window")
-    matches, matched = find_window_match(args, state_dir)
-    app_name = str(matched.get("app") or "").strip()
-    if not app_name:
-        raise RuntimeError("matched window did not include an app name")
-    app_window_index = int(matched.get("app_window_index") or 1)
-    script = f'''
-tell application "System Events"
-    tell application process "{quote_applescript(app_name)}"
-        set frontmost to true
-        set targetWindow to window {app_window_index}
-        try
-            perform action "AXRaise" of targetWindow
-        end try
-        try
-            perform action "AXClose" of targetWindow
-        on error
-            perform action "AXPress" of button 1 of targetWindow
-        end try
-    end tell
-end tell
-'''
-    output = run_osascript(script, timeout=12)
-    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    text = (
-        "Computer action: close_window"
-        f"\nClosed window: {json.dumps(matched, ensure_ascii=False)}"
-        f"\nMatch count: {len(matches)}"
-        f"\nWait after ms: {wait_after_ms}"
+    matches, matched, app_name, output = _run_window_script(
+        args,
+        state_dir,
+        '        try\n            perform action "AXRaise" of targetWindow\n        end try\n'
+        '        try\n            perform action "AXClose" of targetWindow\n'
+        '        on error\n            perform action "AXPress" of button 1 of targetWindow\n        end try',
     )
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"closed {app_name} window")
+    wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
+    _sleep_ms(wait_after_ms)
+    text = _action_text(
+        "close_window",
+        f"Closed window: {json.dumps(matched, ensure_ascii=False)}",
+        f"Match count: {len(matches)}",
+        f"Wait after ms: {wait_after_ms}",
+        output=output,
+    )
+    return ok(_append_screenshot(text, args, state_dir), f"closed {app_name} window")
 
 
 def computer_app_name(args):
-    app_name = str(args.get("app") or "").strip()
-    if not app_name:
-        raise RuntimeError("app is required")
-    if len(app_name) > 120 or "\n" in app_name or "\r" in app_name:
-        raise RuntimeError("app is invalid")
-    return app_name
+    return _validated_str(args, "app", 120, required=True)
 
 
 def menu_path_arg(args):
@@ -5331,26 +4119,16 @@ tell application "System Events"
 end tell
 '''
     output = run_osascript(script, timeout=12)
-    text = f"Computer action: select_menu\nApp: {app_name}\nMenu path: {' > '.join(menu_path)}"
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"selected {' > '.join(menu_path)}")
+    text = _action_text("select_menu", f"App: {app_name}", f"Menu path: {' > '.join(menu_path)}", output=output)
+    return ok(_append_screenshot(text, args, state_dir), f"selected {' > '.join(menu_path)}")
 
 
 def activate_app(args, state_dir):
     ensure_macos("activate app")
     app_name = computer_app_name(args)
     output = run_osascript(f"tell {target_expression(app_name)} to activate", timeout=12)
-    text = f"Computer action: activate_app\nActivated: {app_name}"
-    if output:
-        text += f"\nOutput: {output}"
-    if args.get("screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"activated {app_name}")
+    text = _action_text("activate_app", f"Activated: {app_name}", output=output)
+    return ok(_append_screenshot(text, args, state_dir), f"activated {app_name}")
 
 
 def quit_app(args, state_dir):
@@ -5358,15 +4136,16 @@ def quit_app(args, state_dir):
     app_name = computer_app_name(args)
     output = run_osascript(f"tell {target_expression(app_name)} to quit", timeout=12)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
-    text = f"Computer action: quit_app\nQuit requested: {app_name}\nWait after ms: {wait_after_ms}"
-    if output:
-        text += f"\nOutput: {output}"
-    if bool_arg(args, "screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"quit requested for {app_name}")
+    _sleep_ms(wait_after_ms)
+    text = _action_text("quit_app", f"Quit requested: {app_name}", f"Wait after ms: {wait_after_ms}", output=output)
+    return ok(_append_screenshot(text, args, state_dir, use_bool_arg=True), f"quit requested for {app_name}")
+
+
+def _parse_url_field(parsed, attr, prefix, label):
+    try:
+        return getattr(parsed, attr)
+    except ValueError as exc:
+        raise RuntimeError(f"{prefix} {label} is invalid: {exc}")
 
 
 def open_item_target(args):
@@ -5383,16 +4162,9 @@ def open_item_target(args):
         if scheme == "file":
             if parsed.username or parsed.password:
                 raise RuntimeError("file URL credentials are not allowed")
-            try:
-                port = parsed.port
-            except ValueError as exc:
-                raise RuntimeError(f"file URL port is invalid: {exc}")
-            if port is not None:
+            if _parse_url_field(parsed, "port", "file URL", "port") is not None:
                 raise RuntimeError("file URL port is not allowed")
-            try:
-                host = (parsed.hostname or "").lower()
-            except ValueError as exc:
-                raise RuntimeError(f"file URL host is invalid: {exc}")
+            host = (_parse_url_field(parsed, "hostname", "file URL", "host") or "").lower()
             if host and host != "localhost":
                 raise RuntimeError("file URL host must be localhost")
             if parsed.params or parsed.query or parsed.fragment:
@@ -5405,18 +4177,11 @@ def open_item_target(args):
             return {"input": target, "value": str(path), "kind": "path", "scheme": "file", "exists": path.exists()}
         if any(ch.isspace() for ch in target):
             raise RuntimeError("target URL cannot contain whitespace")
-        try:
-            hostname = parsed.hostname
-        except ValueError as exc:
-            raise RuntimeError(f"target URL host is invalid: {exc}")
-        if not hostname:
+        if not _parse_url_field(parsed, "hostname", "target URL", "host"):
             raise RuntimeError("target URL host is required")
         if parsed.username or parsed.password:
             raise RuntimeError("target URL credentials are not allowed")
-        try:
-            parsed.port
-        except ValueError as exc:
-            raise RuntimeError(f"target URL port is invalid: {exc}")
+        _parse_url_field(parsed, "port", "target URL", "port")
         return {"input": target, "value": target, "kind": "url", "scheme": scheme}
     path = Path(target).expanduser()
     return {"input": target, "value": str(path), "kind": "path", "scheme": "", "exists": path.exists()}
@@ -5449,24 +4214,12 @@ def open_item(args, state_dir):
         raise RuntimeError("reveal requires a file or directory path")
     if reveal and app_name:
         raise RuntimeError("reveal cannot be combined with app")
-    command = ["open"]
-    if reveal:
-        command.append("-R")
-    else:
-        command.extend(open_app_args(app_name))
-    command.append(str(target["value"]))
-    completed = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
+    command = ["open", *(["-R"] if reveal else open_app_args(app_name)), str(target["value"])]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
     if completed.returncode != 0:
         raise RuntimeError((completed.stderr or completed.stdout or "open failed").strip())
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    if wait_after_ms:
-        time.sleep(wait_after_ms / 1000)
+    _sleep_ms(wait_after_ms)
     details = {
         "target": target["input"],
         "resolved_target": target["value"],
@@ -5479,143 +4232,7 @@ def open_item(args, state_dir):
     if "exists" in target:
         details["exists"] = bool(target.get("exists"))
     text = "Computer action: open_item\n" + json.dumps(details, ensure_ascii=False, indent=2)
-    if bool_arg(args, "screenshot", True):
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return ok(text, f"opened {target['input']}")
-
-
-def handle(payload):
-    action = str(payload.get("action") or "")
-    args = payload.get("args") or {}
-    state_dir = str(payload.get("state_dir") or tempfile.gettempdir())
-    if action == "computer_status":
-        return computer_status()
-    if action == "computer_observe":
-        return observe(args, state_dir)
-    if action == "computer_list_displays":
-        return list_displays(args, state_dir)
-    if action == "computer_screenshot":
-        return screenshot_result(args, state_dir)
-    if action == "computer_screenshot_element":
-        return screenshot_element(args, state_dir)
-    if action == "computer_screenshot_window":
-        return screenshot_window(args, state_dir)
-    if action == "computer_zoom":
-        return zoom_region(args, state_dir)
-    if action == "computer_read_text":
-        return read_text(args, state_dir)
-    if action == "computer_find_text":
-        return find_text(args, state_dir)
-    if action == "computer_move_to_text":
-        return move_to_text(args, state_dir)
-    if action == "computer_click_text":
-        return click_text(args, state_dir)
-    if action == "computer_select_text":
-        return select_text(args, state_dir)
-    if action == "computer_assert_text":
-        return assert_text(args, state_dir)
-    if action == "computer_wait_for_text":
-        return wait_for_text(args, state_dir)
-    if action == "computer_wait":
-        return wait_for_desktop(args, state_dir)
-    if action == "computer_accessibility_snapshot":
-        return accessibility_snapshot(args, state_dir)
-    if action == "computer_element_at":
-        return element_at(args, state_dir)
-    if action == "computer_press_at":
-        return press_at(args, state_dir)
-    if action == "computer_type_at":
-        return type_at(args, state_dir)
-    if action == "computer_scroll_at":
-        return scroll_at(args, state_dir)
-    if action == "computer_move_to_element":
-        return move_to_element(args, state_dir)
-    if action == "computer_click_element":
-        return click_element(args, state_dir)
-    if action == "computer_press_element":
-        return press_element(args, state_dir)
-    if action == "computer_focus_element":
-        return focus_element(args, state_dir)
-    if action == "computer_perform_element_action":
-        return perform_element_action(args, state_dir)
-    if action == "computer_type_element":
-        return type_element(args, state_dir)
-    if action == "computer_set_element_value":
-        return set_element_value(args, state_dir)
-    if action == "computer_assert_element":
-        return assert_element(args, state_dir)
-    if action == "computer_wait_for_element":
-        return wait_for_element(args, state_dir)
-    if action == "computer_get_position":
-        return get_position(args, state_dir)
-    if action == "computer_move_mouse":
-        return move_mouse(args, state_dir)
-    if action == "computer_mouse_down":
-        return mouse_down(args, state_dir)
-    if action == "computer_mouse_up":
-        return mouse_up(args, state_dir)
-    if action == "computer_click":
-        return click(args, state_dir)
-    if action == "computer_drag":
-        return drag(args, state_dir)
-    if action == "computer_drag_element":
-        return drag_element(args, state_dir)
-    if action == "computer_type_text":
-        return type_text(args, state_dir)
-    if action == "computer_get_clipboard":
-        return get_clipboard(args, state_dir)
-    if action == "computer_set_clipboard":
-        return set_clipboard(args, state_dir)
-    if action == "computer_copy_selection":
-        return copy_selection(args, state_dir)
-    if action == "computer_assert_clipboard":
-        return assert_clipboard(args, state_dir)
-    if action == "computer_wait_for_clipboard":
-        return wait_for_clipboard(args, state_dir)
-    if action == "computer_press_key":
-        return press_key(args, state_dir)
-    if action == "computer_hotkey":
-        return hotkey(args, state_dir)
-    if action == "computer_key_down":
-        return key_down(args, state_dir)
-    if action == "computer_key_up":
-        return key_up(args, state_dir)
-    if action == "computer_scroll":
-        return scroll(args, state_dir)
-    if action == "computer_scroll_element":
-        return scroll_element(args, state_dir)
-    if action == "computer_list_apps":
-        return list_apps(args, state_dir)
-    if action == "computer_assert_app":
-        return assert_app(args, state_dir)
-    if action == "computer_wait_for_app":
-        return wait_for_app(args, state_dir)
-    if action == "computer_list_windows":
-        return list_windows(args, state_dir)
-    if action == "computer_focus_window":
-        return focus_window(args, state_dir)
-    if action == "computer_set_window_bounds":
-        return set_window_bounds(args, state_dir)
-    if action == "computer_perform_window_action":
-        return perform_window_action(args, state_dir)
-    if action == "computer_close_window":
-        return close_window(args, state_dir)
-    if action == "computer_assert_window":
-        return assert_window(args, state_dir)
-    if action == "computer_wait_for_window":
-        return wait_for_window(args, state_dir)
-    if action == "computer_list_menus":
-        return list_menus(args, state_dir)
-    if action == "computer_select_menu":
-        return select_menu(args, state_dir)
-    if action == "computer_activate_app":
-        return activate_app(args, state_dir)
-    if action == "computer_quit_app":
-        return quit_app(args, state_dir)
-    if action == "computer_open_item":
-        return open_item(args, state_dir)
-    raise RuntimeError(f"unknown computer action: {action}")
+    return ok(_append_screenshot(text, args, state_dir, use_bool_arg=True), f"opened {target['input']}")
 
 
 def zoom_region(args, state_dir):
@@ -5633,10 +4250,7 @@ def zoom_region(args, state_dir):
         return err("zoom is currently supported on macOS")
     sc_ok, sc_detail = screen_capture_permission(False)
     if not sc_ok:
-        return err(
-            f"Screen Recording permission required for zoom ({sc_detail or 'not granted'}). "
-            "Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
-        )
+        return err(_screen_recording_error_message("zoom", sc_detail))
     out_dir = Path(state_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"computer-zoom-{int(time.time() * 1000)}.png"
@@ -5656,6 +4270,30 @@ def zoom_region(args, state_dir):
         "origin_x": float(x),
         "origin_y": float(y),
     }
+
+
+_ACTION_ALIASES = {
+    "screenshot": screenshot_result,
+    "zoom": zoom_region,
+    "wait": wait_for_desktop,
+}
+_ACTION_HANDLERS = {
+    f"computer_{name}": _ACTION_ALIASES.get(name) or globals()[name]
+    for name in COMPUTER_ACTIONS
+    if name != "status"
+}
+
+
+def handle(payload):
+    action = str(payload.get("action") or "")
+    args = payload.get("args") or {}
+    state_dir = str(payload.get("state_dir") or tempfile.gettempdir())
+    if action == "computer_status":
+        return computer_status()
+    handler = _ACTION_HANDLERS.get(action)
+    if handler is not None:
+        return handler(args, state_dir)
+    raise RuntimeError(f"unknown computer action: {action}")
 
 
 def _extract_screenshot_path_from_result(result):
@@ -5684,12 +4322,7 @@ def dispatch_with_post_observe(payload):
         if "logical_width" not in result:
             details = screen_details()
             if details:
-                result["logical_width"] = float(details.get("width") or details.get("coordinate_width") or 0)
-                result["logical_height"] = float(details.get("height") or details.get("coordinate_height") or 0)
-                result["origin_x"] = float(details.get("origin_x") or details.get("coordinate_x") or 0)
-                result["origin_y"] = float(details.get("origin_y") or details.get("coordinate_y") or 0)
-                if details.get("backing_scale"):
-                    result["backing_scale"] = float(details["backing_scale"])
+                _apply_screen_rect_metadata(result, details, always_scale=False)
     include_shot = bool(args.get("include_screenshot"))
     if (
         include_shot
@@ -5716,26 +4349,10 @@ def dispatch_with_post_observe(payload):
     return result
 
 
-if "--serve" in sys.argv[1:]:
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        req_id = None
-        try:
-            payload = json.loads(line)
-            if isinstance(payload, dict):
-                req_id = payload.get("req_id")
-            result = dispatch_with_post_observe(payload)
-        except Exception as exc:
-            result = err(f"Computer tool failed: {exc}")
-        if req_id is not None and isinstance(result, dict):
-            result["req_id"] = req_id
-        print(json.dumps(result, ensure_ascii=False), flush=True)
-else:
+def _process_request_text(raw_text):
     req_id = None
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(raw_text)
         if isinstance(payload, dict):
             req_id = payload.get("req_id")
         result = dispatch_with_post_observe(payload)
@@ -5744,3 +4361,13 @@ else:
     if req_id is not None and isinstance(result, dict):
         result["req_id"] = req_id
     print(json.dumps(result, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    if "--serve" in sys.argv[1:]:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if line:
+                _process_request_text(line)
+    else:
+        _process_request_text(sys.stdin.read() or "{}")

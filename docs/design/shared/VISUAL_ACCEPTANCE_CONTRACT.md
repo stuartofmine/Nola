@@ -6,8 +6,7 @@ Visual acceptance is a product contract, not a screenshot-generation side
 effect. A build, event replay, or generated PNG does not prove that an
 interface is visually correct.
 
-The [current Nola prototype](../prototype/README.md) is
-the accepted visual direction and has its own [prototype validation record](../prototype/docs/VALIDATION.md).
+The accepted visual direction is defined in [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) and `shared/design-tokens/tokens.json` (the static prototype has been retired).
 Those local-demo checks do not satisfy this production application-window
 contract. For implementation status, compare the prototype's feature matrix
 with the actual source and retain the lifecycle evidence below.

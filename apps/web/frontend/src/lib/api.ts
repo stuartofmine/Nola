@@ -329,6 +329,10 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     return value as T;
 }
 
+export function isAbortError(cause: unknown): boolean {
+    return (cause instanceof DOMException || cause instanceof Error) && cause.name === 'AbortError';
+}
+
 export function errorMessage(error: unknown): string {
     const canonical = parseCanonicalError(error);
     if (canonical) return canonical.user_message;

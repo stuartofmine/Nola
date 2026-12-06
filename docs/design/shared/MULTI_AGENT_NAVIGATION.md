@@ -2,7 +2,7 @@
 
 # 主会话、专家与任务导航
 
-状态：当前产品与执行合同。主 Agent（Nola）是唯一与用户交流的入口，专家是由主 Agent 调度的叶子 Task。视觉规则见[对话规范](CONVERSATION_UI_DESIGN.md)、[检查器规范](CONVERSATION_INSPECTOR.md)与[原型视觉规范](../prototype/docs/DESIGN-SPEC.md)；执行边界见[专家与 subagent 执行](../../architecture/模块/10-Goal任务与子代理/EXPERT_SUBAGENT_EXECUTION.md)。原型合成数据与实际平台、真实模型验收分别记录。
+状态：当前产品与执行合同。主 Agent（Nola）是唯一与用户交流的入口，专家是由主 Agent 调度的叶子 Task。视觉规则见[对话规范](CONVERSATION_UI_DESIGN.md)、[检查器规范](CONVERSATION_INSPECTOR.md)与[视觉系统](DESIGN_SYSTEM.md)；执行边界见[专家与 subagent 执行](../../architecture/模块/10-Goal任务与子代理/EXPERT_SUBAGENT_EXECUTION.md)。实际平台与真实模型验收分别记录。
 
 ## 1. 对象与所有权
 

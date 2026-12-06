@@ -1,5 +1,6 @@
 package com.nola.data.local.datastore
 
+import com.nola.core.NolaJson
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.CanonicalModelProfile
 import com.nola.domain.model.ModelParameters
@@ -18,7 +19,7 @@ import kotlinx.serialization.json.*
 class ModelParametersStore @Inject constructor(
     private val applicationRuntime: AndroidApplicationRuntime,
 ) {
-    private val json = Json { ignoreUnknownKeys = false; prettyPrint = false }
+    private val json = NolaJson.Strict
     private val revision = MutableStateFlow(0L)
 
     companion object {

@@ -1,11 +1,16 @@
 package com.nola.llm.provider
 
+import com.nola.core.NolaJson
+import com.nola.core.arr
+import com.nola.core.int
+import com.nola.core.obj
+import com.nola.core.str
 import com.nola.data.remote.applyStreamingTimeouts
-
+import com.nola.domain.model.ModelExecutionCapabilities
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelOutput
 import com.nola.domain.model.ModelParameterLimits
-import com.nola.domain.model.ModelExecutionCapabilities
+import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ModelWireProtocol
 import com.nola.domain.model.providerMessages
 import com.nola.llm.LlmClient
@@ -26,31 +31,29 @@ import io.ktor.utils.io.readUTF8Line
 import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Duration
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import javax.inject.Inject
-import javax.inject.Singleton
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlin.time.Duration
 
 private fun ModelInput.requiredToolChoice(): JsonObject? =
     userPrefs["required_tool_name"]
@@ -59,31 +62,31 @@ private fun ModelInput.requiredToolChoice(): JsonObject? =
         ?.let { requiredToolName ->
             buildJsonObject {
                 put("type", "function")
-                putJsonObject("function") {
-                    put("name", requiredToolName)
-                }
+                putJsonObject("function") { put("name", requiredToolName) }
             }
         }
 
-/** Shared by one-shot, text-stream and event-stream requests. Never silently clamp user settings. */
+/** Shared request parameter validation. Never silently clamp user settings. */
 internal fun JsonObjectBuilder.putGenerationParameters(config: OpenAiProvider.Config) {
     require(config.temperature.isFinite() && config.temperature in 0f..2f) { "Temperature must be in 0..2" }
     require(config.topP.isFinite() && config.topP in 0f..1f) { "Top P must be in 0..1" }
     require(config.topK == null || config.topK >= 1) { "Top K must be positive" }
-    require(!config.executionCapabilities.samplingRequiresNoReasoning || config.reasoningSelection?.get("value")==JsonPrimitive("none")) {
+    require(!config.executionCapabilities.samplingRequiresNoReasoning || config.reasoningSelection?.get("value") == JsonPrimitive("none")) {
         "Conditional sampling requires an explicit reasoning-effort contract unavailable in direct Chat Completions"
     }
-    require(config.executionCapabilities.samplingParameters ||
-        (config.temperature == 0.7f && config.topP == 0.9f && !config.sendTopK)) {
+    require(
+        config.executionCapabilities.samplingParameters ||
+            (config.temperature == 0.7f && config.topP == 0.9f && !config.sendTopK)
+    ) {
         "This model does not declare sampling parameter support"
     }
     if (config.executionCapabilities.samplingParameters) {
         put("temperature", config.temperature.toDouble())
         put("top_p", config.topP.toDouble())
     }
-    config.reasoningSelection?.let {selection ->
-        require(selection["kind"]==JsonPrimitive("effort")) {"Chat Completions requires an effort selection"}
-        put("reasoning_effort",selection.getValue("value"))
+    config.reasoningSelection?.let { selection ->
+        require(selection["kind"] == JsonPrimitive("effort")) { "Chat Completions requires an effort selection" }
+        put("reasoning_effort", selection.getValue("value"))
     }
     if (config.sendTopK) config.topK?.let { put("top_k", it) }
     require(config.presencePenalty.isFinite() && config.presencePenalty in -2.0..2.0)
@@ -95,8 +98,10 @@ internal fun JsonObjectBuilder.putGenerationParameters(config: OpenAiProvider.Co
     config.seed?.let { put("seed", it) }
     val stops = config.stopSequences.lines().map(String::trim).filter(String::isNotEmpty)
     if (stops.isNotEmpty()) put("stop", JsonArray(stops.map(::JsonPrimitive)))
-    put(config.executionCapabilities.chatOutputTokenField.requestKey(config.baseUrl),
-        ModelParameterLimits.validatedOutputTokens(config.maxCompletionTokens))
+    put(
+        config.executionCapabilities.chatOutputTokenField.requestKey(config.baseUrl),
+        ModelParameterLimits.validatedOutputTokens(config.maxCompletionTokens),
+    )
 }
 
 internal fun isImageInputUnsupportedError(statusCode: Int, errorBody: String): Boolean {
@@ -135,9 +140,7 @@ internal fun ModelInput.withoutImageAttachments(): ModelInput? {
         } else messages
     } else messages
     val updatedCanonical = if (canonicalMessages.isNotEmpty()) {
-        val lastUserIdx = canonicalMessages.indexOfLast {
-            it["role"]?.jsonPrimitive?.contentOrNull == "user"
-        }
+        val lastUserIdx = canonicalMessages.indexOfLast { it.str("role") == "user" }
         if (lastUserIdx >= 0) {
             canonicalMessages.mapIndexed { idx, msg ->
                 if (idx != lastUserIdx) msg else {
@@ -158,11 +161,7 @@ internal fun ModelInput.withoutImageAttachments(): ModelInput? {
             }
         } else canonicalMessages
     } else canonicalMessages
-    return copy(
-        attachments = keptAtts,
-        messages = updatedMessages,
-        canonicalMessages = updatedCanonical,
-    )
+    return copy(attachments = keptAtts, messages = updatedMessages, canonicalMessages = updatedCanonical)
 }
 
 private fun validateExecution(input: ModelInput, config: OpenAiProvider.Config) {
@@ -172,7 +171,7 @@ private fun validateExecution(input: ModelInput, config: OpenAiProvider.Config) 
     }
     if (!capabilities.toolCalls) {
         require(input.tools.isEmpty() && input.providerMessages().none { message ->
-            message["role"]?.jsonPrimitive?.contentOrNull == "tool" || message["tool_calls"] != null
+            message.str("role") == "tool" || message["tool_calls"] != null
         }) { "This model does not declare native tool-call support" }
     }
 }
@@ -204,15 +203,23 @@ class OpenAiProvider @Inject constructor(
         val reasoningSelection: JsonObject? = null,
         val reasoningSummarySupported: Boolean? = null,
     ) {
-        fun withResolvedRuntime(runtime: JsonObject?): Config = if (runtime==null) this else copy(
-            reasoningSelection=runtime["reasoning_selection"]?.takeUnless {it is kotlinx.serialization.json.JsonNull}?.jsonObject,
-            reasoningSummarySupported=runtime["model_capabilities"]?.jsonObject?.get("reasoning_summary_supported")
-                ?.let { if (it == JsonNull) null else it.jsonPrimitive.boolean })
-        fun withParameters(value: com.nola.domain.model.ModelParameters): Config = copy(
-            temperature = value.temperature, topP = value.topP, topK = value.topK,
-            sendTopK = value.topK != null, maxCompletionTokens = value.maxCompletionTokens,
-            presencePenalty = value.presencePenalty, frequencyPenalty = value.frequencyPenalty,
-            repetitionPenalty = value.repetitionPenalty, seed = value.seed, stopSequences = value.stopSequences,
+        fun withResolvedRuntime(runtime: JsonObject?): Config = if (runtime == null) this else copy(
+            reasoningSelection = runtime["reasoning_selection"]?.takeUnless { it is JsonNull }?.jsonObject,
+            reasoningSummarySupported = runtime.obj("model_capabilities")?.get("reasoning_summary_supported")
+                ?.let { if (it == JsonNull) null else it.jsonPrimitive.boolean },
+        )
+
+        fun withParameters(value: ModelParameters): Config = copy(
+            temperature = value.temperature,
+            topP = value.topP,
+            topK = value.topK,
+            sendTopK = value.topK != null,
+            maxCompletionTokens = value.maxCompletionTokens,
+            presencePenalty = value.presencePenalty,
+            frequencyPenalty = value.frequencyPenalty,
+            repetitionPenalty = value.repetitionPenalty,
+            seed = value.seed,
+            stopSequences = value.stopSequences,
         )
     }
 
@@ -221,229 +228,91 @@ class OpenAiProvider @Inject constructor(
     // The returned instance is not the mutable application-wide provider.
     internal fun clientForTurn(configuration: Config): LlmClient =
         OpenAiProvider(httpClient).apply { config = configuration }
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
     override val supportsNativeEventStream: Boolean get() = true
 
     suspend fun testConnection(baseUrl: String, apiKey: String): Int {
         val responseBody = httpClient.get(openAiModelsUrl(baseUrl)) {
-            if (apiKey.isNotBlank()) {
-                header("Authorization", "Bearer $apiKey")
-            }
+            if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
         }.body<String>()
-        val obj = json.decodeFromString<JsonObject>(responseBody)
-        return obj["data"]?.jsonArray?.size
-            ?: obj["models"]?.jsonArray?.size
-            ?: 0
+        val obj = NolaJson.Lenient.decodeFromString<JsonObject>(responseBody)
+        return obj.arr("data")?.size ?: obj.arr("models")?.size ?: 0
     }
 
     override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
-        val cfg = config ?: return ModelOutput("No model configured")
-        validateExecution(input, cfg)
-        val run: suspend () -> ModelOutput = {
-            if (cfg.wireProtocol == ModelWireProtocol.Responses) {
-                OpenAiResponsesAdapter(httpClient, cfg).summary(input)
-            } else {
-                generateChatCompletionsSummary(input, cfg)
-            }
-        }
-        return if (timeout != null) withTimeout(timeout) { run() } else run()
-    }
-
-    private suspend fun generateChatCompletionsSummary(input: ModelInput, cfg: Config): ModelOutput {
-        val messages = input.providerMessages()
-        val enableThinking = input.userPrefs["enable_thinking"] != "false"
-
-        val body = buildJsonObject {
-            put("model", cfg.model)
-            putJsonArray("messages") {
-                messages.forEach { add(it) }
-            }
-            if (input.tools.isNotEmpty()) {
-                put("tools", kotlinx.serialization.json.JsonArray(input.tools))
-                put("parallel_tool_calls", input.userPrefs["parallel_tool_calls"] == "true")
-                input.requiredToolChoice()?.let { put("tool_choice", it) }
-            }
-            put("stream", false)
-            putGenerationParameters(cfg)
-            promptCacheKeyForRequest(input, cfg)?.let { put("prompt_cache_key", it) }
-            if (!enableThinking && shouldSendDashScopeThinkingControl(cfg.baseUrl, cfg.model)) {
-                put("enable_thinking", false)
-            }
-        }
-
-        val response = httpClient.preparePost(openAiChatCompletionsUrl(cfg.baseUrl)) {
-            contentType(ContentType.Application.Json)
-            header("Authorization", "Bearer ${cfg.apiKey}")
-            setBody(ModelRequestPrivacy.redact(body, cfg.apiKey, cfg.baseUrl))
-        }.execute()
-
-        val responseBody = response.body<String>()
-        if (response.status.value !in 200..299) {
-            throw llmRequestException(response.status.value, responseBody)
-        }
-        val obj = json.decodeFromString<JsonObject>(responseBody)
-        val firstChoice = obj["choices"]?.jsonArray?.firstOrNull() as? JsonObject
-        val responseMessage = firstChoice?.get("message") as? JsonObject
-        val content = responseMessage?.get("content")?.jsonPrimitive?.contentOrNull ?: ""
-        val reasoning = responseMessage?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
-            ?: responseMessage?.get("reasoning")?.jsonPrimitive?.contentOrNull
-            ?: ""
-        val toolCalls = responseMessage?.get("tool_calls")?.jsonArray?.mapNotNull { element ->
-            val call = element as? JsonObject ?: return@mapNotNull null
-            val function = call["function"] as? JsonObject ?: return@mapNotNull null
-            val name = function["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val argumentsText = function["arguments"]?.jsonPrimitive?.contentOrNull ?: "{}"
-            val arguments = runCatching { json.parseToJsonElement(argumentsText) as? JsonObject }
-                .getOrNull() ?: JsonObject(emptyMap())
-            buildJsonObject {
-                put("id", call["id"]?.jsonPrimitive?.contentOrNull.orEmpty())
-                put("name", name)
-                put("arguments", arguments)
-            }
-        }.orEmpty()
-        val finishReason = firstChoice?.get("finish_reason")?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val usage = (obj["usage"] as? JsonObject)?.get("total_tokens")?.toString()?.toIntOrNull()
-
-        return ModelOutput(
-            text = content,
-            tokensUsed = usage,
-            finishReason = finishReason,
-            reasoning = reasoning,
-            toolCalls = toolCalls,
-        )
-    }
-
-    override fun generateSummaryStream(input: ModelInput): Flow<String> =
-        generateSummaryStreamInternal(input, allowImageFallback = true)
-
-    private fun generateSummaryStreamInternal(
-        input: ModelInput,
-        allowImageFallback: Boolean,
-    ): Flow<String> = flow<String> {
-        val cfg = config ?: return@flow
-        validateExecution(input, cfg)
-        if (CoreRemoteLlmClient.isAvailableFor(cfg)) {
-            emitAll(CoreRemoteLlmClient.streamSummaryText(input, cfg))
-            return@flow
-        }
-        if (cfg.wireProtocol == ModelWireProtocol.Responses) {
-            val enableThinking = input.userPrefs["enable_thinking"] != "false"
-            var thinkingOpen = false
-            OpenAiResponsesAdapter(httpClient, cfg).events(input).collect { event ->
+        if (config == null) return ModelOutput("No model configured")
+        val collectOutput: suspend () -> ModelOutput = {
+            val text = StringBuilder()
+            val reasoning = StringBuilder()
+            val toolStates = linkedMapOf<Int, NativeToolCallState>()
+            var usage = LlmStreamUsage()
+            var continuation: JsonObject? = null
+            var finishReason = "stop"
+            generateEventStream(input).collect { event ->
                 when (event) {
-                    is LlmStreamEvent.ReasoningDelta -> if (enableThinking && event.text.isNotEmpty()) {
-                        if (!thinkingOpen) {
-                            emit("<think>")
-                            thinkingOpen = true
+                    is LlmStreamEvent.TextDelta -> text.append(event.text)
+                    is LlmStreamEvent.ReasoningDelta -> reasoning.append(event.text)
+                    is LlmStreamEvent.ToolCallDelta -> {
+                        val state = toolStates.getOrPut(event.index) {
+                            NativeToolCallState(callId = event.callId)
                         }
-                        emit(event.text)
-                    }
-                    is LlmStreamEvent.TextDelta -> {
-                        if (thinkingOpen) {
-                            emit("</think>\n")
-                            thinkingOpen = false
+                        if (event.capabilityId.isNotEmpty()) {
+                            state.capabilityId = mergeStreamedToolName(state.capabilityId, event.capabilityId)
                         }
-                        emit(event.text)
+                        state.pendingArguments.append(event.argumentsDelta)
                     }
-                    else -> Unit
+                    is LlmStreamEvent.Usage -> usage = event.usage
+                    is LlmStreamEvent.Continuation -> continuation = event.value
+                    is LlmStreamEvent.Completed -> finishReason = event.finishReason
                 }
             }
-            if (thinkingOpen) {
-                emit("</think>\n")
+            val toolCalls = toolStates.values.map { state ->
+                val rawArgs = state.pendingArguments.toString().ifEmpty { "{}" }
+                val args = runCatching { NolaJson.Lenient.parseToJsonElement(rawArgs) as? JsonObject }
+                    .getOrNull() ?: JsonObject(emptyMap())
+                buildJsonObject {
+                    put("id", state.callId)
+                    put("name", state.capabilityId)
+                    put("arguments", args)
+                }
             }
-            return@flow
+            ModelOutput(
+                text = text.toString(),
+                tokensUsed = usage.totalTokens,
+                finishReason = finishReason,
+                reasoning = reasoning.toString(),
+                toolCalls = toolCalls,
+                providerContinuation = continuation,
+            )
         }
+        return if (timeout != null) withTimeout(timeout) { collectOutput() } else collectOutput()
+    }
 
-        val messages = input.providerMessages()
+    override fun generateSummaryStream(input: ModelInput): Flow<String> = flow {
+        if (config == null) return@flow
         val enableThinking = input.userPrefs["enable_thinking"] != "false"
-
-        val body = buildJsonObject {
-            put("model", cfg.model)
-            putJsonArray("messages") {
-                messages.forEach { add(it) }
-            }
-            if (input.tools.isNotEmpty()) {
-                put("tools", kotlinx.serialization.json.JsonArray(input.tools))
-                put("parallel_tool_calls", input.userPrefs["parallel_tool_calls"] == "true")
-                input.requiredToolChoice()?.let { put("tool_choice", it) }
-            }
-            put("stream", true)
-            putGenerationParameters(cfg)
-            promptCacheKeyForRequest(input, cfg)?.let { put("prompt_cache_key", it) }
-            if (!enableThinking && shouldSendDashScopeThinkingControl(cfg.baseUrl, cfg.model)) {
-                put("enable_thinking", false)
-            }
-        }
-
-        var fallbackInput: ModelInput? = null
-        httpClient.preparePost(openAiChatCompletionsUrl(cfg.baseUrl)) {
-            applyStreamingTimeouts(httpClient)
-            contentType(ContentType.Application.Json)
-            header("Authorization", "Bearer ${cfg.apiKey}")
-            setBody(ModelRequestPrivacy.redact(body, cfg.apiKey, cfg.baseUrl))
-        }.execute { response ->
-            if (response.status.value !in 200..299) {
-                val errorBody = response.bodyAsText()
-                if (allowImageFallback && isImageInputUnsupportedError(response.status.value, errorBody)) {
-                    fallbackInput = input.withoutImageAttachments()
-                    if (fallbackInput != null) return@execute
-                }
-                throw llmRequestException(response.status.value, errorBody)
-            }
-            val channel = response.bodyAsChannel()
-            var thinkingOpen = false
-            var sawExplicitTerminal = false
-            while (true) {
-                val line = channel.readUTF8Line() ?: break
-                if (line.startsWith("data: ")) {
-                    val payload = line.removePrefix("data: ")
-                    if (payload == "[DONE]") {
-                        sawExplicitTerminal = true
-                        break
+        var thinkingOpen = false
+        generateEventStream(input).collect { event ->
+            when (event) {
+                is LlmStreamEvent.ReasoningDelta -> if (enableThinking && event.text.isNotEmpty()) {
+                    if (!thinkingOpen) {
+                        emit("<think>")
+                        thinkingOpen = true
                     }
-                    try {
-                        val obj = json.decodeFromString<JsonObject>(payload)
-                        val choices = runCatching { obj["choices"]?.jsonArray }.getOrNull().orEmpty()
-                        if (choices.any { choice ->
-                                (choice as? JsonObject)
-                                    ?.get("finish_reason")
-                                    ?.jsonPrimitive
-                                    ?.contentOrNull
-                                    ?.isNotEmpty() == true
-                            }) {
-                            sawExplicitTerminal = true
-                        }
-                        val delta = (choices.firstOrNull() as? JsonObject)
-                            ?.get("delta") as? JsonObject
-                        val reasoning = delta?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
-                            ?: delta?.get("reasoning")?.jsonPrimitive?.contentOrNull
-                        if (enableThinking && !reasoning.isNullOrEmpty()) {
-                            if (!thinkingOpen) {
-                                emit("<think>")
-                                thinkingOpen = true
-                            }
-                            emit(reasoning)
-                        }
-                        val content = delta?.get("content")?.jsonPrimitive?.contentOrNull
-                        if (!content.isNullOrEmpty()) {
-                            if (thinkingOpen) {
-                                emit("</think>\n")
-                                thinkingOpen = false
-                            }
-                            emit(content)
-                        }
-                    } catch (_: Exception) { }
+                    emit(event.text)
                 }
+                is LlmStreamEvent.TextDelta -> {
+                    if (thinkingOpen) {
+                        emit("</think>\n")
+                        thinkingOpen = false
+                    }
+                    emit(event.text)
+                }
+                else -> Unit
             }
-            if (!sawExplicitTerminal) {
-                throw java.io.IOException("Model stream ended before an explicit completion event")
-            }
-            if (thinkingOpen) emit("</think>\n")
         }
-        fallbackInput?.let { retry ->
-            emitAll(generateSummaryStreamInternal(retry, allowImageFallback = false))
-        }
-    }.flowOn(Dispatchers.IO)
+        if (thinkingOpen) emit("</think>\n")
+    }
 
     override fun generateEventStream(input: ModelInput): Flow<LlmStreamEvent> =
         generateEventStreamInternal(input, allowImageFallback = true)
@@ -458,16 +327,12 @@ class OpenAiProvider @Inject constructor(
             emitAll(CoreRemoteLlmClient.streamEvents(input, cfg))
             return@flow
         }
-        if (cfg.wireProtocol == ModelWireProtocol.Responses) {
-            emitAll(OpenAiResponsesAdapter(httpClient, cfg).events(input))
-            return@flow
-        }
         val enableThinking = input.userPrefs["enable_thinking"] != "false"
         val body = buildJsonObject {
             put("model", cfg.model)
             putJsonArray("messages") { input.providerMessages().forEach { add(it) } }
             if (input.tools.isNotEmpty()) {
-                put("tools", kotlinx.serialization.json.JsonArray(input.tools))
+                put("tools", JsonArray(input.tools))
                 put("parallel_tool_calls", input.userPrefs["parallel_tool_calls"] == "true")
                 input.requiredToolChoice()?.let { put("tool_choice", it) }
             }
@@ -507,66 +372,54 @@ class OpenAiProvider @Inject constructor(
                     sawExplicitTerminal = true
                     break
                 }
-                val envelope = runCatching { json.decodeFromString<JsonObject>(payload) }.getOrNull() ?: continue
+                val envelope = runCatching { NolaJson.Lenient.decodeFromString<JsonObject>(payload) }.getOrNull() ?: continue
                 envelope["error"]?.let { throw IllegalStateException(it.toString()) }
-                (envelope["usage"] as? JsonObject)?.let { usage ->
-                    val promptTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull
-                    val promptTokenDetails = usage["prompt_tokens_details"] as? JsonObject
-                    val cachedInputTokens = promptTokenDetails?.get("cached_tokens")?.jsonPrimitive?.intOrNull
-                        ?: usage["cache_read_input_tokens"]?.jsonPrimitive?.intOrNull
-                    val cacheWriteInputTokens = usage["cache_creation_input_tokens"]?.jsonPrimitive?.intOrNull
-                    val completionTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull
-                    val totalTokens = usage["total_tokens"]?.jsonPrimitive?.intOrNull
-                    emit(LlmStreamEvent.Usage(LlmStreamUsage(
-                        promptTokens = promptTokens,
-                        cachedInputTokens = cachedInputTokens,
-                        cacheWriteInputTokens = cacheWriteInputTokens,
-                        completionTokens = completionTokens,
-                        totalTokens = totalTokens,
-                        reasoningTokens = (usage["completion_tokens_details"] as? JsonObject)?.get("reasoning_tokens")?.jsonPrimitive?.intOrNull,
-                    )))
+                envelope.obj("usage")?.let { usage ->
+                    emit(
+                        LlmStreamEvent.Usage(
+                            LlmStreamUsage(
+                                promptTokens = usage.int("prompt_tokens"),
+                                cachedInputTokens = usage.obj("prompt_tokens_details")?.int("cached_tokens")
+                                    ?: usage.int("cache_read_input_tokens"),
+                                cacheWriteInputTokens = usage.int("cache_creation_input_tokens"),
+                                completionTokens = usage.int("completion_tokens"),
+                                totalTokens = usage.int("total_tokens"),
+                                reasoningTokens = usage.obj("completion_tokens_details")?.int("reasoning_tokens"),
+                            )
+                        )
+                    )
                 }
-                val choices = runCatching { envelope["choices"]?.jsonArray }.getOrNull().orEmpty()
-                choices.forEach { choiceElement ->
+                envelope.arr("choices").orEmpty().forEach { choiceElement ->
                     val choice = choiceElement as? JsonObject ?: return@forEach
-                    choice["finish_reason"]?.jsonPrimitive?.contentOrNull
-                        ?.takeIf(String::isNotEmpty)?.let {
-                            finishReason = it
-                            sawExplicitTerminal = true
-                        }
-                    val delta = choice["delta"] as? JsonObject ?: return@forEach
-                    val reasoning = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
-                        ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
-                    // This is provider-emitted content, not an instruction to generate reasoning.
-                    // Core invocation policy decides whether it is projected to the user.
-                    if (!reasoning.isNullOrEmpty()) {
-                        emit(LlmStreamEvent.ReasoningDelta(reasoning))
+                    choice.str("finish_reason")?.takeIf(String::isNotEmpty)?.let {
+                        finishReason = it
+                        sawExplicitTerminal = true
                     }
-                    delta["content"]?.jsonPrimitive?.contentOrNull
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { emit(LlmStreamEvent.TextDelta(it)) }
-                    val calls = runCatching { delta["tool_calls"]?.jsonArray }.getOrNull().orEmpty()
-                    calls.forEach callsLoop@{ callElement ->
+                    val delta = choice.obj("delta") ?: return@forEach
+                    val reasoning = delta.str("reasoning_content") ?: delta.str("reasoning")
+                    if (!reasoning.isNullOrEmpty()) emit(LlmStreamEvent.ReasoningDelta(reasoning))
+                    delta.str("content")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.TextDelta(it)) }
+                    delta.arr("tool_calls").orEmpty().forEach callsLoop@{ callElement ->
                         val call = callElement as? JsonObject ?: return@callsLoop
-                        val index = call["index"]?.jsonPrimitive?.intOrNull ?: 0
-                        val upstreamId = call["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val index = call.int("index") ?: 0
+                        val upstreamId = call.str("id")?.trim().orEmpty()
                         val state = states.getOrPut(index) {
                             NativeToolCallState(callId = upstreamId.ifEmpty { "${UUID.randomUUID()}-$index" })
                         }
-                        val function = call["function"] as? JsonObject
-                        function?.get("name")?.jsonPrimitive?.contentOrNull
-                            ?.takeIf(String::isNotEmpty)?.let { name ->
-                                state.capabilityId = mergeStreamedToolName(state.capabilityId, name)
-                            }
-                        function?.get("arguments")?.jsonPrimitive?.contentOrNull
-                            ?.takeIf(String::isNotEmpty)?.let(state.pendingArguments::append)
+                        val function = call.obj("function")
+                        function?.str("name")?.takeIf(String::isNotEmpty)?.let { name ->
+                            state.capabilityId = mergeStreamedToolName(state.capabilityId, name)
+                        }
+                        function?.str("arguments")?.takeIf(String::isNotEmpty)?.let(state.pendingArguments::append)
                         if (state.capabilityId.isNotEmpty() && state.pendingArguments.isNotEmpty()) {
-                            emit(LlmStreamEvent.ToolCallDelta(
-                                index = index,
-                                callId = state.callId,
-                                capabilityId = state.capabilityId,
-                                argumentsDelta = state.pendingArguments.toString(),
-                            ))
+                            emit(
+                                LlmStreamEvent.ToolCallDelta(
+                                    index = index,
+                                    callId = state.callId,
+                                    capabilityId = state.capabilityId,
+                                    argumentsDelta = state.pendingArguments.toString(),
+                                )
+                            )
                             state.pendingArguments.clear()
                             state.didEmitArguments = true
                         }
@@ -579,19 +432,19 @@ class OpenAiProvider @Inject constructor(
             states.toSortedMap().forEach { (index, state) ->
                 check(state.capabilityId.isNotEmpty()) { "A streamed tool call had no capability name" }
                 if (state.pendingArguments.isNotEmpty() || !state.didEmitArguments) {
-                    emit(LlmStreamEvent.ToolCallDelta(
-                        index = index,
-                        callId = state.callId,
-                        capabilityId = state.capabilityId,
-                        argumentsDelta = state.pendingArguments.toString().ifEmpty { "{}" },
-                    ))
+                    emit(
+                        LlmStreamEvent.ToolCallDelta(
+                            index = index,
+                            callId = state.callId,
+                            capabilityId = state.capabilityId,
+                            argumentsDelta = state.pendingArguments.toString().ifEmpty { "{}" },
+                        )
+                    )
                 }
             }
             emit(LlmStreamEvent.Completed(finishReason))
         }
-        fallbackInput?.let { retry ->
-            emitAll(generateEventStreamInternal(retry, allowImageFallback = false))
-        }
+        fallbackInput?.let { retry -> emitAll(generateEventStreamInternal(retry, allowImageFallback = false)) }
     }.flowOn(Dispatchers.IO)
 
     override suspend fun chat(
@@ -599,17 +452,14 @@ class OpenAiProvider @Inject constructor(
         systemPrompt: String?,
         enableThinking: Boolean,
         timeout: Duration?
-    ): String {
-        val result = generateSummary(
-            ModelInput(
-                messages = listOf(mapOf("role" to "user", "content" to message)),
-                systemPrompt = systemPrompt,
-                userPrefs = mapOf("enable_thinking" to enableThinking.toString()),
-            ),
-            timeout = timeout,
-        )
-        return result.text
-    }
+    ): String = generateSummary(
+        ModelInput(
+            messages = listOf(mapOf("role" to "user", "content" to message)),
+            systemPrompt = systemPrompt,
+            userPrefs = mapOf("enable_thinking" to enableThinking.toString()),
+        ),
+        timeout = timeout,
+    ).text
 }
 
 internal fun llmRequestException(statusCode: Int, body: String): LlmRequestException =
@@ -625,22 +475,15 @@ internal fun llmRequestException(statusCode: Int, body: String): LlmRequestExcep
  * prose are deliberately ignored so routing remains a protocol decision.
  */
 internal fun openAiProviderErrorCode(body: String): String? {
-    val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+    val root = runCatching { NolaJson.Lenient.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
     val errors = listOfNotNull(root["error"], root["errors"]).flatMap { envelope ->
         runCatching { listOf(envelope.jsonObject) }.getOrElse {
-            runCatching {
-                envelope.jsonArray.mapNotNull { item ->
-                    runCatching { item.jsonObject }.getOrNull()
-                }
-            }.getOrDefault(emptyList())
+            runCatching { envelope.jsonArray.mapNotNull { runCatching { it.jsonObject }.getOrNull() } }.getOrDefault(emptyList())
         }
     }
     for (error in errors) {
         for (key in listOf("code", "type", "error_code")) {
-            val providerCode = runCatching {
-                error[key]?.jsonPrimitive?.contentOrNull
-            }.getOrNull()
-            when (providerCode?.trim()?.lowercase()) {
+            when (error.str(key)?.trim()?.lowercase()) {
                 "context_length_exceeded",
                 "context_window_exceeded",
                 "context_length_error",
@@ -686,18 +529,14 @@ internal fun promptCacheKeyForRequest(
         .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
 }
 
-private fun Char.isHexDigit(): Boolean =
-    this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+private fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
 internal fun shouldSendDashScopeThinkingControl(baseUrl: String, model: String): Boolean {
-    val host = runCatching { java.net.URI(baseUrl.trim()).host.orEmpty().lowercase() }
-        .getOrDefault("")
+    val host = runCatching { URI(baseUrl.trim()).host.orEmpty().lowercase() }.getOrDefault("")
     val normalizedModel = model.lowercase()
     return host.contains("dashscope.aliyuncs.com") && (
-        normalizedModel.contains("qwen3") ||
-            normalizedModel.contains("qwen-3") ||
-            normalizedModel.contains("qwq")
-        )
+        normalizedModel.contains("qwen3") || normalizedModel.contains("qwen-3") || normalizedModel.contains("qwq")
+    )
 }
 
 internal fun openAiChatCompletionsUrl(configuredUrl: String): String {
@@ -710,10 +549,8 @@ internal fun openAiChatCompletionsUrl(configuredUrl: String): String {
     }
 }
 
-internal fun openAiModelsUrl(configuredUrl: String): String {
-    val completionsUrl = openAiChatCompletionsUrl(configuredUrl)
-    return completionsUrl.removeSuffix("/chat/completions") + "/models"
-}
+internal fun openAiModelsUrl(configuredUrl: String): String =
+    openAiChatCompletionsUrl(configuredUrl).removeSuffix("/chat/completions") + "/models"
 
 internal fun mergeStreamedToolName(current: String, delta: String): String = when {
     current.isEmpty() -> delta

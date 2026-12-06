@@ -249,15 +249,6 @@ internal fun hostToolDisplayName(toolName: String, title: String? = null): Strin
     }
 }
 
-private fun hostToolIsRunning(status: String): Boolean {
-    return status.trim().equals("running", ignoreCase = true)
-}
-
-private fun hostToolNeedsPermission(status: String): Boolean {
-    val normalized = status.trim().lowercase()
-    return normalized == "permission_required" || normalized == "permissionrequired"
-}
-
 internal fun hostToolIsBrowserTool(toolName: String): Boolean {
     val normalized = toolName.trim()
     return normalized.startsWith("chrome_native_")
@@ -510,45 +501,6 @@ internal fun ThinkingBody(
             text = displayText,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
-        )
-    }
-}
-
-@Composable
-fun ContextUsageIndicator(
-    usagePercent: Float,
-    totalTokens: Int,
-    maxTokens: Int,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = stringResource(R.string.context),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "${totalTokens} / $maxTokens (${usagePercent.toInt()}%)",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (usagePercent > 80f)
-                    MaterialTheme.colorScheme.error
-                else
-                    MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        LinearProgressIndicator(
-            progress = { (usagePercent / 100f).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-            color = when {
-                usagePercent > 90f -> MaterialTheme.colorScheme.error
-                usagePercent > 80f -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.primary
-            }
         )
     }
 }

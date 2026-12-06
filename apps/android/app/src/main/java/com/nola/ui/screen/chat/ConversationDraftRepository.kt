@@ -1,10 +1,10 @@
 package com.nola.ui.screen.chat
 
+import com.nola.core.NolaJson
 import java.io.File
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -42,7 +42,7 @@ internal class ConversationDraftRepository(
         val text: String = "", val attachments: List<AttachmentRef> = emptyList(), val configuration: Configuration? = null)
     class Conflict : IllegalStateException("Draft changed in another window or was deleted. Your local input is preserved; copy it before reopening.")
     private val revisions = mutableMapOf<String, Long?>()
-    private val json = Json { ignoreUnknownKeys = false }
+    private val json = NolaJson.Strict
     private fun digest(value: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
             .joinToString("") { "%02x".format(it) }
     private fun file(key: String): File = File(root, "${digest(key)}.json")

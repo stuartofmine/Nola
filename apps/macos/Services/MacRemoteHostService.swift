@@ -4773,25 +4773,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return result
     }
 
-    func v2TruncateConversation(conversationID: String, fromSeq: Int64, configuration: MacRemoteHostConfiguration) async throws {
-        var req = URLRequest(url: mobileURL(baseURL: configuration.baseURL, path: "chat/conversations/\(conversationID)/truncate"))
-        req.httpMethod = "POST"
-        let payload: [String: Any] = ["fromSeq": fromSeq]
-        if !configuration.token.isEmpty {
-            let envelope = try encrypt(payload, token: configuration.token)
-            req.httpBody = try JSONSerialization.data(withJSONObject: envelope)
-            req.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        } else {
-            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        }
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        applyAuthentication(to: &req, token: configuration.token)
-        let (_, resp) = try await NolaTailcatTransport.session.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw MacRemoteHostError.invalidResponse
-        }
-    }
-
     private func base64URL(_ data: Data) -> String {
         data.base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")

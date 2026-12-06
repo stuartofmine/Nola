@@ -359,14 +359,6 @@ struct NolaMacApp: App {
                 MacBackgroundSchedulerService.registerIfNeeded()
             }
         }
-#if DEBUG
-        if isVisualSnapshot {
-            Task { @MainActor in await MacVisualSnapshotHarness.captureIfRequested() }
-        }
-        if ProcessInfo.processInfo.environment["NOLA_MAC_RUNTIME_ACCEPTANCE"] != nil {
-            Task { @MainActor in await MacRuntimeAcceptanceHarness.runIfRequested() }
-        }
-#endif
     }
 
     var body: some Scene {
