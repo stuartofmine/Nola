@@ -2824,3 +2824,6 @@
 "information.hero.attentionEmpty" = "Add local files or data sources to enrich Nola's context";
 "information.hero.attentionHealthy" = "All synced · Your knowledge and sources are up to date";
 "information.section.entries" = "Library Entries";
+"reply.attribution.expert" = "Expert";
+"reply.attribution.external_agent" = "External Agent";
+"reply.attribution.via_backend" = "via %@";

@@ -1327,4 +1327,7 @@
     <string name="information_hero_attention_empty">新增文件或資料來源，讓 Nola 更懂你的背景與資料</string>
     <string name="information_hero_attention_healthy">一切就緒 · 所有資料與資料來源均保持同步</string>
     <string name="information_section_entries">資料入口</string>
+    <string name="reply_attribution_expert">專家</string>
+    <string name="reply_attribution_external_agent">外部代理</string>
+    <string name="reply_attribution_via_backend">經由 %1$s</string>
 </resources>

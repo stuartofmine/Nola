@@ -238,6 +238,43 @@ test('ConversationRuntimeSnapshot parses background_tasks with schema_version = 
     assert.equal(snap.background_tasks[1].status, 'failed');
 });
 
+test('ConversationRuntimeSnapshot preserves live_turn.reply_attribution', () => {
+    const snap = parseRuntimeSnapshot('conv-attr', {
+        schema_version: 1,
+        conversation_id: 'conv-attr',
+        revision: 4,
+        phase: 'running',
+        live_turn: {
+            run_id: 'run-attr',
+            model: 'gpt-5',
+            text: 'Streaming...',
+            reasoning: '',
+            tool_calls: [],
+            ui_surfaces: [],
+            expert_replies: [],
+            reply_attribution: {
+                kind: 'expert_via_external',
+                expert_id: 'exp-9',
+                expert_name: 'Rust Lead',
+                backend_id: 'codex',
+                model_id: 'gpt-5',
+            },
+            started_at_ms: 100,
+            updated_at_ms: 200,
+        },
+        pending_interactions: [],
+        updated_at_ms: 200,
+    });
+    assert.deepEqual(snap.live_turn?.reply_attribution, {
+        kind: 'expert_via_external',
+        expert_id: 'exp-9',
+        expert_name: 'Rust Lead',
+        backend_id: 'codex',
+        backend_name: 'Codex',
+        model_id: 'gpt-5',
+    });
+});
+
 test('parseSubagentTask maps interrupted/stopped/executing statuses and preserves harness metadata', () => {
     assert.equal(normalizeSubagentTaskStatus('interrupted'), 'failed');
     assert.equal(normalizeSubagentTaskStatus('stopped'), 'cancelled');

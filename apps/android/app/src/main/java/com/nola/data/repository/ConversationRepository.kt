@@ -535,4 +535,5 @@ private fun CanonicalConversationMessage.toDomain(conversationId: String): Conve
     text = text,
     createdAt = createdAtMs,
     meta = metadataJson?.let { runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull() },
+    replyAttribution = replyAttribution,
 )

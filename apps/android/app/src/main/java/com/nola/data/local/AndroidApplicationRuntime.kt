@@ -1430,6 +1430,7 @@ data class CanonicalConversationMessage(
     val text: String,
     val metadataJson: String?,
     val createdAtMs: Long,
+    val replyAttribution: com.nola.domain.model.ReplyAttribution? = null,
 )
 
 data class CanonicalConversation(
@@ -1586,6 +1587,7 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
                 text = text,
                 metadataJson = textPart?.optStr("content_json"),
                 createdAtMs = message.optLong("created_at_ms") ?: message.optLong("createdAtMs") ?: 0L,
+                replyAttribution = com.nola.domain.model.ReplyAttribution.parseOptionalFromMessageJson(message),
             )
         },
     )

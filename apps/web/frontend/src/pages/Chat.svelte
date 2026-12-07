@@ -63,6 +63,7 @@
         fetchV2AgentRoomsDirectory,
         formatPermissionSummary,
         getV2Conversation,
+        parseReplyAttribution,
         getV2ConversationConfiguration,
         getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot,
@@ -1797,6 +1798,11 @@
                         })),
                         uiSurfaces: liveUiSurfaces.length ? liveUiSurfaces : undefined,
                         expertReplies: liveExpertReplies.length ? liveExpertReplies : undefined,
+                        executionBackend: live.execution_backend ?? conv.executionBackend,
+                        modelId: live.model || conv.selectedModelId || undefined,
+                        replyAttribution: parseReplyAttribution(
+                            live.reply_attribution ?? live.replyAttribution,
+                        ),
                         streaming: true,
                     };
                     messages = [...messages, liveMsg];
@@ -2162,6 +2168,8 @@
                 reasoning: '',
                 toolCalls: [],
                 uiSurfaces: [],
+                executionBackend: conv.executionBackend,
+                modelId: conv.selectedModelId || undefined,
                 createdAtMs: Date.now(),
             };
             messages = [...messages, userMsg, assistantMsg];
@@ -4289,25 +4297,34 @@
         flex-shrink: 0;
     }
     .composer-box {
+        position: relative;
         display: flex;
         flex-direction: column;
         gap: 8px;
         padding: 12px 14px 10px;
         border: 1px solid var(--glass-rim);
-        border-radius: 20px;
-        background: var(--glass-bg);
-        backdrop-filter: blur(26px) saturate(180%);
-        -webkit-backdrop-filter: blur(26px) saturate(180%);
+        border-top-color: var(--glass-specular-top);
+        border-bottom-color: var(--glass-specular-bottom);
+        border-radius: 22px;
+        background:
+            linear-gradient(180deg, color-mix(in srgb, var(--glass-specular-top) 22%, transparent) 0%, transparent 42%),
+            var(--glass-bg);
+        backdrop-filter: blur(28px) saturate(185%);
+        -webkit-backdrop-filter: blur(28px) saturate(185%);
         box-shadow: var(--shadow-float);
-        transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease;
+        transition:
+            border-color var(--motion-base) var(--motion-spring),
+            box-shadow var(--motion-base) var(--motion-spring),
+            background-color var(--motion-fast) ease;
     }
     .composer-box.drag-over {
         border-color: var(--info);
         background: color-mix(in srgb, var(--info) 8%, var(--composer-bg));
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent), var(--glass-inset-highlight);
     }
     .composer-box:focus-within {
         border-color: var(--composer-focus-border);
+        border-top-color: var(--glass-specular-top);
         box-shadow: var(--composer-focus-shadow);
     }
     #chat-composer {

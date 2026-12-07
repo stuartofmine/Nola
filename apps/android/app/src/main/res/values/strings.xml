@@ -1347,4 +1347,7 @@
     <string name="information_hero_attention_empty">Add local files or data sources to enrich Nola\'s context</string>
     <string name="information_hero_attention_healthy">All synced · Your knowledge and sources are up to date</string>
     <string name="information_section_entries">Library Entries</string>
+    <string name="reply_attribution_expert">Expert</string>
+    <string name="reply_attribution_external_agent">External Agent</string>
+    <string name="reply_attribution_via_backend">via %1$s</string>
 </resources>

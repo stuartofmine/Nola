@@ -2462,3 +2462,6 @@
 "information.hero.attentionEmpty" = "파일이나 데이터 소스를 추가해 Nola의 배경 지식을 풍부하게 하세요";
 "information.hero.attentionHealthy" = "모두 정상 · 지식과 데이터 소스가 최신 상태입니다";
 "information.section.entries" = "자료 바로가기";
+"reply.attribution.expert" = "전문가";
+"reply.attribution.external_agent" = "외부 에이전트";
+"reply.attribution.via_backend" = "%@ 경유";

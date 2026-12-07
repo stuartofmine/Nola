@@ -681,6 +681,25 @@ fn reconstruct_v2_messages_inner(
                     if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) {
                         entry["parts"] = parts.clone();
                     }
+                    let attribution = ev
+                        .payload
+                        .get("reply_attribution")
+                        .or_else(|| ev.payload.get("replyAttribution"))
+                        .filter(|v| v.is_object())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            let attr = nola_types::ReplyAttribution::resolve(
+                                ev.payload.str_any(&["expert_id", "expertId"]),
+                                ev.payload.str_any(&["expert_name", "expertName"]),
+                                ev.payload.str_any(&["execution_backend", "executionBackend", "backend_id", "backendId"]),
+                                ev.payload.str_any(&["model_id", "modelId", "model"]),
+                            );
+                            serde_json::to_value(attr).unwrap_or(Value::Null)
+                        });
+                    if attribution.get("kind").and_then(Value::as_str).is_some_and(|k| k != "nola") {
+                        entry["reply_attribution"] = attribution.clone();
+                        entry["replyAttribution"] = attribution;
+                    }
                     // WebHost emits `chat_assistant` right after `AgentEngine`'s `turn_completed`
                     // with richer `reasoning`, `toolCalls`, and `uiSurfaces`; upgrade in-place.
                     let should_replace_prev = ev.kind == "chat_assistant"

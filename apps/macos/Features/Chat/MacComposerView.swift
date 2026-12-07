@@ -21,6 +21,7 @@ final class MacAttachmentPasteTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        typingAttributes[.foregroundColor] = resolvedTextColor
         needsDisplay = true
     }
 
@@ -43,6 +44,7 @@ final class MacAttachmentPasteTextView: NSTextView {
     }
 
     func applyComposerColors(isDark: Bool) {
+        usesAdaptiveColorMappingForDarkAppearance = false
         let fg = isDark
             ? NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
             : NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
@@ -52,6 +54,7 @@ final class MacAttachmentPasteTextView: NSTextView {
         resolvedTextColor = fg
         resolvedPlaceholderColor = ph
         appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        drawsBackground = false
         textColor = fg
         insertionPointColor = NSColor(named: "AccentColor") ?? fg
         typingAttributes[.foregroundColor] = fg
@@ -266,7 +269,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
     var editorAccessibilityIdentifier: String?
     var placeholder: String? = nil
     var maxHeight: CGFloat? = nil
-    @Environment(\.colorScheme) private var colorScheme
+    var isDarkOverride: Bool? = nil
     @Environment(\.macComposerEditorPlaceholder) private var environmentPlaceholder
     @Environment(\.macComposerEditorMaxHeight) private var environmentMaxHeight
 
@@ -299,6 +302,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.drawsBackground = false
+        textView.usesAdaptiveColorMappingForDarkAppearance = false
         textView.insertionPointColor = NSColor(named: "AccentColor") ?? .labelColor
         textView.textColor = .labelColor
         textView.allowsUndo = true
@@ -318,10 +322,11 @@ struct MacComposerTextEditor: NSViewRepresentable {
             width: 0,
             height: CGFloat.greatestFiniteMagnitude
         )
+        let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
         textView.configureComposerTypography()
-        textView.applyComposerColors(isDark: colorScheme == .dark)
+        textView.applyComposerColors(isDark: isDark)
         textView.string = text
-        textView.applyComposerColors(isDark: colorScheme == .dark)
+        textView.applyComposerColors(isDark: isDark)
         context.coordinator.conversationID = conversationID
         textView.attachmentPasteHandler = onPasteAttachments
         textView.attachmentDropHandler = onDropAttachments
@@ -339,7 +344,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? MacAttachmentPasteTextView else { return }
-        textView.applyComposerColors(isDark: colorScheme == .dark)
+        let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
+        textView.applyComposerColors(isDark: isDark)
         context.coordinator.parent = self
         if context.coordinator.conversationID != conversationID {
             context.coordinator.conversationID = conversationID
@@ -971,7 +977,8 @@ struct MacComposerView: View {
                         // sink validates current draft and conversation authority.
                         guard actions.perform(.submit(conversationID: state.conversationID)) else { return }
                     },
-                    mentionCommand: mentionCommand, mentionEditor: mentionEditor
+                    mentionCommand: mentionCommand, mentionEditor: mentionEditor,
+                    isDarkOverride: colorScheme == .dark
                 )
                 .focused(composerFocused)
                 .accessibilityLabel(String(localized: "Message Nola"))

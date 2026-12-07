@@ -143,6 +143,34 @@ fn refresh_siwc_oauth_token(refresh_token: &str) -> Result<Value, String> {
         .map_err(|e| format!("siwc_refresh_invalid_json:{e}"))
 }
 
+/// Resolve the Codex `client_version` query param, preferring local `~/.codex/models_cache.json`
+/// if present, otherwise falling back to a current Codex CLI version so OpenAI returns the
+/// full modern model catalog (e.g. GPT-6.2/6.1) instead of legacy-only entries.
+fn siwc_codex_client_version() -> String {
+    if let Some(home) = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|p| std::path::PathBuf::from(p).join(".codex"))
+        })
+    {
+        if let Ok(bytes) = std::fs::read(home.join("models_cache.json")) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(cv) = v
+                    .get("client_version")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return cv.to_string();
+                }
+            }
+        }
+    }
+    "0.174.0".to_string()
+}
+
 /// Live-discover models available to the signed-in ChatGPT subscription via the
 /// official Codex OAuth endpoint (`chatgpt.com/backend-api/codex/models`).
 fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
@@ -154,8 +182,10 @@ fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
         .timeout(std::time::Duration::from_secs(8))
         .build()
         .ok()?;
+    let client_version = siwc_codex_client_version();
+    let url = format!("https://chatgpt.com/backend-api/codex/models?client_version={client_version}");
     let resp = client
-        .get("https://chatgpt.com/backend-api/codex/models?client_version=0.104.0")
+        .get(&url)
         .header("Authorization", format!("Bearer {token}"))
         .header("Accept", "application/json")
         .header("originator", "codex_cli_rs")
@@ -169,9 +199,15 @@ fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
         .get("models")
         .or_else(|| body.get("data"))
         .and_then(Value::as_array)?;
+    let has_listed = raw_list
+        .iter()
+        .any(|item| item.get("visibility").and_then(Value::as_str) == Some("list"));
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for item in raw_list {
+        if has_listed && item.get("visibility").and_then(Value::as_str) == Some("hide") {
+            continue;
+        }
         let model_id = item
             .get("slug")
             .or_else(|| item.get("id"))

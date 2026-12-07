@@ -2689,3 +2689,6 @@
 "information.hero.attentionEmpty" = "Dateien oder Quellen hinzufügen, um Nolas Kontext zu erweitern";
 "information.hero.attentionHealthy" = "Alles aktuell · Wissen und Quellen sind synchronisiert";
 "information.section.entries" = "Bereiche";
+"reply.attribution.expert" = "Experte";
+"reply.attribution.external_agent" = "Externer Agent";
+"reply.attribution.via_backend" = "über %@";
