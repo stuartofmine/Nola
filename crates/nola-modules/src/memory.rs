@@ -1127,7 +1127,9 @@ impl ToolHandler for CodeMemorySummaryTool {
         let root = if ctx.workspace_root.exists() { &ctx.workspace_root } else { &self.suite.workspace_root };
         let index_stats = crate::code_memory::index_workspace(&self.suite.store, root, false).ok();
         let run_git = |git_args: &[&str]| {
-            Command::new("git")
+            let git_bin = crate::local_models_plugins::find_binary_on_path("git")
+                .unwrap_or_else(|| std::path::PathBuf::from("git"));
+            Command::new(&git_bin)
                 .args(git_args)
                 .current_dir(root)
                 .output()

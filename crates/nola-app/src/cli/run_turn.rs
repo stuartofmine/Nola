@@ -469,7 +469,37 @@ pub(super) fn execute_agent_turn(
     overrides: Option<HostRunOverrides>,
 ) -> Result<u8, String> {
     let cfg = load_active_config(store);
-    let mut route = resolve_route_with_overrides(&cfg, opts, overrides.as_ref())?;
+    let is_external_backend_override = crate::execution_backends::is_external_backend(
+        overrides.as_ref().and_then(|o| o.execution_backend.as_deref()),
+    );
+    let mut route = if is_external_backend_override {
+        let backend_id = overrides
+            .as_ref()
+            .and_then(|o| o.execution_backend.clone())
+            .unwrap_or_else(|| "external".to_string());
+        let ext_model = overrides
+            .as_ref()
+            .and_then(|o| o.execution_model.clone())
+            .unwrap_or_default();
+        nola_types::ModelRouteConfig {
+            connection_id: backend_id,
+            endpoint: String::new(),
+            protocol: nola_types::ModelProtocol::OpenAiChat,
+            model: ext_model,
+            api_key: String::new(),
+            context_window: 128_000,
+            compact_threshold_tokens: None,
+            max_output_tokens: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            capabilities: nola_types::ModelCapabilities::default(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+        }
+    } else {
+        resolve_route_with_overrides(&cfg, opts, overrides.as_ref())?
+    };
 
     if let Some(ref ov) = overrides {
         if let Some(temp) = ov.temperature {

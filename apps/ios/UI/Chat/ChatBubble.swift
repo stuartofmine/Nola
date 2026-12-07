@@ -152,14 +152,18 @@ struct ChatBubble: View {
             if message.role == .user {
                 userMessage
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    if assistantBubbleFill == nil {
-                        AppleConversationSignature()
-                            .accessibilityHidden(true)
-                    }
-                    assistantMessage
-                    if !displayedSourceReferences.isEmpty {
-                        assistantSourceReferences.transition(.opacity)
+                AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let attribution = message.replyAttribution, !attribution.isDefaultNola {
+                            AppleReplyAttributionHeader(attribution: attribution)
+                        } else if assistantBubbleFill == nil {
+                            AppleConversationSignature()
+                                .accessibilityHidden(true)
+                        }
+                        assistantMessage
+                        if !displayedSourceReferences.isEmpty {
+                            assistantSourceReferences.transition(.opacity)
+                        }
                     }
                 }
 

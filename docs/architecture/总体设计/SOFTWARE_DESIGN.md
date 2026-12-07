@@ -11,9 +11,12 @@
 
 先读[源码核对与差距](ARCHITECTURE_SOURCE_AUDIT_20261108.md)、[15 模块实现映射](CURRENT_IMPLEMENTATION_MAP.md)及[实际声明依赖](DEPENDENCIES.md)。状态机、facade、最终原生产物、Service/embedded、Store 与 Host 不因统称“Core”而拥有相同职责；逻辑目标 DTO 不能代替当前代码类型。
 
-## 客户端与模型配置增量（2026-11-08）
+## 客户端与运行时控制面增量（2026-12-07）
 
-原生 effort 选择、模板配置入口、检查器展开和移动转场的当前接线见[客户端交互与配置](../模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)。展开/导航/动画是展示状态；模型默认、会话覆盖和 Run 冻结参数各有所有者。聊天不再用固定三档兼管提示词、工具与推理强度。底层 agent tier 及源 Host 合同保留其真实适用范围，不以更新文档制造协议兼容或数据迁移。
+- **统一运行时快照与控制面**：5 端（CLI/TUI、Web/Windows、macOS、iOS、Android）统一消费 Rust 产出的 `ConversationSnapshot`（`schema_version = 1`），通过 `GET /api/chat/conversations/{id}/runtime-snapshot`、`PATCH /api/chat/conversations/{id}/runtime-state` 与对应 Daemon/FFI 命令读写草稿、权限档位、规划模式、模型覆盖与推理档位；交互审批/提问严格按 `VecDeque` FIFO 排队并校验 `(conversation_id, request_id)` 归属。
+- **外部代理隔离与用量控制面**：外部代理（`codex`、`claude_code`、`antigravity`、`opencode`）经由 `crates/nola-app/src/execution_backends.rs` 独立执行，不再回落或混入 Nola 默认对话模型，无 Nola API Key 亦可运行；通过 `GET /api/execution-backends/usage`、`execution_backends_usage`（三端只读白名单）及 `nola --execution-backends-usage` 统一提供带 60s 缓存的用量与余额查询。
+- **回复归属端到端持久化**：`ReplyAttribution`（`nola` / `expert` / `external_agent` / `expert_via_external`）在 `run_turn.rs` 与 `chat_sse.rs` 落库，经 `web_api.rs` / `daemon/context.rs` 投影并在 5 端解码渲染；纯外部代理保持普通助手排版仅上方标注 `Nola ● 外部代理名`。
+- **展开/导航/动画边界**：检查器展开、Liquid Glass 材质与动画仍属客户端展示状态；模型默认、会话覆盖与 Run 冻结参数各有权威所有者，详见[客户端交互与配置](../模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)与[回复归属与外部代理设计](../../design/shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)。
 
 ## 当前运行路径
 
@@ -21,7 +24,7 @@
 | --- | --- |
 | CLI 或 Web 启动 | 按用户和项目层级读取配置。有效模型目录的连接、模型与默认选择同事务提交。目录校验失败保留原目录。恢复会话读取其自身绑定。[模型文件](../模块/08-模型配置与调用/MODEL_FILE_CONFIGURATION.md) |
 | 发送、编辑重发 | 提交绑定原会话和请求身份。编辑重发在同一会话回溯受影响的后续消息、运行与上下文，再提交新执行。过期选择需重新读取。[编辑重发实现](../../../crates/nola-app/src/web_server.rs) |
-| 主 Agent 和专家 | 主 Agent 接收用户消息并按需派发 Task。专家沿用主会话下的持久子会话，向主 Agent 回传结果。临时子代理与专家复用 Task 执行链。[执行契约](../模块/10-Goal任务与子代理/EXPERT_SUBAGENT_EXECUTION.md) |
+| 主 Agent、专家与外部代理 | 主 Agent 接收用户消息并按需派发 Task；专家沿用持久子会话并写入 `expert` / `expert_via_external` 归属；整轮外部代理（Codex / Claude Code / Antigravity / OpenCode）直连独立 CLI 流式执行器并持久化 `external_agent` 归属，绝不混入 Nola 对话模型。[执行契约](../模块/10-Goal任务与子代理/EXPERT_SUBAGENT_EXECUTION.md) · [外部代理实现](../../../crates/nola-app/src/execution_backends.rs) |
 | 远程长任务 | 配对与认证确定源宿主；提交后按原 Run 与 journal 游标继续观察。重连时先核对回执，取消由执行侧确认。[远程模块](../模块/14-远程Host与同步/README.md) |
 | 桌面本地模型 | 读取执行设备硬件和引擎状态，按可用窗口与权重选择方案。用户确认后下载；启动引擎并核对模型 ID 后才报告可用。[模型获取](../模块/08-模型配置与调用/DESKTOP_LOCAL_MODELS.md) |
 | 扩展和界面 | Skill 安装到选定位置；MCP 发现服务工具；桌面根据包声明提供插件页面。能力在具体 Run 中仍需准入。A2UI 的 Surface 状态归 Core，客户端持有输入草稿。[扩展](../模块/11-Skill插件与MCP/README.md) · [客户端](../模块/13-客户端投影/README.md) |

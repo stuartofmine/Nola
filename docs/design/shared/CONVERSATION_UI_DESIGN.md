@@ -2,7 +2,7 @@
 
 # Nola 对话与工具界面设计
 
-核对：2026-11-12。本文与[检查器规范](CONVERSATION_INSPECTOR.md)、[视觉系统](DESIGN_SYSTEM.md)定义现行交互；原型提供视觉方向和演示，未同步的旧布局不覆盖已接受的规则。原型中的模拟消息、编辑重发与演示工具不能作为生产功能已接通的证据。
+核对：2026-12-07。本文与[检查器规范](CONVERSATION_INSPECTOR.md)、[视觉系统](DESIGN_SYSTEM.md)及[回复归属与外部代理](REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)定义现行交互；最新视觉原型图统一存放在 `docs/design/shared/figures/`。原型中的模拟消息不能替代生产验收证据。
 
 ## 目标与范围
 
@@ -37,7 +37,11 @@ Claude 的 [MCP Apps 设计指南](https://claude.com/docs/connectors/building/m
 - 正文可选择、复制；复制回答不附带内部 ID、隐藏诊断或思考摘要。
 - 输入区位置稳定。模型和推理设置为次要入口，权限状态必须可辨认。
 - 发送、运行、请求停止、终态确认分别呈现。点击停止不等于执行已经终止。
-- 消息提交未确认时保留草稿，不假装发送成功；切换会话按 host 和 conversation 隔离草稿。
+- 消息提交未确认时保留草稿，不假装发送成功；切换会话按 host 和 conversation 隔离草稿（并镜像到 Rust `ConversationControlState`）。
+- **IME 组合态保护**：中文/日文/韩文输入法组合态按 Enter（`isComposing`、`keyCode === 229`、`Process` 或 `compositionend` 紧随事件）绝不触发发送。
+- **确定性流式与错误保底**：`StreamReset` 必须原子清空部分流式正文与思考，避免重试拼接重复文本；出错或取消时必须保留已流式输出的文本、思考摘要与已完成工具卡片。
+- **回复归属与外部代理隔离**：纯外部代理回复保持正常正文/气泡排版，仅上方标注 `Nola ● 外部代理名`（绝不混入 Nola 对话模型）；专家回复保留左侧 2.5px 语义竖条；选中外部代理时在输入框底栏展示可点击实时额度胶囊，详见[回复归属与外部代理](REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)。
+- **活动中心（Activity Center）**：汇总待审批、待回答与后台执行项，顶部提供紧凑摘要条与状态筛选，桌面与移动原型见 `figures/activity-desktop-prototype.jpg` 与 `figures/activity-mobile-prototype.jpg`。
 - 用户向上阅读后，新 token、工具结束和折叠变化不得强制跳到底部。返回最新由用户显式触发。
 
 ## 当前输入、模型与提示词
