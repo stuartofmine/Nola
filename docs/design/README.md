@@ -10,21 +10,31 @@
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
 
 
-更新：2026-11-08。现行行为按下列契约维护；静态原型仍供视觉方向、布局实验和演示参考，不能覆盖已接受的产品变更或证明生产能力已实现。
+更新：2026-12-07。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
+
+## 原型图总览（`docs/design/shared/figures/`）
+
+| 主题 | 桌面端原型 | 移动端原型 | 对应规范 |
+| --- | --- | --- | --- |
+| **回复归属与外部代理用量（浅色）** | [reply-attribution-desktop-prototype.png](shared/figures/reply-attribution-desktop-prototype.png) | [reply-attribution-mobile-prototype.png](shared/figures/reply-attribution-mobile-prototype.png) | [回复归属与外部代理设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md) |
+| **Liquid Glass 深色桌面界面** | [liquid-glass-dark-desktop-prototype.png](shared/figures/liquid-glass-dark-desktop-prototype.png) | — | [视觉系统与组件规范](shared/DESIGN_SYSTEM.md) |
+| **活动中心（Activity Center）** | [activity-desktop-prototype.jpg](shared/figures/activity-desktop-prototype.jpg) | [activity-mobile-prototype.jpg](shared/figures/activity-mobile-prototype.jpg) | [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md) |
+| **多宿主机与工作区** | [multi-host-desktop-prototype.jpg](shared/figures/multi-host-desktop-prototype.jpg) | [multi-host-mobile-prototype.jpg](shared/figures/multi-host-mobile-prototype.jpg) | [宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md) |
 
 ## 按用途与平台阅读
 
-[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)、[宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md)只维护一份。平台专项进入[平台目录](../platforms/README.md)；验收边界进入[质量目录](../quality/README.md)。本地任务/历史不随仓库分发。
+[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)、[回复归属与外部代理](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)、[宿主机流程](shared/HOST_CONNECTION_WORKFLOW.md)只维护一份。平台专项进入[平台目录](../platforms/README.md)；验收边界进入[质量目录](../quality/README.md)。本地任务/历史不随仓库分发。
 
 ## 当前阅读顺序
 
-1. [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md)：输入区、模型原生档位、提示词位置、主题、流式显示与移动手势。
-2. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、多区段、草稿与观察生命周期。
-3. [视觉系统](shared/DESIGN_SYSTEM.md)：语义主题、图标位置与入口归属原则、悬停/按压、复制动作、间距、减少动态效果及平台实现入口。
-4. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。
-5. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属；目标不等于当前 Room 代码已经删除。
-6. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、精确参数调用链、各端差异与源码映射。
-7. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗和真实模型证据分别记录。
+1. [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md)：输入区、模型原生档位、IME 保护、流式保底、活动中心与移动手势。
+2. [回复归属区分、外部代理隔离与用量余额设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)：`Nola ● 外部代理名` 无引用竖条排版、专家左侧竖条、真实 CLI 执行隔离与用量/余额面板。
+3. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
+4. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、三区扁平滚动、草稿与观察生命周期。
+5. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。
+6. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。
+7. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、统一 `ConversationSnapshot`、精确参数调用链与源码映射。
+8. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗与真实模型证据。
 
 手机当前以会话列表进入聊天，主导航为对话、活动、资料、设置；Today 不再是现行默认入口。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
 
@@ -46,6 +56,7 @@
 
 - [会话交互契约](shared/CONVERSATION_UI_CONTRACT_20261015.md)
 - [会话界面设计](shared/CONVERSATION_UI_DESIGN.md)
+- [回复归属区分、外部代理隔离与用量余额设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)
 - [流式输出交互](shared/PROMPT_UI_STREAMING_SOP.md)
 - [工具活动展示](shared/tool-activity-presentation.md)
 - [跨平台一致性](shared/CROSS_PLATFORM_UI_PARITY.md)

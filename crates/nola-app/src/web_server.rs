@@ -1529,7 +1529,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let _ = respond_api_json(req, 200, &json!({"checkpoints": checkpoints}), crypto_tok);
         }
         (Method::Post, "/api/workspace/undo") => {
-            let out = Command::new("git")
+            let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
+                .unwrap_or_else(|| std::path::PathBuf::from("git"));
+            let out = Command::new(&git_bin)
                 .args(["stash", "push", "-u", "-m", "nola-v2-undo"])
                 .current_dir(&suite.workspace_root)
                 .output();
@@ -1561,7 +1563,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/workspace/redo") => {
-            let out = Command::new("git")
+            let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
+                .unwrap_or_else(|| std::path::PathBuf::from("git"));
+            let out = Command::new(&git_bin)
                 .args(["stash", "pop"])
                 .current_dir(&suite.workspace_root)
                 .output();
@@ -2671,7 +2675,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(|s| PathBuf::from(s.workspace_root))
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
-            let out = Command::new("git")
+            let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
+                .unwrap_or_else(|| std::path::PathBuf::from("git"));
+            let out = Command::new(&git_bin)
                 .args(["stash", "push", "-u", "-m", "nola-v2-undo"])
                 .current_dir(&ws_root)
                 .output();

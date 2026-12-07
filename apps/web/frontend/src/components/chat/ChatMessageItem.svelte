@@ -449,18 +449,8 @@
         border-radius: 999px;
         background: var(--attr-expert-accent);
     }
-    .message.assistant.attributed-external::before {
-        background: var(--attr-external-accent);
-    }
     .message.assistant.attributed-hybrid::before {
         background: linear-gradient(180deg, var(--attr-expert-accent) 0%, var(--attr-external-accent) 100%);
-    }
-    .message-head.external-strip {
-        padding: 5px 8px;
-        margin: -2px -4px 2px -4px;
-        border-radius: 12px;
-        background: var(--attr-external-strip);
-        border: 1px solid color-mix(in srgb, var(--attr-external-border) 55%, transparent);
     }
     .attribution-header {
         display: inline-flex;
@@ -514,10 +504,6 @@
     .attribution-kind-tag.expert-tag {
         color: var(--attr-expert-accent);
         background: color-mix(in srgb, var(--attr-expert-accent) 13%, transparent);
-    }
-    .attribution-kind-tag.external-tag {
-        color: var(--attr-external-accent);
-        background: color-mix(in srgb, var(--attr-external-accent) 13%, transparent);
     }
     .attribution-via-pill {
         display: inline-flex;

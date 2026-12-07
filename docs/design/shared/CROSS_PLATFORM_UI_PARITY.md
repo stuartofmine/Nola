@@ -5,7 +5,7 @@
 Status: implementation in progress. This checklist is a completion gate, not a
 claim that current clients already satisfy it.
 
-Current interaction (checked 2026-11-08) is defined by [conversation design](CONVERSATION_UI_DESIGN.md), [inline inspector behavior](CONVERSATION_INSPECTOR.md) and [client configuration ownership](../../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md). “Parity” here means equivalent product semantics, permissions, data scope, and recovery; it does not require identical page composition. Phone starts with conversation browsing and separates activity, library and settings; desktop uses a single 48px bar, browser-style content tabs, an independent sidebar, and a right-side work inspector. Prototype demos are retired and do not substitute for production implementation or validation evidence.
+Current interaction (checked 2026-12-07) is defined by [conversation design](CONVERSATION_UI_DESIGN.md), [reply attribution & external agents](REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md), [inline inspector behavior](CONVERSATION_INSPECTOR.md) and [client configuration ownership](../../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md). “Parity” here means equivalent product semantics, permissions, data scope, and recovery; it does not require identical page composition. Phone starts with conversation browsing and separates activity, library and settings; desktop uses a single 48px bar, independent sidebar, and a right-side work inspector. Current visual prototypes are maintained under `docs/design/shared/figures/`.
 
 The current Web conversation uses Svelte components (`apps/web/frontend/src/pages/Chat.svelte`), with one mounted model/settings owner and responsive drawers. Historical template-migration notes are archived below. This does not prove every product route or every provider workflow is complete.
 
@@ -39,7 +39,7 @@ identity; OpenAI branding and host-specific widget behavior are not copied.
       in-place participant changes, and
       immutable per-participant configuration snapshots with explicit updates.
 
-- [ ] Model center: Local / API tabs, consistent page header and action hierarchy.
+- [x] Model center: Local / API / External Agents (with live usage/quota & refresh), consistent page header and action hierarchy.
 - [ ] Svelte migration: chat, model center, overview, data sources, capabilities,
       automations, results, settings and authentication; build/packaging and
       client routing preserve Rust authentication and authorization boundaries.
@@ -53,8 +53,7 @@ identity; OpenAI branding and host-specific widget behavior are not copied.
       zero is explicit. Inheritance, reset, persistence, and scope are visible.
 - [ ] Effective settings freeze at submission and reach the actual provider request
       in local and connected-host execution on all platforms.
-- [ ] Composer: opaque surface, aligned hint/caret, permission/thinking footer,
-      no context meter; transcript is the sole location for streaming output.
+- [x] Composer: Liquid Glass floating surface with explicit TextKit 1 high-contrast text (macOS 15+ safe), aligned hint/caret, IME composition safety, external-agent quota pill, permission/thinking footer; transcript is the sole location for streaming output.
 - [ ] Overview: expanded sections, useful model/workspace actions, compact context
       usage, friendly sandbox name without exposing internal paths.
 - [ ] Files: PDF and common document preview, clear unreadable/unsupported errors,
@@ -92,3 +91,7 @@ Window-level conversation acceptance follows VISUAL_ACCEPTANCE_CONTRACT.md.
 | **文档附件解析** | PDF / DOCX / PPTX / XLSX / XLS / ODS / ODT / RTF / DOC | 本地 PDF(+OCR) / DOCX / PPTX / XLSX / RTF / ODT / DOC | 本地 PDF(+OCR) / DOCX / PPTX / XLSX + Host 兜底 | 本地 PDF / DOCX / PPTX / XLSX + SAF 魔数识别 + Host 兜底 |
 | **布局与交互打磨** | 移除 `content-visibility: auto` 裁切用户悬浮操作；错误条自动换行 | 主按钮与权限卡高对比度；分栏工具栏防挤压；移除嵌套滚动 | 移除 3 处贪婪嵌套 `ScrollView`；QuickLook 关闭按钮；双行恢复条 | 对话框 `.imePadding()`；Slider 权重与关闭按钮 |
 | **9 语言覆盖** | 9 语种自动单测全覆盖 | 9 语种 `Localizable.xcstrings` | 9 语种 `.lproj/Localizable.strings`（`plutil -lint` 通过） | 9 语种 `values-*/strings.xml` |
+| **统一状态快照与控制面** | `GET /runtime-snapshot` + `PATCH /runtime-state`（`ConversationSnapshot` v1） | `conversation_runtime_snapshot` + `conversation_control_patch` | `conversation_runtime_snapshot` + `conversation_control_patch` | `conversation_runtime_snapshot` + `conversation_control_patch` |
+| **回复归属区分（Reply Attribution）** | `Nola ● <Agent>`（无左侧引用竖条）+ 专家左侧竖条与玻璃胶囊 | `AppleReplyAttributionHeader`（`Nola ● <Agent>` 无竖条 + 专家竖条）+ 规范投影持久化解码 | `AppleReplyAttributionHeader` + `IOSConversationProjectionV1` 解码渲染 | `ReplyAttributionHeader`（`Nola ● <Agent>` 无竖条 + 专家竖条） |
+| **外部代理隔离与用量查询** | `chat_sse.rs` 真 CLI 执行器 + 模型中心外部代理用量卡片（`GET /api/execution-backends/usage`） | `run_turn.rs` 真 CLI 执行器 + 模型中心「外部代理」标签页（进度条/Credits）+ 输入框额度胶囊 | `execution_backends_usage` 只读命令注册 | `execution_backends_usage` 只读命令注册 |
+| **Liquid Glass 与 macOS 15 兼容** | Fresnel 高光边缘 + 染色玻璃胶囊 | macOS 26 `.glassEffect` + macOS 15 `legacyGlassBody` + 显式 TextKit 1 输入框与代码预览 | 原生 Liquid Glass 与无障碍降级 | Material 3 染色玻璃胶囊与 Fresnel 描边 |

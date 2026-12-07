@@ -336,20 +336,53 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
+    let turn_execution_backend = body
+        .str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
+        .or_else(|| conv_meta.str_non_empty(&["execution_backend", "executionBackend"]))
+        .map(ToString::to_string);
+    let turn_execution_model = body
+        .str_non_empty(&["execution_model", "executionModel"])
+        .map(ToString::to_string);
+    let turn_external_session_id = body
+        .str_non_empty(&["external_session_id", "externalSessionId"])
+        .map(ToString::to_string);
+    let is_external_turn =
+        crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
+
     apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body);
-    let mut route = match resolve_model_route(&cfg) {
-        Ok(r) => r,
-        Err(e) => {
-            drop(cancel_guard);
-            let _ = respond_api_json(
-                req,
-                400,
-                &json!({"error": e, "code": "model_not_configured"}),
-                crypto_tok.as_deref(),
-            );
-            return;
+    let mut route = if is_external_turn {
+        nola_types::ModelRouteConfig {
+            connection_id: turn_execution_backend.clone().unwrap_or_else(|| "external".into()),
+            endpoint: String::new(),
+            protocol: nola_types::ModelProtocol::OpenAiChat,
+            model: turn_execution_model.clone().unwrap_or_default(),
+            api_key: String::new(),
+            context_window: 128_000,
+            compact_threshold_tokens: None,
+            max_output_tokens: None,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            capabilities: nola_types::ModelCapabilities::default(),
+            reasoning_effort: None,
+            prompt_cache_key: None,
+        }
+    } else {
+        match resolve_model_route(&cfg) {
+            Ok(r) => r,
+            Err(e) => {
+                drop(cancel_guard);
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({"error": e, "code": "model_not_configured"}),
+                    crypto_tok.as_deref(),
+                );
+                return;
+            }
         }
     };
+    let sse_route_model = route.model.clone();
     let effort_override = body.str_any(&["reasoningEffort", "reasoning_effort"])
         .or_else(|| conv_meta.str_any(&["reasoningEffort"]));
     if let Some(eff) = effort_override.filter(|s| !s.is_empty() && *s != "automatic") {
@@ -1154,7 +1187,7 @@ pub(super) fn handle_sse_chat_turn(
 
         let mut ui_tool_args: std::collections::HashMap<String, Value> =
             std::collections::HashMap::new();
-        let run_res = engine.run_with_media(&ctx, &prompt, user_media, run_cfg, |ev| {
+        let mut on_sse_event = |ev: AgentEvent| {
             pending.runtime.apply_event(&conv_id_c, &ev);
             if let Some(ref mut pt) = paired_turn {
                 for j_frame in pt.on_agent_event(&store_persist, &ev) {
@@ -1211,7 +1244,71 @@ pub(super) fn handle_sse_chat_turn(
             if let Ok(ev_val) = serde_json::to_value(&ev) {
                 let _ = tx.send(encode_sse_frame(&ev_val, crypto_for_stream.as_deref()));
             }
-        });
+        };
+        let mut external_reported_model = turn_execution_model.clone();
+        let run_res = if is_external_turn {
+            let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
+            match crate::execution_backends::run_external_agent_turn(
+                ext_backend,
+                &prompt,
+                &effective_workspace_root,
+                turn_execution_model.as_deref(),
+                turn_external_session_id.as_deref(),
+                &cancel,
+                |ev| match ev {
+                    crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
+                        if !delta.is_empty() {
+                            on_sse_event(AgentEvent::TextDelta { delta });
+                        }
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
+                        if !delta.is_empty() {
+                            on_sse_event(AgentEvent::ReasoningDelta { delta });
+                        }
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
+                        if external_reported_model.is_none() {
+                            external_reported_model = Some(m);
+                        }
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(_)
+                    | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
+                    | crate::execution_backends::ExternalAgentStreamEvent::Error(_) => {}
+                },
+            ) {
+                Ok(er) => {
+                    if let Some(m) = er.reported_model {
+                        external_reported_model = Some(m);
+                    }
+                    Ok(nola_engine::AgentRunResult {
+                        session_id: conv_id_c.clone(),
+                        final_text: er.final_text,
+                        steps: 1,
+                        usage: nola_types::TokenUsage::default(),
+                        effects: Vec::new(),
+                        cancelled: er.cancelled,
+                        stop_reason: None,
+                        verification: None,
+                    })
+                }
+                Err(msg) => Err(nola_engine::AgentError::Llm(
+                    nola_llm::LlmError::Wire(msg),
+                )),
+            }
+        } else {
+            engine.run_with_media(&ctx, &prompt, user_media, run_cfg, on_sse_event)
+        };
+        let effective_attribution_model: Option<&str> = if is_external_turn {
+            external_reported_model.as_deref()
+        } else {
+            (!sse_route_model.is_empty()).then_some(sse_route_model.as_str())
+        };
+        let turn_reply_attribution = nola_types::ReplyAttribution::resolve(
+            None,
+            None,
+            turn_execution_backend.as_deref(),
+            effective_attribution_model,
+        );
         let format_artifact_tools = |tools: &[nola_engine::ToolCallRecord]| -> Vec<Value> {
             tools.iter().map(|t| t.to_legacy_web_json()).collect()
         };
@@ -1261,19 +1358,29 @@ pub(super) fn handle_sse_chat_turn(
                     &final_content,
                     &reasoning,
                 );
+                let mut ok_payload = json!({
+                    "content": final_content,
+                    "reasoning": reasoning,
+                    "toolCalls": tool_calls,
+                    "status": status,
+                    "stop_reason": res.stop_reason,
+                    "cancelled": res.cancelled,
+                    "uiSurfaces": ui_surfaces,
+                    "usage": res.usage
+                });
+                if let Some(m) = effective_attribution_model {
+                    ok_payload["model_id"] = json!(m);
+                }
+                if let Some(ref backend) = turn_execution_backend {
+                    ok_payload["execution_backend"] = json!(backend);
+                }
+                if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
+                    ok_payload["reply_attribution"] = json!(turn_reply_attribution);
+                }
                 let _ = store_persist.append_event(
                     &conv_id_c,
                     "chat_assistant",
-                    json!({
-                        "content": final_content,
-                        "reasoning": reasoning,
-                        "toolCalls": tool_calls,
-                        "status": status,
-                        "stop_reason": res.stop_reason,
-                        "cancelled": res.cancelled,
-                        "uiSurfaces": ui_surfaces,
-                        "usage": res.usage
-                    }),
+                    ok_payload,
                     50_000,
                 );
                 for j_frame in terminal_frames {
@@ -1317,18 +1424,28 @@ pub(super) fn handle_sse_chat_turn(
                     || !partial_reasoning.trim().is_empty()
                     || !partial_tools.is_empty()
                 {
+                    let mut err_payload = json!({
+                        "content": partial_text,
+                        "reasoning": partial_reasoning,
+                        "toolCalls": partial_tools,
+                        "uiSurfaces": partial_surfaces,
+                        "partial": true,
+                        "status": "failed",
+                        "error": friendly_msg
+                    });
+                    if let Some(m) = effective_attribution_model {
+                        err_payload["model_id"] = json!(m);
+                    }
+                    if let Some(ref backend) = turn_execution_backend {
+                        err_payload["execution_backend"] = json!(backend);
+                    }
+                    if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
+                        err_payload["reply_attribution"] = json!(turn_reply_attribution);
+                    }
                     let _ = store_persist.append_event(
                         &conv_id_c,
                         "chat_assistant",
-                        json!({
-                            "content": partial_text,
-                            "reasoning": partial_reasoning,
-                            "toolCalls": partial_tools,
-                            "uiSurfaces": partial_surfaces,
-                            "partial": true,
-                            "status": "failed",
-                            "error": friendly_msg
-                        }),
+                        err_payload,
                         50_000,
                     );
                 }
