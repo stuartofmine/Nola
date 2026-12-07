@@ -446,9 +446,402 @@ pub(crate) fn inventory_with_usage(experts_only: bool, include_usage: bool) -> V
     backends
 }
 
+pub(crate) fn is_external_backend(backend: Option<&str>) -> bool {
+    matches!(
+        backend.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("codex" | "claude_code" | "antigravity" | "opencode")
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExternalAgentStreamEvent {
+    TextDelta(String),
+    ReasoningDelta(String),
+    SessionStarted(String),
+    ModelReported(String),
+    FinalFallback(String),
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ExternalAgentRunResult {
+    pub(crate) final_text: String,
+    pub(crate) reported_model: Option<String>,
+    pub(crate) cancelled: bool,
+}
+
+pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<ExternalAgentStreamEvent> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+        return vec![ExternalAgentStreamEvent::TextDelta(format!("{line}\n"))];
+    };
+    let mut events = Vec::new();
+    match backend {
+        "antigravity" => {
+            match v["event"].as_str().unwrap_or("") {
+                "init" => {
+                    if let Some(cid) = v["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::SessionStarted(cid.to_string()));
+                    }
+                    if let Some(model) = v.pointer("/init/model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::ModelReported(model.to_string()));
+                    }
+                }
+                "step_update" => {
+                    let su = &v["step_update"];
+                    if let Some(td) = su["thinking_delta"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::ReasoningDelta(td.to_string()));
+                    }
+                    if let Some(td) = su["text_delta"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::TextDelta(td.to_string()));
+                    }
+                }
+                "result" => {
+                    let r = &v["result"];
+                    if let Some(cid) = r["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::SessionStarted(cid.to_string()));
+                    }
+                    if let Some(resp) = r["response"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::FinalFallback(resp.to_string()));
+                    }
+                    if let Some(st) = r["status"].as_str() {
+                        if !st.eq_ignore_ascii_case("SUCCESS") && !st.is_empty() {
+                            let msg = r["error"]
+                                .as_str()
+                                .unwrap_or("Antigravity execution failed");
+                            events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "claude_code" => {
+            if let Some(sid) = v["session_id"].as_str().filter(|s| !s.is_empty()) {
+                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
+            }
+            match v["type"].as_str().unwrap_or("") {
+                "system" => {
+                    if let Some(m) = v["model"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::ModelReported(m.to_string()));
+                    }
+                }
+                "assistant" => {
+                    if let Some(m) = v.pointer("/message/model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::ModelReported(m.to_string()));
+                    }
+                    if let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) {
+                        for block in blocks {
+                            match block["type"].as_str().unwrap_or("") {
+                                "thinking" => {
+                                    if let Some(t) = block["thinking"].as_str().filter(|s| !s.is_empty()) {
+                                        events.push(ExternalAgentStreamEvent::ReasoningDelta(t.to_string()));
+                                    }
+                                }
+                                "text" => {
+                                    if let Some(t) = block["text"].as_str().filter(|s| !s.is_empty()) {
+                                        events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                "result" => {
+                    if v["is_error"].as_bool() == Some(true) {
+                        let msg = v["result"].as_str().unwrap_or("Claude Code execution failed");
+                        events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
+                    } else if let Some(res) = v["result"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::FinalFallback(res.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        "codex" => {
+            match v["type"].as_str().unwrap_or("") {
+                "thread.started" => {
+                    if let Some(tid) = v["thread_id"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::SessionStarted(tid.to_string()));
+                    }
+                }
+                "item.completed" => {
+                    let item = &v["item"];
+                    match item["type"].as_str().unwrap_or("") {
+                        "agent_message" => {
+                            if let Some(t) = item["text"].as_str().filter(|s| !s.is_empty()) {
+                                events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+                            }
+                        }
+                        "reasoning" => {
+                            if let Some(t) = item["text"].as_str().filter(|s| !s.is_empty()) {
+                                events.push(ExternalAgentStreamEvent::ReasoningDelta(t.to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "error" | "turn.failed" => {
+                    let msg = v["message"]
+                        .as_str()
+                        .or_else(|| v.pointer("/error/message").and_then(Value::as_str))
+                        .unwrap_or("Codex execution failed");
+                    events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
+                }
+                _ => {
+                    if let Some(t) = v.pointer("/delta/text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+                    }
+                }
+            }
+        }
+        "opencode" => {
+            if let Some(sid) = v["sessionID"]
+                .as_str()
+                .or_else(|| v["session_id"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
+            }
+            if let Some(t) = v
+                .pointer("/part/text")
+                .and_then(Value::as_str)
+                .or_else(|| v["text"].as_str())
+                .or_else(|| v["delta"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+            }
+        }
+        _ => {}
+    }
+    events
+}
+
+pub(crate) fn run_external_agent_turn<F>(
+    backend: &str,
+    prompt: &str,
+    workspace: &std::path::Path,
+    external_model: Option<&str>,
+    external_session_id: Option<&str>,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mut on_event: F,
+) -> Result<ExternalAgentRunResult, String>
+where
+    F: FnMut(ExternalAgentStreamEvent),
+{
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let normalized = backend.trim().to_ascii_lowercase();
+    let bin_path = match normalized.as_str() {
+        "codex" => find_binary_on_path("codex"),
+        "claude_code" => find_binary_on_path("claude"),
+        "antigravity" => std::env::var("NOLA_AGY_BIN")
+            .ok()
+            .and_then(|p| find_binary_on_path(&p))
+            .or_else(|| find_binary_on_path("agy")),
+        "opencode" => find_binary_on_path("opencode"),
+        other => return Err(format!("Unsupported external agent backend: {other}")),
+    }
+    .ok_or_else(|| format!("External agent binary for '{normalized}' not found on PATH"))?;
+
+    let mut cmd = Command::new(&bin_path);
+    cmd.current_dir(workspace)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
+    let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
+
+    match normalized.as_str() {
+        "codex" => {
+            if let Some(sid) = clean_session {
+                cmd.args(["exec", "resume", "--json", "--skip-git-repo-check", sid, prompt]);
+            } else {
+                cmd.args(["exec", "--json", "--skip-git-repo-check"]);
+                if let Some(m) = clean_model {
+                    cmd.args(["--model", m]);
+                }
+                cmd.arg(prompt);
+            }
+        }
+        "claude_code" => {
+            cmd.args(["-p", "--output-format", "stream-json", "--verbose"]);
+            if let Some(m) = clean_model {
+                cmd.args(["--model", m]);
+            }
+            if let Some(sid) = clean_session {
+                cmd.args(["--resume", sid]);
+            }
+            cmd.arg(prompt);
+        }
+        "antigravity" => {
+            cmd.args(["--output-format", "stream-json"]);
+            if let Some(m) = clean_model {
+                cmd.args(["--model", m]);
+            }
+            if let Some(sid) = clean_session {
+                cmd.args(["--resume", sid]);
+            }
+            cmd.args(["-p", prompt]);
+        }
+        "opencode" => {
+            cmd.args(["run", "--format", "json"]);
+            if let Some(m) = clean_model {
+                cmd.args(["--model", m]);
+            }
+            if let Some(sid) = clean_session {
+                cmd.args(["--session", sid]);
+            }
+            cmd.arg(prompt);
+        }
+        _ => unreachable!(),
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start {normalized} ({}): {e}", bin_path.display()))?;
+    let child_pid = child.id();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("Failed to capture stdout from {normalized}"))?;
+    let stderr = child.stderr.take();
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let cancel_watcher = Arc::clone(cancel);
+    let finished_watcher = Arc::clone(&finished);
+    let watcher = std::thread::spawn(move || {
+        while !finished_watcher.load(Ordering::Acquire) {
+            if cancel_watcher.load(Ordering::Acquire) {
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(child_pid as libc::pid_t, libc::SIGTERM);
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    });
+
+    let stderr_handle = stderr.map(|err| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let mut r = BufReader::new(err);
+            let _ = std::io::Read::read_to_string(&mut r, &mut s);
+            s
+        })
+    });
+
+    let mut acc_text = String::new();
+    let mut fallback_text: Option<String> = None;
+    let mut reported_model: Option<String> = clean_model.map(ToString::to_string);
+    let mut stream_error: Option<String> = None;
+
+    let reader = BufReader::new(stdout);
+    for line_res in reader.lines() {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            break;
+        }
+        let Ok(line) = line_res else { break };
+        for ev in parse_external_stream_line(&normalized, &line) {
+            match &ev {
+                ExternalAgentStreamEvent::TextDelta(t) => acc_text.push_str(t),
+                ExternalAgentStreamEvent::ModelReported(m) => {
+                    if reported_model.is_none() {
+                        reported_model = Some(m.clone());
+                    }
+                }
+                ExternalAgentStreamEvent::FinalFallback(f) => {
+                    fallback_text = Some(f.clone());
+                }
+                ExternalAgentStreamEvent::Error(e) => {
+                    stream_error = Some(e.clone());
+                }
+                ExternalAgentStreamEvent::ReasoningDelta(_)
+                | ExternalAgentStreamEvent::SessionStarted(_) => {}
+            }
+            on_event(ev);
+        }
+    }
+
+    let status = child.wait().map_err(|e| format!("Failed waiting for {normalized}: {e}"))?;
+    finished.store(true, Ordering::Release);
+    let _ = watcher.join();
+    let stderr_text = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let was_cancelled = cancel.load(Ordering::Acquire);
+    let final_text = if !acc_text.trim().is_empty() {
+        acc_text
+    } else if let Some(fb) = fallback_text {
+        fb
+    } else {
+        acc_text
+    };
+
+    if !was_cancelled {
+        if let Some(err) = stream_error {
+            if final_text.trim().is_empty() {
+                return Err(err);
+            }
+        }
+        if !status.success() && final_text.trim().is_empty() {
+            let detail = stderr_text.trim();
+            return Err(if detail.is_empty() {
+                format!("{normalized} exited with status {status}")
+            } else {
+                format!("{normalized} failed: {}", detail.chars().take(400).collect::<String>())
+            });
+        }
+    }
+
+    Ok(ExternalAgentRunResult {
+        final_text,
+        reported_model,
+        cancelled: was_cancelled,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_external_stream_line_handles_antigravity_claude_and_codex() {
+        let agy_init = r#"{"event":"init","conversation_id":"conv-agy-1","init":{}}"#;
+        assert_eq!(
+            parse_external_stream_line("antigravity", agy_init),
+            vec![ExternalAgentStreamEvent::SessionStarted("conv-agy-1".into())]
+        );
+        let agy_delta = r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Hello"}}"#;
+        assert_eq!(
+            parse_external_stream_line("antigravity", agy_delta),
+            vec![ExternalAgentStreamEvent::TextDelta("Hello".into())]
+        );
+
+        let claude_asst = r#"{"type":"assistant","session_id":"sid-1","message":{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"Hi"}]}}"#;
+        let claude_evs = parse_external_stream_line("claude_code", claude_asst);
+        assert!(claude_evs.contains(&ExternalAgentStreamEvent::SessionStarted("sid-1".into())));
+        assert!(claude_evs.contains(&ExternalAgentStreamEvent::ModelReported("claude-sonnet-5-5".into())));
+        assert!(claude_evs.contains(&ExternalAgentStreamEvent::TextDelta("Hi".into())));
+
+        let codex_msg = r#"{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}"#;
+        assert_eq!(
+            parse_external_stream_line("codex", codex_msg),
+            vec![ExternalAgentStreamEvent::TextDelta("Done".into())]
+        );
+    }
 
     #[test]
     fn parse_codex_wham_usage_extracts_remaining_percent_and_credits() {
