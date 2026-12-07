@@ -2041,6 +2041,11 @@ pub(super) fn dispatch_domain_command(
                         format!("model connection '{conn_id}' not found"),
                     )
                 })?;
+            let auto_selected_id = if selected_id.is_none() && enabled_ids.len() == 1 {
+                Some(enabled_ids[0].clone())
+            } else {
+                selected_id.clone()
+            };
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                 for key in &enabled_ids {
                     let mid = key.split_once(':').map(|(_, m)| m).unwrap_or(key.as_str());
@@ -2058,7 +2063,13 @@ pub(super) fn dispatch_domain_command(
                         });
                     }
                 }
-                if let Some(ref sel) = selected_id {
+                if let Some(ref sel) = selected_id.as_ref().or_else(|| {
+                    if cfg.llm.default_model.is_none() {
+                        auto_selected_id.as_ref()
+                    } else {
+                        None
+                    }
+                }) {
                     let mid = sel.split_once(':').map(|(_, m)| m).unwrap_or(sel.as_str());
                     if !mid.is_empty() {
                         cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
@@ -2077,7 +2088,7 @@ pub(super) fn dispatch_domain_command(
                 suite,
                 &connection,
                 &enabled_ids,
-                selected_id.as_deref(),
+                auto_selected_id.as_deref(),
                 ts,
             )?;
             if is_managed {

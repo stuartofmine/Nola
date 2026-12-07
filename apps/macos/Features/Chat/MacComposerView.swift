@@ -16,6 +16,8 @@ final class MacAttachmentPasteTextView: NSTextView {
     var submitsReturn = true
     var pastedText: ((String) -> Void)?
     var placeholder: String = "" { didSet { needsDisplay = true } }
+    var resolvedTextColor: NSColor = .labelColor
+    var resolvedPlaceholderColor: NSColor = .placeholderTextColor
 
     override func didChangeText() {
         super.didChangeText()
@@ -28,7 +30,7 @@ final class MacAttachmentPasteTextView: NSTextView {
               let container = textContainer else { return }
         let storage = NSTextStorage(string: placeholder, attributes: [
             .font: font ?? NSFont.systemFont(ofSize: 16),
-            .foregroundColor: NSColor.placeholderTextColor,
+            .foregroundColor: resolvedPlaceholderColor,
             .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default,
         ])
         let layout = NSLayoutManager()
@@ -40,24 +42,43 @@ final class MacAttachmentPasteTextView: NSTextView {
         layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: hintContainer), at: textContainerOrigin)
     }
 
+    func applyComposerColors(isDark: Bool) {
+        let fg = isDark
+            ? NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
+            : NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
+        let ph = isDark
+            ? NSColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 0.45)
+            : NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.42)
+        resolvedTextColor = fg
+        resolvedPlaceholderColor = ph
+        appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        textColor = fg
+        insertionPointColor = NSColor(named: "AccentColor") ?? fg
+        typingAttributes[.foregroundColor] = fg
+        if let storage = textStorage, storage.length > 0 {
+            storage.addAttribute(.foregroundColor, value: fg, range: NSRange(location: 0, length: storage.length))
+        }
+        needsDisplay = true
+    }
+
     func configureComposerTypography() {
         let inputFont = NSFont.systemFont(ofSize: 16)
         font = inputFont
-        textColor = .labelColor
+        textColor = resolvedTextColor
         let naturalLineHeight = NSLayoutManager().defaultLineHeight(for: inputFont)
         textContainerInset = NSSize(width: 0, height: max(5, (36 - naturalLineHeight) / 2))
         let paragraph = NSMutableParagraphStyle()
         defaultParagraphStyle = paragraph
         typingAttributes[.font] = inputFont
-        typingAttributes[.foregroundColor] = NSColor.labelColor
+        typingAttributes[.foregroundColor] = resolvedTextColor
         typingAttributes[.paragraphStyle] = paragraph
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        textColor = .labelColor
-        typingAttributes[.foregroundColor] = NSColor.labelColor
-        insertionPointColor = NSColor(named: "AccentColor") ?? .labelColor
+        textColor = resolvedTextColor
+        typingAttributes[.foregroundColor] = resolvedTextColor
+        insertionPointColor = NSColor(named: "AccentColor") ?? resolvedTextColor
         needsDisplay = true
     }
 
@@ -245,6 +266,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
     var editorAccessibilityIdentifier: String?
     var placeholder: String? = nil
     var maxHeight: CGFloat? = nil
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.macComposerEditorPlaceholder) private var environmentPlaceholder
     @Environment(\.macComposerEditorMaxHeight) private var environmentMaxHeight
 
@@ -297,7 +319,9 @@ struct MacComposerTextEditor: NSViewRepresentable {
             height: CGFloat.greatestFiniteMagnitude
         )
         textView.configureComposerTypography()
+        textView.applyComposerColors(isDark: colorScheme == .dark)
         textView.string = text
+        textView.applyComposerColors(isDark: colorScheme == .dark)
         context.coordinator.conversationID = conversationID
         textView.attachmentPasteHandler = onPasteAttachments
         textView.attachmentDropHandler = onDropAttachments
@@ -315,10 +339,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? MacAttachmentPasteTextView else { return }
-        if textView.textColor != .labelColor {
-            textView.textColor = .labelColor
-        }
-        textView.typingAttributes[.foregroundColor] = NSColor.labelColor
+        textView.applyComposerColors(isDark: colorScheme == .dark)
         context.coordinator.parent = self
         if context.coordinator.conversationID != conversationID {
             context.coordinator.conversationID = conversationID

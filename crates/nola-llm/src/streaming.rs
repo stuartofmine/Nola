@@ -44,8 +44,16 @@ pub(crate) fn allows_tool_calls(stop_reason: ModelStopReason) -> bool {
 pub(crate) fn resolve_v1_endpoint(base: &str, suffix: &str) -> String {
     let trimmed = base.trim().trim_end_matches('/');
     if trimmed.ends_with(suffix) {
-        trimmed.to_string()
-    } else if trimmed.ends_with("/v1") {
+        return trimmed.to_string();
+    }
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        let path = parsed.path().trim_matches('/');
+        if path.is_empty() {
+            return format!("{trimmed}/v1{suffix}");
+        }
+        return format!("{trimmed}{suffix}");
+    }
+    if trimmed.ends_with("/v1") {
         format!("{trimmed}{suffix}")
     } else {
         format!("{trimmed}/v1{suffix}")
