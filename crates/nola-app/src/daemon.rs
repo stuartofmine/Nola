@@ -9716,7 +9716,24 @@ fn resolve_chat_model_from_candidates(args: &Value) -> Value {
             };
             match selection {
                 ChatDefaultModelSelection::Profile(profile_id) => {
-                    evaluate_candidate(&profile_id, "default")
+                    let result = evaluate_candidate(&profile_id, "default");
+                    if result.get("kind").and_then(|v| v.as_str()) == Some("unavailable")
+                        && result.get("reason").and_then(|v| v.as_str()) == Some("missing")
+                    {
+                        let available: Vec<&str> = candidates
+                            .iter()
+                            .filter(|&&(_, allowed, avail)| allowed && avail == "available")
+                            .map(|&(id, _, _)| id)
+                            .collect();
+                        if available.len() == 1 {
+                            return json!({
+                                "kind": "resolved",
+                                "profile_id": available[0],
+                                "origin": "automatic"
+                            });
+                        }
+                    }
+                    result
                 }
                 ChatDefaultModelSelection::Automatic => {
                     if let Some(&(profile_id, _, _)) = candidates

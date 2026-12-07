@@ -43,11 +43,22 @@ final class MacAttachmentPasteTextView: NSTextView {
     func configureComposerTypography() {
         let inputFont = NSFont.systemFont(ofSize: 16)
         font = inputFont
+        textColor = .labelColor
         let naturalLineHeight = NSLayoutManager().defaultLineHeight(for: inputFont)
         textContainerInset = NSSize(width: 0, height: max(5, (36 - naturalLineHeight) / 2))
         let paragraph = NSMutableParagraphStyle()
         defaultParagraphStyle = paragraph
+        typingAttributes[.font] = inputFont
+        typingAttributes[.foregroundColor] = NSColor.labelColor
         typingAttributes[.paragraphStyle] = paragraph
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        textColor = .labelColor
+        typingAttributes[.foregroundColor] = NSColor.labelColor
+        insertionPointColor = NSColor(named: "AccentColor") ?? .labelColor
+        needsDisplay = true
     }
 
     var attachmentPasteHandler: (() -> Bool)?
@@ -266,7 +277,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.drawsBackground = false
-        textView.insertionPointColor = NSColor(named: "AccentColor") ?? .textColor
+        textView.insertionPointColor = NSColor(named: "AccentColor") ?? .labelColor
+        textView.textColor = .labelColor
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
@@ -303,6 +315,10 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? MacAttachmentPasteTextView else { return }
+        if textView.textColor != .labelColor {
+            textView.textColor = .labelColor
+        }
+        textView.typingAttributes[.foregroundColor] = NSColor.labelColor
         context.coordinator.parent = self
         if context.coordinator.conversationID != conversationID {
             context.coordinator.conversationID = conversationID
