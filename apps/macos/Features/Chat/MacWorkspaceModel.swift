@@ -1587,8 +1587,14 @@ final class MacWorkspaceModel {
             return configuredModelOptions.first
         }
         #endif
-        guard let profileID = modelSelectionResolution.profileID else { return nil }
-        return availableModelOptions.first { ($0.configurationID ?? $0.modelID) == profileID }
+        if let profileID = modelSelectionResolution.profileID,
+           let matched = availableModelOptions.first(where: { ($0.configurationID ?? $0.modelID) == profileID }) {
+            return matched
+        }
+        if availableModelOptions.count == 1 {
+            return availableModelOptions[0]
+        }
+        return nil
     }
 
     var executionHost: MacExecutionHost {
