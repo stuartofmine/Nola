@@ -2842,6 +2842,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crypto_tok,
             );
         }
+        (Method::Get, "/api/execution-backends/usage") => {
+            let force = parse_query_str(query, "refresh")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let backend = parse_query_str(query, "backend_id");
+            reply_ok(
+                req,
+                &json!({
+                    "backends": crate::execution_backends::query_usage(backend.as_deref(), force)
+                }),
+                crypto_tok,
+            );
+        }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") =>
         {

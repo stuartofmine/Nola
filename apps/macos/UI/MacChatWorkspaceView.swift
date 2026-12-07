@@ -1930,10 +1930,13 @@ struct MacChatWorkspaceView: View {
         _ option: MacExecutionBackendOption,
         descriptor: MacRemoteExecutionBackend?
     ) -> String {
-        guard let version = descriptor?.version, !version.isEmpty else {
-            return option.displayName
+        var parts = [option.displayName]
+        if let summary = descriptor?.usageQuota?.summary, !summary.isEmpty {
+            parts.append(summary)
+        } else if let version = descriptor?.version, !version.isEmpty {
+            parts.append(version)
         }
-        return "\(option.displayName) · \(version)"
+        return parts.joined(separator: " · ")
     }
 
     private func executionBackendAvailabilityLabel(
