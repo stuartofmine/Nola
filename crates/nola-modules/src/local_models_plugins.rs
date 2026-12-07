@@ -663,7 +663,7 @@ impl LocalModelProcessManager {
         let mut out = Vec::new();
         let specs: &[(&[&str], &[&str], bool)] = &[
             (&["--ctx-size", "-c"], &["contextTokens", "context_tokens", "ctxSize"], true),
-            (&["--n-gpu-layers", "-ngl"], &["gpuLayers", "gpu_layers"], false),
+            (&["--n-gpu-layers", "--gpu-layers", "-ngl"], &["gpuLayers", "gpu_layers"], false),
             (&["--threads", "-t"], &["threads"], true),
             (&["--batch-size", "-b"], &["batchSize", "batch_size"], true),
         ];
@@ -686,7 +686,7 @@ impl LocalModelProcessManager {
         if !has_flag(&["--flash-attn", "-fa"])
             && Args(params).bool_any(&["flashAttention", "flash_attention"], false)
         {
-            out.push("--flash-attn".to_string());
+            out.extend(["--flash-attn".to_string(), "on".to_string()]);
         }
         out
     }
@@ -903,88 +903,103 @@ impl LocalModelProcessManager {
 /// Recommend open-weight local models fitted to the probed hardware memory budget.
 /// Returns `{hardware, candidates, recommendationSource}` matching `LocalModelSearch.svelte`.
 pub fn recommend_local_models(hardware: &Value) -> Value {
+    recommend_local_models_for_source(hardware, "huggingface")
+}
+
+pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Value {
     let unified = hardware
         .get("unifiedMemory")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let budget_bytes = if unified {
-        hardware.get("memoryBytes").and_then(|v| v.as_u64())
-    } else {
-        hardware
-            .get("gpuMemoryBytes")
-            .and_then(|v| v.as_u64())
-            .or_else(|| hardware.get("memoryBytes").and_then(|v| v.as_u64()))
-    }
-    .unwrap_or(8 * 1024 * 1024 * 1024);
+    let uses_accelerator = hardware["llamaBackend"].as_str() != Some("cpu");
+    let gpu_bytes = hardware["gpuMemoryBytes"].as_u64().filter(|&n| uses_accelerator && n > 0);
+    let budget_bytes = gpu_bytes
+        .filter(|_| !unified)
+        .or_else(|| hardware["memoryBytes"].as_u64())
+        .unwrap_or(8 * 1024 * 1024 * 1024);
 
-    let device = if unified {
+    let device = if unified && uses_accelerator {
         "unified"
-    } else if hardware.get("gpuMemoryBytes").and_then(|v| v.as_u64()).is_some() {
+    } else if gpu_bytes.is_some() {
         "gpu"
     } else {
         "cpu"
     };
 
-    let catalog = [
-        (
-            "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
-            "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
-            1_150_000_000u64,
-            2_200_000_000u64,
-            32_768u64,
-        ),
-        (
-            "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-            "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
-            4_700_000_000u64,
-            7_200_000_000u64,
-            32_768u64,
-        ),
-        (
-            "unsloth/Qwen3-8B-GGUF",
-            "Qwen3-8B-UD-Q4_K_XL.gguf",
-            5_100_000_000u64,
-            8_400_000_000u64,
-            131_072u64,
-        ),
-        (
-            "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
-            "qwen2.5-coder-14b-instruct-q4_k_m.gguf",
-            9_000_000_000u64,
-            13_500_000_000u64,
-            65_536u64,
-        ),
-        (
-            "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF",
-            "qwen2.5-coder-32b-instruct-q4_k_m.gguf",
-            19_800_000_000u64,
-            26_000_000_000u64,
-            65_536u64,
-        ),
-    ];
-
+    // The downloader treats the supplied file size as a hard upper bound.
+    // These are repository file sizes and SHA-256 digests, not rounded estimates.
+    let small = (
+        "ggml-org/Qwen3.5-0.8B-GGUF",
+        "Qwen3.5-0.8B-Q4_0.gguf",
+        563_036_064u64,
+        "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
+        1_800_000_000u64,
+    );
+    let (catalog_source, revision, catalog) = if source.eq_ignore_ascii_case("modelscope") {
+        ("modelscope", "master", [
+            small,
+            (
+                "unsloth/Qwen3.5-4B-GGUF",
+                "Qwen3.5-4B-Q4_K_M.gguf",
+                2_740_937_888,
+                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+                5_500_000_000,
+            ),
+            (
+                "unsloth/Qwen3.5-9B-GGUF",
+                "Qwen3.5-9B-Q4_K_M.gguf",
+                5_680_522_464,
+                "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+                10_000_000_000,
+            ),
+        ])
+    } else {
+        ("huggingface", "main", [
+            small,
+            (
+                "ggml-org/Qwen3.5-4B-GGUF",
+                "Qwen3.5-4B-Q4_K_M.gguf",
+                3_032_091_584,
+                "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+                5_800_000_000,
+            ),
+            (
+                "bartowski/Qwen_Qwen3.5-9B-GGUF",
+                "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
+                6_169_341_984,
+                "d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43",
+                10_500_000_000,
+            ),
+        ])
+    };
     let max_fit = (budget_bytes as f64 * 0.85) as u64;
     let mut candidates: Vec<Value> = catalog
         .iter()
-        .filter(|(_, _, _, est_mem, _)| *est_mem <= max_fit || *est_mem <= 2_500_000_000)
-        .map(|(repo, variant, dl_bytes, est_mem, ctx)| {
+        .filter(|(_, _, dl_bytes, _, est_mem)| {
+            *est_mem <= max_fit
+                && hardware.get("freeDiskBytes").and_then(Value::as_u64)
+                    .is_none_or(|free| free >= *dl_bytes)
+        })
+        .map(|(repo, variant, dl_bytes, sha256, est_mem)| {
             json!({
                 "repository": repo,
-                "revision": "main",
+                "revision": revision,
+                "source": catalog_source,
                 "variant": variant,
                 "quantized": true,
                 "downloadBytes": dl_bytes,
                 "estimatedMemoryBytes": est_mem,
-                "contextTokens": ctx,
-                "nativeContextTokens": ctx,
-                "contextLimitReason": if *ctx >= 131_072 { "target_met" } else { "native_limit" },
+                "contextTokens": 8192,
+                "nativeContextTokens": 262144,
+                "contextLimitReason": "starter_context",
                 "plan": {
                     "engine": "llama.cpp",
                     "repository": repo,
+                    "source": catalog_source,
                     "variant": variant,
                     "quantized": true,
                     "device": device,
-                    "files": [{ "path": variant, "bytes": dl_bytes }]
+                    "files": [{ "path": variant, "bytes": dl_bytes, "sha256": sha256 }]
                 }
             })
         })
@@ -3435,6 +3450,29 @@ mod tests {
         // Recommendations scale with hardware
         let recs = recommend_local_models(&hw);
         assert!(recs["candidates"].as_array().is_some_and(|a| !a.is_empty()));
+    }
+
+    #[test]
+    fn recommended_artifacts_respect_backend_capacity_and_source() {
+        let hw = json!({
+            "memoryBytes": 8_000_000_000u64, "gpuMemoryBytes": 16_000_000_000u64,
+            "freeDiskBytes": 20_000_000_000u64, "llamaBackend": "cpu",
+        });
+        let cpu = recommend_local_models_for_source(&hw, "modelscope");
+        let cpu_items = cpu["candidates"].as_array().unwrap();
+        assert_eq!(cpu_items.len(), 2);
+        assert_eq!(cpu_items[0]["plan"]["device"], "cpu");
+        assert_eq!(cpu_items[0]["plan"]["source"], "modelscope");
+        assert_eq!(cpu_items[0]["plan"]["files"][0]["bytes"], json!(2_740_937_888u64));
+
+        let mut hw = hw;
+        hw["llamaBackend"] = json!("cuda");
+        let gpu = recommend_local_models_for_source(&hw, "huggingface");
+        let gpu_items = gpu["candidates"].as_array().unwrap();
+        assert_eq!(gpu_items.len(), 3);
+        assert_eq!(gpu_items[0]["plan"]["device"], "gpu");
+        assert_eq!(gpu_items[0]["contextTokens"], 8192);
+        assert_eq!(gpu_items[0]["plan"]["files"][0]["sha256"].as_str().unwrap().len(), 64);
     }
 
     #[test]

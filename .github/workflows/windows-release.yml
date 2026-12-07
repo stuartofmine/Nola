@@ -17,13 +17,19 @@ jobs:
   build-windows-x64:
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, cuda]
     steps:
       - name: Determine release tag and version
         id: meta
         shell: pwsh
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.event.release.tag_name }}" }
-          if (-not $tag.StartsWith("v")) { throw "Tag must start with 'v': $tag" }
+          $tag = $env:REQUESTED_TAG
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw "Invalid release tag" }
           $version = $tag.Substring(1)
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -54,29 +60,39 @@ jobs:
       - name: Build Windows x64 NSIS Installer (Tauri 2 + Rust + Web + llama.cpp)
         shell: pwsh
         working-directory: apps/windows
-        run: npm run dist:x64
+        env:
+          NOLA_WINDOWS_BACKEND: ${{ matrix.backend }}
+        run: |
+          if ($env:NOLA_WINDOWS_BACKEND -eq 'cuda') { npm run dist:x64:cuda } else { npm run dist:x64 }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Assemble Windows release assets
         shell: pwsh
+        env:
+          NOLA_WINDOWS_BACKEND: ${{ matrix.backend }}
         run: |
           $version = "${{ steps.meta.outputs.version }}"
           $outDir = Join-Path $PWD "dist-windows-release"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          $setup = Get-ChildItem "apps/windows/release/x64-cpu" -File -Filter "*-setup.exe" | Select-Object -First 1
+          $backend = $env:NOLA_WINDOWS_BACKEND
+          $setup = Get-ChildItem "apps/windows/release/x64-$backend" -File -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "NSIS setup installer not found" }
-          $setupDest = Join-Path $outDir "Nola-windows-x86_64-$version-setup.exe"
+          $suffix = if ($backend -eq "cuda") { "-cuda" } else { "" }
+          $setupDest = Join-Path $outDir "Nola-windows-x86_64-$version$suffix-setup.exe"
           Copy-Item $setup.FullName $setupDest -Force
 
-          $cliStage = Join-Path $outDir "nola-$version-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
-          $targetDir = (& cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
-          $nolaExe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\nola.exe"
-          if (-not (Test-Path $nolaExe)) { throw "nola.exe not found at $nolaExe" }
-          Copy-Item $nolaExe (Join-Path $cliStage "nola.exe") -Force
-          Copy-Item "apps/web/app" (Join-Path $cliStage "web\app") -Recurse -Force
-          $zipDest = Join-Path $outDir "Nola-cli-windows-x86_64-$version.zip"
-          Compress-Archive -Path $cliStage -DestinationPath $zipDest -Force
+          if ($backend -eq "cpu") {
+            $cliStage = Join-Path $env:RUNNER_TEMP "nola-$version-windows-x86_64"
+            New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+            $targetDir = (& cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+            $nolaExe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\nola.exe"
+            if (-not (Test-Path $nolaExe)) { throw "nola.exe not found at $nolaExe" }
+            Copy-Item $nolaExe (Join-Path $cliStage "nola.exe") -Force
+            Copy-Item "apps/web/app" (Join-Path $cliStage "web\app") -Recurse -Force
+            $zipDest = Join-Path $outDir "Nola-cli-windows-x86_64-$version.zip"
+            Compress-Archive -Path $cliStage -DestinationPath $zipDest -Force
+          }
 
           Get-ChildItem $outDir -File | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
@@ -89,8 +105,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          $version = "${{ steps.meta.outputs.version }}"
-          gh release upload $tag `
-            "dist-windows-release/Nola-windows-x86_64-$version-setup.exe" `
-            "dist-windows-release/Nola-cli-windows-x86_64-$version.zip" `
-            --clobber
+          $assets = @(Get-ChildItem -LiteralPath "dist-windows-release" -File)
+          if (-not $assets.Count) { throw "No Windows release assets were assembled" }
+          $paths = @($assets | ForEach-Object FullName)
+          gh release upload $tag @paths --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

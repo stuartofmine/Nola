@@ -3,7 +3,7 @@ import { executionParameterValidationError, groupedProfiles, reasoningExecutionV
 import { endpointSnapshot, endpointValidationError } from './modelEndpoints.ts';
 import { ModelValidationError, type ModelValidationIssue } from './modelValidation.ts';
 
-const editableParameters = ['temperature', 'topP', 'maxOutputTokens', 'maxContextLength',
+const editableParameters = ['temperature', 'topP', 'topK', 'maxOutputTokens', 'maxContextLength',
     'compactThresholdTokens', 'presencePenalty', 'frequencyPenalty', 'seed', 'stopSequences'];
 
 export function copyRemoteCatalog(profiles: RemoteProfileDraft[]): RemoteProfileDraft[] {

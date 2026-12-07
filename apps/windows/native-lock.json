@@ -3,6 +3,18 @@
     "repository": "https://github.com/ggml-org/llama.cpp.git",
     "release": "b9631",
     "commitPrefix": "6e14286",
-    "license": "MIT"
+    "license": "MIT",
+    "windowsX64Cuda": {
+      "archives": [
+        {
+          "name": "llama-b9631-bin-win-cuda-13.3-x64.zip",
+          "sha256": "1b98e20a08b463e0f77503d2da91bf8a4dfd4d32b66812db4c7144d198762617"
+        },
+        {
+          "name": "cudart-llama-bin-win-cuda-13.3-x64.zip",
+          "sha256": "1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e"
+        }
+      ]
+    }
   }
 }

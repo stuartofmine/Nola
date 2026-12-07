@@ -50,6 +50,8 @@ See [source layout](docs/engineering/SOURCE_LAYOUT.md) for platform roots, share
 
 Use stable Rust and Node.js 24 or newer. Apple clients require Xcode. Android builds additionally require JDK 21, Android SDK/NDK, Rust Android targets and `cargo-ndk`. Windows builds require the native Windows toolchain.
 
+Windows x64: run npm run dist:x64 from apps/windows for the CPU installer, or npm run dist:x64:cuda for the NVIDIA CUDA installer. The CUDA package ships the pinned llama.cpp runtime and DLLs; users need a compatible NVIDIA driver, not a separate CUDA Toolkit. On the computer running Nola, open Models → API Models → Account and client integrations → ChatGPT to authorize eligible ChatGPT plan usage. This is separate from OpenAI API keys and Codex sign-in. The subscription route is local-only and is not exported through the model gateway.
+
 From the repository root:
 
 ```sh

@@ -164,6 +164,35 @@ fn session_accepts_turn_result(
     }
 }
 
+/// Identify an explicitly selected subscription profile before the generic
+/// runtime can fall back to a different credential or billing method.
+fn chatgpt_plan_selection(sess: Option<&nola_types::Session>, body: &Value) -> Option<(String, String)> {
+    let intent = body.val_any(&["model_intent","modelIntent"]);
+    let explicit = body.str_any(&["selectedModelSource","modelSource","model_source"]);
+    let source = explicit.or_else(|| intent.and_then(|v| v.str_non_empty(&["source","connection_id","model_source"])))
+        .or_else(|| sess.and_then(|s| s.model_connection.as_deref())).unwrap_or("");
+    let model = body.str_non_empty(&["modelId","selectedModelId","model_id"])
+        .or_else(|| intent.and_then(|v| v.as_str().or_else(|| v.str_non_empty(&["profile_id","model_id","modelId"]))))
+        .or_else(|| {
+            if explicit.is_some_and(str::is_empty) { None }
+            else { sess.and_then(|s| s.model_id.as_deref()) }
+        }).unwrap_or("");
+    if super::chatgpt_plan::is_plan_reference(model) {
+        let (profile_source, _) = model.split_once('/').unwrap_or((model, ""));
+        return Some((profile_source.to_owned(), model.to_owned()));
+    }
+    if super::chatgpt_plan::is_plan_reference(source) {
+        return Some((source.to_owned(), model.to_owned()));
+    }
+    // Conversation controls can store source and model by splitting the first colon.
+    if source == "chatgpt-plan" {
+        let full = format!("chatgpt-plan:{model}");
+        let (profile_source, _) = full.split_once('/').unwrap_or((&full, ""));
+        return Some((profile_source.to_owned(), full));
+    }
+    None
+}
+
 pub(super) fn handle_sse_chat_turn(
     req: Request,
     store: Store,
@@ -180,6 +209,7 @@ pub(super) fn handle_sse_chat_turn(
     body: Value,
     crypto_tok: Option<String>,
     paired_mobile: bool,
+    local_trust: bool,
 ) {
     // P1: Reject concurrent chat turns on the same conversation with HTTP 409 `conversation_busy`!
     let cancel = Arc::new(AtomicBool::new(false));
@@ -349,7 +379,11 @@ pub(super) fn handle_sse_chat_turn(
     let is_external_turn =
         crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
 
-    apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body);
+    let plan_selection = chatgpt_plan_selection(sess.as_ref(), &body);
+    let using_plan = !is_external_turn && plan_selection.is_some();
+    if !using_plan {
+        apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body);
+    }
     let mut route = if is_external_turn {
         nola_types::ModelRouteConfig {
             connection_id: turn_execution_backend.clone().unwrap_or_else(|| "external".into()),
@@ -368,7 +402,16 @@ pub(super) fn handle_sse_chat_turn(
             prompt_cache_key: None,
         }
     } else {
-        match resolve_model_route(&cfg) {
+        let result = if let Some((source, selection)) = plan_selection {
+            if local_trust {
+                super::chatgpt_plan::route(&store, &source, &selection).map_err(str::to_owned)
+            } else {
+                Err("chatgpt_plan_local_only".to_owned())
+            }
+        } else {
+            resolve_model_route(&cfg)
+        };
+        match result {
             Ok(r) => r,
             Err(e) => {
                 drop(cancel_guard);
@@ -425,7 +468,7 @@ pub(super) fn handle_sse_chat_turn(
         user_media = retained_media;
     }
 
-    let fallback_routes = crate::config::resolve_fallback_routes(&cfg);
+    let fallback_routes = if using_plan { Vec::new() } else { crate::config::resolve_fallback_routes(&cfg) };
     let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
         Ok(c) => Arc::new(c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes.clone())),
         Err(e) => {

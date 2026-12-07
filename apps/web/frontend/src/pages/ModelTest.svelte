@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onMount, untrack } from 'svelte';
     import { get } from 'svelte/store';
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -22,6 +22,8 @@
     const pageLocation = workspacePageLocation();
     const componentId = $props.id();
 
+    const requestedProfileId = untrack(() => pageLocation.read().searchParams.get('profile')?.trim() ?? '');
+
     let target = $state<'local' | 'cloud'>('cloud');
     let compactPane = $state<'setup' | 'output'>('setup');
     let prompt = $state(t(get(locale), 'modelTest.defaultPrompt'));
@@ -35,7 +37,7 @@
     let profiles = $state<RemoteProfile[]>([]);
     let localModels = $state<LocalTestModel[]>([]);
     let selectedLocalId = $state('');
-    let selectedRemoteId = $state('');
+    let selectedRemoteId = $state(requestedProfileId);
     let activeConversationId: string | null = null;
     let controller: AbortController | null = null;
     let lastCompositionEndMs = 0;
@@ -46,7 +48,7 @@
         profiles.filter(p => p.enabled !== false && p.endpoint?.enabled !== false && (!p.capabilities || p.capabilities.includes('chat'))),
     );
     const activeRemote = $derived(
-        availableRemoteProfiles.find(p => p.id === selectedRemoteId) ?? activeApiTestModel(profiles) ?? availableRemoteProfiles[0],
+        selectedRemoteId ? availableRemoteProfiles.find(p => p.id === selectedRemoteId) : activeApiTestModel(profiles) ?? availableRemoteProfiles[0],
     );
     const activeLocal = $derived(
         installedLocalModels.find(m => m.id === selectedLocalId) ?? activeLocalTestModel(localModels) ?? installedLocalModels[0],
@@ -131,7 +133,7 @@
             localModels = local.models ?? [];
             if (!selectedLocalId) selectedLocalId = activeLocalTestModel(localModels)?.id ?? installedLocalModels[0]?.id ?? '';
             if (!selectedRemoteId) selectedRemoteId = activeApiTestModel(profiles)?.id ?? availableRemoteProfiles[0]?.id ?? '';
-            if (!availableRemoteProfiles.length && installedLocalModels.length) target = 'local';
+            if (!requestedProfileId && !availableRemoteProfiles.length && installedLocalModels.length) target = 'local';
         } catch (cause) {
             if (!disposed) error = errorMessage(cause);
         } finally {
@@ -364,6 +366,7 @@
                     {/if}
                 {:else if availableRemoteProfiles.length}
                     <select aria-label={t($locale, 'models.api')} value={activeRemote?.id ?? ''} onchange={e => (selectedRemoteId = e.currentTarget.value)} disabled={busy}>
+                        {#if !activeRemote}<option value="" disabled>{t($locale, 'modelTest.notConfigured')}</option>{/if}
                         {#each availableRemoteProfiles as profile (profile.id)}
                             <option value={profile.id}>{profile.displayName || profile.modelName}</option>
                         {/each}
