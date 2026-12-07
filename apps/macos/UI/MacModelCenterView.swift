@@ -199,6 +199,7 @@ final class MacModelCenterNavigationState: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
         case local
         case api
+        case externalAgents
 
         var id: String { rawValue }
     }
@@ -241,6 +242,11 @@ final class MacModelCenterNavigationState: ObservableObject {
         else { showLocalModels() }
     }
     func showModelCenter() { selectedTab = .local }
+    func showExternalAgents() {
+        focusedRemoteProfileID = nil
+        pendingRemoteAction = nil
+        selectedTab = .externalAgents
+    }
 
     func shouldRefreshProviderCatalog(baseURL: String, catalogIsEmpty: Bool) -> Bool {
         selectedTab == .api && !baseURL.isEmpty && catalogIsEmpty
@@ -344,6 +350,13 @@ struct MacModelCenterView: View {
                         .accessibilityHidden(navigation.selectedTab != .api)
                         .disabled(navigation.selectedTab != .api)
                 }
+                if visitedSources.contains(.externalAgents) {
+                    MacExternalAgentsUsageView()
+                        .opacity(navigation.selectedTab == .externalAgents ? 1 : 0)
+                        .allowsHitTesting(navigation.selectedTab == .externalAgents)
+                        .accessibilityHidden(navigation.selectedTab != .externalAgents)
+                        .disabled(navigation.selectedTab != .externalAgents)
+                }
             }
             .onChange(of: navigation.selectedTab) { _, source in visitedSources.insert(source) }
         }
@@ -356,12 +369,13 @@ struct MacModelCenterView: View {
 
     private var sourceSegmentedControl: some View {
         MacSegmentedTabBar(
-            options: [MacModelCenterNavigationState.Tab.local, .api],
+            options: [MacModelCenterNavigationState.Tab.local, .api, .externalAgents],
             selection: $navigation.selectedTab
         ) { tab in
             switch tab {
             case .local: String(localized: "Local Models", table: "ModelCenter")
             case .api: String(localized: "API Models", table: "ModelCenter")
+            case .externalAgents: String(localized: "External Agents")
             }
         }
         .accessibilityIdentifier("model-center-source")
@@ -400,5 +414,130 @@ struct MacModelCenterView: View {
                 .accessibilityIdentifier("default-chat-model-picker")
                 .accessibilityLabel(String(localized: "Default chat model", table: "ModelCenter"))
                 .accessibilityValue(preference.title)
+    }
+}
+
+private struct MacExternalAgentsUsageView: View {
+    @State private var backends: [MacRemoteExecutionBackend] = []
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(String(localized: "External Agents"))
+                        .font(.title3.weight(.semibold))
+                    Spacer()
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        Label(
+                            String(localized: "Refresh External Agents"),
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                    .disabled(isLoading)
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+
+                if isLoading && backends.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(String(localized: "Discovering Local Execution Units…", table: "Chat"))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 12)
+                } else {
+                    ForEach(backends.filter { $0.id != "nola" }) { backend in
+                        externalAgentCard(backend)
+                    }
+                }
+            }
+            .padding(MacDesignTokens.Layout.pageGutter)
+        }
+        .task { await refresh() }
+    }
+
+    @ViewBuilder
+    private func externalAgentCard(_ backend: MacRemoteExecutionBackend) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(backend.isAvailable ? Color.teal : Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        (backend.isAvailable ? Color.teal : Color.secondary).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: backend.displayName)
+                        .font(.headline)
+                    if let summary = backend.usageQuota?.summary, !summary.isEmpty {
+                        Text(verbatim: summary)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else if let diagnostic = backend.diagnostic, !diagnostic.isEmpty {
+                        Text(verbatim: diagnostic)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                MacStatusBadge(
+                    title: backend.isAvailable
+                        ? String(localized: "Ready")
+                        : String(localized: "Not installed"),
+                    tint: backend.isAvailable ? .green : .secondary,
+                    symbol: backend.isAvailable ? "checkmark.circle.fill" : "minus.circle"
+                )
+            }
+
+            if let quota = backend.usageQuota, let remaining = quota.remainingPercent {
+                let fraction = max(0, min(1, Double(remaining) / 100.0))
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(value: fraction)
+                        .tint(remaining <= 15 ? .orange : .teal)
+                    HStack {
+                        if let used = quota.usedPercent {
+                            Text(verbatim: "\(used)% used · \(remaining)% left")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let bal = quota.creditsBalance, !bal.isEmpty, bal != "0" {
+                            Text(verbatim: "Credits: \(bal)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .macGlassSurface(
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous),
+            strong: false,
+            showShadow: false,
+            interactive: false
+        )
+    }
+
+    private func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            backends = try await MacLocalExecutionBackendCatalog.fetch()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

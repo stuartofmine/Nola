@@ -307,14 +307,15 @@ struct AppleReplyAttributionHeader: View {
     }
 }
 
-/// Adds the subtle 2.5pt vertical semantic accent bar on the left of Expert / External Agent replies.
+/// Adds the subtle 2.5pt vertical semantic accent bar on the left of Expert replies.
+/// Pure external-agent replies keep normal assistant layout with only the `Nola ● Agent` header above.
 struct AppleReplyAttributionAccentContainer<Content: View>: View {
     let attribution: AppleReplyAttribution?
     @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var colorScheme
 
     private var barStyle: AnyShapeStyle? {
-        guard let attr = attribution, attr.kind != .nola else { return nil }
+        guard let attr = attribution else { return nil }
         let indigo = colorScheme == .dark
             ? Color(red: 0.506, green: 0.549, blue: 0.973)
             : Color(red: 0.310, green: 0.275, blue: 0.898)
@@ -324,8 +325,6 @@ struct AppleReplyAttributionAccentContainer<Content: View>: View {
         switch attr.kind {
         case .expert:
             return AnyShapeStyle(indigo.opacity(colorScheme == .dark ? 0.78 : 0.68))
-        case .externalAgent:
-            return AnyShapeStyle(teal.opacity(colorScheme == .dark ? 0.80 : 0.70))
         case .expertViaExternal:
             return AnyShapeStyle(
                 LinearGradient(
@@ -334,7 +333,7 @@ struct AppleReplyAttributionAccentContainer<Content: View>: View {
                     endPoint: .bottom
                 )
             )
-        case .nola:
+        case .externalAgent, .nola:
             return nil
         }
     }
