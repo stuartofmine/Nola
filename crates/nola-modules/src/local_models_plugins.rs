@@ -114,6 +114,15 @@ fn detect_cpu_model() -> Option<String> {
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(val) = std::env::var("PROCESSOR_IDENTIFIER") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
     Some(format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH))
 }
 
@@ -152,6 +161,39 @@ fn detect_memory_bytes() -> (Option<u64>, Option<u64>) {
             .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok());
         return (total, total);
     }
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        extern "system" {
+            fn GlobalMemoryStatusEx(lpBuffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok != 0 && status.ull_total_phys > 0 {
+            return (Some(status.ull_total_phys), Some(status.ull_avail_phys));
+        }
+    }
     #[allow(unreachable_code)]
     (None, None)
 }
@@ -175,6 +217,27 @@ fn detect_free_disk_bytes() -> Option<u64> {
             if let Ok(avail_kib) = cols[3].parse::<u64>() {
                 return Some(avail_kib.saturating_mul(1024));
             }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lpDirectoryName: *const u16,
+                lpFreeBytesAvailableToCaller: *mut u64,
+                lpTotalNumberOfBytes: *mut u64,
+                lpTotalNumberOfFreeBytes: *mut u64,
+            ) -> i32;
+        }
+        let cwd = std::env::current_dir().ok()?;
+        let wide: Vec<u16> = cwd.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut avail: u64 = 0;
+        let mut total: u64 = 0;
+        let mut free: u64 = 0;
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+        if ok != 0 {
+            return Some(avail);
         }
     }
     None
@@ -396,10 +459,45 @@ pub fn probe_engine_status(engine: &str) -> Value {
     } else {
         default_backend.to_string()
     };
-    let can_install = matches!(
-        canonical_engine,
-        "llama.cpp" | "ollama" | "vllm" | "mlx" | "lmstudio"
-    );
+    let has_brew = cfg!(target_os = "macos") && find_binary_on_path("brew").is_some();
+    let has_winget = cfg!(target_os = "windows") && find_binary_on_path("winget").is_some();
+    let has_pip = find_binary_on_path("pip3").is_some() || find_binary_on_path("pip").is_some();
+    let (can_install, not_ready_reason) = match canonical_engine {
+        "llama.cpp" => {
+            if cfg!(target_os = "macos") {
+                if has_brew { (true, "installable") } else { (false, "homebrew_missing") }
+            } else {
+                (false, "manual")
+            }
+        }
+        "ollama" => {
+            if cfg!(target_os = "macos") {
+                if has_brew { (true, "installable") } else { (false, "homebrew_missing") }
+            } else if cfg!(target_os = "windows") {
+                if has_winget { (true, "installable") } else { (false, "manual") }
+            } else {
+                (true, "installable")
+            }
+        }
+        "vllm" => {
+            if cfg!(target_os = "windows") {
+                (false, "unsupported")
+            } else if has_pip {
+                (true, "installable")
+            } else {
+                (false, "manual")
+            }
+        }
+        "mlx" => {
+            if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
+                if has_pip { (true, "installable") } else { (false, "manual") }
+            } else {
+                (false, "unsupported")
+            }
+        }
+        "lmstudio" => (false, "manual"),
+        _ => (false, "unsupported"),
+    };
     let message = match &binary_path {
         Some(p) => format!("{canonical_engine} ready at {}", p.display()),
         None if lmstudio_reachable => format!(
@@ -426,7 +524,7 @@ pub fn probe_engine_status(engine: &str) -> Value {
     } else if canonical_engine == "lmstudio" && !lmstudio_reachable {
         "not_running"
     } else {
-        "binary_not_found"
+        not_ready_reason
     };
 
     json!({
@@ -485,10 +583,16 @@ fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool
     match engine {
         "llama.cpp" => {
             if std::env::var_os("LLAMA_ARG_RPC").is_some() { return false; }
-            let mut flags = args.iter();
+            let mut flags = args.iter().peekable();
             while let Some(flag) = flags.next() {
                 match flag.as_str() {
-                    "--flash-attn" | "-fa" => {}
+                    "--flash-attn" | "-fa" => {
+                        if let Some(next) = flags.peek() {
+                            if matches!(next.as_str(), "on" | "off" | "auto") {
+                                let _ = flags.next();
+                            }
+                        }
+                    }
                     "--ctx-size" | "-c" | "--n-gpu-layers" | "-ngl" | "--threads" | "-t" | "--batch-size" | "-b"
                         if flags.next().is_some_and(|v| v.parse::<u64>().is_ok()) => {}
                     _ => return false,
@@ -496,7 +600,17 @@ fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool
             }
             true
         }
-        "vllm" => args.is_empty() && std::env::var_os("RAY_ADDRESS").is_none(),
+        "vllm" => {
+            if std::env::var_os("RAY_ADDRESS").is_some() { return false; }
+            let mut flags = args.iter();
+            while let Some(flag) = flags.next() {
+                match flag.as_str() {
+                    "--max-model-len" if flags.next().is_some_and(|v| v.parse::<u64>().is_ok()) => {}
+                    _ => return false,
+                }
+            }
+            true
+        }
         "mlx" => args.is_empty(),
         _ => false,
     }
@@ -1092,7 +1206,19 @@ fn standalone_gguf_variant(metadata: &Value, preferred: Option<&str>) -> Option<
 /// Resolve model weights from the same hub as the search. Results without complete
 /// metadata, including unreachable offline recommendations, have no download plan.
 pub fn resolve_hub_gguf_candidates(candidates: &[Value]) -> Vec<Value> {
-    let base = std::env::var("NOLA_HF_MIRROR").unwrap_or_else(|_| "https://huggingface.co".into());
+    resolve_hub_gguf_candidates_with_base(candidates, None)
+}
+
+pub fn resolve_hub_gguf_candidates_with_base(
+    candidates: &[Value],
+    mirror_base: Option<&str>,
+) -> Vec<Value> {
+    let base = mirror_base
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| env_non_empty("NOLA_HF_MIRROR"))
+        .unwrap_or_else(|| "https://huggingface.co".into());
     let Ok(base) = Url::parse(base.trim()) else {
         return vec![];
     };
@@ -1876,11 +2002,20 @@ impl ModelDownloadManager {
                     let final_size = fs::metadata(&dest_path)
                         .map(|m| m.len())
                         .unwrap_or(state_bg.downloaded_bytes);
+                    let dest_path_str = dest_path.display().to_string();
+                    let existing_id = store_bg
+                        .list_module_records::<LocalModelRecord>(KIND_LOCAL_MODEL)
+                        .ok()
+                        .and_then(|recs| {
+                            recs.into_iter()
+                                .find(|r| r.path.as_deref() == Some(dest_path_str.as_str()))
+                                .map(|r| r.id)
+                        });
                     let model_rec = LocalModelRecord {
-                        id: new_id(),
+                        id: existing_id.unwrap_or_else(new_id),
                         name: plan_bg.name.clone(),
                         engine: plan_bg.engine.clone(),
-                        path: Some(dest_path.display().to_string()),
+                        path: Some(dest_path_str),
                         size_bytes: final_size,
                         quantization: plan_bg.quantization.clone(),
                         installed: true,
@@ -1922,6 +2057,14 @@ impl ModelDownloadManager {
             if let Some(flag) = guard.get(download_id) {
                 flag.store(true, Ordering::Relaxed);
                 found = true;
+            }
+        }
+        if let Ok(mut guard) = self.latest.lock() {
+            if let Some(ref mut st) = *guard {
+                if st.download_id == download_id && st.status == "downloading" {
+                    st.status = "cancelled".into();
+                    st.updated_at_ms = now_ms();
+                }
             }
         }
         if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{download_id}")) {
@@ -3528,7 +3671,7 @@ mod tests {
         // 1. LM Studio probe & setup (truthful when missing)
         let lms_st = probe_engine_status("lmstudio");
         assert_eq!(lms_st["engine"], "lmstudio");
-        assert_eq!(lms_st["canInstall"], true);
+        assert_eq!(lms_st["canInstall"], false);
         let setup_missing = run_engine_setup_with_opt_in("nonexistent-engine-xyz", false);
         assert_eq!(setup_missing["ready"], false);
         assert!(!setup_missing["steps"].as_array().unwrap().is_empty());
@@ -3809,5 +3952,20 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.contains("loopback host/port"), "got: {err}");
+    }
+
+    #[test]
+    fn local_inference_launch_accepts_flash_attn_value_and_vllm_max_model_len() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let llama_args = vec![
+            "--ctx-size".into(),
+            "8192".into(),
+            "--flash-attn".into(),
+            "on".into(),
+        ];
+        assert!(local_inference_launch("llama.cpp", tmp.path(), &llama_args));
+
+        let vllm_args = vec!["--max-model-len".into(), "8192".into()];
+        assert!(local_inference_launch("vllm", tmp.path(), &vllm_args));
     }
 }

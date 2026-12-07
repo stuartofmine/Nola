@@ -1144,7 +1144,21 @@ pub(crate) fn resolve_requested_model_selection(
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            return Some((format!("local:{rid}"), rid.to_string()));
+            let conn_id = format!("local:{rid}");
+            let served_model = cfg
+                .llm
+                .connections
+                .iter()
+                .find(|c| c.id == conn_id)
+                .and_then(|c| c.models.first().map(|m| m.id.clone()))
+                .or_else(|| {
+                    rt.get("model")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| rid.to_string());
+            return Some((conn_id, served_model));
         }
     }
     None
@@ -1223,7 +1237,13 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
         .llm
         .default_model
         .as_ref()
-        .filter(|sel| cfg.llm.connections.iter().any(|c| c.id == sel.connection))
+        .filter(|sel| {
+            cfg.llm.connections.iter().any(|c| {
+                c.id == sel.connection
+                    && (sel.connection.starts_with("local:")
+                        || c.models.iter().any(|m| m.id == sel.model))
+            })
+        })
         .map(|sel| (sel.connection.clone(), sel.model.clone()))
         .or_else(|| {
             cfg.llm.connections.iter().find_map(|c| {

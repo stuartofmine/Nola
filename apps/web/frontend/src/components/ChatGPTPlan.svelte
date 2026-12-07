@@ -115,7 +115,7 @@
             {/if}
         {/if}
         {#if busy}<p role="status">{t($locale, 'rooms.loading')}</p>{/if}
-        {#if (error || snapshot.error) && snapshot.error !== 'authorization_cancelled'}
+        {#if error || (snapshot.error && snapshot.error !== 'authorization_cancelled')}
             <p role="alert">{t($locale, 'connections.failed')} <code>{error || snapshot.error}</code></p>
         {/if}
         {#if revokeUnconfirmed}
