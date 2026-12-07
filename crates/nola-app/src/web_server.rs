@@ -38,7 +38,7 @@ use nola_modules::{
     built_in_role_templates, check_for_update, index_data_source,
     install_plugin_package, list_data_source_usage,
     list_harness_plugins, parse_inbound_webhook_payload, probe_engine_status, probe_hardware,
-    recommend_local_models_for_source, reconcile_enabled_plugins, run_engine_setup_with_opt_in,
+    reconcile_enabled_plugins, run_engine_setup_with_opt_in,
     search_hub_models, spawn_background_goal_worker, verify_inbound_webhook_token,
     AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager,
     ModulesSuite, RoomRuntime,
@@ -4528,7 +4528,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/local-models/install-plan") => {
-            match crate::model_control::local::start_local_model_install_plan(&store, &body) {
+            match crate::model_control::local::start_local_model_install_plan(&store, &suite, &body) {
                 Ok(payload) => {
                     let _ = respond_api_json(req, 200, &payload, crypto_tok);
                 }
@@ -4559,62 +4559,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/local-models/recommend") => {
-            let mut hw = body
-                .get("hardware")
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or_else(probe_hardware);
-            hw["llamaBackend"] = probe_engine_status("llama.cpp")["backend"].clone();
-            let mut rec = recommend_local_models_for_source(
-                &hw, body.str_or(&["source"], "huggingface"),
-            );
-            let q_filter = body.str_or(&["query"], "")
-                .trim()
-                .to_ascii_lowercase();
-            let engine_filter = body.str_non_empty(&["engine"])
-                .map(|s| s.to_ascii_lowercase());
-            let source_filter = body.str_non_empty(&["source"])
-                .map(|s| s.to_ascii_lowercase());
-            if let Some(cands) = rec.get_mut("candidates").and_then(|v| v.as_array_mut()) {
-                // Append curated vLLM candidates so `engine == "vllm"` (or unfiltered) includes vLLM options!
-                cands.extend(build_vllm_recommend_candidates(&hw));
-                cands.retain_mut(|item| {
-                    if let Some(ref eng) = engine_filter {
-                        let item_eng = item
-                            .pointer("/plan/engine")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("llama.cpp")
-                            .to_ascii_lowercase();
-                        if item_eng != *eng {
-                            return false;
-                        }
-                    }
-                    if let Some(ref src) = source_filter {
-                        if let Some(item_src) = item
-                            .pointer("/plan/source")
-                            .or_else(|| item.get("source"))
-                            .and_then(|v| v.as_str())
-                        {
-                            if !item_src.eq_ignore_ascii_case(src) {
-                                return false;
-                            }
-                        } else if let Some(plan_obj) =
-                            item.get_mut("plan").and_then(|v| v.as_object_mut())
-                        {
-                            plan_obj.insert("source".into(), json!(src));
-                        }
-                    }
-                    if !q_filter.is_empty() {
-                        let repo = item.str_or(&["repository"], "");
-                        let variant = item.str_or(&["variant"], "");
-                        let hay = format!("{repo} {variant}").to_ascii_lowercase();
-                        if !hay.contains(&q_filter) {
-                            return false;
-                        }
-                    }
-                    true
-                });
-            }
+            let rec = crate::model_control::local::recommend_local_models_response(&body);
             reply_ok(req, &rec, crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/local-models/") && p.ends_with("/start") => {

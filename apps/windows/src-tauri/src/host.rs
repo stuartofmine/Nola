@@ -451,40 +451,25 @@ impl Host {
                 CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
             );
         }
-        let native_bytes = fs::read(resources.join("native-runtime.json")).map_err(|e| {
-            record_startup_outcome(
-                &log_path,
-                &format!("Startup failed: missing native-runtime.json ({:?})", e.kind()),
-            );
-            StartFailure {
-                message: crate::native::label("hostRuntimeMissing").to_string(),
-                port_bind_error: false,
-            }
-        })?;
-        let native: Value = serde_json::from_slice(&native_bytes).map_err(|_| {
-            record_startup_outcome(
-                &log_path,
-                "Startup failed: native-runtime.json is malformed",
-            );
-            StartFailure {
-                message: crate::native::label("hostRuntimeMissing").to_string(),
-                port_bind_error: false,
-            }
-        })?;
-        let raw_backend = native["backend"].as_str().ok_or_else(|| {
-            record_startup_outcome(
-                &log_path,
-                "Startup failed: native-runtime.json is missing inference backend",
-            );
-            StartFailure {
-                message: crate::native::label("hostRuntimeMissing").to_string(),
-                port_bind_error: false,
-            }
-        })?;
-        let backend = canonical_backend(raw_backend).unwrap_or("cpu");
+        // native-runtime.json and bundled llama-server.exe are optional: llama.cpp and vLLM
+        // runtimes are independently downloaded and managed on demand by Nola Core under
+        // ~/.nola/runtimes/<engine>/.
+        let raw_backend = fs::read(resources.join("native-runtime.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| v["backend"].as_str().map(ToString::to_string));
+        let backend = raw_backend
+            .as_deref()
+            .and_then(canonical_backend)
+            .unwrap_or("cpu");
         let update_target = update_target_for_backend(std::env::consts::ARCH, backend);
         if std::env::var_os("NOLA_DB_PATH").is_none() {
             command.env("NOLA_DB_PATH", data.join("nola-v2.db"));
+        }
+        let bundled_llama = bin.join("llama-server.exe");
+        if bundled_llama.is_file() && std::env::var_os("NOLA_LLAMA_SERVER").is_none() {
+            command.env("NOLA_LLAMA_SERVER", &bundled_llama);
+            command.env("NOLA_LLAMA_BACKEND", backend);
         }
         let mut child = command
             .args([
@@ -498,8 +483,6 @@ impl Host {
             .arg(resources.join("web"))
             .arg("--json")
             .current_dir(workspace)
-            .env("NOLA_LLAMA_SERVER", bin.join("llama-server.exe"))
-            .env("NOLA_LLAMA_BACKEND", backend)
             .env("NOLA_DESKTOP_PLATFORM", "windows")
             .env("NOLA_UPDATE_TARGET", update_target)
             .stdin(Stdio::piped())

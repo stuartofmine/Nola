@@ -376,6 +376,86 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// Independent managed runtime root for a local inference engine
+/// (`~/.nola/runtimes/llama.cpp` or `~/.nola/runtimes/vllm`), decoupled from app packaging.
+pub fn managed_engine_runtime_dir(engine: &str) -> PathBuf {
+    let lower = engine.trim().to_ascii_lowercase();
+    let norm = match lower.as_str() {
+        "llama.cpp" | "llama-server" | "llama" => "llama.cpp",
+        "vllm" => "vllm",
+        "mlx" | "mlx_lm" | "mlx_lm.server" => "mlx",
+        other => other,
+    };
+    let root = env_non_empty("NOLA_RUNTIMES_DIR")
+        .map(PathBuf::from)
+        .or_else(|| env_non_empty("NOLA_HOME").map(|h| PathBuf::from(h).join("runtimes")))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".nola").join("runtimes"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".nola").join("runtimes"));
+    root.join(norm)
+}
+
+fn find_managed_engine_binary(canonical_engine: &str) -> Option<PathBuf> {
+    let dir = managed_engine_runtime_dir(canonical_engine);
+    if !dir.is_dir() {
+        return None;
+    }
+    let bin_name = match canonical_engine {
+        "llama.cpp" => {
+            if cfg!(windows) {
+                "llama-server.exe"
+            } else {
+                "llama-server"
+            }
+        }
+        "vllm" => {
+            let venv_bin = if cfg!(windows) {
+                dir.join("venv").join("Scripts").join("vllm.exe")
+            } else {
+                dir.join("venv").join("bin").join("vllm")
+            };
+            if is_executable_file(&venv_bin) {
+                return Some(venv_bin);
+            }
+            return None;
+        }
+        "mlx" => {
+            let venv_bin = dir.join("venv").join("bin").join("mlx_lm.server");
+            if is_executable_file(&venv_bin) {
+                return Some(venv_bin);
+            }
+            return None;
+        }
+        _ => return None,
+    };
+    for candidate in [
+        dir.join(bin_name),
+        dir.join("bin").join(bin_name),
+        dir.join("build").join("bin").join(bin_name),
+    ] {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    // Also check one level down (official llama.cpp archives often extract into `llama-bXXXX/`).
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() {
+                for candidate in [sub.join(bin_name), sub.join("bin").join(bin_name)] {
+                    if is_executable_file(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Truthfully probe whether a local inference engine binary is installed and ready.
 /// NEVER fakes `ready: true` when the binary is absent.
 pub fn probe_engine_status(engine: &str) -> Value {
@@ -425,12 +505,17 @@ pub fn probe_engine_status(engine: &str) -> Value {
         _ => (engine.trim(), None, &[], None, "unknown"),
     };
 
+    let managed_path = find_managed_engine_binary(canonical_engine);
     let binary_path = env_override
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(find_binary_on_path)
+        .or_else(|| managed_path.clone())
         .or_else(|| bin_candidates.iter().find_map(|c| find_binary_on_path(c)));
+    let managed_installed = managed_path.is_some();
+    let runtime_dir = matches!(canonical_engine, "llama.cpp" | "vllm" | "mlx")
+        .then(|| managed_engine_runtime_dir(canonical_engine).display().to_string());
 
     let mut lmstudio_endpoint: Option<String> = None;
     let mut lmstudio_reachable = false;
@@ -461,11 +546,20 @@ pub fn probe_engine_status(engine: &str) -> Value {
     };
     let has_brew = cfg!(target_os = "macos") && find_binary_on_path("brew").is_some();
     let has_winget = cfg!(target_os = "windows") && find_binary_on_path("winget").is_some();
+    let has_uv = find_binary_on_path("uv").is_some();
+    let has_python = find_binary_on_path("python3").is_some() || find_binary_on_path("python").is_some();
     let has_pip = find_binary_on_path("pip3").is_some() || find_binary_on_path("pip").is_some();
     let (can_install, not_ready_reason) = match canonical_engine {
+        // llama.cpp can be independently downloaded on demand from official ggml-org releases
+        // into `~/.nola/runtimes/llama.cpp` across macOS, Windows, and Linux.
         "llama.cpp" => {
-            if cfg!(target_os = "macos") {
-                if has_brew { (true, "installable") } else { (false, "homebrew_missing") }
+            if matches!(
+                (std::env::consts::OS, std::env::consts::ARCH),
+                ("macos", "aarch64" | "x86_64")
+                    | ("windows", "x86_64" | "aarch64")
+                    | ("linux", "x86_64")
+            ) {
+                (true, "installable")
             } else {
                 (false, "manual")
             }
@@ -479,10 +573,11 @@ pub fn probe_engine_status(engine: &str) -> Value {
                 (true, "installable")
             }
         }
+        // vLLM is installed independently into an isolated venv (`~/.nola/runtimes/vllm/venv`).
         "vllm" => {
             if cfg!(target_os = "windows") {
                 (false, "unsupported")
-            } else if has_pip {
+            } else if has_uv || has_python || has_pip {
                 (true, "installable")
             } else {
                 (false, "manual")
@@ -490,7 +585,11 @@ pub fn probe_engine_status(engine: &str) -> Value {
         }
         "mlx" => {
             if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-                if has_pip { (true, "installable") } else { (false, "manual") }
+                if has_uv || has_python || has_pip {
+                    (true, "installable")
+                } else {
+                    (false, "manual")
+                }
             } else {
                 (false, "unsupported")
             }
@@ -531,6 +630,8 @@ pub fn probe_engine_status(engine: &str) -> Value {
         "engine": canonical_engine,
         "ready": ready,
         "binaryPath": binary_path.map(|p| p.display().to_string()),
+        "runtimeDir": runtime_dir,
+        "managed": managed_installed,
         "endpoint": lmstudio_endpoint,
         "serverReachable": lmstudio_reachable,
         "backend": backend,
@@ -1040,61 +1141,132 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
         "cpu"
     };
 
-    // The downloader treats the supplied file size as a hard upper bound.
-    // These are repository file sizes and SHA-256 digests, not rounded estimates.
+    // Curated modern open-weight GGUF lineup scaled across 4GB -> 64GB+ machines.
+    // Verified SHA-256 digests are included where pinned; optional empty sha256 skips digest check.
     let small = (
         "ggml-org/Qwen3.5-0.8B-GGUF",
         "Qwen3.5-0.8B-Q4_0.gguf",
         563_036_064u64,
-        "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
+        Some("57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf"),
         1_800_000_000u64,
+        262_144u64,
     );
-    let (catalog_source, revision, catalog) = if source.eq_ignore_ascii_case("modelscope") {
-        ("modelscope", "master", [
-            small,
-            (
-                "unsloth/Qwen3.5-4B-GGUF",
-                "Qwen3.5-4B-Q4_K_M.gguf",
-                2_740_937_888,
-                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-                5_500_000_000,
-            ),
-            (
-                "unsloth/Qwen3.5-9B-GGUF",
-                "Qwen3.5-9B-Q4_K_M.gguf",
-                5_680_522_464,
-                "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
-                10_000_000_000,
-            ),
-        ])
+    let (catalog_source, revision, catalog): (
+        &str,
+        &str,
+        Vec<(&str, &str, u64, Option<&str>, u64, u64)>,
+    ) = if source.eq_ignore_ascii_case("modelscope") {
+        (
+            "modelscope",
+            "master",
+            vec![
+                small,
+                (
+                    "unsloth/Qwen3.5-4B-GGUF",
+                    "Qwen3.5-4B-Q4_K_M.gguf",
+                    2_740_937_888,
+                    Some("00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
+                    5_500_000_000,
+                    262_144,
+                ),
+                (
+                    "unsloth/Qwen3.5-9B-GGUF",
+                    "Qwen3.5-9B-Q4_K_M.gguf",
+                    5_680_522_464,
+                    Some("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
+                    10_000_000_000,
+                    262_144,
+                ),
+                (
+                    "unsloth/Qwen3-14B-GGUF",
+                    "Qwen3-14B-Q4_K_M.gguf",
+                    9_001_754_624,
+                    None,
+                    14_000_000_000,
+                    131_072,
+                ),
+                (
+                    "unsloth/Qwen3.5-27B-GGUF",
+                    "Qwen3.5-27B-Q4_K_M.gguf",
+                    16_700_000_000,
+                    None,
+                    22_000_000_000,
+                    262_144,
+                ),
+                (
+                    "unsloth/Qwen3.5-35B-A3B-GGUF",
+                    "Qwen3.5-35B-A3B-Q4_K_M.gguf",
+                    21_500_000_000,
+                    None,
+                    26_000_000_000,
+                    262_144,
+                ),
+            ],
+        )
     } else {
-        ("huggingface", "main", [
-            small,
-            (
-                "ggml-org/Qwen3.5-4B-GGUF",
-                "Qwen3.5-4B-Q4_K_M.gguf",
-                3_032_091_584,
-                "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
-                5_800_000_000,
-            ),
-            (
-                "bartowski/Qwen_Qwen3.5-9B-GGUF",
-                "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
-                6_169_341_984,
-                "d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43",
-                10_500_000_000,
-            ),
-        ])
+        (
+            "huggingface",
+            "main",
+            vec![
+                small,
+                (
+                    "ggml-org/Qwen3.5-4B-GGUF",
+                    "Qwen3.5-4B-Q4_K_M.gguf",
+                    3_032_091_584,
+                    Some("217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"),
+                    5_800_000_000,
+                    262_144,
+                ),
+                (
+                    "bartowski/Qwen_Qwen3.5-9B-GGUF",
+                    "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
+                    6_169_341_984,
+                    Some("d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43"),
+                    10_500_000_000,
+                    262_144,
+                ),
+                (
+                    "unsloth/Qwen3-14B-GGUF",
+                    "Qwen3-14B-Q4_K_M.gguf",
+                    9_001_754_624,
+                    None,
+                    14_000_000_000,
+                    131_072,
+                ),
+                (
+                    "unsloth/Qwen3.5-27B-GGUF",
+                    "Qwen3.5-27B-Q4_K_M.gguf",
+                    16_700_000_000,
+                    None,
+                    22_000_000_000,
+                    262_144,
+                ),
+                (
+                    "unsloth/Qwen3.5-35B-A3B-GGUF",
+                    "Qwen3.5-35B-A3B-Q4_K_M.gguf",
+                    21_500_000_000,
+                    None,
+                    26_000_000_000,
+                    262_144,
+                ),
+            ],
+        )
     };
     let max_fit = (budget_bytes as f64 * 0.85) as u64;
     let mut candidates: Vec<Value> = catalog
         .iter()
-        .filter(|(_, _, dl_bytes, _, est_mem)| {
+        .filter(|(_, _, dl_bytes, _, est_mem, _)| {
             *est_mem <= max_fit
-                && hardware.get("freeDiskBytes").and_then(Value::as_u64)
+                && hardware
+                    .get("freeDiskBytes")
+                    .and_then(Value::as_u64)
                     .is_none_or(|free| free >= *dl_bytes)
         })
-        .map(|(repo, variant, dl_bytes, sha256, est_mem)| {
+        .map(|(repo, variant, dl_bytes, sha256, est_mem, native_ctx)| {
+            let file_entry = match sha256 {
+                Some(digest) => json!({ "path": variant, "bytes": dl_bytes, "sha256": digest }),
+                None => json!({ "path": variant, "bytes": dl_bytes }),
+            };
             json!({
                 "repository": repo,
                 "revision": revision,
@@ -1104,7 +1276,7 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                 "downloadBytes": dl_bytes,
                 "estimatedMemoryBytes": est_mem,
                 "contextTokens": 8192,
-                "nativeContextTokens": 262144,
+                "nativeContextTokens": native_ctx,
                 "contextLimitReason": "starter_context",
                 "plan": {
                     "engine": "llama.cpp",
@@ -1113,7 +1285,7 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     "variant": variant,
                     "quantized": true,
                     "device": device,
-                    "files": [{ "path": variant, "bytes": dl_bytes, "sha256": sha256 }]
+                    "files": [file_entry]
                 }
             })
         })
@@ -1122,6 +1294,115 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
     // Sort largest well-fitting model first
     candidates.reverse();
 
+    json!({
+        "hardware": hardware,
+        "candidates": candidates,
+        "recommendationSource": "catalog"
+    })
+}
+
+/// Recommend modern open-weight models for independent vLLM serving (HuggingFace / ModelScope).
+pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value {
+    let unified = hardware
+        .get("unifiedMemory")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let gpu_bytes = hardware["gpuMemoryBytes"].as_u64().filter(|&n| n > 0);
+    let budget_bytes = if unified {
+        hardware["memoryBytes"].as_u64()
+    } else {
+        gpu_bytes.or_else(|| hardware["memoryBytes"].as_u64())
+    }
+    .unwrap_or(16 * 1024 * 1024 * 1024);
+    let device = if unified {
+        "unified"
+    } else if gpu_bytes.is_some() {
+        "gpu"
+    } else {
+        "cpu"
+    };
+    let (catalog_source, revision) = if source.eq_ignore_ascii_case("modelscope") {
+        ("modelscope", "master")
+    } else {
+        ("huggingface", "main")
+    };
+    let catalog = [
+        (
+            "Qwen/Qwen3-4B-Instruct-2507",
+            "BF16",
+            false,
+            8_100_000_000u64,
+            10_000_000_000u64,
+            131_072u64,
+        ),
+        (
+            "Qwen/Qwen3-14B-AWQ",
+            "AWQ-INT4",
+            true,
+            9_200_000_000u64,
+            12_500_000_000u64,
+            131_072u64,
+        ),
+        (
+            "Qwen/Qwen3-8B",
+            "BF16",
+            false,
+            16_200_000_000u64,
+            18_500_000_000u64,
+            131_072u64,
+        ),
+        (
+            "Qwen/Qwen3-32B-AWQ",
+            "AWQ-INT4",
+            true,
+            18_500_000_000u64,
+            23_000_000_000u64,
+            131_072u64,
+        ),
+        (
+            "Qwen/Qwen3-30B-A3B-FP8",
+            "FP8-MoE",
+            true,
+            31_000_000_000u64,
+            36_000_000_000u64,
+            131_072u64,
+        ),
+    ];
+    let max_fit = (budget_bytes as f64 * 0.90) as u64;
+    let mut candidates: Vec<Value> = catalog
+        .iter()
+        .filter(|(_, _, _, dl_bytes, est_mem, _)| {
+            (*est_mem <= max_fit || *est_mem <= 10_000_000_000)
+                && hardware
+                    .get("freeDiskBytes")
+                    .and_then(Value::as_u64)
+                    .is_none_or(|free| free >= *dl_bytes)
+        })
+        .map(|(repo, variant, quantized, dl_bytes, est_mem, native_ctx)| {
+            json!({
+                "repository": repo,
+                "revision": revision,
+                "source": catalog_source,
+                "variant": variant,
+                "quantized": quantized,
+                "downloadBytes": dl_bytes,
+                "estimatedMemoryBytes": est_mem,
+                "contextTokens": 32_768,
+                "nativeContextTokens": native_ctx,
+                "contextLimitReason": "starter_context",
+                "plan": {
+                    "engine": "vllm",
+                    "repository": repo,
+                    "source": catalog_source,
+                    "variant": variant,
+                    "quantized": quantized,
+                    "device": device,
+                    "files": []
+                }
+            })
+        })
+        .collect();
+    candidates.reverse();
     json!({
         "hardware": hardware,
         "candidates": candidates,
@@ -2152,6 +2433,184 @@ pub fn run_engine_setup(engine: &str) -> Value {
     run_engine_setup_with_opt_in(engine, opt_in)
 }
 
+const LLAMA_CPP_RELEASE_TAG: &str = "b9631";
+
+fn official_llama_cpp_release_asset(hardware: &Value) -> Option<(&'static str, String)> {
+    let base = env_non_empty("NOLA_LLAMA_RELEASE_BASE")
+        .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".to_string());
+    let tag = env_non_empty("NOLA_LLAMA_RELEASE_TAG")
+        .unwrap_or_else(|| LLAMA_CPP_RELEASE_TAG.to_string());
+    let gpu = hardware
+        .get("gpu")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let backend_pref = env_non_empty("NOLA_LLAMA_BACKEND")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let (kind, filename) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => ("tar.gz", format!("llama-{tag}-bin-macos-arm64.tar.gz")),
+        ("macos", "x86_64") => ("tar.gz", format!("llama-{tag}-bin-macos-x64.tar.gz")),
+        ("linux", "x86_64") => ("tar.gz", format!("llama-{tag}-bin-ubuntu-x64.tar.gz")),
+        ("windows", "x86_64") => {
+            let suffix = if backend_pref == "cuda"
+                || (backend_pref.is_empty()
+                    && (gpu.contains("nvidia") || gpu.contains("geforce") || gpu.contains("rtx")))
+            {
+                "win-vulkan-x64"
+            } else if backend_pref == "vulkan" {
+                "win-vulkan-x64"
+            } else {
+                "win-cpu-x64"
+            };
+            ("zip", format!("llama-{tag}-bin-{suffix}.zip"))
+        }
+        ("windows", "aarch64") => ("zip", format!("llama-{tag}-bin-win-cpu-arm64.zip")),
+        _ => return None,
+    };
+    Some((
+        kind,
+        format!("{}/{}/{}", base.trim_end_matches('/'), tag, filename),
+    ))
+}
+
+fn install_managed_llama_cpp_runtime() -> Result<PathBuf, String> {
+    let hw = probe_hardware();
+    let (archive_kind, url) = official_llama_cpp_release_asset(&hw)
+        .ok_or_else(|| "unsupported_platform_for_llama_cpp_download".to_string())?;
+    let parsed = Url::parse(&url).map_err(|e| format!("invalid release url: {e}"))?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent("Nola/2.0")
+        .build()
+        .map_err(|e| format!("http client build failed: {e}"))?;
+    let resp = client
+        .get(parsed)
+        .send()
+        .map_err(|e| format!("failed to download llama.cpp release: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("llama.cpp release HTTP {}", resp.status().as_u16()));
+    }
+    let runtime_dir = managed_engine_runtime_dir("llama.cpp");
+    fs::create_dir_all(&runtime_dir)
+        .map_err(|e| format!("failed to create runtime dir {}: {e}", runtime_dir.display()))?;
+    let archive_path = runtime_dir.join(if archive_kind == "zip" {
+        "llama-release.zip"
+    } else {
+        "llama-release.tar.gz"
+    });
+    {
+        let mut out = fs::File::create(&archive_path)
+            .map_err(|e| format!("failed to write archive: {e}"))?;
+        let mut limited = resp.take(512 * 1024 * 1024);
+        std::io::copy(&mut limited, &mut out)
+            .map_err(|e| format!("failed to save archive: {e}"))?;
+    }
+    let extract_status = if archive_kind == "zip" {
+        #[cfg(windows)]
+        {
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!(
+                        "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
+                        archive_path.display(),
+                        runtime_dir.display()
+                    ),
+                ])
+                .status()
+        }
+        #[cfg(not(windows))]
+        {
+            Command::new("unzip")
+                .args(["-o", "-q"])
+                .arg(&archive_path)
+                .arg("-d")
+                .arg(&runtime_dir)
+                .status()
+        }
+    } else {
+        Command::new("tar")
+            .args(["-xzf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&runtime_dir)
+            .status()
+    };
+    let _ = fs::remove_file(&archive_path);
+    match extract_status {
+        Ok(st) if st.success() => {}
+        Ok(st) => return Err(format!("extract exited with status {:?}", st.code())),
+        Err(e) => return Err(format!("failed to extract archive: {e}")),
+    }
+    #[cfg(unix)]
+    if let Some(bin) = find_managed_engine_binary("llama.cpp") {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&bin, fs::Permissions::from_mode(0o755));
+    }
+    find_managed_engine_binary("llama.cpp")
+        .ok_or_else(|| "llama-server binary not found after extracting release".to_string())
+}
+
+fn install_managed_python_venv_engine(
+    canonical: &str,
+    package: &str,
+) -> Result<(String, std::process::Output), String> {
+    let runtime_dir = managed_engine_runtime_dir(canonical);
+    let venv_dir = runtime_dir.join("venv");
+    fs::create_dir_all(&runtime_dir)
+        .map_err(|e| format!("failed to create runtime dir {}: {e}", runtime_dir.display()))?;
+    if let Some(uv) = find_binary_on_path("uv") {
+        if !venv_dir.exists() {
+            let st = Command::new(&uv)
+                .arg("venv")
+                .arg(&venv_dir)
+                .status()
+                .map_err(|e| format!("failed to create venv via uv: {e}"))?;
+            if !st.success() {
+                return Err(format!("uv venv exited with {:?}", st.code()));
+            }
+        }
+        let venv_python = if cfg!(windows) {
+            venv_dir.join("Scripts").join("python.exe")
+        } else {
+            venv_dir.join("bin").join("python")
+        };
+        let out = Command::new(&uv)
+            .args(["pip", "install", "--python"])
+            .arg(&venv_python)
+            .arg(package)
+            .output()
+            .map_err(|e| format!("failed to execute uv pip install: {e}"))?;
+        return Ok((format!("uv pip install --python {} {package}", venv_python.display()), out));
+    }
+    let py = find_binary_on_path("python3")
+        .or_else(|| find_binary_on_path("python"))
+        .ok_or_else(|| "python3 not found on PATH".to_string())?;
+    if !venv_dir.exists() {
+        let st = Command::new(&py)
+            .args(["-m", "venv"])
+            .arg(&venv_dir)
+            .status()
+            .map_err(|e| format!("failed to create venv via python3: {e}"))?;
+        if !st.success() {
+            return Err(format!("python3 -m venv exited with {:?}", st.code()));
+        }
+    }
+    let venv_pip = if cfg!(windows) {
+        venv_dir.join("Scripts").join("pip.exe")
+    } else {
+        venv_dir.join("bin").join("pip")
+    };
+    let out = Command::new(&venv_pip)
+        .args(["install", package])
+        .output()
+        .map_err(|e| format!("failed to execute venv pip install: {e}"))?;
+    Ok((format!("{} install {package}", venv_pip.display()), out))
+}
+
 pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value {
     let probed = probe_engine_status(engine);
     let canonical = probed
@@ -2172,41 +2631,33 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
         });
     }
 
+    let runtime_dir = managed_engine_runtime_dir(&canonical);
     let is_macos = std::env::consts::OS == "macos";
-    let (steps, auto_cmd): (Vec<&str>, Option<(&str, Vec<&str>)>) = match canonical.as_str() {
-        "llama.cpp" => {
-            if is_macos {
-                (
-                    vec![
-                        "Install llama.cpp via Homebrew: brew install llama.cpp",
-                        "Verify installation: llama-server --version",
-                    ],
-                    Some(("brew", vec!["install", "llama.cpp"])),
-                )
-            } else {
-                (
-                    vec![
-                        "Build or install llama-server from https://github.com/ggml-org/llama.cpp",
-                        "Ensure `llama-server` is on PATH or set NOLA_LLAMA_SERVER=/path/to/llama-server",
-                    ],
-                    None,
-                )
-            }
-        }
+    let (steps, auto_cmd): (Vec<String>, Option<(&str, Vec<&str>)>) = match canonical.as_str() {
+        "llama.cpp" => (
+            vec![
+                format!(
+                    "Download official llama.cpp release ({LLAMA_CPP_RELEASE_TAG}) into {}",
+                    runtime_dir.display()
+                ),
+                "Verify installation: llama-server --version".to_string(),
+            ],
+            None,
+        ),
         "ollama" => {
             if is_macos {
                 (
                     vec![
-                        "Install Ollama via Homebrew: brew install ollama",
-                        "Start daemon: ollama serve",
+                        "Install Ollama via Homebrew: brew install ollama".to_string(),
+                        "Start daemon: ollama serve".to_string(),
                     ],
                     Some(("brew", vec!["install", "ollama"])),
                 )
             } else {
                 (
                     vec![
-                        "Install Ollama: curl -fsSL https://ollama.com/install.sh | sh",
-                        "Start daemon: ollama serve",
+                        "Install Ollama: curl -fsSL https://ollama.com/install.sh | sh".to_string(),
+                        "Start daemon: ollama serve".to_string(),
                     ],
                     None,
                 )
@@ -2214,44 +2665,107 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
         }
         "vllm" => (
             vec![
-                "Install vLLM in Python: pip3 install vllm",
-                "Verify installation: vllm --help",
+                format!(
+                    "Install vLLM into isolated venv: {}",
+                    runtime_dir.join("venv").display()
+                ),
+                "Verify installation: vllm --help".to_string(),
             ],
-            Some(("pip3", vec!["install", "vllm"])),
+            None,
         ),
         "mlx" => (
             vec![
-                "Install MLX-LM on Apple Silicon: pip3 install mlx-lm",
-                "Verify installation: mlx_lm.server --help",
+                format!(
+                    "Install MLX-LM into isolated venv: {}",
+                    runtime_dir.join("venv").display()
+                ),
+                "Verify installation: mlx_lm.server --help".to_string(),
             ],
-            Some(("pip3", vec!["install", "mlx-lm"])),
+            None,
         ),
-        "lmstudio" => {
-            if is_macos {
-                (
-                    vec![
-                        "Install LM Studio: brew install --cask lm-studio (or download from https://lmstudio.ai/download)",
-                        "Bootstrap CLI (`lms`) from LM Studio or start its local server on http://127.0.0.1:1234/v1",
-                    ],
-                    Some(("brew", vec!["install", "--cask", "lm-studio"])),
-                )
-            } else {
-                (
-                    vec![
-                        "Download LM Studio from https://lmstudio.ai/download",
-                        "Install `lms` CLI or start LM Studio Local Server on http://127.0.0.1:1234/v1",
-                    ],
-                    None,
-                )
-            }
-        }
+        "lmstudio" => (
+            vec![
+                "Download LM Studio from https://lmstudio.ai/download".to_string(),
+                "Install `lms` CLI or start LM Studio Local Server on http://127.0.0.1:1234/v1"
+                    .to_string(),
+            ],
+            None,
+        ),
         _ => (
-            vec!["Unsupported local engine; choose llama.cpp, ollama, vllm, mlx, or lmstudio."],
+            vec!["Unsupported local engine; choose llama.cpp, ollama, vllm, mlx, or lmstudio."
+                .to_string()],
             None,
         ),
     };
 
     if opt_in_install {
+        if canonical == "llama.cpp" {
+            match install_managed_llama_cpp_runtime() {
+                Ok(bin_path) => {
+                    let post = probe_engine_status(&canonical);
+                    let post_ready =
+                        post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+                    return json!({
+                        "engine": canonical,
+                        "ready": post_ready,
+                        "installed": post_ready,
+                        "attemptedInstall": true,
+                        "binaryPath": bin_path.display().to_string(),
+                        "runtimeDir": runtime_dir.display().to_string(),
+                        "status": post,
+                        "steps": steps,
+                        "message": post.get("message").and_then(|v| v.as_str()).unwrap_or("llama.cpp runtime installed")
+                    });
+                }
+                Err(e) => {
+                    return json!({
+                        "engine": canonical,
+                        "ready": false,
+                        "installed": false,
+                        "attemptedInstall": true,
+                        "error": e,
+                        "status": probed,
+                        "steps": steps,
+                        "message": format!("Managed llama.cpp runtime install failed: {e}")
+                    });
+                }
+            }
+        }
+        if matches!(canonical.as_str(), "vllm" | "mlx") {
+            let pkg = if canonical == "vllm" { "vllm" } else { "mlx-lm" };
+            match install_managed_python_venv_engine(&canonical, pkg) {
+                Ok((cmd_str, out)) => {
+                    let post = probe_engine_status(&canonical);
+                    let post_ready =
+                        post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+                    return json!({
+                        "engine": canonical,
+                        "ready": post_ready,
+                        "installed": post_ready,
+                        "attemptedInstall": true,
+                        "command": cmd_str,
+                        "exitCode": out.status.code(),
+                        "stdout": String::from_utf8_lossy(&out.stdout).chars().take(1_000).collect::<String>(),
+                        "stderr": String::from_utf8_lossy(&out.stderr).chars().take(1_000).collect::<String>(),
+                        "status": post,
+                        "steps": steps,
+                        "message": post.get("message").and_then(|v| v.as_str()).unwrap_or("install command finished")
+                    });
+                }
+                Err(e) => {
+                    return json!({
+                        "engine": canonical,
+                        "ready": false,
+                        "installed": false,
+                        "attemptedInstall": true,
+                        "error": e,
+                        "status": probed,
+                        "steps": steps,
+                        "message": format!("Managed {canonical} runtime install failed: {e}")
+                    });
+                }
+            }
+        }
         if let Some((bin, cmd_args)) = auto_cmd {
             if let Some(bin_path) = find_binary_on_path(bin) {
                 match Command::new(&bin_path).args(&cmd_args).output() {
@@ -3967,5 +4481,46 @@ mod tests {
 
         let vllm_args = vec!["--max-model-len".into(), "8192".into()];
         assert!(local_inference_launch("vllm", tmp.path(), &vllm_args));
+    }
+
+    #[test]
+    fn managed_engine_runtime_dirs_and_recommendations_are_independent_for_llama_and_vllm() {
+        let llama_dir = managed_engine_runtime_dir("llama.cpp");
+        let vllm_dir = managed_engine_runtime_dir("vllm");
+        assert_ne!(llama_dir, vllm_dir);
+        assert!(llama_dir.ends_with("llama.cpp"));
+        assert!(vllm_dir.ends_with("vllm"));
+
+        let hw_large = json!({
+            "memoryBytes": 64u64 * 1024 * 1024 * 1024,
+            "gpuMemoryBytes": 64u64 * 1024 * 1024 * 1024,
+            "unifiedMemory": true,
+            "llamaBackend": "metal",
+            "freeDiskBytes": 200u64 * 1024 * 1024 * 1024
+        });
+        let llama_recs = recommend_local_models_for_source(&hw_large, "huggingface");
+        let llama_cands = llama_recs["candidates"].as_array().unwrap();
+        assert!(
+            llama_cands.len() >= 5,
+            "expected modern multi-tier llama.cpp catalog, got {}",
+            llama_cands.len()
+        );
+        assert!(llama_cands
+            .iter()
+            .all(|c| c["plan"]["engine"] == "llama.cpp" && c["source"] == "huggingface"));
+
+        let vllm_recs = recommend_vllm_models_for_source(&hw_large, "modelscope");
+        let vllm_cands = vllm_recs["candidates"].as_array().unwrap();
+        assert!(
+            vllm_cands.len() >= 4,
+            "expected modern multi-tier vllm catalog, got {}",
+            vllm_cands.len()
+        );
+        assert!(vllm_cands
+            .iter()
+            .all(|c| c["plan"]["engine"] == "vllm" && c["source"] == "modelscope"));
+        assert!(vllm_cands
+            .iter()
+            .all(|c| c["plan"]["files"].as_array().unwrap().is_empty()));
     }
 }

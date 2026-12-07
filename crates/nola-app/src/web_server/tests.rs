@@ -1506,9 +1506,12 @@ fn second_pass_security_and_cross_client_contracts_hold() {
         build_local_model_download_url("modelscope", "Qwen/Qwen3-8B-GGUF", Some("q4.gguf"))
             .unwrap();
     assert!(ms_url.contains("modelscope.cn/models/Qwen/Qwen3-8B-GGUF/resolve/master/q4.gguf"));
-    let vllm_cands = build_vllm_recommend_candidates(
-        &json!({"memoryBytes": 32_000_000_000u64, "unifiedMemory": true}),
-    );
+    let vllm_rec = crate::model_control::local::recommend_local_models_response(&json!({
+        "engine": "vllm",
+        "source": "huggingface",
+        "hardware": {"memoryBytes": 32_000_000_000u64, "unifiedMemory": true}
+    }));
+    let vllm_cands = vllm_rec["candidates"].as_array().unwrap();
     assert!(!vllm_cands.is_empty());
     assert_eq!(vllm_cands[0]["plan"]["engine"], "vllm");
 
