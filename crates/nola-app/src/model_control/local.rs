@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nola_modules::local_models_plugins::{
-    probe_engine_status, probe_hardware, resolve_hub_gguf_candidates_with_base, search_hub_models,
+    probe_engine_status, probe_hardware, recommend_local_models_for_source,
+    recommend_vllm_models_for_source, resolve_hub_gguf_candidates_with_base, search_hub_models,
     LocalModelProcessManager, ModelDownloadManager, ModelDownloadPlan,
 };
 use nola_modules::ModulesSuite;
@@ -366,9 +367,13 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
         "minimumContextWindowTokens": 2048,
         "binaryAvailable": llama_ready,
         "engineStatus": llama_status,
+        "engineStatuses": {
+            "llama.cpp": llama_status,
+            "vllm": vllm_status
+        },
         "runtimes": [
-            { "id": "llama.cpp", "binaryAvailable": llama_ready },
-            { "id": "vllm", "binaryAvailable": vllm_ready }
+            { "id": "llama.cpp", "binaryAvailable": llama_ready, "managed": llama_status["managed"], "runtimeDir": llama_status["runtimeDir"] },
+            { "id": "vllm", "binaryAvailable": vllm_ready, "managed": vllm_status["managed"], "runtimeDir": vllm_status["runtimeDir"] }
         ],
         "runningRuntimes": running,
         "hardware": hardware,
@@ -377,7 +382,56 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
     })
 }
 
-pub fn start_local_model_install_plan(store: &Store, body: &Value) -> Result<Value, (u16, Value)> {
+/// Canonical engine-separated local model recommendations (`llama.cpp` GGUF vs `vllm` repo).
+pub fn recommend_local_models_response(body: &Value) -> Value {
+    let mut hw = body
+        .get("hardware")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(probe_hardware);
+    hw["llamaBackend"] = probe_engine_status("llama.cpp")["backend"].clone();
+    let source = body.str_or(&["source"], "huggingface");
+    let q_filter = body.str_or(&["query"], "").trim().to_ascii_lowercase();
+    let engine_filter = body
+        .str_non_empty(&["engine"])
+        .map(|s| s.to_ascii_lowercase());
+
+    let mut rec = match engine_filter.as_deref() {
+        Some("vllm") => recommend_vllm_models_for_source(&hw, source),
+        Some("llama.cpp") | Some("llama") | Some("llama-server") => {
+            recommend_local_models_for_source(&hw, source)
+        }
+        _ => {
+            let mut combined = recommend_local_models_for_source(&hw, source);
+            let vllm_rec = recommend_vllm_models_for_source(&hw, source);
+            if let (Some(cands), Some(vllm_cands)) = (
+                combined.get_mut("candidates").and_then(|v| v.as_array_mut()),
+                vllm_rec.get("candidates").and_then(|v| v.as_array()),
+            ) {
+                cands.extend(vllm_cands.iter().cloned());
+            }
+            combined
+        }
+    };
+
+    if !q_filter.is_empty() {
+        if let Some(cands) = rec.get_mut("candidates").and_then(|v| v.as_array_mut()) {
+            cands.retain(|item| {
+                let repo = item.str_or(&["repository"], "");
+                let variant = item.str_or(&["variant"], "");
+                let hay = format!("{repo} {variant}").to_ascii_lowercase();
+                hay.contains(&q_filter)
+            });
+        }
+    }
+    rec
+}
+
+pub fn start_local_model_install_plan(
+    store: &Store,
+    suite: &ModulesSuite,
+    body: &Value,
+) -> Result<Value, (u16, Value)> {
     let eng = body
         .get("engine")
         .or_else(|| body.pointer("/plan/engine"))
@@ -404,6 +458,61 @@ pub fn start_local_model_install_plan(store: &Store, body: &Value) -> Result<Val
     let first_file = body
         .pointer("/plan/files/0")
         .or_else(|| body.pointer("/files/0"));
+    // vLLM serves HuggingFace/ModelScope repo IDs directly rather than a single GGUF file.
+    if eng.eq_ignore_ascii_case("vllm") && first_file.is_none() && !repo.is_empty() {
+        let model_id = format!("vllm-{}", &new_id()[..8]);
+        let expected_bytes = body
+            .val_any(&["expected_bytes", "expectedBytes", "totalBytes", "downloadBytes"])
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let variant = body
+            .pointer("/plan/variant")
+            .or_else(|| body.get("variant"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("BF16");
+        let existing_id = suite
+            .list_records::<Value>("local_model")
+            .unwrap_or_default()
+            .into_iter()
+            .find(|r| {
+                r.str_any(&["engine"])
+                    .is_some_and(|e| e.eq_ignore_ascii_case("vllm"))
+                    && r.str_any(&["path"]) == Some(repo.as_str())
+            })
+            .and_then(|r| r.str_any(&["id"]).map(ToString::to_string));
+        let rec_id = existing_id.unwrap_or(model_id);
+        let record = json!({
+            "id": rec_id,
+            "name": repo,
+            "displayName": repo,
+            "engine": "vllm",
+            "runtime": "vllm",
+            "path": repo,
+            "source": source,
+            "quantization": variant,
+            "size_bytes": expected_bytes,
+            "downloadBytes": expected_bytes,
+            "installed": true,
+            "updated_at_ms": now_ms(),
+        });
+        suite
+            .upsert_record("local_model", &rec_id, &record)
+            .map_err(|e| (500, json!({"ok": false, "error": e.to_string()})))?;
+        return Ok(json!({
+            "ok": true,
+            "job": {
+                "id": rec_id,
+                "downloadId": rec_id,
+                "status": "completed",
+                "engine": "vllm",
+                "source": source,
+                "repository": repo,
+                "downloadedBytes": expected_bytes,
+                "totalBytes": expected_bytes,
+                "percent": 100.0
+            }
+        }));
+    }
     let file_name = first_file
         .and_then(|f| f.str_any(&["filename", "name", "path"]))
         .or_else(|| {
