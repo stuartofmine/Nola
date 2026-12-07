@@ -1188,16 +1188,16 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.5-9B-GGUF",
-                    "Qwen3.5-9B-Q4_K_M.gguf",
-                    5_680_522_464,
-                    Some("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
+                    "unsloth/Qwen3.8-Flash-Next-GGUF",
+                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
+                    6_000_000_000,
+                    None,
                     10_000_000_000,
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.5-27B-GGUF",
-                    "Qwen3.5-27B-Q4_K_M.gguf",
+                    "unsloth/Qwen3.8-27B-GGUF",
+                    "Qwen3.8-27B-Q4_K_M.gguf",
                     16_700_000_000,
                     None,
                     22_000_000_000,
@@ -1228,16 +1228,16 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "bartowski/Qwen_Qwen3.5-9B-GGUF",
-                    "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
-                    6_169_341_984,
-                    Some("d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43"),
-                    10_500_000_000,
+                    "unsloth/Qwen3.8-Flash-Next-GGUF",
+                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
+                    6_000_000_000,
+                    None,
+                    10_000_000_000,
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.5-27B-GGUF",
-                    "Qwen3.5-27B-Q4_K_M.gguf",
+                    "unsloth/Qwen3.8-27B-GGUF",
+                    "Qwen3.8-27B-Q4_K_M.gguf",
                     16_700_000_000,
                     None,
                     22_000_000_000,
@@ -1338,7 +1338,7 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
             262_144u64,
         ),
         (
-            "Qwen/Qwen3.5-9B-Instruct",
+            "Qwen/Qwen3.8-Flash-Next",
             "BF16",
             false,
             18_000_000_000u64,
@@ -1346,7 +1346,7 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
             262_144u64,
         ),
         (
-            "Qwen/Qwen3.5-27B-Instruct",
+            "Qwen/Qwen3.8-27B-FP8",
             "FP8",
             true,
             27_500_000_000u64,
@@ -4148,8 +4148,9 @@ mod tests {
         let gpu_items = gpu["candidates"].as_array().unwrap();
         assert_eq!(gpu_items.len(), 3);
         assert_eq!(gpu_items[0]["plan"]["device"], "gpu");
+        assert_eq!(gpu_items[0]["repository"], "unsloth/Qwen3.8-Flash-Next-GGUF");
         assert_eq!(gpu_items[0]["contextTokens"], 8192);
-        assert_eq!(gpu_items[0]["plan"]["files"][0]["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(gpu_items[1]["plan"]["files"][0]["sha256"].as_str().unwrap().len(), 64);
     }
 
     #[test]
