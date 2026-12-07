@@ -794,7 +794,7 @@ impl Default for LocalModelProcessManager {
     }
 }
 
-const MAX_MODEL_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+const MAX_MODEL_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 
 fn effective_model_download_cap(expected_bytes: Option<u64>) -> u64 {
     expected_bytes
@@ -1188,10 +1188,10 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.8-Flash-Next-GGUF",
-                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
-                    6_000_000_000,
-                    None,
+                    "unsloth/Qwen3.5-9B-GGUF",
+                    "Qwen3.5-9B-Q4_K_M.gguf",
+                    5_680_522_464,
+                    Some("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
                     10_000_000_000,
                     262_144,
                 ),
@@ -1206,10 +1206,18 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                 (
                     "unsloth/Qwen4-35B-A3B-GGUF",
                     "Qwen4-35B-A3B-UD-Q4_K_M.gguf",
-                    22_000_000_000,
+                    36_000_000_000,
                     None,
-                    28_000_000_000,
+                    44_000_000_000,
                     1_000_000,
+                ),
+                (
+                    "unsloth/Qwen3.8-Flash-Next-GGUF",
+                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
+                    119_600_000_000,
+                    None,
+                    136_000_000_000,
+                    262_144,
                 ),
             ],
         )
@@ -1228,11 +1236,11 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.8-Flash-Next-GGUF",
-                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
-                    6_000_000_000,
-                    None,
-                    10_000_000_000,
+                    "bartowski/Qwen_Qwen3.5-9B-GGUF",
+                    "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
+                    6_169_341_984,
+                    Some("d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43"),
+                    10_500_000_000,
                     262_144,
                 ),
                 (
@@ -1246,10 +1254,18 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                 (
                     "ggml-org/Qwen4-35B-A3B-GGUF",
                     "Qwen4-35B-A3B-Q4_K_M.gguf",
-                    22_000_000_000,
+                    36_000_000_000,
                     None,
-                    28_000_000_000,
+                    44_000_000_000,
                     1_000_000,
+                ),
+                (
+                    "unsloth/Qwen3.8-Flash-Next-GGUF",
+                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
+                    119_600_000_000,
+                    None,
+                    136_000_000_000,
+                    262_144,
                 ),
             ],
         )
@@ -1338,7 +1354,7 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
             262_144u64,
         ),
         (
-            "Qwen/Qwen3.8-Flash-Next",
+            "Qwen/Qwen3.5-9B-Instruct",
             "BF16",
             false,
             18_000_000_000u64,
@@ -1349,7 +1365,7 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
             "Qwen/Qwen3.8-27B-FP8",
             "FP8",
             true,
-            27_500_000_000u64,
+            28_000_000_000u64,
             32_000_000_000u64,
             262_144u64,
         ),
@@ -1357,9 +1373,17 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
             "Qwen/Qwen4-35B-A3B",
             "MoE-FP8",
             true,
-            36_000_000_000u64,
-            42_000_000_000u64,
+            58_000_000_000u64,
+            64_000_000_000u64,
             1_000_000u64,
+        ),
+        (
+            "Qwen/Qwen3.8-Flash-Next",
+            "MoE-FP8",
+            true,
+            188_000_000_000u64,
+            200_000_000_000u64,
+            262_144u64,
         ),
     ];
     let max_fit = (budget_bytes as f64 * 0.90) as u64;
@@ -4148,9 +4172,9 @@ mod tests {
         let gpu_items = gpu["candidates"].as_array().unwrap();
         assert_eq!(gpu_items.len(), 3);
         assert_eq!(gpu_items[0]["plan"]["device"], "gpu");
-        assert_eq!(gpu_items[0]["repository"], "unsloth/Qwen3.8-Flash-Next-GGUF");
+        assert_eq!(gpu_items[0]["repository"], "bartowski/Qwen_Qwen3.5-9B-GGUF");
         assert_eq!(gpu_items[0]["contextTokens"], 8192);
-        assert_eq!(gpu_items[1]["plan"]["files"][0]["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(gpu_items[0]["plan"]["files"][0]["sha256"].as_str().unwrap().len(), 64);
     }
 
     #[test]
@@ -4513,35 +4537,37 @@ mod tests {
         assert!(vllm_dir.ends_with("vllm"));
 
         let hw_large = json!({
-            "memoryBytes": 64u64 * 1024 * 1024 * 1024,
-            "gpuMemoryBytes": 64u64 * 1024 * 1024 * 1024,
+            "memoryBytes": 256u64 * 1024 * 1024 * 1024,
+            "gpuMemoryBytes": 256u64 * 1024 * 1024 * 1024,
             "unifiedMemory": true,
             "llamaBackend": "metal",
-            "freeDiskBytes": 200u64 * 1024 * 1024 * 1024
+            "freeDiskBytes": 500u64 * 1024 * 1024 * 1024
         });
         let llama_recs = recommend_local_models_for_source(&hw_large, "huggingface");
         let llama_cands = llama_recs["candidates"].as_array().unwrap();
         assert!(
-            llama_cands.len() >= 5,
+            llama_cands.len() >= 6,
             "expected modern multi-tier llama.cpp catalog, got {}",
             llama_cands.len()
         );
         assert!(llama_cands
             .iter()
             .all(|c| c["plan"]["engine"] == "llama.cpp" && c["source"] == "huggingface"));
-        assert_eq!(llama_cands[0]["repository"], "ggml-org/Qwen4-35B-A3B-GGUF");
+        assert_eq!(llama_cands[0]["repository"], "unsloth/Qwen3.8-Flash-Next-GGUF");
+        assert_eq!(llama_cands[1]["repository"], "ggml-org/Qwen4-35B-A3B-GGUF");
 
         let vllm_recs = recommend_vllm_models_for_source(&hw_large, "modelscope");
         let vllm_cands = vllm_recs["candidates"].as_array().unwrap();
         assert!(
-            vllm_cands.len() >= 4,
+            vllm_cands.len() >= 5,
             "expected modern multi-tier vllm catalog, got {}",
             vllm_cands.len()
         );
         assert!(vllm_cands
             .iter()
             .all(|c| c["plan"]["engine"] == "vllm" && c["source"] == "modelscope"));
-        assert_eq!(vllm_cands[0]["repository"], "Qwen/Qwen4-35B-A3B");
+        assert_eq!(vllm_cands[0]["repository"], "Qwen/Qwen3.8-Flash-Next");
+        assert_eq!(vllm_cands[1]["repository"], "Qwen/Qwen4-35B-A3B");
         assert!(vllm_cands
             .iter()
             .all(|c| c["plan"]["files"].as_array().unwrap().is_empty()));
