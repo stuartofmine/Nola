@@ -476,6 +476,24 @@ pub fn probe_engine_status(engine: &str) -> Value {
             Some("https://github.com/ggml-org/llama.cpp"),
             if std::env::consts::OS == "macos" && std::env::consts::ARCH == "aarch64" {
                 "metal"
+            } else if std::env::consts::OS == "windows" {
+                let gpu = probe_hardware()
+                    .get("gpu")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if gpu.contains("nvidia")
+                    || gpu.contains("geforce")
+                    || gpu.contains("rtx")
+                    || gpu.contains("quadro")
+                    || gpu.contains("tesla")
+                {
+                    "cuda"
+                } else if gpu.contains("radeon") || gpu.contains("amd") || gpu.contains("intel") {
+                    "vulkan"
+                } else {
+                    "cpu"
+                }
             } else {
                 "cpu"
             },
@@ -1178,14 +1196,6 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3-14B-GGUF",
-                    "Qwen3-14B-Q4_K_M.gguf",
-                    9_001_754_624,
-                    None,
-                    14_000_000_000,
-                    131_072,
-                ),
-                (
                     "unsloth/Qwen3.5-27B-GGUF",
                     "Qwen3.5-27B-Q4_K_M.gguf",
                     16_700_000_000,
@@ -1194,12 +1204,12 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.5-35B-A3B-GGUF",
-                    "Qwen3.5-35B-A3B-Q4_K_M.gguf",
-                    21_500_000_000,
+                    "unsloth/Qwen4-35B-A3B-GGUF",
+                    "Qwen4-35B-A3B-UD-Q4_K_M.gguf",
+                    22_000_000_000,
                     None,
-                    26_000_000_000,
-                    262_144,
+                    28_000_000_000,
+                    1_000_000,
                 ),
             ],
         )
@@ -1226,14 +1236,6 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3-14B-GGUF",
-                    "Qwen3-14B-Q4_K_M.gguf",
-                    9_001_754_624,
-                    None,
-                    14_000_000_000,
-                    131_072,
-                ),
-                (
                     "unsloth/Qwen3.5-27B-GGUF",
                     "Qwen3.5-27B-Q4_K_M.gguf",
                     16_700_000_000,
@@ -1242,12 +1244,12 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                     262_144,
                 ),
                 (
-                    "unsloth/Qwen3.5-35B-A3B-GGUF",
-                    "Qwen3.5-35B-A3B-Q4_K_M.gguf",
-                    21_500_000_000,
+                    "ggml-org/Qwen4-35B-A3B-GGUF",
+                    "Qwen4-35B-A3B-Q4_K_M.gguf",
+                    22_000_000_000,
                     None,
-                    26_000_000_000,
-                    262_144,
+                    28_000_000_000,
+                    1_000_000,
                 ),
             ],
         )
@@ -1328,44 +1330,36 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
     };
     let catalog = [
         (
-            "Qwen/Qwen3-4B-Instruct-2507",
+            "Qwen/Qwen3.5-4B-Instruct",
             "BF16",
             false,
-            8_100_000_000u64,
+            8_200_000_000u64,
             10_000_000_000u64,
-            131_072u64,
+            262_144u64,
         ),
         (
-            "Qwen/Qwen3-14B-AWQ",
-            "AWQ-INT4",
-            true,
-            9_200_000_000u64,
-            12_500_000_000u64,
-            131_072u64,
-        ),
-        (
-            "Qwen/Qwen3-8B",
+            "Qwen/Qwen3.5-9B-Instruct",
             "BF16",
             false,
-            16_200_000_000u64,
-            18_500_000_000u64,
-            131_072u64,
+            18_000_000_000u64,
+            21_000_000_000u64,
+            262_144u64,
         ),
         (
-            "Qwen/Qwen3-32B-AWQ",
-            "AWQ-INT4",
+            "Qwen/Qwen3.5-27B-Instruct",
+            "FP8",
             true,
-            18_500_000_000u64,
-            23_000_000_000u64,
-            131_072u64,
+            27_500_000_000u64,
+            32_000_000_000u64,
+            262_144u64,
         ),
         (
-            "Qwen/Qwen3-30B-A3B-FP8",
-            "FP8-MoE",
+            "Qwen/Qwen4-35B-A3B",
+            "MoE-FP8",
             true,
-            31_000_000_000u64,
             36_000_000_000u64,
-            131_072u64,
+            42_000_000_000u64,
+            1_000_000u64,
         ),
     ];
     let max_fit = (budget_bytes as f64 * 0.90) as u64;
@@ -2434,116 +2428,142 @@ pub fn run_engine_setup(engine: &str) -> Value {
 }
 
 const LLAMA_CPP_RELEASE_TAG: &str = "b9631";
+const LLAMA_CPP_CUDA_VERSION: &str = "13.3";
 
-fn official_llama_cpp_release_asset(hardware: &Value) -> Option<(&'static str, String)> {
+fn official_llama_cpp_release_assets_for(
+    os: &str,
+    arch: &str,
+    hardware: &Value,
+    backend_override: Option<&str>,
+) -> Option<(&'static str, Vec<String>)> {
     let base = env_non_empty("NOLA_LLAMA_RELEASE_BASE")
         .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".to_string());
     let tag = env_non_empty("NOLA_LLAMA_RELEASE_TAG")
         .unwrap_or_else(|| LLAMA_CPP_RELEASE_TAG.to_string());
+    let cuda_ver = env_non_empty("NOLA_LLAMA_CUDA_VERSION")
+        .unwrap_or_else(|| LLAMA_CPP_CUDA_VERSION.to_string());
     let gpu = hardware
         .get("gpu")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    let backend_pref = env_non_empty("NOLA_LLAMA_BACKEND")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let (kind, filename) = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => ("tar.gz", format!("llama-{tag}-bin-macos-arm64.tar.gz")),
-        ("macos", "x86_64") => ("tar.gz", format!("llama-{tag}-bin-macos-x64.tar.gz")),
-        ("linux", "x86_64") => ("tar.gz", format!("llama-{tag}-bin-ubuntu-x64.tar.gz")),
+    let backend_pref = backend_override
+        .map(|s| s.trim().to_ascii_lowercase())
+        .or_else(|| env_non_empty("NOLA_LLAMA_BACKEND").map(|s| s.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let is_nvidia = gpu.contains("nvidia")
+        || gpu.contains("geforce")
+        || gpu.contains("rtx")
+        || gpu.contains("quadro")
+        || gpu.contains("tesla");
+    let is_other_gpu = gpu.contains("radeon") || gpu.contains("amd") || gpu.contains("intel");
+
+    let (kind, filenames): (&'static str, Vec<String>) = match (os, arch) {
+        ("macos", "aarch64") => ("tar.gz", vec![format!("llama-{tag}-bin-macos-arm64.tar.gz")]),
+        ("macos", "x86_64") => ("tar.gz", vec![format!("llama-{tag}-bin-macos-x64.tar.gz")]),
+        ("linux", "x86_64") => ("tar.gz", vec![format!("llama-{tag}-bin-ubuntu-x64.tar.gz")]),
         ("windows", "x86_64") => {
-            let suffix = if backend_pref == "cuda"
-                || (backend_pref.is_empty()
-                    && (gpu.contains("nvidia") || gpu.contains("geforce") || gpu.contains("rtx")))
-            {
-                "win-vulkan-x64"
-            } else if backend_pref == "vulkan" {
-                "win-vulkan-x64"
+            if backend_pref == "cuda" || (backend_pref.is_empty() && is_nvidia) {
+                (
+                    "zip",
+                    vec![
+                        format!("llama-{tag}-bin-win-cuda-{cuda_ver}-x64.zip"),
+                        format!("cudart-llama-bin-win-cuda-{cuda_ver}-x64.zip"),
+                    ],
+                )
+            } else if backend_pref == "vulkan" || (backend_pref.is_empty() && is_other_gpu) {
+                ("zip", vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")])
             } else {
-                "win-cpu-x64"
-            };
-            ("zip", format!("llama-{tag}-bin-{suffix}.zip"))
+                ("zip", vec![format!("llama-{tag}-bin-win-cpu-x64.zip")])
+            }
         }
-        ("windows", "aarch64") => ("zip", format!("llama-{tag}-bin-win-cpu-arm64.zip")),
+        ("windows", "aarch64") => ("zip", vec![format!("llama-{tag}-bin-win-cpu-arm64.zip")]),
         _ => return None,
     };
-    Some((
-        kind,
-        format!("{}/{}/{}", base.trim_end_matches('/'), tag, filename),
-    ))
+    let urls = filenames
+        .into_iter()
+        .map(|f| format!("{}/{}/{}", base.trim_end_matches('/'), tag, f))
+        .collect();
+    Some((kind, urls))
 }
 
 fn install_managed_llama_cpp_runtime() -> Result<PathBuf, String> {
     let hw = probe_hardware();
-    let (archive_kind, url) = official_llama_cpp_release_asset(&hw)
-        .ok_or_else(|| "unsupported_platform_for_llama_cpp_download".to_string())?;
-    let parsed = Url::parse(&url).map_err(|e| format!("invalid release url: {e}"))?;
+    let (archive_kind, urls) =
+        official_llama_cpp_release_assets_for(std::env::consts::OS, std::env::consts::ARCH, &hw, None)
+            .ok_or_else(|| "unsupported_platform_for_llama_cpp_download".to_string())?;
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .timeout(Duration::from_secs(600))
         .user_agent("Nola/2.0")
         .build()
         .map_err(|e| format!("http client build failed: {e}"))?;
-    let resp = client
-        .get(parsed)
-        .send()
-        .map_err(|e| format!("failed to download llama.cpp release: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("llama.cpp release HTTP {}", resp.status().as_u16()));
-    }
     let runtime_dir = managed_engine_runtime_dir("llama.cpp");
     fs::create_dir_all(&runtime_dir)
         .map_err(|e| format!("failed to create runtime dir {}: {e}", runtime_dir.display()))?;
-    let archive_path = runtime_dir.join(if archive_kind == "zip" {
-        "llama-release.zip"
-    } else {
-        "llama-release.tar.gz"
-    });
-    {
-        let mut out = fs::File::create(&archive_path)
-            .map_err(|e| format!("failed to write archive: {e}"))?;
-        let mut limited = resp.take(512 * 1024 * 1024);
-        std::io::copy(&mut limited, &mut out)
-            .map_err(|e| format!("failed to save archive: {e}"))?;
-    }
-    let extract_status = if archive_kind == "zip" {
-        #[cfg(windows)]
-        {
-            Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    &format!(
-                        "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
-                        archive_path.display(),
-                        runtime_dir.display()
-                    ),
-                ])
-                .status()
+
+    for (idx, url) in urls.iter().enumerate() {
+        let parsed = Url::parse(url).map_err(|e| format!("invalid release url: {e}"))?;
+        let resp = client
+            .get(parsed)
+            .send()
+            .map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "llama.cpp release HTTP {} for {url}",
+                resp.status().as_u16()
+            ));
         }
-        #[cfg(not(windows))]
+        let archive_path = runtime_dir.join(if archive_kind == "zip" {
+            format!("llama-release-{idx}.zip")
+        } else {
+            format!("llama-release-{idx}.tar.gz")
+        });
         {
-            Command::new("unzip")
-                .args(["-o", "-q"])
+            let mut out = fs::File::create(&archive_path)
+                .map_err(|e| format!("failed to write archive: {e}"))?;
+            let mut limited = resp.take(1024 * 1024 * 1024);
+            std::io::copy(&mut limited, &mut out)
+                .map_err(|e| format!("failed to save archive: {e}"))?;
+        }
+        let extract_status = if archive_kind == "zip" {
+            #[cfg(windows)]
+            {
+                Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        &format!(
+                            "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
+                            archive_path.display(),
+                            runtime_dir.display()
+                        ),
+                    ])
+                    .status()
+            }
+            #[cfg(not(windows))]
+            {
+                Command::new("unzip")
+                    .args(["-o", "-q"])
+                    .arg(&archive_path)
+                    .arg("-d")
+                    .arg(&runtime_dir)
+                    .status()
+            }
+        } else {
+            Command::new("tar")
+                .args(["-xzf"])
                 .arg(&archive_path)
-                .arg("-d")
+                .arg("-C")
                 .arg(&runtime_dir)
                 .status()
+        };
+        let _ = fs::remove_file(&archive_path);
+        match extract_status {
+            Ok(st) if st.success() => {}
+            Ok(st) => return Err(format!("extract exited with status {:?}", st.code())),
+            Err(e) => return Err(format!("failed to extract archive: {e}")),
         }
-    } else {
-        Command::new("tar")
-            .args(["-xzf"])
-            .arg(&archive_path)
-            .arg("-C")
-            .arg(&runtime_dir)
-            .status()
-    };
-    let _ = fs::remove_file(&archive_path);
-    match extract_status {
-        Ok(st) if st.success() => {}
-        Ok(st) => return Err(format!("extract exited with status {:?}", st.code())),
-        Err(e) => return Err(format!("failed to extract archive: {e}")),
     }
     #[cfg(unix)]
     if let Some(bin) = find_managed_engine_binary("llama.cpp") {
@@ -4508,6 +4528,7 @@ mod tests {
         assert!(llama_cands
             .iter()
             .all(|c| c["plan"]["engine"] == "llama.cpp" && c["source"] == "huggingface"));
+        assert_eq!(llama_cands[0]["repository"], "ggml-org/Qwen4-35B-A3B-GGUF");
 
         let vllm_recs = recommend_vllm_models_for_source(&hw_large, "modelscope");
         let vllm_cands = vllm_recs["candidates"].as_array().unwrap();
@@ -4519,8 +4540,43 @@ mod tests {
         assert!(vllm_cands
             .iter()
             .all(|c| c["plan"]["engine"] == "vllm" && c["source"] == "modelscope"));
+        assert_eq!(vllm_cands[0]["repository"], "Qwen/Qwen4-35B-A3B");
         assert!(vllm_cands
             .iter()
             .all(|c| c["plan"]["files"].as_array().unwrap().is_empty()));
+
+        // Windows x86_64 + NVIDIA GPU must select BOTH llama CUDA zip AND cudart zip.
+        let (kind, cuda_urls) = official_llama_cpp_release_assets_for(
+            "windows",
+            "x86_64",
+            &json!({"gpu": "NVIDIA GeForce RTX 4090"}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(kind, "zip");
+        assert_eq!(cuda_urls.len(), 2);
+        assert!(cuda_urls[0].contains("win-cuda-") && cuda_urls[0].ends_with("-x64.zip"));
+        assert!(cuda_urls[1].contains("cudart-llama-bin-win-cuda-"));
+
+        // Windows x86_64 + AMD GPU selects Vulkan; CPU-only selects win-cpu-x64.
+        let (_, vulkan_urls) = official_llama_cpp_release_assets_for(
+            "windows",
+            "x86_64",
+            &json!({"gpu": "AMD Radeon RX 7900 XTX"}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(vulkan_urls.len(), 1);
+        assert!(vulkan_urls[0].contains("win-vulkan-x64.zip"));
+
+        let (_, cpu_urls) = official_llama_cpp_release_assets_for(
+            "windows",
+            "x86_64",
+            &json!({}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cpu_urls.len(), 1);
+        assert!(cpu_urls[0].contains("win-cpu-x64.zip"));
     }
 }

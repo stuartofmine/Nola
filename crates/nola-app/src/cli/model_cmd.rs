@@ -1066,14 +1066,21 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| build_hub_download_url(source, &repo, rev, variant_file));
-            let expected_bytes = plan_json
-                .get("expected_bytes")
-                .or_else(|| plan_json.get("expectedBytes"))
-                .or_else(|| plan_json.get("downloadBytes"))
-                .or_else(|| first_file.and_then(|f| f.get("bytes")))
-                .and_then(|v| v.as_u64());
-            let sha256 = plan_json.str_any(&["sha256"])
+            let sha256 = plan_json
+                .str_any(&["sha256"])
+                .or_else(|| first_file.and_then(|f| f.str_any(&["sha256"])))
+                .filter(|s| !s.trim().is_empty())
                 .map(ToString::to_string);
+            let expected_bytes = if sha256.is_some() || plan_json.get("expected_bytes").is_some() {
+                plan_json
+                    .get("expected_bytes")
+                    .or_else(|| plan_json.get("expectedBytes"))
+                    .or_else(|| plan_json.get("downloadBytes"))
+                    .or_else(|| first_file.and_then(|f| f.get("bytes")))
+                    .and_then(|v| v.as_u64())
+            } else {
+                None
+            };
 
             let safe_file: String = Path::new(variant_file)
                 .file_name()
