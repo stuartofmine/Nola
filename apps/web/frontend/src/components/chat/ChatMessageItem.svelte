@@ -64,7 +64,12 @@
     const attribution = $derived(
         msg.role === 'assistant' ? resolveReplyAttribution(msg) : null,
     );
-    const isAttributed = $derived(Boolean(attribution && attribution.kind !== 'nola'));
+    const isAttributed = $derived(
+        Boolean(
+            attribution &&
+                (attribution.kind === 'expert' || attribution.kind === 'expert_via_external'),
+        ),
+    );
     const msgExpertPalette = $derived(
         attribution && (attribution.kind === 'expert' || attribution.kind === 'expert_via_external')
             ? resolveAccent(
@@ -147,7 +152,7 @@
             {/if}
         </div>
     {:else}
-        <div class="message-head" class:external-strip={attribution?.kind === 'external_agent'}>
+        <div class="message-head">
             <div class="message-role">
                 {#if attribution?.kind === 'expert'}
                     <div class="attribution-header attribution-expert">

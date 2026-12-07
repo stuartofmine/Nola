@@ -96,21 +96,22 @@ internal fun Modifier.nolaTintedGlassPill(
 }
 
 /**
- * Draws a 2.5.dp rounded vertical accent bar on the start edge of an attributed reply body:
+ * Draws a 2.5.dp rounded vertical accent bar on the start edge of an Expert reply body:
  * - `expert`: Indigo
- * - `external_agent`: Teal-Cyan
  * - `expert_via_external`: Indigo-to-Teal vertical gradient
- * - `nola` or null: no-op (zero extra spacing or chrome)
+ * - `external_agent`, `nola`, or null: no-op (keeps normal assistant layout with only the header badge above)
  */
 @Composable
 internal fun Modifier.replyAttributionAccentBar(
     attribution: ReplyAttribution?,
 ): Modifier {
-    if (attribution == null || attribution.isNola) return this
+    val kind = attribution?.normalizedKind
+    if (attribution == null || kind == ReplyAttribution.KIND_NOLA || kind == ReplyAttribution.KIND_EXTERNAL_AGENT) {
+        return this
+    }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val indigo = ReplyAttributionColors.indigo(isDark)
     val teal = ReplyAttributionColors.teal(isDark)
-    val kind = attribution.normalizedKind
     return this
         .drawWithContent {
             val barWidthPx = 2.5.dp.toPx()

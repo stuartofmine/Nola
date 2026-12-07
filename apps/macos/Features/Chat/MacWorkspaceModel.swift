@@ -4867,7 +4867,9 @@ final class MacWorkspaceModel {
         )
         let pendingAttribution = AppleReplyAttribution.resolve(
             backendID: runExecutionBackend,
-            modelID: runModelID
+            modelID: MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend)
+                ? runModelID
+                : externalModelID
         )
         let pendingAssistantMessage = MacChatMessage(
             id: assistantMessageID,

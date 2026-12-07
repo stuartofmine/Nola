@@ -18,6 +18,8 @@ pub(super) struct HostRunOverrides {
     pub(super) api_key: Option<String>,
     pub(super) protocol: Option<String>,
     pub(super) execution_backend: Option<String>,
+    pub(super) execution_model: Option<String>,
+    pub(super) external_session_id: Option<String>,
     pub(super) permission_profile: Option<PermissionProfile>,
     pub(super) reasoning_effort: Option<String>,
     pub(super) temperature: Option<f64>,
@@ -354,6 +356,12 @@ pub(super) fn handle_run_subcommand(
         let execution_backend = req
             .str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
             .map(ToString::to_string);
+        let execution_model = req
+            .str_non_empty(&["execution_model", "executionModel"])
+            .map(ToString::to_string);
+        let external_session_id = req
+            .str_non_empty(&["external_session_id", "externalSessionId"])
+            .map(ToString::to_string);
         let selected_experts = req.arr_any(&["selected_experts", "selectedExperts"])
             .cloned()
             .unwrap_or_default();
@@ -397,6 +405,8 @@ pub(super) fn handle_run_subcommand(
             api_key,
             protocol,
             execution_backend,
+            execution_model,
+            external_session_id,
             permission_profile,
             reasoning_effort,
             temperature,
@@ -1233,12 +1243,15 @@ pub(super) fn execute_agent_turn(
     let turn_execution_backend = overrides
         .as_ref()
         .and_then(|o| o.execution_backend.clone());
-    let turn_reply_attribution = nola_types::ReplyAttribution::resolve(
-        None,
-        None,
-        turn_execution_backend.as_deref(),
-        (!route_model.is_empty()).then_some(route_model.as_str()),
-    );
+    let turn_execution_model = overrides
+        .as_ref()
+        .and_then(|o| o.execution_model.clone());
+    let turn_external_session_id = overrides
+        .as_ref()
+        .and_then(|o| o.external_session_id.clone());
+    let is_external_turn =
+        crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
+    let mut external_reported_model: Option<String> = turn_execution_model.clone();
     let run_cfg = AgentRunConfig {
         session_id: Some(effective_session_id.clone()),
         resume,
@@ -1466,7 +1479,7 @@ pub(super) fn execute_agent_turn(
             run_cfg.route.model.clone(),
             Arc::clone(&cancel),
         );
-        let on_event = |ev: AgentEvent| {
+        let mut on_event = |ev: AgentEvent| {
             host_runtime.apply_event(&conv_id, &ev);
             for j_frame in journal_pub.on_agent_event(store, &ev) {
                 emit_line(&j_frame);
@@ -1621,13 +1634,84 @@ pub(super) fn execute_agent_turn(
                 _ => {}
             }
         };
-        let run_res = engine.run_identified(
-            &ctx,
-            &effective_prompt,
-            Vec::new(),
-            run_cfg,
-            Some(&run_id),
-            on_event,
+        let run_res = if is_external_turn {
+            let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
+            let ext_res = crate::execution_backends::run_external_agent_turn(
+                ext_backend,
+                &effective_prompt,
+                workspace,
+                turn_execution_model.as_deref(),
+                turn_external_session_id.as_deref(),
+                &cancel,
+                |ev| match ev {
+                    crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
+                        if !delta.is_empty() {
+                            on_event(AgentEvent::TextDelta { delta });
+                        }
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
+                        if !delta.is_empty() {
+                            on_event(AgentEvent::ReasoningDelta { delta });
+                        }
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
+                        emit_line(&json!({
+                            "type": "status",
+                            "title": ext_backend,
+                            "detail": "external_session_started",
+                            "text": sid,
+                            "session_id": conv_id
+                        }));
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
+                        if external_reported_model.is_none() {
+                            external_reported_model = Some(m);
+                        }
+                    }
+                    crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
+                    | crate::execution_backends::ExternalAgentStreamEvent::Error(_) => {}
+                },
+            );
+            match ext_res {
+                Ok(er) => {
+                    if let Some(m) = er.reported_model {
+                        external_reported_model = Some(m);
+                    }
+                    Ok(nola_engine::AgentRunResult {
+                        session_id: conv_id.clone(),
+                        final_text: er.final_text,
+                        steps: 1,
+                        usage: nola_types::TokenUsage::default(),
+                        effects: Vec::new(),
+                        cancelled: er.cancelled,
+                        stop_reason: None,
+                        verification: None,
+                    })
+                }
+                Err(msg) => Err(nola_engine::AgentError::Llm(
+                    nola_llm::LlmError::Wire(msg),
+                )),
+            }
+        } else {
+            engine.run_identified(
+                &ctx,
+                &effective_prompt,
+                Vec::new(),
+                run_cfg,
+                Some(&run_id),
+                on_event,
+            )
+        };
+        let effective_attribution_model: Option<&str> = if is_external_turn {
+            external_reported_model.as_deref()
+        } else {
+            (!route_model.is_empty()).then_some(route_model.as_str())
+        };
+        let turn_reply_attribution = nola_types::ReplyAttribution::resolve(
+            None,
+            None,
+            turn_execution_backend.as_deref(),
+            effective_attribution_model,
         );
         ctx.pty.close_all();
         match run_res {
@@ -1675,9 +1759,11 @@ pub(super) fn execute_agent_turn(
                         "stop_reason": res.stop_reason,
                         "cancelled": was_cancelled,
                         "toolCalls": recorded_tools,
-                        "uiSurfaces": recorded_surfaces,
-                        "model_id": route_model
+                        "uiSurfaces": recorded_surfaces
                     });
+                    if let Some(m) = effective_attribution_model {
+                        payload["model_id"] = json!(m);
+                    }
                     if let Some(ref backend) = turn_execution_backend {
                         payload["execution_backend"] = json!(backend);
                     }
@@ -1788,9 +1874,11 @@ pub(super) fn execute_agent_turn(
                         "reasoning": acc_reasoning,
                         "toolCalls": recorded_tools,
                         "uiSurfaces": recorded_surfaces,
-                        "status": status,
-                        "model_id": route_model
+                        "status": status
                     });
+                    if let Some(m) = effective_attribution_model {
+                        err_payload["model_id"] = json!(m);
+                    }
                     if let Some(ref backend) = turn_execution_backend {
                         err_payload["execution_backend"] = json!(backend);
                     }

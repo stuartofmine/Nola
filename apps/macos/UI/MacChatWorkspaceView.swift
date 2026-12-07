@@ -1982,7 +1982,37 @@ struct MacChatWorkspaceView: View {
     }
 
     private var composerTrailingControls: some View {
-        modelSelector
+        HStack(spacing: 6) {
+            if !usesNolaModelBackend,
+               let summary = activeExecutionBackendDescriptor?.usageQuota?.summary,
+               !summary.isEmpty {
+                Button {
+                    MacModelCenterNavigationState.shared.showExternalAgents()
+                    openWindow(id: "model-center")
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(activeExecutionBackendDescriptor?.usageQuota?.limitReached == true ? Color.orange : Color.teal)
+                            .frame(width: 6, height: 6)
+                        Text(verbatim: summary)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.055), in: Capsule(style: .continuous))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(summary)
+                .accessibilityIdentifier("chat.externalAgentUsagePill")
+            }
+            modelSelector
+        }
     }
 
     private var modelSetupRequired: Bool {
@@ -2053,10 +2083,11 @@ struct MacChatWorkspaceView: View {
         let baseTitle: String
         if usesNolaModelBackend {
             baseTitle = model.activeModelName
-        } else {
-            let selectedExternal = model.selectedExternalModel(in: activeExecutionBackendDescriptor)?.displayName
-                ?? String(localized: "Default Model")
+        } else if let selectedExternal = model.selectedExternalModel(in: activeExecutionBackendDescriptor)?.displayName,
+                  !selectedExternal.isEmpty {
             baseTitle = "\(selectedExecutionBackendDisplayName) · \(selectedExternal)"
+        } else {
+            baseTitle = selectedExecutionBackendDisplayName
         }
         guard model.executionHost == .remote else { return baseTitle }
         return "\(hostSelectorTitle) · \(baseTitle)"
