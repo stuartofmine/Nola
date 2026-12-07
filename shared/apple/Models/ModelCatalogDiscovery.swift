@@ -573,8 +573,13 @@ nonisolated enum AppleModelCatalogDiscovery {
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         }
         if !secret.isEmpty {
-            request.setValue(wireProtocol == "anthropic" ? secret : "Bearer " + secret,
-                             forHTTPHeaderField: wireProtocol == "anthropic" ? "x-api-key" : "Authorization")
+            if wireProtocol == "anthropic" {
+                request.setValue(secret, forHTTPHeaderField: "x-api-key")
+            } else if wireProtocol == "gemini" {
+                request.setValue(secret, forHTTPHeaderField: "x-goog-api-key")
+            } else {
+                request.setValue("Bearer " + secret, forHTTPHeaderField: "Authorization")
+            }
         }
         return request
     }
