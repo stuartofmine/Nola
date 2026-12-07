@@ -67,31 +67,58 @@ if (-not $ResolvedLlamaCommit.StartsWith($LlamaCommitPrefix, [System.StringCompa
 }
 Write-Host "Verified llama.cpp $LlamaVersion at $ResolvedLlamaCommit"
 
-$LlamaBuild = Join-Path $WindowsRoot ".cache\llama-build-$LlamaVersion-$Architecture-$Backend"
-$ConfigureArguments = @(
-    "-S", $LlamaSource,
-    "-B", $LlamaBuild,
-    "-A", $CMakeArchitecture,
-    "-DGGML_NATIVE=OFF",
-    "-DLLAMA_CURL=OFF",
-    "-DBUILD_SHARED_LIBS=ON",
-    "-DCMAKE_BUILD_TYPE=Release"
-)
+if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource)) {
+    # Ship both the pinned upstream server and matching CUDA redistributables.
+    $cache = Join-Path $WindowsRoot ".cache\llama-$LlamaVersion-windows-x64-cuda"
+    $runtime = Join-Path $cache "runtime"
+    New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+    $base = $LlamaRepository -replace '\.git$', ''
+    foreach ($archive in $NativeLock.llamaCpp.windowsX64Cuda.archives) {
+        $zip = Join-Path $cache $archive.name
+        if (!(Test-Path -LiteralPath $zip) -or
+            (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $archive.sha256) {
+            $partial = "$zip.part"
+            Invoke-Checked curl.exe --proto "=https" --fail --location --retry 3 --connect-timeout 20 --max-time 600 --output $partial "$base/releases/download/$LlamaVersion/$($archive.name)"
+            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $archive.sha256) {
+                throw "Upstream CUDA archive SHA-256 mismatch: $($archive.name)"
+            }
+            Move-Item -LiteralPath $partial -Destination $zip -Force
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $runtime -Force
+    }
+    $LlamaServer = Get-Item -LiteralPath (Join-Path $runtime "llama-server.exe")
+    foreach ($library in @("ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")) {
+        if (!(Test-Path -LiteralPath (Join-Path $runtime $library) -PathType Leaf)) {
+            throw "Missing CUDA runtime library: $library"
+        }
+    }
+} else {
+    $LlamaBuild = Join-Path $WindowsRoot ".cache\llama-build-$LlamaVersion-$Architecture-$Backend"
+    $ConfigureArguments = @(
+        "-S", $LlamaSource,
+        "-B", $LlamaBuild,
+        "-A", $CMakeArchitecture,
+        "-DGGML_NATIVE=OFF",
+        "-DLLAMA_CURL=OFF",
+        "-DBUILD_SHARED_LIBS=ON",
+        "-DCMAKE_BUILD_TYPE=Release"
+    )
 
-switch ($Backend) {
-    "vulkan" { $ConfigureArguments += "-DGGML_VULKAN=ON" }
-    "cuda" { $ConfigureArguments += "-DGGML_CUDA=ON" }
-}
+    switch ($Backend) {
+        "vulkan" { $ConfigureArguments += "-DGGML_VULKAN=ON" }
+        "cuda" { $ConfigureArguments += "-DGGML_CUDA=ON" }
+    }
 
-Write-Host "Building llama.cpp $LlamaVersion ($Architecture/$Backend)..."
-Invoke-Checked cmake @ConfigureArguments
-Invoke-Checked cmake --build $LlamaBuild --config Release --target llama-server --parallel
+    Write-Host "Building llama.cpp $LlamaVersion ($Architecture/$Backend)..."
+    Invoke-Checked cmake @ConfigureArguments
+    Invoke-Checked cmake --build $LlamaBuild --config Release --target llama-server --parallel
 
-$LlamaServer = Get-ChildItem -Path $LlamaBuild -Filter "llama-server.exe" -File -Recurse |
-    Sort-Object LastWriteTimeUtc -Descending |
-    Select-Object -First 1
-if ($null -eq $LlamaServer) {
-    throw "llama-server.exe was not produced under $LlamaBuild"
+    $LlamaServer = Get-ChildItem -Path $LlamaBuild -Filter "llama-server.exe" -File -Recurse |
+        Sort-Object LastWriteTimeUtc -Descending |
+        Select-Object -First 1
+    if ($null -eq $LlamaServer) {
+        throw "llama-server.exe was not produced under $LlamaBuild"
+    }
 }
 
 $env:NOLA_WINDOWS_CLI_PATH = Join-Path $CargoTargetDirectory "$RustTarget\release\nola.exe"

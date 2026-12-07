@@ -7,9 +7,11 @@
     import { locale, t } from '../lib/i18n';
     import { randomId } from '../lib/randomId';
     import { sourceAccountActionKey, sourceAccountStateKey } from '../lib/locales/sourceAccounts';
+    import ChatGPTPlan from './ChatGPTPlan.svelte';
     import CodexSourceLogin from './CodexSourceLogin.svelte';
     import KimiSourceLogin from './KimiSourceLogin.svelte';
     import OpenCodeSourceLogin from './OpenCodeSourceLogin.svelte';
+    let { onChanged }: { onChanged: () => void } = $props();
     type Status = {account: {revision: number; account: {id: string; display_name: string}}; login_state: string; inference_supported: boolean; user_action: string | null; expires_at_ms: number | null};
     let source = $state('codex'), path = $state(''), name = $state('');
     let consent = $state(false), busy = $state(false), failed = $state(false);
@@ -47,6 +49,7 @@
     <p role="alert" class="error">{t($locale, 'settings.sessionError')}</p>
     <button type="button" onclick={checkManagement}>{t($locale, 'models.reload')}</button>
 {:else if management === 'local'}
+    <ChatGPTPlan {onChanged} />
     <CodexSourceLogin />
     <KimiSourceLogin />
     <details><summary>OpenCode</summary><OpenCodeSourceLogin /></details>

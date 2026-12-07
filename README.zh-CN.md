@@ -48,6 +48,8 @@ CLI 可以通过带认证的本地 HTTP 服务，为 Web 和远程客户端提�
 
 需要稳定版 Rust 和 Node.js 24 或更新版本。Apple 客户端需要 Xcode；Android 还需要 JDK 21、Android SDK/NDK、Rust Android targets 和 `cargo-ndk`；Windows 需要对应的原生工具链。
 
+Windows x64：在 apps/windows 下运行 npm run dist:x64 构建 CPU 安装包，或者运行 npm run dist:x64:cuda 构建 NVIDIA CUDA 安装包。CUDA 包自带固定版本的 llama.cpp 和运行库，使用时只需要兼容的 NVIDIA 驱动，无须另装 CUDA Toolkit。在运行 Nola 的本机打开「模型 → API 模型 → 账户与客户端接入 → ChatGPT」，即可授权符合资格的 ChatGPT 订阅。此授权独立于 OpenAI API 密钥与 Codex 登录，仅限本机使用，不通过模型网关转发。
+
 在仓库根目录执行：
 
 ```sh

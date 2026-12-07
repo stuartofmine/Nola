@@ -25,12 +25,14 @@ nola-mcp = { workspace = true }
 nola-engine = { workspace = true }
 nola-modules = { workspace = true }
 aes-gcm = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 crossterm = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 libc = { workspace = true }
 reqwest = { workspace = true }
+ring = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

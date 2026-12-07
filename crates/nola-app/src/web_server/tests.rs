@@ -2895,6 +2895,7 @@ fn p1_7_and_p1_8_webserver_opens_sse_immediately_and_persists_partial_and_turn_f
                 body,
                 None,
                 false,
+                false,
             );
         }
     });

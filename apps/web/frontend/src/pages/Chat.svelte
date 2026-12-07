@@ -2,7 +2,7 @@
     import { onMount, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
-    import { api, ApiError, errorMessage } from '../lib/api';
+    import { api, ApiError, errorMessage, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';

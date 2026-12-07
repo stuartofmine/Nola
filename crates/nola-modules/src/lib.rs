@@ -43,7 +43,7 @@ pub use goals_sops::{
 };
 pub use local_models_plugins::{
     active_desktop_plugin_pages, effective_mcp_servers, install_plugin_package, list_desktop_plugin_pages, list_harness_plugins, probe_engine_status,
-    probe_hardware, recommend_local_models, reconcile_enabled_plugins, run_engine_setup,
+    probe_hardware, recommend_local_models, recommend_local_models_for_source, reconcile_enabled_plugins, run_engine_setup,
     run_engine_setup_with_opt_in, search_hub_models, LocalModelProcessManager,
     ModelDownloadManager, ModelDownloadPlan, ModelDownloadState, PluginRuntimeSummary,
 };

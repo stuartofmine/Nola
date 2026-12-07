@@ -19,7 +19,7 @@ export type LocalHardware = {
 };
 export type ModelPlan = Record<string, unknown> & { repository: string };
 export const targetContextTokens = 128 * 1024;
-type ContextLimitReason = 'target_met' | 'native_limit' | 'memory_budget' | 'metadata_unknown';
+type ContextLimitReason = 'target_met' | 'native_limit' | 'memory_budget' | 'metadata_unknown' | 'starter_context';
 export type ModelCandidate = {
     id?: string;
     quantization?: string;
@@ -37,6 +37,8 @@ export function contextLimitation(candidate: ModelCandidate): string | undefined
     switch (candidate.contextLimitReason) {
         case 'native_limit':
             return candidate.nativeContextTokens ? 'local.nativeFallback' : 'local.shortFallback';
+        case 'starter_context':
+            return 'local.starterContext';
         case 'memory_budget':
             return 'local.memoryFallback';
         case 'metadata_unknown':

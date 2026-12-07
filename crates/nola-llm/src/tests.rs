@@ -695,6 +695,21 @@ fn openai_responses_chat_siwc_gemini_and_loopback_proxy_contracts() {
 }
 
 #[test]
+fn chatgpt_plan_requires_official_streaming_responses_with_no_storage() {
+    let mut route = sample_route(ModelProtocol::OpenAiResponses);
+    route.connection_id = "chatgpt-plan:fixture".into();
+    route.endpoint = "https://api.openai.com/v1".into();
+    let adapter = adapter_for(route.protocol);
+    let request = sample_request(false);
+    let built = adapter.build_request(&route, &request, false).unwrap();
+    assert_eq!(built.url, "https://api.openai.com/v1/responses");
+    assert_eq!(built.body["stream"], true);
+    assert_eq!(built.body["store"], false);
+    route.endpoint = "https://example.invalid/v1".into();
+    assert!(adapter.build_request(&route, &request, true).is_err());
+}
+
+#[test]
 fn forensic_batch1_wire_adapter_fixes() {
     // 1. SSE BOM stripping + SIWC namespace unwrapping in decode & SSE (including ToolCallStart) + strip stop
     let siwc = adapter_for(ModelProtocol::SiwcResponses);
