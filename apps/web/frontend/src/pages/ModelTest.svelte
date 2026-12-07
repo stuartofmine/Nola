@@ -90,7 +90,7 @@
     const contextFraction = $derived(
         usedTokens !== null && contextWindowTokens ? Math.min(1, usedTokens / contextWindowTokens) : null,
     );
-    const canRun = $derived(!loading && !!activeName && !!prompt.trim() && !busy);
+    const canRun = $derived(!loading && !!activeName && !!prompt.trim() && !busy && (target !== 'local' || !!activeLocal?.running));
 
     function navigateTabs(event: KeyboardEvent) {
         const button = event.currentTarget as HTMLButtonElement;

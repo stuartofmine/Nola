@@ -4543,7 +4543,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                     let reasoning_flag = ec.bool_any(&["reasoning"])
                                         .unwrap_or(inferred.reasoning);
                                     let supported_levels = m
-                                        .pointer("/reasoning/supportedLevels")
+                                        .pointer("/reasoning/efforts")
+                                        .or_else(|| m.pointer("/reasoning/supportedLevels"))
                                         .and_then(|v| v.as_array())
                                         .map(|a| {
                                             a.iter()
@@ -4576,27 +4577,40 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                         supports_reasoning_summary: supports_summary,
                                     }
                                 });
-                            conn_models.push(ModelEntry {
-                                id: model_name.clone(),
-                                context_window: params.u64_any(&["maxContextLength"])
-                                    .map(|n| n as usize)
-                                    .filter(|&n| n >= 512),
-                                compact_threshold_tokens: params.u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
-                                    .map(|n| n as usize)
-                                    .filter(|&n| n >= 1_024),
-                                max_output_tokens: params.u64_any(&["maxOutputTokens"])
-                                    .map(|n| n as usize),
-                                temperature: params.get("temperature").and_then(|v| v.as_f64()),
-                                top_p: params
-                                    .get("topP")
-                                    .or_else(|| params.get("top_p"))
-                                    .and_then(|v| v.as_f64()),
-                                top_k: params.u64_any(&["topK", "top_k"])
-                                    .filter(|&n| n >= 1)
-                                    .and_then(|n| u32::try_from(n).ok()),
-                                reasoning_effort: None,
-                                capabilities: persisted_caps,
-                            });
+                            let reasoning_effort = m
+                                .pointer("/reasoning/defaultPreference")
+                                .or_else(|| m.pointer("/reasoning/defaultEffort"))
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| {
+                                    !s.is_empty()
+                                        && !s.eq_ignore_ascii_case("auto")
+                                        && !s.eq_ignore_ascii_case("default")
+                                })
+                                .map(ToString::to_string);
+                            if ep_enabled && enabled && caps.iter().any(|c| c == "chat") {
+                                conn_models.push(ModelEntry {
+                                    id: model_name.clone(),
+                                    context_window: params.u64_any(&["maxContextLength"])
+                                        .map(|n| n as usize)
+                                        .filter(|&n| n >= 512),
+                                    compact_threshold_tokens: params.u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
+                                        .map(|n| n as usize)
+                                        .filter(|&n| n >= 1_024),
+                                    max_output_tokens: params.u64_any(&["maxOutputTokens"])
+                                        .map(|n| n as usize),
+                                    temperature: params.get("temperature").and_then(|v| v.as_f64()),
+                                    top_p: params
+                                        .get("topP")
+                                        .or_else(|| params.get("top_p"))
+                                        .and_then(|v| v.as_f64()),
+                                    top_k: params.u64_any(&["topK", "top_k"])
+                                        .filter(|&n| n >= 1)
+                                        .and_then(|n| u32::try_from(n).ok()),
+                                    reasoning_effort,
+                                    capabilities: persisted_caps,
+                                });
+                            }
 
                             flattened_profiles.push(json!({
                                     "id": prof_id,
@@ -4739,6 +4753,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .as_ref()
                 .and_then(|d| d.connection.strip_prefix("local:").map(ToString::to_string));
             let raw_items: Vec<Value> = suite.list_records("local_model").unwrap_or_default();
+            let mut disk_usage_bytes: u64 = 0;
             let items: Vec<Value> = raw_items
                 .into_iter()
                 .map(|mut m| {
@@ -4751,6 +4766,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         obj.insert("selected".into(), json!(is_selected));
                         obj.entry("installed".to_string())
                             .or_insert_with(|| json!(true));
+                        if !obj.contains_key("runtime") {
+                            if let Some(eng) = obj.get("engine").and_then(|v| v.as_str()) {
+                                obj.insert("runtime".into(), json!(eng));
+                            }
+                        }
+                        let size_bytes = obj
+                            .get("downloadBytes")
+                            .or_else(|| obj.get("size_bytes"))
+                            .and_then(|v| v.as_u64());
+                        if let Some(bytes) = size_bytes {
+                            obj.entry("downloadBytes".to_string())
+                                .or_insert_with(|| json!(bytes));
+                            if obj.get("installed").and_then(|v| v.as_bool()) != Some(false) {
+                                disk_usage_bytes = disk_usage_bytes.saturating_add(bytes);
+                            }
+                        }
                         obj.entry("deviceCompatible".to_string())
                             .or_insert_with(|| json!(true));
                         obj.entry("configurationRevision".to_string())
@@ -4793,6 +4824,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 200,
                 &json!({
                     "models": items,
+                    "diskUsageBytes": disk_usage_bytes,
                     "minimumContextWindowTokens": 2048,
                     "binaryAvailable": llama_ready,
                     "engineStatus": llama_status,
@@ -4834,10 +4866,39 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let eng = body.str_or(&["engine"], "llama.cpp");
             let src = body.str_or(&["source"], "huggingface");
             let mirror = body.str_any(&["mirror", "mirror_base"]);
+            let effective_mirror = mirror.or_else(|| {
+                if src.eq_ignore_ascii_case("modelscope") {
+                    Some("https://hf-mirror.com")
+                } else {
+                    None
+                }
+            });
             let hw = probe_hardware();
-            match search_hub_models(q, eng, mirror) {
+            match search_hub_models(q, eng, effective_mirror) {
                 Ok(results) => {
-                    let candidates: Vec<Value> = results
+                    let resolved_results = if matches!(
+                        eng.to_ascii_lowercase().as_str(),
+                        "llama.cpp" | "llama" | "lmstudio"
+                    ) {
+                        let resolved =
+                            nola_modules::local_models_plugins::resolve_hub_gguf_candidates_with_base(
+                                &results,
+                                effective_mirror,
+                            );
+                        if !resolved.is_empty() {
+                            resolved
+                        } else {
+                            results.clone()
+                        }
+                    } else {
+                        results.clone()
+                    };
+                    let device_label = if hw.bool_any(&["unifiedMemory"]) == Some(true) {
+                        "unified"
+                    } else {
+                        "cpu"
+                    };
+                    let candidates: Vec<Value> = resolved_results
                             .iter()
                             .map(|item| {
                                 let repo = item.str_or(&["repository", "id"], "")
@@ -4848,21 +4909,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                     .unwrap_or(download_bytes);
                                 let ctx_tokens = item.u64_any(&["contextTokens"])
                                     .unwrap_or(32_768);
-                                let plan = item
+                                let mut plan = item
                                     .get("plan")
                                     .filter(|v| v.is_object())
                                     .cloned()
-                                    .unwrap_or_else(|| {
-                                        json!({
-                                            "engine": eng,
-                                            "source": src,
-                                            "repository": repo,
-                                            "device": if hw.bool_any(&["unifiedMemory"]) == Some(true) { "unified" } else { "cpu" }
-                                        })
-                                    });
+                                    .unwrap_or_else(|| json!({}));
+                                if let Some(pobj) = plan.as_object_mut() {
+                                    pobj.entry("engine".to_string()).or_insert_with(|| json!(eng));
+                                    pobj.entry("source".to_string()).or_insert_with(|| json!(src));
+                                    pobj.entry("repository".to_string()).or_insert_with(|| json!(repo));
+                                    pobj.entry("device".to_string()).or_insert_with(|| json!(device_label));
+                                    if let Some(variant) = item.str_any(&["variant"]) {
+                                        pobj.entry("variant".to_string()).or_insert_with(|| json!(variant));
+                                    }
+                                }
                                 let mut cand = item.clone();
                                 if let Some(obj) = cand.as_object_mut() {
                                     obj.entry("repository".to_string()).or_insert_with(|| json!(repo));
+                                    obj.entry("source".to_string()).or_insert_with(|| json!(src));
                                     obj.entry("revision".to_string()).or_insert_with(|| json!("main"));
                                     obj.entry("downloadBytes".to_string()).or_insert_with(|| json!(download_bytes));
                                     obj.entry("estimatedMemoryBytes".to_string()).or_insert_with(|| json!(est_mem));
@@ -4941,6 +5005,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/local-models/setup-engine") => {
+            if !local_trust {
+                let _ = respond_api_json(
+                    req,
+                    403,
+                    &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}),
+                    crypto_tok,
+                );
+                return;
+            }
             let eng = body.str_non_empty(&["engine"])
                 .unwrap_or("llama.cpp");
             let opt_in = body.bool_any(&["opt_in_install", "optInInstall", "autoInstall"])
@@ -5031,7 +5104,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_else(|| format!("model-{}", &new_id()[..8]));
             let requested_dest = body.str_any(&["dest_path", "destPath"]);
             let _ = fs::create_dir_all(managed_local_models_dir());
-            let dest_path = confined_local_model_dest_path(requested_dest, &model_name)
+            let dest_path = confined_local_model_dest_path_scoped(
+                requested_dest,
+                Some(source.as_str()),
+                (!repo.is_empty()).then_some(repo.as_str()),
+                &model_name,
+            )
                 .display()
                 .to_string();
             let expected_bytes = body.val_any(&["expected_bytes", "expectedBytes", "totalBytes"])
@@ -5188,11 +5266,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .and_then(|r| r.str_any(&["path"]))
                 })
                 .unwrap_or("");
+            if body.bool_any(&["stopOthers", "stop_others"]).unwrap_or(false) {
+                for entry in LocalModelProcessManager::global().list_running_models() {
+                    if let Some(other_id) = entry.str_any(&["id"]) {
+                        if other_id != id {
+                            let _ = LocalModelProcessManager::global().stop_local_model(other_id);
+                        }
+                    }
+                }
+            }
             let port_num = match body.get("port") {
                 None => {
-                    let busy = LocalModelProcessManager::global().list_running_models().iter()
+                    let busy_internal = LocalModelProcessManager::global().list_running_models().iter()
                         .any(|entry| entry["port"] == 8081 && entry["id"] != id);
-                    if busy {
+                    let busy_external = !busy_internal
+                        && std::net::TcpListener::bind(("127.0.0.1", 8081)).is_err();
+                    if busy_internal || busy_external {
                         match std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|socket| socket.local_addr()) {
                             Ok(address) => address.port(),
                             Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); return; }
@@ -5308,11 +5397,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 (endpoint, preferred.to_owned())
             };
             let conn_id = format!("local:{id}");
+            let saved_params = rec.as_ref().and_then(|r| r.get("parameters"));
             let mut cfg = load_active_config(&store);
             if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                 existing.endpoint = endpoint;
-                if !existing.models.iter().any(|m| m.id == model_name) {
-                    existing.models.push(ModelEntry {
+                if let Some(m) = existing.models.iter_mut().find(|m| m.id == model_name) {
+                    apply_local_parameters_to_model_entry(m, saved_params);
+                } else {
+                    let mut entry = ModelEntry {
                         id: model_name.clone(),
                         context_window: None,
                         compact_threshold_tokens: None,
@@ -5322,9 +5414,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         top_k: None,
                         reasoning_effort: None,
                         capabilities: None,
-                    });
+                    };
+                    apply_local_parameters_to_model_entry(&mut entry, saved_params);
+                    existing.models.push(entry);
                 }
             } else {
+                let mut entry = ModelEntry {
+                    id: model_name.clone(),
+                    context_window: None,
+                    compact_threshold_tokens: None,
+                    max_output_tokens: None,
+                    temperature: None,
+                    top_p: None,
+                    top_k: None,
+                    reasoning_effort: None,
+                    capabilities: None,
+                };
+                apply_local_parameters_to_model_entry(&mut entry, saved_params);
                 cfg.llm.connections.push(ConnectionConfig {
                     id: conn_id.clone(),
                     endpoint,
@@ -5332,17 +5438,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     provider: Some("local".into()),
                     api_key: None,
                     api_key_env: None,
-                    models: vec![ModelEntry {
-                        id: model_name.clone(),
-                        context_window: None,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: None,
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        capabilities: None,
-                    }],
+                    models: vec![entry],
                 });
             }
             cfg.llm.default_model = Some(DefaultModelSelection {
@@ -5370,6 +5466,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match update_local_model_configuration(&suite, &id, &body) {
                 Ok(updated) => {
+                    sync_local_model_config_to_applied_config(&store, &id, &updated);
                     let _ = respond_api_json(
                         req,
                         200,
@@ -5532,11 +5629,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .map(ToString::to_string);
                 let mut cfg = load_active_config(&store);
                 if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
-                    for key in &enabled_ids {
-                        let model_id = key.split_once(':').map(|(_, m)| m).unwrap_or(key.as_str());
-                        if !model_id.is_empty() && !conn.models.iter().any(|m| m.id == model_id) {
+                    let normalized_enabled: Vec<String> = enabled_ids
+                        .iter()
+                        .map(|key| {
+                            key.split_once(':')
+                                .map(|(_, m)| m)
+                                .unwrap_or(key.as_str())
+                                .to_string()
+                        })
+                        .filter(|m| !m.is_empty())
+                        .collect();
+                    if body.get("enabled_model_ids").is_some() {
+                        conn.models.retain(|m| normalized_enabled.contains(&m.id));
+                    }
+                    for model_id in &normalized_enabled {
+                        if !conn.models.iter().any(|m| m.id == *model_id) {
                             conn.models.push(ModelEntry {
-                                id: model_id.to_string(),
+                                id: model_id.clone(),
                                 context_window: None,
                                 compact_threshold_tokens: None,
                                 max_output_tokens: None,
@@ -5550,12 +5659,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                     if let Some(sel) = selected_id {
                         let model_id = sel.split_once(':').map(|(_, m)| m).unwrap_or(sel.as_str());
-                        if !model_id.is_empty() {
+                        if !model_id.is_empty() && conn.models.iter().any(|m| m.id == model_id) {
                             cfg.llm.default_model = Some(DefaultModelSelection {
                                 connection: conn_id.to_string(),
                                 model: model_id.to_string(),
                             });
                         }
+                    } else if cfg.llm.default_model.as_ref().is_some_and(|d| {
+                        d.connection == conn_id && !conn.models.iter().any(|m| m.id == d.model)
+                    }) {
+                        cfg.llm.default_model = None;
                     }
                     let _ = save_applied_config(&store, &cfg);
                 }
@@ -5713,10 +5826,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(|s| s.trim().to_string());
             let mut cfg = load_active_config(&store);
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
+                conn.api_key_env = None;
                 if action == "clear" {
                     conn.api_key = None;
                 } else {
                     conn.api_key = api_key.filter(|s| !s.is_empty());
+                }
+                if let Some(extras) = cfg.connection_extras.get_mut(&ep_id) {
+                    extras.credential_ref = None;
                 }
                 if let Err(e) = save_applied_config(&store, &cfg) {
                     let _ = respond_api_json(req, 500, &json!({"error": e}), crypto_tok);
@@ -5740,6 +5857,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut cfg = load_active_config(&store);
             if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
                 conn.api_key = None;
+                conn.api_key_env = None;
+                if let Some(extras) = cfg.connection_extras.get_mut(&ep_id) {
+                    extras.credential_ref = None;
+                }
                 let _ = save_applied_config(&store, &cfg);
                 bump_endpoint_credential_revision(&store, &ep_id);
             }
@@ -5786,6 +5907,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "gemini" | "google_gemini" => "gemini".into(),
                         _ => "openai_chat".into(),
                     });
+                }
+                if let Some(ref name) = new_name {
+                    cfg.connection_extras
+                        .entry(ep_id.clone())
+                        .or_default()
+                        .name = (!name.trim().is_empty()).then(|| name.trim().to_string());
+                }
+                if new_enabled == Some(false)
+                    && cfg
+                        .llm
+                        .default_model
+                        .as_ref()
+                        .is_some_and(|d| d.connection == ep_id)
+                {
+                    cfg.llm.default_model = None;
                 }
                 let _ = save_applied_config(&store, &cfg);
             }

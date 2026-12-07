@@ -2242,7 +2242,8 @@ max_context_size = 131072
             "99",
             "--batch-size",
             "512",
-            "--flash-attn"
+            "--flash-attn",
+            "on"
         ]
     );
 
@@ -6177,4 +6178,68 @@ fn p1_52_mcp_discovery_deduplicates_in_flight_per_server_id() {
         succeeded,
         "discovery should resume once prior in-flight worker completes"
     );
+}
+
+#[test]
+fn local_model_selection_fails_closed_when_stopped_and_scopes_download_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("test.db")).unwrap();
+    let mut cfg = load_active_config(&store);
+
+    // Requesting a local model that is not running must return an explicit error
+    // instead of silently falling back to a cloud API model.
+    let err = super::helpers::apply_conversation_model_selection(
+        &store,
+        &mut cfg,
+        None,
+        &json!({
+            "selectedModelSource": "local",
+            "selectedModelId": "nonexistent-local-model-id"
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(err, "local_model_not_running");
+
+    // Cross-source downloads with identical basenames must not collide on disk.
+    let hf_path = super::model_inventory::confined_local_model_dest_path_scoped(
+        None,
+        Some("huggingface"),
+        Some("ggml-org/Qwen3.5-4B-GGUF"),
+        "Qwen3.5-4B-Q4_K_M.gguf",
+    );
+    let ms_path = super::model_inventory::confined_local_model_dest_path_scoped(
+        None,
+        Some("modelscope"),
+        Some("unsloth/Qwen3.5-4B-GGUF"),
+        "Qwen3.5-4B-Q4_K_M.gguf",
+    );
+    assert_ne!(hf_path, ms_path);
+
+    // Local model parameters map cleanly into ModelEntry.
+    let mut entry = crate::config::ModelEntry {
+        id: "qwen".into(),
+        context_window: None,
+        compact_threshold_tokens: None,
+        max_output_tokens: None,
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        capabilities: None,
+    };
+    super::model_inventory::apply_local_parameters_to_model_entry(
+        &mut entry,
+        Some(&json!({
+            "contextTokens": 16384,
+            "compactThresholdTokens": 12000,
+            "temperature": 0.4,
+            "topP": 0.85,
+            "topK": 32
+        })),
+    );
+    assert_eq!(entry.context_window, Some(16384));
+    assert_eq!(entry.compact_threshold_tokens, Some(12000));
+    assert_eq!(entry.temperature, Some(0.4));
+    assert_eq!(entry.top_p, Some(0.85));
+    assert_eq!(entry.top_k, Some(32));
 }

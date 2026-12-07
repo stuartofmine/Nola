@@ -377,6 +377,8 @@ fn sign_out(store: &Store) -> Result<Value> {
     account.expires_at = 0;
     account.models.clear();
     account.label.clear();
+    account.subject.clear();
+    account.client_id.clear();
     save(&vault,&account)?;
     Ok(json!({"state":"signed_out","remoteRevoked":confirmed,"models":[]}))
 }
