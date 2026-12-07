@@ -555,10 +555,6 @@ pub fn start_local_model_install_plan(
     )
     .display()
     .to_string();
-    let expected_bytes = body
-        .val_any(&["expected_bytes", "expectedBytes", "totalBytes"])
-        .or_else(|| first_file.and_then(|f| f.get("bytes")))
-        .and_then(|v| v.as_u64());
     let sha256 = body
         .get("sha256")
         .or_else(|| first_file.and_then(|f| f.get("sha256")))
@@ -566,6 +562,18 @@ pub fn start_local_model_install_plan(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let reported_bytes = body
+        .val_any(&["expected_bytes", "expectedBytes", "totalBytes"])
+        .or_else(|| first_file.and_then(|f| f.get("bytes")))
+        .and_then(|v| v.as_u64());
+    // Only enforce `expected_bytes` as a hard upper bound when the artifact is SHA-256 pinned
+    // (or the caller explicitly passed `expected_bytes`). Unpinned catalog/hub estimates must
+    // defer to the real HTTP Content-Length (capped at 128 GiB) so rounded estimates never abort.
+    let expected_bytes = if sha256.is_some() || body.get("expected_bytes").is_some() {
+        reported_bytes
+    } else {
+        None
+    };
     let quantization = body
         .get("quantization")
         .or_else(|| body.pointer("/plan/quantization"))
@@ -597,7 +605,7 @@ pub fn start_local_model_install_plan(
                 obj.insert("repository".into(), json!(repo));
                 obj.insert("source".into(), json!(source));
                 if obj.get("totalBytes").is_none() || obj.get("totalBytes") == Some(&Value::Null) {
-                    obj.insert("totalBytes".into(), json!(expected_bytes.unwrap_or(0)));
+                    obj.insert("totalBytes".into(), json!(reported_bytes.unwrap_or(0)));
                 }
             }
             Ok(json!({"ok": true, "job": job}))
