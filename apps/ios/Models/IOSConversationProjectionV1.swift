@@ -22,11 +22,14 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let createdAtMs: Int64
         let error: String?
         let parts: [Part]
+        let replyAttribution: AppleReplyAttribution?
 
         private enum CodingKeys: String, CodingKey {
             case role, state, revision, parts, error
             case messageID = "message_id"
             case createdAtMs = "created_at_ms"
+            case replyAttribution = "reply_attribution"
+            case replyAttributionCamel = "replyAttribution"
         }
 
         init(from decoder: Decoder) throws {
@@ -38,6 +41,9 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
             createdAtMs = try v.decode(Int64.self, forKey: .createdAtMs)
             error = try v.decodeIfPresent(String.self, forKey: .error)
             parts = try v.decode([Part].self, forKey: .parts)
+            let decodedAttribution = try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
+                ?? v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel)
+            replyAttribution = decodedAttribution?.isDefaultNola == true ? nil : decodedAttribution
             for case .tool(let tool) in parts {
                 if let owner = tool.fullOutput, owner.messageID != messageID || owner.partID != tool.partID || owner.toolCallID != tool.toolCallID {
                     throw DecodingError.dataCorruptedError(forKey: .parts, in: v, debugDescription: "Full output belongs to a foreign message, Part or tool call")

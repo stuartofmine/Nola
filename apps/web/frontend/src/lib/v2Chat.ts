@@ -2999,6 +2999,42 @@ export function extractPendingInteractionsFromSnapshot(
     return { permissions, questions };
 }
 
+export interface V2ExecutionBackendUsageQuota {
+    available: boolean;
+    source?: string;
+    plan_type?: string | null;
+    allowed?: boolean;
+    limit_reached?: boolean;
+    used_percent?: number | null;
+    remaining_percent?: number | null;
+    window_seconds?: number | null;
+    reset_after_seconds?: number | null;
+    has_credits?: boolean;
+    unlimited?: boolean;
+    credits_balance?: string | null;
+    summary?: string | null;
+    error?: string | null;
+}
+
+export interface V2ExecutionBackendUsageItem {
+    id: string;
+    display_name: string;
+    available: boolean;
+    usage_quota?: V2ExecutionBackendUsageQuota | null;
+}
+
+export async function getV2ExecutionBackendsUsage(
+    refresh = false,
+    signal?: AbortSignal,
+): Promise<V2ExecutionBackendUsageItem[]> {
+    const query = refresh ? '?refresh=1' : '';
+    const raw = await api<{ backends?: V2ExecutionBackendUsageItem[] }>(
+        `/api/execution-backends/usage${query}`,
+        { signal },
+    );
+    return Array.isArray(raw?.backends) ? raw.backends : [];
+}
+
 export async function getV2ConversationRuntimeSnapshot(
     conversationId: string,
     signal?: AbortSignal,

@@ -82,7 +82,8 @@ import Foundation
             canonicalParts: projected.parts,
             sourceReferences: sourceReferences(from: projected.parts),
             canonicalMessageRevision: projected.revision,
-            metadata: metadata
+            metadata: metadata,
+            replyAttribution: projected.replyAttribution
         )
     }
 

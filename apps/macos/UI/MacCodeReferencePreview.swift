@@ -1000,11 +1000,28 @@ private struct MacSelectableCodeView: NSViewRepresentable {
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
 
-        let textView = MacCodeHighlightTextView()
+        // Build an explicit TextKit 1 stack up front so `updateNSView` calling
+        // `textView.layoutManager?.ensureLayout(for:)` never triggers macOS 15's
+        // mid-flight TextKit 2 -> TextKit 1 fallback blank-rendering bug.
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = false
+        let textContainer = NSTextContainer(
+            size: NSSize(width: 480, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.widthTracksTextView = wrapsLines
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let textView = MacCodeHighlightTextView(
+            frame: NSRect(x: 0, y: 0, width: 480, height: 240),
+            textContainer: textContainer
+        )
         textView.isEditable = false
         textView.isSelectable = true
         textView.allowsUndo = false
         textView.drawsBackground = false
+        textView.backgroundColor = .clear
         textView.isRichText = true
         textView.importsGraphics = false
         textView.usesFindPanel = true
@@ -1016,7 +1033,9 @@ private struct MacSelectableCodeView: NSViewRepresentable {
             height: CGFloat.greatestFiniteMagnitude
         )
         textView.isVerticallyResizable = true
+        textView.autoresizingMask = wrapsLines ? [.width] : []
         applyWrapping(wrapsLines, to: textView, in: scrollView)
+        scrollView.contentView.drawsBackground = false
         scrollView.documentView = textView
         return scrollView
     }

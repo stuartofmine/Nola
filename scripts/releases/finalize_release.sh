@@ -22,7 +22,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RELEASE_DIR="$REPO_ROOT/build/releases/$VERSION"
 PACKAGES="$RELEASE_DIR/packages"
-PUBLIC_WORK="$RELEASE_DIR/public-checkout"
 NOTARY_PROFILE="${NOLA_NOTARY_PROFILE:-Nola-Notary}"
 
 if [[ ! -d "$RELEASE_DIR" ]]; then
@@ -66,11 +65,9 @@ if any(r.get("ref") == f"refs/tags/{tag}" for r in refs):
 PY
 fi
 
-echo "==> 3. Pushing reviewed public snapshot ($VERSION) to stuartofmine/Nola main..."
-git -C "$PUBLIC_WORK" push origin main
-PUBLIC_COMMIT="$(git -C "$PUBLIC_WORK" rev-parse HEAD)"
+echo "==> 3. Publishing filtered HEAD to stuartofmine/Nola main (ephemeral, no persistent snapshot)..."
+PUBLIC_COMMIT="$("$SCRIPT_DIR/publish_public.sh" --commit HEAD --message "release: publish Nola $VERSION")"
 echo "PUBLIC_COMMIT=$PUBLIC_COMMIT"
-git -C "$PUBLIC_WORK" ls-remote origin refs/heads/main
 
 echo "==> 4. Signing & notarizing macOS arm64 CLI..."
 CLI_TAR="$PACKAGES/Nola-cli-macos-aarch64-$VERSION.tar.gz"

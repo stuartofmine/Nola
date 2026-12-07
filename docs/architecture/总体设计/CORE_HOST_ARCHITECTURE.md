@@ -4,31 +4,29 @@
 
 简体中文 · [English](CORE_HOST_ARCHITECTURE.en.md)
 
-状态：现行所有权约束；2026-11-08 核对实现分层及物理部署。总定义见[软件架构总纲](SOFTWARE_DESIGN.md)。
+状态：现行所有权约束；2026-12-07 核对 8-crate 统一架构分层及物理部署。总定义见[软件架构总纲](SOFTWARE_DESIGN.md)。
 
 ## 输入输出与唯一写权
 
-Core 输入已提交状态、类型化用户/Host 事实和受控决策事实，输出 Transition：新状态、事件和 effect 意图。
-这里的 Core 决策指 agent engine/kernel 的确定性状态转换；输入包含显式时间和身份事实，不让 reducer 自行选择物理资源。`nola_core` facade 与最终原生绑定不是同一个 crate，更不能把整个 Host/绑定层都称为无 I/O 的 Core。
-Application 拥有公开用例入口、来源核验、命令幂等与事务协调；Host 不持有第二个公开可变 Core。
-历史 AgentSubmission/AgentRuntime 名称表达内部 reducer 接口，不能当作绕过 Application 的客户端 ABI。
+Core（`nola-engine` + `nola-types`）持有权威会话状态机（`ConversationRuntime`）、FIFO 交互队列（`InteractionHub`）与确定性执行循环。Application（`nola-app` 的 `daemon` / `runtime_state` / `web_server`）拥有公开用例入口、来源核验、命令幂等、持久控制面与事务协调；Host 执行 I/O 与外部代理进程，不持有第二个公开可变 Core。
 
 Domain/Kernel 定义领域值和纯决策，Application 通过 Store Port 提交。
 Store 将 inbox、领域事实、checkpoint、outbox、计量接受与投影游标按同一用例事务提交。
 每条命令只提交其相关对象，不要求修改任意配置也重写整份 checkpoint。
 Driver/Supervisor 领取已提交工作、处理资源和取消，Host 执行实际请求，回执再由 Application 接受。
 
-## 实现与制品所有权
+## 实现与制品所有权（v2 8-Crate 统一基线）
 
-| 边界 | 当前实现 | 不应沿用的描述 |
+| 边界 | 当前实现 | 不应沿用的历史描述 |
 | --- | --- | --- |
-| 状态机 | `nola_agent_engine` + `nola_kernel` | `core/src/agent` 是另一份独立 reducer |
-| facade | `nola_core` rlib，重导出 engine 类型及纯辅助函数 | 由 nola_core 直接产出全部移动原生库 |
-| 原生绑定 | `nola_mobile_bindings` staticlib/cdylib/rlib | 每个 Swift/Kotlin wrapper 自建运行循环 |
-| 持久装配 | `nola_application_bootstrap` 选择具体 NolaStore，Service/embedded owner 持锁 | 薄客户端自己选择第二个业务数据库 |
-| Driver | 已提交的 Host 执行循环与任务 worker 适配；Goal 协调归 Application | 将 Driver 测试依赖 engine 误读为生产依赖 |
+| 领域与归属 | `nola-types`（消息、`ReplyAttribution`、权限与协议契约） | 多个客户端各自拼接字符串或猜测回复来源 |
+| 权威运行时 | `nola-engine`（`ConversationRuntime`、FIFO `InteractionHub`、`AgentEngine`） | 旧 `nola_agent_engine` / `nola_kernel` 拆分或客户端并行状态机 |
+| 持久存储与凭据 | `nola-store`（SQLite WAL + FTS5 `user_version = 2`、Vault、服务锁） | 薄客户端自己维护第二个业务数据库 |
+| 控制面与统一投影 | `nola-app`（`runtime_state.rs`、`daemon/context.rs`、`web_api.rs` 输出 `ConversationSnapshot` v1） | 各端分别维护草稿/权限/运行态真源 |
+| 外部代理执行器 | `nola-app/src/execution_backends.rs`（`codex` / `claude_code` / `antigravity` / `opencode` 真 CLI 流式运行与用量查询） | 外部代理回落到 Nola 对话模型或混入 Nola 模型 ID |
+| 单一二进制与 FFI | `nola-app` 直接产出 `nola` 二进制与 C ABI / JNI `staticlib`/`cdylib` | 旧 `nola_core` / `nola_mobile_bindings` / `nola_application_bootstrap` |
 
-依赖事实以[生成图](DEPENDENCIES.md)为准，已发现差距见[源码核对](ARCHITECTURE_SOURCE_AUDIT_20261108.md)。
+依赖事实以[生成图](DEPENDENCIES.md)和[模块映射](CURRENT_IMPLEMENTATION_MAP.md)为准。
 
 ## 三类事件
 

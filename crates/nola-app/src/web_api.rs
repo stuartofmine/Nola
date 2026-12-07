@@ -2425,7 +2425,9 @@ fn run_git_bounded(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<(String, bool), String> {
-    let mut child = Command::new("git")
+    let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
+        .unwrap_or_else(|| std::path::PathBuf::from("git"));
+    let mut child = Command::new(&git_bin)
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())

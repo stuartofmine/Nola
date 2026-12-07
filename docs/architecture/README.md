@@ -2,7 +2,9 @@
 
 简体中文 · [English](README.en.md)
 
-用户发送消息时，客户端向 Application 提交命令，Agent 引擎提出状态转换，Store 提交后由 Host 调用模型或执行工具，客户端再读取已提交的 journal。在手机观察配对宿主的任务时，Run 仍归源宿主。排查故障时，先根据这条链路确定哪个组件拥有待核对的事实。
+更新：2026-12-07（Nola 2.0.0 统一 8-crate 架构基线：`nola-types` / `nola-store` / `nola-llm` / `nola-tools` / `nola-mcp` / `nola-engine` / `nola-modules` / `nola-app`）。
+
+用户发送消息时，客户端通过统一控制面与 `ConversationSnapshot` 向 Application 提交命令；Nola 模型轮次由 `nola-engine` 执行状态转换，外部代理（Codex / Claude Code / Antigravity / OpenCode）经 `nola-app/execution_backends` 走独立 CLI 流式执行器；Store 事务提交后客户端读取已提交的规范投影（含 `reply_attribution`）。在手机观察配对宿主的任务时，Run 仍归源宿主。排查故障时，先根据这条链路确定哪个组件拥有待核对的事实。
 
 ## 架构指南
 

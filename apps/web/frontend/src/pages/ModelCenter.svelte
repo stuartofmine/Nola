@@ -24,7 +24,21 @@
         type EngineStatus, type LocalEngine, type ModelDownload, type ModelSource
     } from '../lib/modelAcquisition';
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
+    import { getV2ExecutionBackendsUsage, type V2ExecutionBackendUsageItem } from '../lib/v2Chat';
     let confirmation: ConfirmationHandle;
+    let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>([]);
+    let externalAgentUsageLoading = $state(false);
+    async function loadExternalAgentUsage(force = false) {
+        if (externalAgentUsageLoading) return;
+        externalAgentUsageLoading = true;
+        try {
+            externalAgentUsage = await getV2ExecutionBackendsUsage(force);
+        } catch {
+            // Keep prior snapshot on transient network failures.
+        } finally {
+            externalAgentUsageLoading = false;
+        }
+    }
 
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number; flashAttention: boolean };
     type Model = { id: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: { status: string; downloadedBytes: number; totalBytes: number; error?: string } };
@@ -163,6 +177,7 @@
             source = defaultModelSource($locale);
         }
         preferencesReady = true;
+        void loadExternalAgentUsage();
         const desktop = (window as Window & { NolaDesktop?: { nativeRuntime?: () => Promise<{ backend: string; architecture: string }> } }).NolaDesktop;
         desktop?.nativeRuntime?.().then(runtime => {
             if (!disposed && (runtime.backend || runtime.architecture))
@@ -342,7 +357,34 @@
         {/if}
     </div>
     <div id="panel-api" role="tabpanel" aria-labelledby="tab-api" hidden={tab !== 'api'}>
-        {#if apiPageOpened}<ApiModels bind:requestedEndpointName openProfileId={tab === 'api' ? linkedModelId : ''} />{/if}
+        {#if apiPageOpened}
+            <ApiModels bind:requestedEndpointName openProfileId={tab === 'api' ? linkedModelId : ''} />
+            <section class="card external-agents-usage-card" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
+                <div class="section-heading">
+                    <h2>{t($locale, 'chatInspector.attributionExternalAgent')}</h2>
+                    <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
+                        {t($locale, 'models.reload')}
+                    </button>
+                </div>
+                {#if externalAgentUsage.length > 0}
+                    <div class="external-agents-usage-grid">
+                        {#each externalAgentUsage as item (item.id)}
+                            <div class="external-agent-usage-row">
+                                <div class="external-agent-usage-head">
+                                    <strong>{item.display_name}</strong>
+                                    <span class="muted">{item.usage_quota?.summary ?? (item.available ? 'Local CLI' : '—')}</span>
+                                </div>
+                                {#if typeof item.usage_quota?.remaining_percent === 'number'}
+                                    <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={item.usage_quota.remaining_percent} aria-valuemin="0" aria-valuemax="100">
+                                        <span style:width={`${Math.max(0, Math.min(100, item.usage_quota.remaining_percent))}%`}></span>
+                                    </div>
+                                {/if}
+                            </div>
+                        {/each}
+                    </div>
+                {/if}
+            </section>
+        {/if}
     </div>
 </div>
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
@@ -426,6 +468,12 @@
     dialog { max-width: 720px; padding: 32px; }
     dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
+    .external-agents-usage-card { margin-top: 20px; display: grid; gap: 12px; }
+    .external-agents-usage-grid { display: grid; gap: 10px; }
+    .external-agent-usage-row { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid var(--border); }
+    .external-agent-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .external-agent-usage-bar { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }

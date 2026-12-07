@@ -1,57 +1,53 @@
-# 当前实现与模块映射
+> 本文适用于 Nola 2.0.0 及后续兼容版本。[接口与数据兼容策略](VERSION_COMPATIBILITY.md)
+
+# 当前实现与模块映射（8-Crate 统一架构）
 
 简体中文 · [English](CURRENT_IMPLEMENTATION_MAP.en.md)
 
-本页记录当前工作树的部署和源码入口。模块是职责边界，多个模块可共用一个进程。源代码核对与运行验收分别记录。
+核对：2026-12-07。本页记录当前工作树的 8-crate 统一 Rust 工作区、部署形态与源码入口。模块是职责边界，多个模块可共用统一二进制 `nola` 与统一 FFI 静态库 `nola-app`。
 
-| 模块 | 当前源码入口 | 实际边界与限制 |
+## 1. 统一 8-Crate 工作区职责映射
+
+| Crate | 核心职责 | 关键源码入口 |
 | --- | --- | --- |
-| 01-领域与协议 | [lib.rs](../../../crates/nola-types/src/lib.rs) / [lib.rs](../../../crates/nola-types/src/lib.rs) / [lib.rs](../../../crates/nola-types/src/lib.rs) | 当前 Service wire 的错误字段与目标错误语义仍有差距；不能把逻辑 DTO 表当成已存在的字段。Service、C ABI、Store schema/epoch、Core cursor 与配对协议分别版本化。 |
-| 02-Core与状态机 | [reducer_port.rs](../../../crates/nola-engine/src/lib.rs) / [submission.rs](../../../crates/nola-engine/src/loop_runner.rs) / [lib.rs](../../../crates/nola-app/src/lib.rs) | 状态机实现已在 agent engine，不能再把 core/src/agent 说成待抽取的另一份实现。facade 仍有纯辅助函数，但最终原生产物属于 mobile_bindings；整个包装 crate 的存在不证明所有路径无 I/O。 |
-| 03-Application与事务 | [application_command.rs](../../../crates/nola-app/src/daemon.rs) / [lib.rs](../../../crates/nola-modules/src/lib.rs) / [runtime_owner.rs](../../../crates/nola-app/src/daemon.rs) | Service 是本地进程接入，embedded 是移动部署；两者复用 Application 用例。bootstrap 负责具体 Store 装配，不是可绕过命令边界的客户端 SDK。查询不应为读取制造业务回执。 |
-| 04-存储与索引 | [schema_store.rs](../../../crates/nola-store/src/db.rs) / [canonical_text_store.rs](../../../crates/nola-store/src/db.rs) / [assistant_journal.rs](../../../crates/nola-store/src/db.rs) | 同 schema 不等于所有平台共享同一个文件路径；大文本已含 SQLite canonical 对象、分块、stream head/manifest，不能统称 ~/.nola/blobs。schema.sql 是组合 DDL 的一个入口，不是唯一文件。 |
-| 05-执行与恢复 | [lib.rs](../../../crates/nola-engine/src/loop_runner.rs) / [task_execution_authority.rs](../../../crates/nola-engine/src/subagents.rs) / [native_host_entry.rs](../../../crates/nola-app/src/main.rs) | Driver 只处理执行传输与任务 worker 适配。Goal 用例协调位于 Application 的 goal_coordinator。进程内 lease handle 只是对已提交授权的引用，重启不能据此恢复执行权。 |
-| 06-工具与证据 | [tool_source.rs](../../../crates/nola-tools/src/lib.rs) / [tool_source.rs](../../../crates/nola-store/src/db.rs) / [execution_evidence.rs](../../../crates/nola-types/src/tool.rs) | 归档 validator/installer 和当前来源端口已有实现，旧“未实现、暂停 Apple 编译”不是本次工作限制；是否可跨 replica 导入工具来源须读当前 installer，不能从普通 journal 复制推断。 |
-| 07-权限与平台 | [permission_policy.rs](../../../crates/nola-engine/src/policy.rs) / [permission_source.rs](../../../crates/nola-engine/src/policy.rs) / [platform_catalog_contract_tests.rs](../../../crates/nola-tools/src/tests.rs) | 平台工具目录、政策判断、持久等待/决定、OS 授权和结果披露是不同边界。已注册 handler 不等于当前 Run 已准入；不得按自然语言关键词修补路由或授予权限。 |
-| 08-模型配置与调用 | [model.rs](../../../crates/nola-llm/src/lib.rs) / [model_profile_resolution.rs](../../../crates/nola-app/src/config.rs) / [lib.rs](../../../crates/nola-store/src/vault.rs) | 有效调用并非一个已完成统一的抽象 DTO：当前代码有 ResolvedRemoteModelProfile/ResolvedModelRuntime、Host 绑定与 PreparedModelRequest。它们的解析和冻结时点须分开记录。 |
-| 09-上下文与压缩 | [context.rs](../../../crates/nola-engine/src/compaction.rs) / [compaction_driver.rs](../../../crates/nola-engine/src/compaction.rs) / [request_snapshot.rs](../../../crates/nola-llm/src/client.rs) | canonical 原文、逻辑工作集、压缩摘要、物理请求快照和计量不能合并为同一历史。热路径资格来自实际请求见证；缓存命中由实际 usage 证明，未知不能显示为零。 |
-| 10-Goal任务与子代理 | [goal_execution.rs](../../../crates/nola-modules/src/goals_sops.rs) / [submission.rs](../../../crates/nola-modules/src/rooms_peers.rs) / [child_pump.rs](../../../crates/nola-engine/src/subagents.rs) | 当前源码仍有 AgentRoom、Room submission/dispatch 与独立成员 Context；统一 Conversation 是产品方向，不能文档化为底层 Room 已删除。主控结构化路由函数已有实现，也不能再一概标成“未实现”。 |
-| 11-Skill插件与MCP | [skill.rs](../../../crates/nola-modules/src/skills.rs) / [mcp.rs](../../../crates/nola-mcp/src/lib.rs) / [lib.rs](../../../crates/nola-mcp/src/lib.rs) | 共享 nola_mcp_host 已存在，且仍依赖 Core facade；移动本机支持范围与桌面 stdio 分开。保存/启用配置不等于连接授权，连接授权不等于每次工具调用授权。 |
-| 12-记忆数据源与自动化 | [memory.rs](../../../crates/nola-modules/src/memory.rs) / [data_source.rs](../../../crates/nola-modules/src/data_sources.rs) / [automation_execution.rs](../../../crates/nola-modules/src/automations_messaging.rs) | AutomationDefinition 已有 typed execution_spec（agent/user_task）；MemoryRecord.owner、RecallQuery.binding 与 Store owner 过滤/去重已接线，移动端 profile 搜索复用 Recall。原生 workspace/turn 选择界面与真实并发模型验收不由这些接口自动推定。 |
-| 13-客户端投影 | [lib.rs](../../../crates/nola-app/src/ffi.rs) / [projection.rs](../../../crates/nola-app/src/ffi.rs) / [RemoteSubmissionIdentity.swift](../../../shared/apple/Protocol/RemoteSubmissionIdentity.swift) | 原生静态/动态库由 mobile_bindings 产出，再保留 Core 辅助符号。Swift/Kotlin 的观察、草稿、IME 与焦点不是第二个业务 Runtime；手机导航不改变已准入 Run。 |
-| 14-远程Host与同步 | [routes.rs](../../../crates/nola-app/src/web_server.rs) / [README.md](../../../transport/tailcat/README.md) | Rust 执行 Host、客户端认证镜像与可选 Tailcat 是不同角色；当前产品没有独立 Backend。可选隧道替换承载，不取代配对/登录/CSRF/HMAC、源 Run 权威或恢复游标。 |
-| 15-观测与验收 | [lib.rs](../../../crates/nola-types/src/budget.rs) / [dependency_boundary.rs](../../../crates/nola-engine/src/tests.rs) / [test_mac_layers.sh](../../../scripts/test_mac_layers.sh) | 文档中的历史通过数、一次沙箱拒绝或“尚未运行”都仅属于原快照；当前测试范围以实际命令/报告为准。依赖图、静态检查和组件测试不能推出业务恢复或真机通过。 |
+| `nola-types` | 共享领域模型、消息、`ReplyAttribution`、工具规范、预算、严格权限档位（`cautious` \| `allow_all`）、模型协议与能力类型 | [lib.rs](../../../crates/nola-types/src/lib.rs) · [model.rs](../../../crates/nola-types/src/model.rs) |
+| `nola-store` | SQLite WAL + FTS5 统一存储（`user_version = 2`）、加密 Vault、服务锁与事务端口 | [db.rs](../../../crates/nola-store/src/db.rs) · [vault.rs](../../../crates/nola-store/src/vault.rs) |
+| `nola-llm` | 多厂商 LLM 客户端（OpenAI Chat/Responses、Anthropic、Gemini、Sign in with ChatGPT、SSE、隐私脱敏）与 OS 原生 TLS（macOS/Windows） | [lib.rs](../../../crates/nola-llm/src/lib.rs) · [siwc.rs](../../../crates/nola-llm/src/siwc.rs) |
+| `nola-tools` | 统一工具运行时（文件读写/补丁、OS 沙箱 Shell/PTY、ripgrep/glob、LSP、文档解析、SSRF 安全网页抓取/搜索、CDP 浏览器、桌面自动化、QuickJS Code Mode） | [lib.rs](../../../crates/nola-tools/src/lib.rs) |
+| `nola-mcp` | MCP 客户端管理器（stdio / HTTP / SSE 传输、OAuth 2.1 / PKCE） | [lib.rs](../../../crates/nola-mcp/src/lib.rs) |
+| `nola-engine` | Agent 执行循环、权威 `ConversationRuntime` & FIFO `InteractionHub`、上下文压缩、Hooks、循环守卫、规划、策略与子代理 | [loop_runner.rs](../../../crates/nola-engine/src/loop_runner.rs) · [runtime.rs](../../../crates/nola-engine/src/runtime.rs) · [policy.rs](../../../crates/nola-engine/src/policy.rs) |
+| `nola-modules` | 持久化记忆、代码记忆、Skills、Goals/SOPs、数据源、Rooms/Peers、自动化/消息、调度器、A2UI、本地模型/插件、GUI 极简 `PATH` 探测与签名更新器 | [lib.rs](../../../crates/nola-modules/src/lib.rs) · [local_models_plugins.rs](../../../crates/nola-modules/src/local_models_plugins.rs) |
+| `nola-app` | 统一单一二进制 `nola`（CLI / TUI / 本地 Web Host / 后台 Daemon / 更新校验）、外部代理流式执行与用量查询、持久 `runtime_state` 控制面桥接、统一 C ABI / JNI FFI 库（`rlib` / `staticlib` / `cdylib`） | [main.rs](../../../crates/nola-app/src/main.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) · [runtime_state.rs](../../../crates/nola-app/src/runtime_state.rs) · [ffi.rs](../../../crates/nola-app/src/ffi.rs) |
 
-## 部署、制品与版本
+## 2. 15 业务模块源码入口
 
-桌面 Service、Mac agent Host、移动 embedded Application、Rust Web 的物理部署见[分层](CORE_HOST_LAYERING.md)。同协议/同 schema 不等于同一数据库文件；Store 路径由平台和显式配置决定，不能自动扫描或合并用户库。
-
-`nola_core` 当前只产出 rlib；原生最终产物由 `nola_mobile_bindings` 打包，并显式保留 Core 辅助符号。Core reducer、Application 提交、Store 事务、Driver/Host 物理执行和客户端投影是不同角色。
-
-| 独立版本/身份 | 当前唯一声明来源 |
-| --- | --- |
-| Service 协议与框架上限 | [nola-protocol](../../../crates/nola-types/src/lib.rs) |
-| Application C ABI | [mobile bindings](../../../crates/nola-app/src/ffi.rs) |
-| Store schema/epoch | [Store constants](../../../crates/nola-store/src/lib.rs) 与 [gate](../../../crates/nola-store/src/db.rs) |
-| checkpoint/reducer/trace | [agent engine](../../../crates/nola-engine/src/lib.rs) 与相应格式类型 |
-| 配对/源提交/journal/终态 seal | 各自 Domain/Protocol/Host 类型，不能复用 Service 数字或 UI 标签代替 |
-
-| 客户端 | 部署 | 实现 |
+| 模块 | 当前源码入口 | 实际边界与约束 |
 | --- | --- | --- |
-| macOS | SwiftUI/AppKit，使用本地 Service 与独立 nola-agent-host 执行平台工作。 | [apps/macos](../../../apps/macos) · [apps/cli/src/native_host_entry.rs](../../../crates/nola-app/src/main.rs) |
-| iOS / iPadOS | SwiftUI 通过 C ABI 使用嵌入式 Application，也可认证后观察和控制源 Host 上的运行。 | [apps/ios](../../../apps/ios) · [core/nola-mobile-bindings/src/lib.rs](../../../crates/nola-app/src/ffi.rs) |
-| Android | Compose 通过 JNI 使用嵌入式 Application。手机本地模型、文件与权限归设备；远程执行归配对宿主。 | [apps/android](../../../apps/android) · [core/nola-mobile-bindings](../../../crates/nola-app) |
-| CLI | Rust 终端使用本地 Application。交互 CLI 与以 stdin 接单的原生 agent-host 有不同入口。 | [apps/cli/src/main_parts/bootstrap.rs](../../../crates/nola-app/src/cli.rs) · [apps/cli/src/application_port.rs](../../../crates/nola-app/src/daemon.rs) |
-| Web | Svelte 客户端连接 Rust HTTP Host，通过提交回执与 journal 增量更新页面。 | [apps/web/frontend](../../../apps/web/frontend) · [apps/cli/src/web_parts/routes.rs](../../../crates/nola-app/src/web_server.rs) |
-| Windows | Tauri 2 用 WebView2 承载共享 Web UI，桌面壳管理本机 Rust Host 及其生命周期。 | [apps/windows/src-tauri](../../../apps/windows/src-tauri) · [apps/windows/src](../../../apps/windows/src) |
+| 01-领域与协议 | [nola-types/lib.rs](../../../crates/nola-types/src/lib.rs) · [model.rs](../../../crates/nola-types/src/model.rs) | 包含 `ReplyAttribution`、严格 `PermissionProfile::parse_strict` 与统一错误/快照模型；Service、C ABI、Store schema 与配对协议分别版本化。 |
+| 02-Core与状态机 | [loop_runner.rs](../../../crates/nola-engine/src/loop_runner.rs) · [runtime.rs](../../../crates/nola-engine/src/runtime.rs) | 权威 `ConversationPhase`、`StreamReset`、FIFO `InteractionHub` 与取消语义唯一归属 Rust Core，禁止客户端另建状态机。 |
+| 03-Application与事务 | [daemon.rs](../../../crates/nola-app/src/daemon.rs) · [runtime_state.rs](../../../crates/nola-app/src/runtime_state.rs) | Service（桌面）与嵌入式 FFI（移动）复用同一 Application 命令边界；只读查询命令须同步注册三端只读白名单。 |
+| 04-存储与索引 | [nola-store/db.rs](../../../crates/nola-store/src/db.rs) · [vault.rs](../../../crates/nola-store/src/vault.rs) | `user_version = 2` 基线；拒绝静默改写或删除未知/旧版 v1 数据库。 |
+| 05-执行与恢复 | [cli/run_turn.rs](../../../crates/nola-app/src/cli/run_turn.rs) · [web_server/chat_sse.rs](../../../crates/nola-app/src/web_server/chat_sse.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) | Nola 模型轮次走 `AgentEngine`；外部代理（`codex` / `claude_code` / `antigravity` / `opencode`）走独立 CLI 流式执行器，不回落或混入 Nola 对话模型。 |
+| 06-工具与证据 | [nola-tools/lib.rs](../../../crates/nola-tools/src/lib.rs) · [nola-types/tool.rs](../../../crates/nola-types/src/tool.rs) | 读写拒绝非普通文件（FIFO/socket/设备节点）并防符号链接逃逸；Shell 取消立即终止整个进程组。 |
+| 07-权限与平台 | [policy.rs](../../../crates/nola-engine/src/policy.rs) · [nola-tools/tests.rs](../../../crates/nola-tools/src/tests.rs) | 仅支持 `cautious` \| `allow_all`；会话级授权严格限定 `(conversation_id, tool_name, target_key)`；严禁按自然语言关键词推断授权。 |
+| 08-模型配置与调用 | [config.rs](../../../crates/nola-app/src/config.rs) · [cli/model_siwc.rs](../../../crates/nola-app/src/cli/model_siwc.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) | 支持提供商目录能力发现、SIWC OAuth PKCE 令牌交换/刷新，以及外部代理 `usage_quota` 只读探测与 60s 缓存。 |
+| 09-上下文与压缩 | [compaction.rs](../../../crates/nola-engine/src/compaction.rs) · [nola-llm/client.rs](../../../crates/nola-llm/src/client.rs) | Hook 输出与压缩重试有界截断，`OutputLimit` 优雅精简重试不破坏工具调用配对。 |
+| 10-Goal任务与子代理 | [goals_sops.rs](../../../crates/nola-modules/src/goals_sops.rs) · [rooms_peers.rs](../../../crates/nola-modules/src/rooms_peers.rs) · [subagents.rs](../../../crates/nola-engine/src/subagents.rs) | 专家回复与外部代理回复通过 `ReplyAttribution` 持久化区分（`nola` / `expert` / `external_agent` / `expert_via_external`）。 |
+| 11-Skill插件与MCP | [skills.rs](../../../crates/nola-modules/src/skills.rs) · [nola-mcp/lib.rs](../../../crates/nola-mcp/src/lib.rs) | OAuth 回调与外链强制 `http`/`https` 校验与 SSRF 防护。 |
+| 12-记忆数据源与自动化 | [memory.rs](../../../crates/nola-modules/src/memory.rs) · [data_sources.rs](../../../crates/nola-modules/src/data_sources.rs) · [automations_messaging.rs](../../../crates/nola-modules/src/automations_messaging.rs) | 所有外部命令探测（含 `git`）统一经 `find_binary_on_path` 兼容 GUI 极简 `PATH`。 |
+| 13-客户端投影 | [ffi.rs](../../../crates/nola-app/src/ffi.rs) · [daemon/context.rs](../../../crates/nola-app/src/daemon/context.rs) · [AppleConversationRuntimeSnapshot.swift](../../../shared/apple/Chat/AppleConversationRuntimeSnapshot.swift) | 5 端统一消费 `ConversationSnapshot` (`schema_version = 1`) 与规范投影消息（含 `reply_attribution`）。 |
+| 14-远程Host与同步 | [web_server.rs](../../../crates/nola-app/src/web_server.rs) · [web_api.rs](../../../crates/nola-app/src/web_api.rs) · [transport/tailcat](../../../transport/tailcat/README.md) | 统一提供 `/api/chat/conversations/{id}/runtime-snapshot`、`/runtime-state` 与 `/api/execution-backends/usage`。 |
+| 15-观测与验收 | [budget.rs](../../../crates/nola-types/src/budget.rs) · [test_mac_layers.sh](../../../scripts/test_mac_layers.sh) · [finalize_release.sh](../../../scripts/releases/finalize_release.sh) | Mac XCTest 强制使用 `-configuration Test`；发布物统一暂存于 `build/releases/<version>/`。 |
 
-## 如何核对
+## 3. 客户端部署与原生制品
 
-- [依赖图](DEPENDENCIES.md)来自 Cargo metadata 的 normal/build 声明边，包含 optional/target，不是动态调用图。
-- [接口索引](../模块/01-领域与协议/INTERFACE_CATALOG.md)区分固定元组、动态/前置路由与 command tag，不把路径存在当作授权或验收。
-- [模块契约](../模块契约.md)区分当前 wire 字段和目标错误语义；内部 String 错误及其余未完成项如实列为差距；owner 接线与删除旧 provider 恢复的进展见源码核对。
-- 历史暂停/通过记录只约束当时范围，不成为当前自动禁止构建或全量通过结论。当前任务见任务入口（本地工作记录，不随仓库分发）。
+统一静态/动态库由 `crates/nola-app` 直接产出（不再存在历史 `nola_core` / `nola_mobile_bindings` 拆分）。
 
-本轮没有打开用户数据库、执行恢复/转换或修改运行代码。静态源码与文档一致不等于真实模型、整窗交互、真机后台与跨设备恢复已经验收。
-
-2026-11-10 补充：[宿主机真实长任务与原型总账](../../quality/VALIDATION_SCOPE.md)。权限详情属于披露，源 Run/控制权仍属 Host；原型清单不是运行时目录或准入依据。
+| 客户端 | 部署方式 | 核心入口 |
+| --- | --- | --- |
+| **macOS** | SwiftUI / AppKit 原生应用，通过统一 FFI 库与随包 `nola-runtime` 执行本地任务与外部代理。 | [apps/macos](../../../apps/macos) · [shared/apple](../../../shared/apple) |
+| **iOS / iPadOS** | SwiftUI 应用，通过 C ABI 嵌入 `nola-app` 静态库，支持远程多宿主机观察与控制。 | [apps/ios](../../../apps/ios) · [crates/nola-app/src/ffi.rs](../../../crates/nola-app/src/ffi.rs) |
+| **Android** | Kotlin / Jetpack Compose 应用，通过 JNI 嵌入 `nola-app` 动态库，支持远程多宿主机。 | [apps/android](../../../apps/android) · [crates/nola-app/src/ffi.rs](../../../crates/nola-app/src/ffi.rs) |
+| **Web** | Svelte / TypeScript 前端连接 `nola web` Rust HTTP Host，通过 SSE 与 `ConversationSnapshot` 驱动界面。 | [apps/web/frontend](../../../apps/web/frontend) · [crates/nola-app/src/web_server.rs](../../../crates/nola-app/src/web_server.rs) |
+| **Windows** | Tauri 2 桌面壳承载共享 Web UI，托管本机 `nola` Rust Host 进程与系统原生 TLS（Schannel）。 | [apps/windows](../../../apps/windows) |
+| **CLI / TUI** | 单一 `nola` 可执行文件，同时承载交互 TUI、无头 CLI、Web Host、Daemon 与外部代理查询。 | [crates/nola-app/src/main.rs](../../../crates/nola-app/src/main.rs) · [crates/nola-app/src/cli.rs](../../../crates/nola-app/src/cli.rs) |

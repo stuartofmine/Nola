@@ -95,6 +95,7 @@ struct ChatMessage: Identifiable {
     let canonicalEventSequence: UInt64?
     let canonicalMessageRevision: UInt64?
     let metadata: [String: String]
+    let replyAttribution: AppleReplyAttribution?
     let timelineFollowMetrics: ChatTimelineFollowMetrics
 
     init(
@@ -114,7 +115,8 @@ struct ChatMessage: Identifiable {
         sourceReferences: [ChatSourceReference] = [],
         canonicalEventSequence: UInt64? = nil,
         canonicalMessageRevision: UInt64? = nil,
-        metadata: [String: String] = [:]
+        metadata: [String: String] = [:],
+        replyAttribution: AppleReplyAttribution? = nil
     ) {
         self.id = id
         self.role = role
@@ -141,6 +143,7 @@ struct ChatMessage: Identifiable {
         self.canonicalEventSequence = canonicalEventSequence
         self.canonicalMessageRevision = canonicalMessageRevision
         self.metadata = metadata
+        self.replyAttribution = replyAttribution
         self.timelineFollowMetrics = ChatTimelineFollowMetrics(
             content: content,
             thinking: thinking,
