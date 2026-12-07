@@ -43,12 +43,20 @@ pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
     for (id, display_name, bin) in [
         ("codex", "Codex", "codex"),
         ("claude_code", "Claude Code", "claude"),
+        ("antigravity", "Antigravity", "agy"),
         ("opencode", "OpenCode", "opencode"),
     ] {
         if experts_only && id != "codex" {
             continue;
         }
-        let found = find_binary_on_path(bin);
+        let found = if id == "antigravity" {
+            std::env::var("NOLA_AGY_BIN")
+                .ok()
+                .and_then(|p| find_binary_on_path(&p))
+                .or_else(|| find_binary_on_path(bin))
+        } else {
+            find_binary_on_path(bin)
+        };
         let available = found.is_some();
         let diagnostic = if available {
             Value::Null
@@ -70,7 +78,8 @@ pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
             "models": models,
             "default_model_id": Value::Null,
             "capabilities": {
-                "supports_permission_bridge": id == "codex", "supports_cancel": id == "codex"
+                "supports_permission_bridge": id == "codex",
+                "supports_cancel": matches!(id, "codex" | "antigravity")
             }
         }));
     }
