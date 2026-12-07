@@ -653,10 +653,13 @@ private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
             #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
                 content
-                    .glassEffect(
-                        interactive ? .regular.interactive() : .regular,
-                        in: shape
-                    )
+                    .background {
+                        Color.clear
+                            .glassEffect(
+                                interactive ? .regular.interactive() : .regular,
+                                in: shape
+                            )
+                    }
                     .overlay {
                         if let borderColor {
                             shape.strokeBorder(borderColor, lineWidth: borderWidth)

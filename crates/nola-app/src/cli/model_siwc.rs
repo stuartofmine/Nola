@@ -18,6 +18,7 @@ pub(super) struct SiwcFlowState {
     account: Option<Value>,
     pkce_verifier: String,
     redirect_uri: String,
+    auth_code: Option<String>,
     callback_result: SiwcCallbackResult,
     callback_shutdown: Arc<AtomicBool>,
 }
@@ -30,7 +31,8 @@ impl SiwcFlowState {
         let received = self.callback_result.lock().ok().and_then(|g| g.clone());
         if let Some(res) = received {
             match res {
-                Ok(_code) => {
+                Ok(code) => {
+                    self.auth_code = Some(code);
                     self.phase = "authorized".into();
                     self.authorization_url = None;
                     self.error = None;
@@ -80,6 +82,65 @@ pub(super) fn siwc_account_snapshot(
             "state": if connected { "ready" } else { "disconnected" }
         }
     })
+}
+
+const SIWC_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const SIWC_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+
+fn exchange_siwc_oauth_code(
+    code: &str,
+    redirect_uri: &str,
+    code_verifier: &str,
+) -> Result<Value, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("siwc_token_client_error:{e}"))?;
+    let resp = client
+        .post(SIWC_OAUTH_TOKEN_URL)
+        .header("Accept", "application/json")
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", SIWC_OAUTH_CLIENT_ID),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", code_verifier),
+        ])
+        .send()
+        .map_err(|e| format!("siwc_token_exchange_network_error:{e}"))?;
+    let status = resp.status();
+    let body_text = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        let snippet: String = body_text.trim().chars().take(200).collect();
+        return Err(format!("siwc_token_exchange_http_{}:{snippet}", status.as_u16()));
+    }
+    serde_json::from_str::<Value>(&body_text)
+        .map_err(|e| format!("siwc_token_exchange_invalid_json:{e}"))
+}
+
+fn refresh_siwc_oauth_token(refresh_token: &str) -> Result<Value, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("siwc_refresh_client_error:{e}"))?;
+    let resp = client
+        .post(SIWC_OAUTH_TOKEN_URL)
+        .header("Accept", "application/json")
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", SIWC_OAUTH_CLIENT_ID),
+            ("refresh_token", refresh_token),
+        ])
+        .send()
+        .map_err(|e| format!("siwc_refresh_network_error:{e}"))?;
+    let status = resp.status();
+    let body_text = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        let snippet: String = body_text.trim().chars().take(200).collect();
+        return Err(format!("siwc_refresh_http_{}:{snippet}", status.as_u16()));
+    }
+    serde_json::from_str::<Value>(&body_text)
+        .map_err(|e| format!("siwc_refresh_invalid_json:{e}"))
 }
 
 /// Live-discover models available to the signed-in ChatGPT subscription via the
@@ -626,6 +687,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                     account: None,
                     pkce_verifier: verifier,
                     redirect_uri,
+                    auth_code: None,
                     callback_result,
                     callback_shutdown,
                 };
@@ -676,6 +738,62 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                 if let Some(ref mut flow) = current_flow {
                     flow.sync_callback();
                     flow.shutdown_listener();
+                    let mut exchanged_token: Option<String> = None;
+                    if let Some(code) = flow.auth_code.clone().filter(|s| !s.trim().is_empty()) {
+                        match exchange_siwc_oauth_code(&code, &flow.redirect_uri, &flow.pkce_verifier) {
+                            Ok(tok_json) => {
+                                if let Some(access) = tok_json
+                                    .get("access_token")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let _ = vault.set_secret(
+                                        &format!("siwc_access_token:{}", flow.account_id),
+                                        access,
+                                    );
+                                    let _ = vault.set_secret("siwc_access_token", access);
+                                    exchanged_token = Some(access.to_string());
+                                }
+                                if let Some(refresh) = tok_json
+                                    .get("refresh_token")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let _ = vault.set_secret(
+                                        &format!("siwc_refresh_token:{}", flow.account_id),
+                                        refresh,
+                                    );
+                                    let _ = vault.set_secret("siwc_refresh_token", refresh);
+                                }
+                                if exchanged_token.is_none() {
+                                    flow.phase = "failed".into();
+                                    flow.error = Some("siwc_token_exchange_missing_access_token".into());
+                                    flow.authorization_url = None;
+                                    let flow_val = flow.to_json();
+                                    emit_compact_json_line(&json!({
+                                        "type": "flow",
+                                        "request_id": request_id,
+                                        "flow": flow_val
+                                    }));
+                                    continue;
+                                }
+                            }
+                            Err(err) => {
+                                flow.phase = "failed".into();
+                                flow.error = Some(err);
+                                flow.authorization_url = None;
+                                let flow_val = flow.to_json();
+                                emit_compact_json_line(&json!({
+                                    "type": "flow",
+                                    "request_id": request_id,
+                                    "flow": flow_val
+                                }));
+                                continue;
+                            }
+                        }
+                    }
                     let next_rev = flow.expected_account_revision.unwrap_or(0) + 1;
                     let acct =
                         siwc_account_snapshot(&flow.account_id, &flow.display_name, next_rev, true);
@@ -698,6 +816,21 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                         next_rev,
                         true,
                     );
+                    if let Some(ref tok) = exchanged_token {
+                        let mut conn_snap = siwc_default_connection_snapshot(&flow.account_id, next_rev);
+                        if let Some(live_models) = fetch_siwc_live_models(tok) {
+                            if let Some(cat) = conn_snap
+                                .pointer_mut("/document/catalog")
+                                .and_then(Value::as_object_mut)
+                            {
+                                cat.insert("models".into(), Value::Array(live_models));
+                                cat.insert("source".into(), json!("nola_chatgpt_live"));
+                            }
+                        }
+                        let _ = store.set_kv(&format!("siwc_connection:{}", flow.account_id), &conn_snap);
+                        upsert_siwc_model_connection_record(store, &conn_snap);
+                        sync_siwc_into_applied_config(store, &flow.account_id, &conn_snap, Some(tok.as_str()));
+                    }
                     flow.phase = "committed".into();
                     flow.authorization_url = None;
                     flow.account = Some(acct);
@@ -835,13 +968,49 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                         })
                     }
                     "refresh" => {
+                        let mut refreshed_ok = has_token;
+                        if let Some(rt) = vault
+                            .get_secret(&format!("siwc_refresh_token:{account_id}"))
+                            .ok()
+                            .flatten()
+                            .or_else(|| vault.get_secret("siwc_refresh_token").ok().flatten())
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            if let Ok(tok_json) = refresh_siwc_oauth_token(&rt) {
+                                if let Some(access) = tok_json
+                                    .get("access_token")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let _ = vault.set_secret(
+                                        &format!("siwc_access_token:{account_id}"),
+                                        access,
+                                    );
+                                    let _ = vault.set_secret("siwc_access_token", access);
+                                    refreshed_ok = true;
+                                }
+                                if let Some(new_rt) = tok_json
+                                    .get("refresh_token")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let _ = vault.set_secret(
+                                        &format!("siwc_refresh_token:{account_id}"),
+                                        new_rt,
+                                    );
+                                    let _ = vault.set_secret("siwc_refresh_token", new_rt);
+                                }
+                            }
+                        }
                         session_rev += 1;
                         let meta = json!({
                             "account_id": account_id,
                             "display_name": display_name,
                             "revision": stored_rev,
                             "session_revision": session_rev,
-                            "authenticated": has_token,
+                            "authenticated": refreshed_ok,
                             "updated_at_ms": now_ms()
                         });
                         let _ = store.set_kv(&format!("siwc_account:{account_id}"), &meta);
@@ -851,13 +1020,13 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                             "result": {
                                 "owner_id": owner_id,
                                 "account_id": account_id,
-                                "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, has_token),
+                                "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, refreshed_ok),
                                 "session": {
                                     "account_id": account_id,
                                     "session_revision": session_rev,
-                                    "signed_in": has_token,
-                                    "plan_usage_authorized": has_token,
-                                    "reauthorization_required": !has_token,
+                                    "signed_in": refreshed_ok,
+                                    "plan_usage_authorized": refreshed_ok,
+                                    "reauthorization_required": !refreshed_ok,
                                     "revocation_unconfirmed": false
                                 },
                                 "connection": Value::Null,

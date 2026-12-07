@@ -550,6 +550,21 @@ pub(super) fn execute_agent_turn(
     if opts.no_tools {
         route.capabilities.tool_calls = false;
     }
+    if route.protocol == nola_types::ModelProtocol::SiwcResponses && route.api_key.trim().is_empty() {
+        if let Ok(vault) = nola_store::Vault::open(default_vault_path(db_path)) {
+            let acct_key = route
+                .connection_id
+                .strip_prefix("siwc-")
+                .map(|id| format!("siwc_access_token:{id}"));
+            let tok = acct_key
+                .as_deref()
+                .and_then(|k| vault.get_secret(k).ok().flatten())
+                .or_else(|| vault.get_secret("siwc_access_token").ok().flatten());
+            if let Some(t) = tok.filter(|s| !s.trim().is_empty()) {
+                route.api_key = t;
+            }
+        }
+    }
 
     let mut session_id = overrides
         .as_ref()

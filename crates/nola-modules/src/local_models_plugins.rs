@@ -222,17 +222,73 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     if candidate.components().count() > 1 {
         return is_executable_file(candidate).then(|| candidate.to_path_buf());
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        search_dirs.extend(std::env::split_paths(&path_var));
+    }
+    // GUI-launched desktop apps (e.g. macOS Finder/Dock) inherit a minimal PATH
+    // (`/usr/bin:/bin:/usr/sbin:/sbin`), missing Homebrew, nvm, npm, bun, cargo,
+    // and user-local CLI directories. Probe standard user bin locations as fallback.
+    #[cfg(unix)]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for rel in [
+                ".local/bin",
+                ".claude/local",
+                ".opencode/bin",
+                ".npm-global/bin",
+                ".bun/bin",
+                ".cargo/bin",
+                ".volta/bin",
+                ".asdf/shims",
+                ".mise/shims",
+                "Library/pnpm",
+                ".local/share/pnpm",
+                "bin",
+            ] {
+                search_dirs.push(home.join(rel));
+            }
+            let nvm_dir = home.join(".nvm/versions/node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                let mut versions: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                versions.sort();
+                versions.reverse();
+                search_dirs.extend(versions);
+            }
+        }
+        for sys_dir in [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/Applications/Antigravity.app/Contents/Resources/app/bin",
+        ] {
+            search_dirs.push(PathBuf::from(sys_dir));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            search_dirs.push(profile.join(".local\\bin"));
+            search_dirs.push(profile.join(".cargo\\bin"));
+            search_dirs.push(profile.join(".bun\\bin"));
+            search_dirs.push(profile.join("AppData\\Roaming\\npm"));
+        }
+    }
+    for dir in search_dirs {
         let direct = dir.join(trimmed);
         if is_executable_file(&direct) {
             return Some(direct);
         }
         #[cfg(windows)]
         {
-            let with_exe = dir.join(format!("{trimmed}.exe"));
-            if is_executable_file(&with_exe) {
-                return Some(with_exe);
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = dir.join(format!("{trimmed}.{ext}"));
+                if is_executable_file(&with_ext) {
+                    return Some(with_ext);
+                }
             }
         }
     }
