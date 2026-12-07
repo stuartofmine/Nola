@@ -127,6 +127,16 @@ pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<St
 
     let val: Value =
         serde_json::from_str(&body_text).map_err(|e| format!("invalid JSON from {url}: {e}"))?;
+    let wire_proto = conn
+        .protocol
+        .as_deref()
+        .or(conn.provider.as_deref())
+        .unwrap_or("chat_completions");
+    crate::model_catalog::ingest_provider_models_json(
+        &conn.endpoint,
+        wire_proto,
+        body_text.as_bytes(),
+    );
 
     let mut models: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -462,7 +472,20 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
         let mut seen_assess: HashSet<String> = HashSet::new();
         for m in &conn.models {
             seen_models.insert(m.id.clone());
-            let caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
+            let mut caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
+            let (resolved_reasoning, resolved_reasoning_levels) =
+                crate::model_catalog::resolve_reasoning_capability(
+                    m.capabilities.as_ref(),
+                    &conn.endpoint,
+                    &m.id,
+                    caps.reasoning,
+                    &caps.supported_reasoning_levels,
+                    false,
+                );
+            caps.reasoning = resolved_reasoning;
+            caps.stream_reasoning = resolved_reasoning;
+            caps.supports_reasoning_summary = resolved_reasoning;
+            caps.supported_reasoning_levels = resolved_reasoning_levels;
             let mut modalities = vec!["text".to_string()];
             if caps.image_input {
                 modalities.push("image".to_string());

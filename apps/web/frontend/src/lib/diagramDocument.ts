@@ -81,18 +81,40 @@ export function diagramDocument(source: string, libraryUrl: string, dark: boolea
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${script.origin} 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <style>
-html,body{margin:0;background-color:${bg};background-image:radial-gradient(${dot} 1px,transparent 1px);background-size:18px 18px;color:${fg};font:13.5px Inter,-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-#diagram{padding:22px;display:flex;justify-content:center;align-items:flex-start;min-width:calc(100% - 44px);width:max-content;box-sizing:border-box}
-svg{max-width:none!important;height:auto;overflow:visible}
+html,body{margin:0;padding:0;width:100%;min-height:100%;background-color:${bg};background-image:radial-gradient(${dot} 1px,transparent 1px);background-size:18px 18px;color:${fg};font:13.5px Inter,-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+#stage{padding:20px;box-sizing:border-box;min-width:100%;display:flex;justify-content:center;align-items:flex-start}
+#diagram{display:inline-block;line-height:0}
+#diagram svg{display:block;max-width:none!important;overflow:visible}
 .node rect,.node polygon,.node path{rx:10px;ry:10px;stroke-width:1.45px;filter:${nodeShadow}}
 .cluster rect{rx:14px;ry:14px;stroke-width:1.15px;stroke-dasharray:5 4}
 .edgePath path.path,.flowchart-link{stroke-width:1.65px;stroke-linecap:round}
 .edgeLabel{font-size:12px;font-weight:500}
 a{pointer-events:none}
 </style>
-<script src="${url}"></script></head><body><div id="diagram"></div><script>
+<script src="${url}"></script></head><body><div id="stage"><div id="diagram"></div></div><script>
 const source=${literal};
-const post=(status)=>parent.postMessage({type:'nola-diagram',status,height:Math.ceil(document.documentElement.scrollHeight)},'*');
+let intrinsicW=0,intrinsicH=0,currentZoom=1;
+const post=(status,w,h)=>parent.postMessage({type:'nola-diagram',status,width:Math.ceil(w||0),height:Math.ceil(h||document.documentElement.scrollHeight)},'*');
+function applyLayout(z){
+  currentZoom=Math.max(0.5,Math.min(3.0,Number(z)||1));
+  const svg=document.querySelector('#diagram svg');
+  if(!svg||intrinsicW<=0||intrinsicH<=0) return;
+  const viewportW=Math.max(240,(window.innerWidth||document.documentElement.clientWidth||360)-40);
+  const baseScale=Math.min(1.0,viewportW/intrinsicW);
+  const w=Math.max(120,Math.round(intrinsicW*baseScale*currentZoom));
+  const h=Math.max(100,Math.round(intrinsicH*baseScale*currentZoom));
+  svg.setAttribute('width',String(w));
+  svg.setAttribute('height',String(h));
+  svg.style.width=w+'px';
+  svg.style.height=h+'px';
+  svg.style.maxWidth='none';
+  document.getElementById('stage').style.justifyContent=w<=viewportW?'center':'flex-start';
+  post('ready',w+40,h+40);
+}
+window.addEventListener('message',(ev)=>{
+  if(ev.data&&ev.data.type==='nola-zoom') applyLayout(ev.data.zoom);
+});
+window.addEventListener('resize',()=>applyLayout(currentZoom));
 try {
 mermaid.initialize({
   startOnLoad:false,
@@ -101,13 +123,21 @@ mermaid.initialize({
   theme:'base',
   themeVariables:${varsJson},
   suppressErrorRendering:true,
-  flowchart:{htmlLabels:false,curve:'basis',nodeSpacing:46,rankSpacing:56,padding:16,useMaxWidth:false},
-  sequence:{useMaxWidth:false,actorMargin:52,boxMargin:12,mirrorActors:false}
+  flowchart:{htmlLabels:false,curve:'basis',nodeSpacing:44,rankSpacing:52,padding:14,useMaxWidth:false},
+  sequence:{useMaxWidth:false,actorMargin:48,boxMargin:10,mirrorActors:false}
 });
 mermaid.render('nola-graph',source).then(result=>{
-document.getElementById('diagram').innerHTML=result.svg;
-post('ready');
-}).catch(()=>post('failed'));
-} catch { post('failed'); }
+  const el=document.getElementById('diagram');
+  el.innerHTML=result.svg;
+  const svg=el.querySelector('svg');
+  if(svg){
+    const vb=svg.viewBox&&svg.viewBox.baseVal;
+    if(vb&&vb.width>0&&vb.height>0){intrinsicW=vb.width;intrinsicH=vb.height;}
+    else{const r=svg.getBoundingClientRect();intrinsicW=r.width||480;intrinsicH=r.height||260;svg.setAttribute('viewBox','0 0 '+intrinsicW+' '+intrinsicH);}
+    svg.removeAttribute('style');
+  }
+  requestAnimationFrame(()=>applyLayout(currentZoom));
+}).catch(()=>post('failed',0,0));
+} catch { post('failed',0,0); }
 </script></body></html>`;
 }

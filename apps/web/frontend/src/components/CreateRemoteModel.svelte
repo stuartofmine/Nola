@@ -40,11 +40,11 @@
     const dirty = $derived(opened && draftSnapshot() !== baseline);
     const uses = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
     const providerPresets = [
-        { id: 'openai', label: 'OpenAI', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', wireProtocol: 'responses', modelHint: 'gpt-4.1' },
-        { id: 'anthropic', label: 'Anthropic', name: 'Anthropic', baseURL: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic', modelHint: 'claude-sonnet-4-20250514' },
-        { id: 'gemini', label: 'Google Gemini', name: 'Google Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', wireProtocol: 'gemini', modelHint: 'gemini-2.5-pro' },
-        { id: 'deepseek', label: 'DeepSeek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', wireProtocol: 'chat_completions', modelHint: 'deepseek-chat' },
-        { id: 'openrouter', label: 'OpenRouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', wireProtocol: 'chat_completions', modelHint: 'openai/gpt-4.1' },
+        { id: 'openai', label: 'OpenAI', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', wireProtocol: 'responses', modelHint: 'gpt-6.2-sol' },
+        { id: 'anthropic', label: 'Anthropic', name: 'Anthropic', baseURL: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic', modelHint: 'claude-sonnet-5-5' },
+        { id: 'gemini', label: 'Google Gemini', name: 'Google Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', wireProtocol: 'gemini', modelHint: 'gemini-4-neon' },
+        { id: 'deepseek', label: 'DeepSeek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', wireProtocol: 'chat_completions', modelHint: 'deepseek-flash' },
+        { id: 'openrouter', label: 'OpenRouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', wireProtocol: 'chat_completions', modelHint: 'openai/gpt-6.2-sol' },
         { id: 'ollama', label: 'Ollama', name: 'Ollama', baseURL: 'http://127.0.0.1:11434/v1', wireProtocol: 'chat_completions', modelHint: 'llama3.2' },
         { id: 'custom', label: '', name: '', baseURL: '', wireProtocol: 'chat_completions', modelHint: '' },
     ] as const;

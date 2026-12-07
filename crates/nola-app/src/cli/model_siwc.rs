@@ -82,6 +82,220 @@ pub(super) fn siwc_account_snapshot(
     })
 }
 
+/// Live-discover models available to the signed-in ChatGPT subscription via the
+/// official Codex OAuth endpoint (`chatgpt.com/backend-api/codex/models`).
+fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
+    let token = access_token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://chatgpt.com/backend-api/codex/models?client_version=0.104.0")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/json")
+        .header("originator", "codex_cli_rs")
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().ok()?;
+    let raw_list = body
+        .get("models")
+        .or_else(|| body.get("data"))
+        .and_then(Value::as_array)?;
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for item in raw_list {
+        let model_id = item
+            .get("slug")
+            .or_else(|| item.get("id"))
+            .or_else(|| item.get("model_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(model_id) = model_id else { continue };
+        if !seen.insert(model_id.to_string()) {
+            continue;
+        }
+        let display_name = item
+            .get("display_name")
+            .or_else(|| item.get("title"))
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(model_id);
+        let context_window = item
+            .get("context_window")
+            .or_else(|| item.get("context_length"))
+            .and_then(Value::as_u64)
+            .unwrap_or(272_000);
+        let output_limit = item
+            .get("max_output_tokens")
+            .or_else(|| item.get("output_limit"))
+            .and_then(Value::as_u64)
+            .unwrap_or(32_768);
+        let modalities: Vec<Value> = item
+            .get("input_modalities")
+            .or_else(|| item.get("modalities"))
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| json!(s))
+                    .collect()
+            })
+            .filter(|v: &Vec<Value>| !v.is_empty())
+            .unwrap_or_else(|| vec![json!("text"), json!("image")]);
+        let raw_reasoning_levels = item
+            .get("supported_reasoning_levels")
+            .or_else(|| item.get("reasoning_levels"))
+            .and_then(Value::as_array);
+        let reasoning_levels: Vec<Value> = match raw_reasoning_levels {
+            Some(arr) => arr
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("effort").and_then(Value::as_str))
+                        .map(|s| json!(s))
+                })
+                .collect(),
+            None => {
+                if item
+                    .get("reasoning")
+                    .or_else(|| item.get("thinking"))
+                    .and_then(Value::as_bool)
+                    == Some(false)
+                {
+                    Vec::new()
+                } else {
+                    vec![json!("low"), json!("medium"), json!("high")]
+                }
+            }
+        };
+        let reasoning_supported = !reasoning_levels.is_empty();
+        out.push(json!({
+            "model_id": model_id,
+            "display_name": display_name,
+            "protocol": "siwc_responses",
+            "context_window": context_window,
+            "output_limit": output_limit,
+            "modalities": modalities,
+            "reasoning_levels": reasoning_levels,
+            "summary_supported": reasoning_supported,
+            "execution_capabilities": {
+                "toolCalls": true,
+                "imageInput": modalities.iter().any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image"))),
+                "reasoning": reasoning_supported,
+                "samplingParameters": false
+            }
+        }));
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Sync the SIWC connection and discovered models into `applied_config` so users can
+/// start chatting immediately without manually running `nola config edit`.
+fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Value, token: Option<&str>) {
+    let conn_id = format!("siwc-{account_id}");
+    let models_arr = conn_snap
+        .pointer("/document/catalog/models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if models_arr.is_empty() {
+        return;
+    }
+    let mut cfg = load_active_config(store);
+    let entries: Vec<crate::config::ModelEntry> = models_arr
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("model_id")?.as_str()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let reasoning_levels: Vec<String> = m
+                .get("reasoning_levels")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let reasoning = m
+                .pointer("/execution_capabilities/reasoning")
+                .and_then(Value::as_bool)
+                .unwrap_or(!reasoning_levels.is_empty());
+            let image_input = m
+                .pointer("/execution_capabilities/imageInput")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    m.get("modalities")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .any(|s| s.eq_ignore_ascii_case("image"))
+                        })
+                        .unwrap_or(true)
+                });
+            let summary_supported = m
+                .get("summary_supported")
+                .and_then(Value::as_bool)
+                .unwrap_or(reasoning);
+            Some(crate::config::ModelEntry {
+                id: id.to_string(),
+                context_window: m.get("context_window").and_then(Value::as_u64).map(|v| v as usize),
+                max_output_tokens: m.get("output_limit").and_then(Value::as_u64).map(|v| v as usize),
+                capabilities: Some(nola_types::ModelCapabilities {
+                    tool_calls: true,
+                    image_input,
+                    native_pdf_input: false,
+                    reasoning,
+                    sampling_parameters: false,
+                    stream_reasoning: reasoning,
+                    supported_reasoning_levels: reasoning_levels,
+                    supports_reasoning_summary: summary_supported,
+                }),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let Some(first_model) = entries.first().map(|e| e.id.clone()) else {
+        return;
+    };
+    let new_conn = crate::config::ConnectionConfig {
+        id: conn_id.clone(),
+        endpoint: "https://chatgpt.com/backend-api/codex".to_string(),
+        protocol: Some("siwc_responses".to_string()),
+        provider: Some("openai".to_string()),
+        api_key: token.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+        api_key_env: None,
+        models: entries,
+    };
+    if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
+        *existing = new_conn;
+    } else {
+        cfg.llm.connections.push(new_conn);
+    }
+    if cfg.llm.default_model.is_none() {
+        cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
+            connection: conn_id.clone(),
+            model: first_model,
+        });
+    }
+    let _ = crate::config::save_applied_config(store, &cfg);
+}
+
 pub(super) fn siwc_default_connection_snapshot(account_id: &str, revision: i64) -> Value {
     let conn_id = format!("siwc-{account_id}");
     json!({
@@ -103,22 +317,55 @@ pub(super) fn siwc_default_connection_snapshot(account_id: &str, revision: i64) 
                 "source": "nola_chatgpt",
                 "models": [
                     {
-                        "model_id": "gpt-5.3-codex",
-                        "display_name": "GPT-5.3 Codex",
+                        "model_id": "gpt-6.2-sol",
+                        "display_name": "GPT-6.2 Sol",
                         "protocol": "siwc_responses",
-                        "context_window": 272000,
-                        "output_limit": 32768,
+                        "context_window": 1050000,
+                        "output_limit": 128000,
+                        "modalities": ["text", "image"],
+                        "reasoning_levels": ["low", "medium", "high", "xhigh"],
+                        "summary_supported": true,
+                        "execution_capabilities": Value::Null
+                    },
+                    {
+                        "model_id": "gpt-6.2-astra",
+                        "display_name": "GPT-6.2 Astra",
+                        "protocol": "siwc_responses",
+                        "context_window": 1050000,
+                        "output_limit": 128000,
+                        "modalities": ["text", "image"],
+                        "reasoning_levels": ["low", "medium", "high", "xhigh"],
+                        "summary_supported": true,
+                        "execution_capabilities": Value::Null
+                    },
+                    {
+                        "model_id": "gpt-6.1-sol",
+                        "display_name": "GPT-6.1 Sol",
+                        "protocol": "siwc_responses",
+                        "context_window": 1050000,
+                        "output_limit": 128000,
+                        "modalities": ["text", "image"],
+                        "reasoning_levels": ["low", "medium", "high", "xhigh"],
+                        "summary_supported": true,
+                        "execution_capabilities": Value::Null
+                    },
+                    {
+                        "model_id": "gpt-6.1-terra",
+                        "display_name": "GPT-6.1 Terra",
+                        "protocol": "siwc_responses",
+                        "context_window": 1050000,
+                        "output_limit": 128000,
                         "modalities": ["text", "image"],
                         "reasoning_levels": ["low", "medium", "high"],
                         "summary_supported": true,
                         "execution_capabilities": Value::Null
                     },
                     {
-                        "model_id": "gpt-5.2-codex",
-                        "display_name": "GPT-5.2 Codex",
+                        "model_id": "gpt-6-luna",
+                        "display_name": "GPT-6 Luna",
                         "protocol": "siwc_responses",
-                        "context_window": 272000,
-                        "output_limit": 32768,
+                        "context_window": 400000,
+                        "output_limit": 128000,
                         "modalities": ["text", "image"],
                         "reasoning_levels": ["low", "medium", "high"],
                         "summary_supported": true,
@@ -619,7 +866,24 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                         })
                     }
                     "models" | "discovermodels" => {
-                        let conn_snap = siwc_default_connection_snapshot(&account_id, stored_rev);
+                        let token_str = vault
+                            .get_secret(&format!("siwc_access_token:{account_id}"))
+                            .ok()
+                            .flatten()
+                            .or_else(|| vault.get_secret("siwc_access_token").ok().flatten());
+                        let mut conn_snap = siwc_default_connection_snapshot(&account_id, stored_rev);
+                        if let Some(live_models) = token_str
+                            .as_deref()
+                            .and_then(fetch_siwc_live_models)
+                        {
+                            if let Some(cat) = conn_snap
+                                .pointer_mut("/document/catalog")
+                                .and_then(Value::as_object_mut)
+                            {
+                                cat.insert("models".into(), Value::Array(live_models));
+                                cat.insert("source".into(), json!("nola_chatgpt_live"));
+                            }
+                        }
                         let _ = store.set_kv(&format!("siwc_connection:{account_id}"), &conn_snap);
                         upsert_siwc_model_account_record(
                             store,
@@ -629,6 +893,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                             has_token,
                         );
                         upsert_siwc_model_connection_record(store, &conn_snap);
+                        sync_siwc_into_applied_config(store, &account_id, &conn_snap, token_str.as_deref());
                         json!({
                             "type": "account",
                             "request_id": request_id,

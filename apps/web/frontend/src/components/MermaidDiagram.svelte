@@ -10,16 +10,25 @@
     let dialog = $state<HTMLDialogElement>();
     let height = $state(240);
     let zoom = $state(1);
+    let modalZoom = $state(1);
     let showSource = $state(false);
     let copied = $state(false);
     let status = $state<'loading' | 'ready' | 'failed'>('loading');
     const document = $derived(typeof location === 'undefined' ? '' : diagramDocument(source, new URL(library, location.href).href, $darkAppearance));
-    $effect(() => { document; height = 240; status = 'loading'; });
+    $effect(() => { document; height = 240; zoom = 1; modalZoom = 1; status = 'loading'; });
+    $effect(() => {
+        if (status === 'ready') frame?.contentWindow?.postMessage({ type: 'nola-zoom', zoom }, '*');
+    });
+    $effect(() => {
+        if (dialog?.open) modalFrame?.contentWindow?.postMessage({ type: 'nola-zoom', zoom: modalZoom }, '*');
+    });
     function receive(event: MessageEvent) {
         if ((event.source !== frame?.contentWindow && event.source !== modalFrame?.contentWindow) || event.data?.type !== 'nola-diagram') return;
         if (event.data.status === 'failed') status = 'failed';
         if (event.data.status === 'ready' && Number.isFinite(event.data.height)) {
-            height = Math.min(680, Math.max(200, event.data.height));
+            if (event.source === frame?.contentWindow) {
+                height = Math.min(720, Math.max(200, event.data.height));
+            }
             status = 'ready';
         }
     }
@@ -30,6 +39,7 @@
         }
     }
     function openModal() {
+        modalZoom = 1;
         dialog?.showModal();
     }
     function closeModal() {
@@ -42,9 +52,9 @@
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
         <div class="diagram-actions">
             {#if status === 'ready'}
-                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); }} aria-label="Zoom out">−</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.2).toFixed(2)); }} aria-label="Zoom out">−</button>
                 <button type="button" class="diag-btn diag-zoom" onclick={() => { zoom = 1; }}>{Math.round(zoom * 100)}%</button>
-                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2, +(zoom + 0.15).toFixed(2)); }} aria-label="Zoom in">+</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2.4, +(zoom + 0.2).toFixed(2)); }} aria-label="Zoom in">+</button>
                 <button type="button" class="diag-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
             {/if}
             <button type="button" class="diag-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
@@ -59,10 +69,7 @@
                 loading="lazy"
                 sandbox="allow-scripts"
                 srcdoc={document}
-                style:height={`${Math.round(height * zoom)}px`}
-                style:transform={zoom === 1 ? undefined : `scale(${zoom})`}
-                style:transform-origin="top left"
-                style:width={zoom === 1 ? '100%' : `${100 / zoom}%`}
+                style:height={`${height}px`}
             ></iframe>
         </div>
     {/if}
@@ -73,10 +80,15 @@
 <dialog bind:this={dialog} class="diagram-modal" onclick={e => { if (e.target === dialog) closeModal(); }}>
     <div class="diagram-modal-head">
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
-        <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
+        <div class="diagram-actions">
+            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label="Zoom out">−</button>
+            <button type="button" class="diag-btn diag-zoom" onclick={() => { modalZoom = 1; }}>{Math.round(modalZoom * 100)}%</button>
+            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label="Zoom in">+</button>
+            <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
+        </div>
     </div>
     <div class="diagram-modal-body">
-        <iframe bind:this={modalFrame} title={t($locale, 'a2ui.diagram')} sandbox="allow-scripts" srcdoc={document} style:height={`${Math.max(480, height)}px`}></iframe>
+        <iframe bind:this={modalFrame} title={t($locale, 'a2ui.diagram')} sandbox="allow-scripts" srcdoc={document} style:height="78vh"></iframe>
     </div>
 </dialog>
 <style>

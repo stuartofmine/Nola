@@ -337,6 +337,8 @@ pub fn infer_model_capabilities(
         || base_name.starts_with("gpt-6")
         || base_name.contains("deepseek-r1")
         || base_name.contains("deepseek-reasoner")
+        || base_name.contains("deepseek-flash")
+        || base_name.contains("deepseek-v4")
         || base_name.starts_with("qwq")
         || base_name.contains("thinking")
         || base_name.starts_with("claude-3-7")
@@ -344,8 +346,15 @@ pub fn infer_model_capabilities(
         || base_name.starts_with("claude-4")
         || base_name.starts_with("claude-opus-4")
         || base_name.starts_with("claude-sonnet-4")
+        || base_name.starts_with("claude-5")
+        || base_name.starts_with("claude-opus-5")
+        || base_name.starts_with("claude-sonnet-5")
+        || base_name.starts_with("claude-haiku-5")
+        || base_name.starts_with("claude-fable")
+        || base_name.starts_with("claude-mythos")
         || base_name.starts_with("gemini-2.5")
-        || base_name.starts_with("gemini-3");
+        || base_name.starts_with("gemini-3")
+        || base_name.starts_with("gemini-4");
 
     ModelCapabilities {
         tool_calls: true,
@@ -1686,6 +1695,7 @@ fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
         "responses" | "openai_responses" => "responses",
         "siwc_responses" => "siwc_responses",
         "gemini" | "google_gemini" => "gemini",
+        "antigravity_acp" | "antigravity" | "agy_acp" | "agy" => "antigravity_acp",
         _ => "chat_completions",
     }
 }
@@ -1727,6 +1737,19 @@ fn project_connection_model_profile(
         .map(|d| d.connection == conn.id && d.model == m.id)
         .unwrap_or(false);
     let mut caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
+    let (resolved_reasoning, resolved_reasoning_levels) =
+        crate::model_catalog::resolve_reasoning_capability(
+            m.capabilities.as_ref(),
+            &conn.endpoint,
+            &m.id,
+            caps.reasoning,
+            &caps.supported_reasoning_levels,
+            false,
+        );
+    caps.reasoning = resolved_reasoning;
+    caps.stream_reasoning = resolved_reasoning;
+    caps.supports_reasoning_summary = resolved_reasoning;
+    caps.supported_reasoning_levels = resolved_reasoning_levels;
     caps.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
         m.capabilities.as_ref(),
         &conn.endpoint,
@@ -3783,5 +3806,27 @@ mod tests {
                 .action,
             nola_types::PermissionAction::Ask
         );
+    }
+
+    #[test]
+    fn infer_model_capabilities_recognizes_2026_frontier_reasoning_models() {
+        for model_id in [
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "openai/gpt-6.1-terra",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "claude-fable-5-2",
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "deepseek-flash",
+            "deepseek-v4-pro",
+        ] {
+            let caps = infer_model_capabilities(model_id, None);
+            assert!(
+                caps.reasoning && caps.stream_reasoning,
+                "expected {model_id} to be recognized as a reasoning model"
+            );
+        }
     }
 }

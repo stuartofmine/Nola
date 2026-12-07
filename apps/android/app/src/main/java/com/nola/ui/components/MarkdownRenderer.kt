@@ -28,7 +28,10 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -299,23 +302,81 @@ private fun MermaidDiagramView(
     val loadKey = "$mermaidTheme\n$source"
 
     key(loadKey) {
-        var diagramHeight by remember { mutableStateOf(220.dp) }
+        var diagramHeight by remember { mutableStateOf(240.dp) }
         var lastHeightDp by remember { mutableStateOf(0) }
+        var zoom by remember { mutableStateOf(1.0f) }
+        var isExpanded by remember { mutableStateOf(false) }
+        var webViewRef by remember { mutableStateOf<WebView?>(null) }
         val shape = RoundedCornerShape(NolaRadius.md)
 
-        Box(
+        LaunchedEffect(zoom) {
+            webViewRef?.evaluateJavascript("window.__setZoom && window.__setZoom($zoom);", null)
+        }
+
+        Column(
             modifier = modifier
                 .fillMaxWidth()
-                .height(diagramHeight)
-                .heightIn(min = 220.dp, max = 640.dp)
                 .clip(shape)
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.035f))
                 .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), shape)
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Mermaid",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { zoom = (zoom - 0.2f).coerceAtLeast(0.6f) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("−", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { zoom = 1.0f }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text("${(zoom * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { zoom = (zoom + 0.2f).coerceAtMost(2.4f) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("+", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { isExpanded = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("⤢", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(diagramHeight),
+                    .height(diagramHeight)
+                    .heightIn(min = 200.dp, max = 560.dp),
                 factory = { context ->
                     WebView(context).apply {
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -338,34 +399,142 @@ private fun MermaidDiagramView(
                         settings.allowContentAccess = false
                         settings.allowFileAccessFromFileURLs = false
                         settings.allowUniversalAccessFromFileURLs = false
-                        settings.loadWithOverviewMode = true
+                        settings.loadWithOverviewMode = false
                         settings.useWideViewPort = true
                         addJavascriptInterface(MermaidHeightBridge { heightDp ->
-                            val boundedDp = heightDp.coerceIn(220, 640)
+                            val boundedDp = heightDp.coerceIn(200, 560)
                             if (lastHeightDp == 0 || abs(boundedDp - lastHeightDp) >= 4) {
                                 lastHeightDp = boundedDp
-                                diagramHeight = boundedDp.dp.coerceIn(220.dp, 640.dp)
+                                diagramHeight = boundedDp.dp.coerceIn(200.dp, 560.dp)
                             }
                         }, "NolaMermaid")
+                        webViewRef = this
                     }
                 },
                 onRelease = { webView ->
+                    webViewRef = null
                     webView.removeJavascriptInterface("NolaMermaid")
                     webView.stopLoading()
                     webView.destroy()
                 },
                 update = { webView ->
+                    webViewRef = webView
                     if (webView.tag == loadKey) return@AndroidView
                     webView.tag = loadKey
                     webView.loadDataWithBaseURL(
                         "file:///android_asset/vendor/mermaid/",
-                        mermaidHtml(source, mermaidTheme, textColor),
+                        mermaidHtml(source, mermaidTheme, textColor, interactiveViewport = false),
                         "text/html",
                         "UTF-8",
                         null
                     )
                 }
             )
+        }
+
+        if (isExpanded) {
+            Dialog(
+                onDismissRequest = { isExpanded = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                var modalZoom by remember { mutableStateOf(1.0f) }
+                var modalWebView by remember { mutableStateOf<WebView?>(null) }
+                LaunchedEffect(modalZoom) {
+                    modalWebView?.evaluateJavascript("window.__setZoom && window.__setZoom($modalZoom);", null)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Mermaid", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { modalZoom = (modalZoom - 0.2f).coerceAtLeast(0.6f) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("−", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { modalZoom = 1.0f }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text("${(modalZoom * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { modalZoom = (modalZoom + 0.2f).coerceAtMost(2.6f) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("+", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { isExpanded = false }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("✕", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { context ->
+                            WebView(context).apply {
+                                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean = true
+
+                                    @Deprecated("Deprecated in Java")
+                                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+                                }
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.allowFileAccessFromFileURLs = false
+                                settings.allowUniversalAccessFromFileURLs = false
+                                settings.useWideViewPort = true
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                modalWebView = this
+                                loadDataWithBaseURL(
+                                    "file:///android_asset/vendor/mermaid/",
+                                    mermaidHtml(source, mermaidTheme, textColor, interactiveViewport = true),
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                            }
+                        },
+                        onRelease = { webView ->
+                            modalWebView = null
+                            webView.stopLoading()
+                            webView.destroy()
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -389,7 +558,7 @@ private fun stripMermaidHardcodedStyles(source: String): String =
         .joinToString("\n")
         .trim()
 
-private fun mermaidHtml(source: String, theme: String, textColor: String): String {
+private fun mermaidHtml(source: String, theme: String, textColor: String, interactiveViewport: Boolean = false): String {
     val dark = theme == "dark"
     val cleanedSource = stripMermaidHardcodedStyles(source)
     val escaped = escapeHtml(cleanedSource)
@@ -402,6 +571,11 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
     } else {
         "drop-shadow(0 3px 10px rgba(15,23,42,0.08))"
     }
+    val viewportMeta = if (interactiveViewport) {
+        "width=device-width, initial-scale=1.0, minimum-scale=0.4, maximum-scale=4.0, user-scalable=yes"
+    } else {
+        "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    }
     val themeVars = if (dark) {
         """{"darkMode":true,"background":"transparent","fontFamily":"-apple-system,Roboto,sans-serif","fontSize":"13.5px","primaryColor":"#151c2c","primaryTextColor":"#f1f5f9","primaryBorderColor":"#38bdf8","secondaryColor":"#131926","secondaryTextColor":"#e2e8f0","secondaryBorderColor":"#6366f1","tertiaryColor":"#111622","tertiaryTextColor":"#cbd5e1","tertiaryBorderColor":"#334155","lineColor":"#38bdf8","textColor":"#e2e8f0","mainBkg":"#151c2c","nodeBorder":"#38bdf8","clusterBkg":"#0f1420","clusterBorder":"#334155","edgeLabelBackground":"#0d111a","actorBkg":"#151c2c","actorBorder":"#38bdf8","actorTextColor":"#f1f5f9","signalColor":"#7dd3fc","signalTextColor":"#e2e8f0"}"""
     } else {
@@ -412,13 +586,13 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
         <html>
         <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="viewport" content="$viewportMeta">
         <style>
-        html, body { margin: 0; padding: 0; background-color: $bg; background-image: radial-gradient($dot 1px, transparent 1px); background-size: 18px 18px; color: $fg; font-family: Roboto, sans-serif; }
-        .wrap { box-sizing: border-box; min-width: 100%; padding: 16px; overflow: auto; }
-        .mermaid { min-width: max-content; }
+        html, body { margin: 0; padding: 0; width: 100%; min-height: 100%; background-color: $bg; background-image: radial-gradient($dot 1px, transparent 1px); background-size: 18px 18px; color: $fg; font-family: Roboto, sans-serif; overflow: auto; }
+        #stage { box-sizing: border-box; min-width: 100%; padding: 14px; display: flex; justify-content: center; align-items: flex-start; }
+        .mermaid { display: inline-block; line-height: 0; }
         .fallback { white-space: pre; font-family: monospace; font-size: 13px; color: $textColor; }
-        svg { max-width: none; height: auto; overflow: visible; }
+        .mermaid svg { display: block; max-width: none !important; overflow: visible; }
         .node rect, .node polygon, .node path { rx: 10px; ry: 10px; stroke-width: 1.45px; filter: $nodeShadow; }
         .cluster rect { rx: 14px; ry: 14px; stroke-width: 1.15px; stroke-dasharray: 5 4; }
         .edgePath path.path, .flowchart-link { stroke-width: 1.65px; stroke-linecap: round; }
@@ -427,16 +601,35 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
         <script src="mermaid.min.js"></script>
         </head>
         <body>
-        <div class="wrap"><div class="mermaid">$escaped</div></div>
+        <div id="stage"><div class="mermaid">$escaped</div></div>
         <script>
-        function postHeight() {
-          const h = Math.max(180, Math.ceil(document.documentElement.scrollHeight || document.body.scrollHeight || 220));
+        let intrinsicW = 0, intrinsicH = 0, currentZoom = 1.0;
+        function postHeight(hVal) {
+          const h = Math.max(180, Math.ceil(hVal || document.documentElement.scrollHeight || document.body.scrollHeight || 220));
           if (window.NolaMermaid) {
             window.NolaMermaid.postHeight(h);
           }
         }
+        function applyLayout(z) {
+          currentZoom = Math.max(0.5, Math.min(3.0, Number(z) || 1.0));
+          const svg = document.querySelector('.mermaid svg');
+          if (!svg || intrinsicW <= 0 || intrinsicH <= 0) { postHeight(); return; }
+          const viewportW = Math.max(240, (window.innerWidth || document.documentElement.clientWidth || 340) - 28);
+          const baseScale = Math.min(1.0, viewportW / intrinsicW);
+          const w = Math.max(120, Math.round(intrinsicW * baseScale * currentZoom));
+          const h = Math.max(100, Math.round(intrinsicH * baseScale * currentZoom));
+          svg.setAttribute('width', String(w));
+          svg.setAttribute('height', String(h));
+          svg.style.width = w + 'px';
+          svg.style.height = h + 'px';
+          svg.style.maxWidth = 'none';
+          document.getElementById('stage').style.justifyContent = w <= viewportW ? 'center' : 'flex-start';
+          postHeight(h + 28);
+        }
+        window.__setZoom = function(z) { applyLayout(z); };
+        window.addEventListener('resize', () => applyLayout(currentZoom));
         function showFallback() {
-          document.querySelector('.wrap').innerHTML = '<pre class="fallback"></pre>';
+          document.getElementById('stage').innerHTML = '<pre class="fallback"></pre>';
           document.querySelector('.fallback').textContent = $jsSource;
           postHeight();
         }
@@ -452,10 +645,26 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
                 look: 'neo',
                 theme: 'base',
                 themeVariables: $themeVars,
-                flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 44, rankSpacing: 52, padding: 14, useMaxWidth: false },
-                sequence: { useMaxWidth: false, actorMargin: 48, boxMargin: 10, mirrorActors: false }
+                flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 40, rankSpacing: 48, padding: 14, useMaxWidth: false },
+                sequence: { useMaxWidth: false, actorMargin: 44, boxMargin: 10, mirrorActors: false }
               });
-              Promise.resolve(mermaid.run({ nodes: [diagram] })).then(postHeight).catch(showFallback);
+              Promise.resolve(mermaid.run({ nodes: [diagram] })).then(() => {
+                const svg = diagram.querySelector('svg');
+                if (svg) {
+                  const vb = svg.viewBox && svg.viewBox.baseVal;
+                  if (vb && vb.width > 0 && vb.height > 0) {
+                    intrinsicW = vb.width;
+                    intrinsicH = vb.height;
+                  } else {
+                    const r = svg.getBoundingClientRect();
+                    intrinsicW = r.width || 480;
+                    intrinsicH = r.height || 260;
+                    svg.setAttribute('viewBox', '0 0 ' + intrinsicW + ' ' + intrinsicH);
+                  }
+                  svg.removeAttribute('style');
+                }
+                requestAnimationFrame(() => applyLayout(currentZoom));
+              }).catch(showFallback);
             }
           } catch (error) {
             showFallback();
@@ -463,8 +672,8 @@ private fun mermaidHtml(source: String, theme: String, textColor: String): Strin
         } else {
           showFallback();
         }
-        window.addEventListener('load', postHeight);
-        setTimeout(postHeight, 350);
+        window.addEventListener('load', () => applyLayout(currentZoom));
+        setTimeout(() => applyLayout(currentZoom), 350);
         </script>
         </body>
         </html>

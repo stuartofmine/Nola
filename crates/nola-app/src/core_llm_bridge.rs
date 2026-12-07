@@ -175,6 +175,7 @@ fn serialize_continuation_for_clients(cont: &ProviderContinuation) -> Value {
         ModelProtocol::OpenAiResponses | ModelProtocol::SiwcResponses => "openai.responses",
         ModelProtocol::AnthropicMessages => "anthropic.messages",
         ModelProtocol::Gemini => "google.gemini",
+        ModelProtocol::AntigravityAcp => "google.antigravity_acp",
         ModelProtocol::OpenAiChat => "openai.chat",
     };
     json!({

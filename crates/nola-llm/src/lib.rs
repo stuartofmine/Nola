@@ -6,6 +6,7 @@
 
 pub mod adapter;
 pub mod anthropic;
+pub mod antigravity_acp;
 pub mod client;
 pub mod gemini;
 pub mod openai_chat;
@@ -25,6 +26,10 @@ pub use adapter::{
     is_sampling_parameter_unsupported_error, is_supported_audio_mime,
     normalized_wire_reasoning_effort, BuiltHttpRequest, LlmError,
     ProtocolMediaLimits, ProviderWireAdapter,
+};
+pub use antigravity_acp::{
+    complete_antigravity_acp, discover_agy_models, resolve_agy_binary, AgyDiscoveredModel,
+    AgyProbeStatus, DEFAULT_AGY_ENDPOINT, DEFAULT_AGY_MODEL,
 };
 pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
 pub use privacy::{is_local_or_lan_endpoint, should_redact_pii, PrivacyRedactor, RedactionOptions};

@@ -2165,7 +2165,7 @@ struct MacAddRemoteModelSheet: View {
                     }
                 }
                 LabeledContent(String(localized: "Model ID", table: "ModelCenter")) {
-                    TextField("", text: $modelID, prompt: Text(verbatim: "gpt-4.1-mini"))
+                    TextField("", text: $modelID, prompt: Text(verbatim: "gpt-6.2-sol"))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 300)
                         .onChange(of: modelID) { _, value in

@@ -46,6 +46,96 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
             );
             Ok(0)
         }
+        Some("antigravity") => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("status");
+            match sub {
+                "status" | "models" => {
+                    let probe = nola_llm::discover_agy_models(None);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&probe).unwrap_or_else(|_| "{}".into())
+                    );
+                    Ok(if probe.error.is_none() { 0 } else { 1 })
+                }
+                "connect" => {
+                    let set_default = args.iter().any(|a| a == "--default");
+                    let probe = nola_llm::discover_agy_models(None);
+                    if let Some(err) = &probe.error {
+                        return Err(err.clone());
+                    }
+                    let mut cfg = load_active_config(store);
+                    let default_model = probe
+                        .current_model
+                        .clone()
+                        .or_else(|| probe.models.first().map(|m| m.model_id.clone()))
+                        .unwrap_or_else(|| nola_llm::DEFAULT_AGY_MODEL.to_string());
+                    let model_entries: Vec<crate::config::ModelEntry> = probe
+                        .models
+                        .iter()
+                        .map(|m| crate::config::ModelEntry {
+                            id: m.model_id.clone(),
+                            context_window: Some(1_048_576),
+                            max_output_tokens: Some(65_536),
+                            capabilities: Some(nola_types::ModelCapabilities {
+                                tool_calls: true,
+                                image_input: true,
+                                native_pdf_input: false,
+                                reasoning: true,
+                                sampling_parameters: false,
+                                stream_reasoning: true,
+                                supported_reasoning_levels: vec![
+                                    "low".into(),
+                                    "medium".into(),
+                                    "high".into(),
+                                ],
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .collect();
+                    let conn_id = "antigravity".to_string();
+                    let new_conn = crate::config::ConnectionConfig {
+                        id: conn_id.clone(),
+                        endpoint: nola_llm::DEFAULT_AGY_ENDPOINT.to_string(),
+                        protocol: Some("antigravity_acp".to_string()),
+                        provider: Some("antigravity".to_string()),
+                        api_key: None,
+                        api_key_env: None,
+                        models: model_entries,
+                    };
+                    if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
+                        *existing = new_conn;
+                    } else {
+                        cfg.llm.connections.push(new_conn);
+                    }
+                    if set_default || cfg.llm.default_model.is_none() {
+                        cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
+                            connection: conn_id.clone(),
+                            model: default_model.clone(),
+                        });
+                    }
+                    crate::config::save_applied_config(store, &cfg)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "connected": true,
+                            "connection_id": conn_id,
+                            "protocol": "antigravity_acp",
+                            "binary_path": probe.binary_path,
+                            "server_version": probe.server_version,
+                            "default_model": default_model,
+                            "set_default": set_default,
+                            "models_count": probe.models.len(),
+                        }))
+                        .unwrap_or_else(|_| "{}".into())
+                    );
+                    Ok(0)
+                }
+                other => Err(format!(
+                    "unknown `nola model antigravity` subcommand '{other}' (expected: status | connect [--default])"
+                )),
+            }
+        }
         Some("discover") => {
             let cfg = load_active_config(store);
             let mut target_id: Option<&str> = None;
@@ -129,6 +219,10 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 if !api_key.trim().is_empty() {
                     req = req.header("x-api-key", api_key);
                 }
+            } else if protocol == ModelProtocol::Gemini {
+                if !api_key.trim().is_empty() {
+                    req = req.header("x-goog-api-key", api_key);
+                }
             } else if !api_key.trim().is_empty() {
                 req = req.bearer_auth(api_key);
             }
@@ -141,8 +235,15 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                     "model discovery at {discover_url} returned HTTP {status}"
                 ));
             }
-            let body: Value = resp
-                .json()
+            let raw_bytes = resp
+                .bytes()
+                .map_err(|e| format!("failed to read model discovery body: {e}"))?;
+            crate::model_catalog::ingest_provider_models_json(
+                &conn.endpoint,
+                protocol.as_str(),
+                &raw_bytes,
+            );
+            let body: Value = serde_json::from_slice(&raw_bytes)
                 .map_err(|e| format!("invalid model discovery JSON: {e}"))?;
             let raw_items = body.arr_any(&["data", "models"])
                 .cloned()
@@ -576,6 +677,10 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 req = req.header("anthropic-version", "2023-06-01");
                 if !api_key.trim().is_empty() {
                     req = req.header("x-api-key", api_key);
+                }
+            } else if protocol == ModelProtocol::Gemini {
+                if !api_key.trim().is_empty() {
+                    req = req.header("x-goog-api-key", api_key);
                 }
             } else if !api_key.trim().is_empty() {
                 req = req.bearer_auth(api_key);

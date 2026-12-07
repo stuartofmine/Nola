@@ -286,6 +286,9 @@ fn all_four_protocols_preserve_system_prefix_and_never_emit_mid_system_roles() {
                 let contents = r1.body["contents"].as_array().unwrap();
                 assert_eq!(contents.last().unwrap()["role"], "user");
             }
+            ModelProtocol::AntigravityAcp => {
+                assert_eq!(r0.body["systemPromptAppend"], r1.body["systemPromptAppend"]);
+            }
         }
     }
 }
