@@ -949,32 +949,18 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                     .to_string();
                 (cands, rsrc)
             } else {
-                let mirror = if source.eq_ignore_ascii_case("modelscope") {
-                    Some("https://hf-mirror.com")
-                } else {
-                    None
-                };
-                let found = search_hub_models(&query, engine, mirror)?;
-                let is_fallback = found
-                    .first()
-                    .and_then(|v| v.get("offlineFallback"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                let (found, has_live) =
+                    crate::model_control::local::search_hub_and_resolve_candidates(
+                        &query, engine, source, None,
+                    )?;
                 (
                     found,
-                    if is_fallback {
+                    if !has_live {
                         "catalog".to_string()
                     } else {
                         source.to_string()
                     },
                 )
-            };
-
-            let raw_candidates = if source.eq_ignore_ascii_case("huggingface")
-                && matches!(engine.to_ascii_lowercase().as_str(), "llama.cpp" | "llama" | "lmstudio") {
-                nola_modules::local_models_plugins::resolve_hub_gguf_candidates(&raw_candidates)
-            } else {
-                raw_candidates
             };
             let candidates: Vec<Value> = raw_candidates
                 .iter()

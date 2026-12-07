@@ -93,6 +93,7 @@ fn gate4_multi_turn_kv_prefix_byte_equality_across_all_4_protocols() {
             ModelProtocol::AnthropicMessages => assert_eq!(w0["system"], w2["system"]),
             ModelProtocol::OpenAiResponses | ModelProtocol::SiwcResponses => assert_eq!(w0["instructions"], w2["instructions"]),
             ModelProtocol::Gemini => assert_eq!(w0["systemInstruction"], w2["systemInstruction"]),
+            ModelProtocol::AntigravityAcp => unreachable!(),
         }
     }
 }
