@@ -1824,7 +1824,8 @@ final class MacCanonicalConversationRepository {
                     if case .historical(let value) = $0, let reference = value.projection.uiSurfaceReference,
                        reference.identity.owner.message_id == message.messageID { return reference }
                     return nil
-                }
+                },
+                replyAttribution: message.replyAttribution
             )
     }
 

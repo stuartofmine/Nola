@@ -669,21 +669,25 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         let revision: UInt64
         let createdAtMs: Int64
         let parts: [Part]
+        let replyAttribution: AppleReplyAttribution?
 
         private enum CodingKeys: String, CodingKey {
             case role, state, revision, parts
             case messageID = "message_id"
             case createdAtMs = "created_at_ms"
+            case replyAttribution = "reply_attribution"
+            case replyAttributionCamel = "replyAttribution"
         }
 
         init(messageID: String, role: Role, state: MessageState, revision: UInt64,
-             createdAtMs: Int64, parts: [Part]) {
+             createdAtMs: Int64, parts: [Part], replyAttribution: AppleReplyAttribution? = nil) {
             self.messageID = messageID
             self.role = role
             self.state = state
             self.revision = revision
             self.createdAtMs = createdAtMs
             self.parts = parts
+            self.replyAttribution = replyAttribution
         }
 
         init(from decoder: Decoder) throws {
@@ -694,6 +698,9 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
             revision = try values.decode(UInt64.self, forKey: .revision)
             createdAtMs = try values.decode(Int64.self, forKey: .createdAtMs)
             parts = try values.decode([Part].self, forKey: .parts)
+            let decodedAttribution = try values.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
+                ?? values.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel)
+            replyAttribution = decodedAttribution?.isDefaultNola == true ? nil : decodedAttribution
             for case .tool(let tool) in parts {
                 if let fullOutput = tool.fullOutput,
                    fullOutput.messageID != messageID || fullOutput.partID != tool.partID || fullOutput.toolCallID != tool.toolCallID {

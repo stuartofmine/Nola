@@ -17,6 +17,7 @@ pub(super) struct HostRunOverrides {
     pub(super) endpoint: Option<String>,
     pub(super) api_key: Option<String>,
     pub(super) protocol: Option<String>,
+    pub(super) execution_backend: Option<String>,
     pub(super) permission_profile: Option<PermissionProfile>,
     pub(super) reasoning_effort: Option<String>,
     pub(super) temperature: Option<f64>,
@@ -350,6 +351,9 @@ pub(super) fn handle_run_subcommand(
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
             });
+        let execution_backend = req
+            .str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
+            .map(ToString::to_string);
         let selected_experts = req.arr_any(&["selected_experts", "selectedExperts"])
             .cloned()
             .unwrap_or_default();
@@ -392,6 +396,7 @@ pub(super) fn handle_run_subcommand(
             endpoint,
             api_key,
             protocol,
+            execution_backend,
             permission_profile,
             reasoning_effort,
             temperature,
@@ -1224,6 +1229,16 @@ pub(super) fn execute_agent_turn(
     let is_eval = std::env::var("NOLA_BENCHMARK_TOKEN").is_ok();
 
     let route_endpoint = route.endpoint.clone();
+    let route_model = route.model.clone();
+    let turn_execution_backend = overrides
+        .as_ref()
+        .and_then(|o| o.execution_backend.clone());
+    let turn_reply_attribution = nola_types::ReplyAttribution::resolve(
+        None,
+        None,
+        turn_execution_backend.as_deref(),
+        (!route_model.is_empty()).then_some(route_model.as_str()),
+    );
     let run_cfg = AgentRunConfig {
         session_id: Some(effective_session_id.clone()),
         resume,
@@ -1651,20 +1666,28 @@ pub(super) fn execute_agent_turn(
                     || !acc_reasoning.is_empty()
                     || !recorded_surfaces.is_empty()
                 {
+                    let mut payload = json!({
+                        "id": assistant_msg_id,
+                        "message_id": assistant_msg_id,
+                        "content": final_text,
+                        "reasoning": acc_reasoning,
+                        "status": terminal_status,
+                        "stop_reason": res.stop_reason,
+                        "cancelled": was_cancelled,
+                        "toolCalls": recorded_tools,
+                        "uiSurfaces": recorded_surfaces,
+                        "model_id": route_model
+                    });
+                    if let Some(ref backend) = turn_execution_backend {
+                        payload["execution_backend"] = json!(backend);
+                    }
+                    if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
+                        payload["reply_attribution"] = json!(turn_reply_attribution);
+                    }
                     let _ = store.append_event(
                         &conv_id,
                         "chat_assistant",
-                        json!({
-                            "id": assistant_msg_id,
-                            "message_id": assistant_msg_id,
-                            "content": final_text,
-                            "reasoning": acc_reasoning,
-                            "status": terminal_status,
-                            "stop_reason": res.stop_reason,
-                            "cancelled": was_cancelled,
-                            "toolCalls": recorded_tools,
-                            "uiSurfaces": recorded_surfaces
-                        }),
+                        payload,
                         now_ms(),
                     );
                 }
@@ -1758,10 +1781,23 @@ pub(super) fn execute_agent_turn(
                     || !recorded_tools.is_empty()
                     || !recorded_surfaces.is_empty()
                 {
-                    let _ = store.append_event(&conv_id, "chat_assistant", json!({
-                        "id":assistant_msg_id, "message_id":assistant_msg_id, "content":acc_text,
-                        "reasoning":acc_reasoning, "toolCalls":recorded_tools, "uiSurfaces":recorded_surfaces, "status":status
-                    }), 50_000);
+                    let mut err_payload = json!({
+                        "id": assistant_msg_id,
+                        "message_id": assistant_msg_id,
+                        "content": acc_text,
+                        "reasoning": acc_reasoning,
+                        "toolCalls": recorded_tools,
+                        "uiSurfaces": recorded_surfaces,
+                        "status": status,
+                        "model_id": route_model
+                    });
+                    if let Some(ref backend) = turn_execution_backend {
+                        err_payload["execution_backend"] = json!(backend);
+                    }
+                    if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
+                        err_payload["reply_attribution"] = json!(turn_reply_attribution);
+                    }
+                    let _ = store.append_event(&conv_id, "chat_assistant", err_payload, 50_000);
                 }
                 let _ = store.append_event(
                     &conv_id,

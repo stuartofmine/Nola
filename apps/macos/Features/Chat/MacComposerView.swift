@@ -22,6 +22,9 @@ final class MacAttachmentPasteTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         typingAttributes[.foregroundColor] = resolvedTextColor
+        if let storage = textStorage, storage.length > 0 {
+            storage.addAttribute(.foregroundColor, value: resolvedTextColor, range: NSRange(location: 0, length: storage.length))
+        }
         needsDisplay = true
     }
 
@@ -55,9 +58,15 @@ final class MacAttachmentPasteTextView: NSTextView {
         resolvedPlaceholderColor = ph
         appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         drawsBackground = false
+        backgroundColor = .clear
         textColor = fg
         insertionPointColor = NSColor(named: "AccentColor") ?? fg
         typingAttributes[.foregroundColor] = fg
+        markedTextAttributes = [
+            .foregroundColor: fg,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: fg.withAlphaComponent(0.55),
+        ]
         if let storage = textStorage, storage.length > 0 {
             storage.addAttribute(.foregroundColor, value: fg, range: NSRange(location: 0, length: storage.length))
         }
@@ -232,6 +241,38 @@ extension EnvironmentValues {
 }
 
 private final class MacComposerScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        let contentSize = contentView.bounds.size
+        guard contentSize.width > 0,
+              let textView = documentView as? MacAttachmentPasteTextView else { return }
+        let targetMinHeight = max(30, contentSize.height)
+        if abs(textView.minSize.height - targetMinHeight) > 0.5 {
+            textView.minSize = NSSize(width: 0, height: targetMinHeight)
+        }
+        var needsRelayout = false
+        var frame = textView.frame
+        if abs(frame.width - contentSize.width) > 0.5 {
+            frame.size.width = contentSize.width
+            needsRelayout = true
+        }
+        if frame.height < targetMinHeight - 0.5 {
+            frame.size.height = targetMinHeight
+            needsRelayout = true
+        }
+        if needsRelayout {
+            textView.frame = frame
+            textView.textContainer?.containerSize = NSSize(
+                width: contentSize.width,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            if let container = textView.textContainer {
+                textView.layoutManager?.ensureLayout(for: container)
+            }
+            textView.needsDisplay = true
+        }
+    }
+
     override var acceptsFirstResponder: Bool {
         guard let textView = documentView as? MacAttachmentPasteTextView else { return false }
         return window?.firstResponder !== textView
@@ -288,12 +329,32 @@ struct MacComposerTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = MacComposerScrollView()
         scrollView.drawsBackground = false
+        scrollView.backgroundColor = .clear
+        scrollView.contentView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasHorizontalScroller = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
 
-        let textView = MacAttachmentPasteTextView()
+        // Build an explicit TextKit 1 stack up front. Accessing `.layoutManager`
+        // later in `updateNSView` on a default TextKit 2 NSTextView triggers an
+        // abrupt mid-flight TextKit 2 -> TextKit 1 fallback that causes blank /
+        // invisible text rendering on macOS 15 Sequoia.
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = false
+        let textContainer = NSTextContainer(
+            size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        )
+        textContainer.lineFragmentPadding = 0
+        textContainer.widthTracksTextView = true
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let textView = MacAttachmentPasteTextView(
+            frame: NSRect(x: 0, y: 0, width: 400, height: 36),
+            textContainer: textContainer
+        )
         if let editorAccessibilityIdentifier {
             textView.setAccessibilityIdentifier(editorAccessibilityIdentifier)
         }
@@ -302,6 +363,9 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.drawsBackground = false
+        textView.backgroundColor = .clear
+        textView.wantsLayer = true
+        textView.layer?.isOpaque = false
         textView.usesAdaptiveColorMappingForDarkAppearance = false
         textView.insertionPointColor = NSColor(named: "AccentColor") ?? .labelColor
         textView.textColor = .labelColor
@@ -310,23 +374,19 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
         textView.minSize = .zero
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude,
             height: CGFloat.greatestFiniteMagnitude
         )
-        textView.textContainer?.lineFragmentPadding = 0
         textView.placeholder = resolvedPlaceholder
-        textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(
-            width: 0,
-            height: CGFloat.greatestFiniteMagnitude
-        )
         let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
         textView.configureComposerTypography()
         textView.applyComposerColors(isDark: isDark)
         textView.string = text
         textView.applyComposerColors(isDark: isDark)
+        layoutManager.ensureLayout(for: textContainer)
         context.coordinator.conversationID = conversationID
         textView.attachmentPasteHandler = onPasteAttachments
         textView.attachmentDropHandler = onDropAttachments
@@ -374,6 +434,10 @@ struct MacComposerTextEditor: NSViewRepresentable {
         }
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
+            textView.applyComposerColors(isDark: isDark)
+            if let container = textView.textContainer {
+                textView.layoutManager?.ensureLayout(for: container)
+            }
             textView.needsDisplay = true
         }
         if !textView.hasMarkedText() {
@@ -981,6 +1045,7 @@ struct MacComposerView: View {
                     isDarkOverride: colorScheme == .dark
                 )
                 .focused(composerFocused)
+                .zIndex(1)
                 .accessibilityLabel(String(localized: "Message Nola"))
             }
             .frame(minHeight: 30, maxHeight: 132, alignment: .bottom)

@@ -289,7 +289,19 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--list-execution-backends" => {
-                println!("{}", json!(crate::execution_backends::inventory(false)));
+                let with_usage = rest.iter().any(|a| a == "--with-usage");
+                println!(
+                    "{}",
+                    json!(crate::execution_backends::inventory_with_usage(false, with_usage))
+                );
+                return Ok(0);
+            }
+            "--execution-backends-usage" => {
+                let force = rest.iter().any(|a| a == "--refresh");
+                println!(
+                    "{}",
+                    json!({ "backends": crate::execution_backends::query_usage(None, force) })
+                );
                 return Ok(0);
             }
             "config" if rest.first().map(String::as_str) == Some("example") => {

@@ -206,34 +206,43 @@ internal fun ReplyAttributionHeader(
             ReplyAttribution.KIND_EXTERNAL_AGENT -> {
                 val backendLabel = attribution.displayBackendName
                     ?: stringResource(R.string.reply_attribution_external_agent)
+                Text(
+                    text = "Nola",
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
                 Row(
                     modifier = Modifier
                         .nolaTintedGlassPill(tint = teal, isDark = isDark)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Terminal,
-                        contentDescription = null,
-                        tint = teal,
-                        modifier = Modifier.size(13.dp),
+                    Text(
+                        text = "●",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = teal,
                     )
                     Text(
                         text = backendLabel,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                         ),
                         color = teal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                    AttributionRoleBadge(
-                        label = stringResource(R.string.reply_attribution_external_agent),
-                        tint = teal,
-                        isDark = isDark,
                     )
                 }
                 attribution.modelId?.takeIf { it.isNotBlank() }?.let { modelId ->
