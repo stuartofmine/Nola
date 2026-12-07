@@ -2707,3 +2707,6 @@
 "information.hero.attentionEmpty" = "Ajoutez des fichiers ou sources pour enrichir le contexte de Nola";
 "information.hero.attentionHealthy" = "Tout est à jour · Vos savoirs et sources sont synchronisés";
 "information.section.entries" = "Accès rapides";
+"reply.attribution.expert" = "Expert";
+"reply.attribution.external_agent" = "Agent externe";
+"reply.attribution.via_backend" = "via %@";

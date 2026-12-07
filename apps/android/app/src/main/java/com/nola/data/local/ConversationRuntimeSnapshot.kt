@@ -3,6 +3,7 @@ package com.nola.data.local
 
 import com.nola.core.CanonicalError
 import com.nola.core.CanonicalErrorParser
+import com.nola.domain.model.ReplyAttribution
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -87,6 +88,7 @@ data class LiveTurnSnapshot(
     val reasoning: String,
     val startedAtMs: Long,
     val updatedAtMs: Long,
+    val replyAttribution: ReplyAttribution? = null,
 )
 
 data class BackgroundTaskSummary(
@@ -150,6 +152,10 @@ internal object ConversationRuntimeSnapshotDecoder {
                 reasoning = it.str("reasoning").orEmpty(),
                 startedAtMs = it.long("started_at_ms") ?: 0L,
                 updatedAtMs = it.long("updated_at_ms") ?: 0L,
+                replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(
+                    messageObj = it,
+                    fallbackExecutionBackend = obj.str("execution_backend"),
+                ),
             )
         }
         val pending = (obj["pending_interactions"] as? JsonArray)

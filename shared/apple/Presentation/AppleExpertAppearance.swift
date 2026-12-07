@@ -72,3 +72,242 @@ struct AppleConversationSignature: View {
         .padding(.bottom, 4)
     }
 }
+
+/// Authoritative Apple-side reply attribution model mirroring Rust Core's `ReplyAttribution`.
+nonisolated enum AppleReplyAttributionKind: String, Codable, Hashable, Sendable {
+    case nola
+    case expert
+    case externalAgent = "external_agent"
+    case expertViaExternal = "expert_via_external"
+}
+
+nonisolated struct AppleReplyAttribution: Codable, Hashable, Sendable {
+    var kind: AppleReplyAttributionKind = .nola
+    var expertID: String? = nil
+    var expertName: String? = nil
+    var backendID: String? = nil
+    var backendName: String? = nil
+    var modelID: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case expertID = "expert_id"
+        case expertName = "expert_name"
+        case backendID = "backend_id"
+        case backendName = "backend_name"
+        case modelID = "model_id"
+    }
+
+    static func displayBackendName(_ backendID: String) -> String {
+        switch backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "codex": return "Codex"
+        case "antigravity", "agy": return "Antigravity"
+        case "claude_code", "claude": return "Claude Code"
+        case "opencode": return "OpenCode"
+        case "nola", "": return "Nola"
+        default: return backendID
+        }
+    }
+
+    static func resolve(
+        expertID: String? = nil,
+        expertName: String? = nil,
+        backendID: String? = nil,
+        modelID: String? = nil
+    ) -> AppleReplyAttribution {
+        let expID = expertID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyAttribution
+        let expName = expertName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyAttribution
+        let rawBackend = backendID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyAttribution
+        let extID = rawBackend.flatMap { $0.lowercased() == "nola" ? nil : $0.lowercased() }
+        let extName = extID.map(displayBackendName)
+        let modID = modelID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyAttribution
+        let hasExpert = expID != nil || expName != nil
+        let hasExt = extID != nil
+        let kind: AppleReplyAttributionKind
+        switch (hasExpert, hasExt) {
+        case (true, true): kind = .expertViaExternal
+        case (true, false): kind = .expert
+        case (false, true): kind = .externalAgent
+        case (false, false): kind = .nola
+        }
+        return AppleReplyAttribution(
+            kind: kind,
+            expertID: expID,
+            expertName: expName,
+            backendID: extID,
+            backendName: extName,
+            modelID: modID
+        )
+    }
+
+    var isDefaultNola: Bool { kind == .nola }
+}
+
+private extension String {
+    nonisolated var nilIfEmptyAttribution: String? { isEmpty ? nil : self }
+}
+
+/// Shared macOS + iOS Liquid Glass Tinted Attribution Header for Expert & External Agent replies.
+struct AppleReplyAttributionHeader: View {
+    let attribution: AppleReplyAttribution
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var indigoAccent: Color {
+        colorScheme == .dark
+            ? Color(red: 0.506, green: 0.549, blue: 0.973) // #818CF8
+            : Color(red: 0.310, green: 0.275, blue: 0.898) // #4F46E5
+    }
+
+    private var tealAccent: Color {
+        colorScheme == .dark
+            ? Color(red: 0.176, green: 0.831, blue: 0.749) // #2DD4BF
+            : Color(red: 0.051, green: 0.580, blue: 0.533) // #0D9488
+    }
+
+    private var primaryAccent: Color {
+        switch attribution.kind {
+        case .expert, .expertViaExternal: indigoAccent
+        case .externalAgent: tealAccent
+        case .nola: .primary
+        }
+    }
+
+    private var expertPillLabel: String {
+        NSLocalizedString("reply.attribution.expert", value: "Expert", comment: "Expert reply badge")
+    }
+
+    private var externalPillLabel: String {
+        NSLocalizedString("reply.attribution.external_agent", value: "External Agent", comment: "External agent reply badge")
+    }
+
+    var body: some View {
+        if attribution.kind != .nola {
+            HStack(spacing: 7) {
+                Image(systemName: attribution.kind == .externalAgent ? "terminal.fill" : "person.crop.circle.badge.checkmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(primaryAccent)
+                    .frame(width: 22, height: 22)
+                    .background(primaryAccent.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(colorScheme == .dark ? 0.30 : 0.75),
+                                        primaryAccent.opacity(0.28)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.75
+                            )
+                    )
+
+                Text(primaryTitle)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if attribution.kind == .expert || attribution.kind == .expertViaExternal {
+                    glassPill(text: expertPillLabel, accent: indigoAccent)
+                }
+                if attribution.kind == .externalAgent {
+                    glassPill(text: externalPillLabel, accent: tealAccent)
+                }
+                if attribution.kind == .expertViaExternal, let backend = attribution.backendName {
+                    let viaFmt = NSLocalizedString("reply.attribution.via_backend", value: "via %@", comment: "Delegated via external backend")
+                    glassPill(text: String(format: viaFmt, backend), accent: tealAccent)
+                }
+                if let modelID = attribution.modelID, !modelID.isEmpty {
+                    Text(verbatim: modelID)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.bottom, 2)
+        }
+    }
+
+    private var primaryTitle: String {
+        switch attribution.kind {
+        case .expert, .expertViaExternal:
+            return attribution.expertName ?? attribution.expertID ?? expertPillLabel
+        case .externalAgent:
+            return attribution.backendName ?? attribution.backendID ?? externalPillLabel
+        case .nola:
+            return "Nola"
+        }
+    }
+
+    @ViewBuilder
+    private func glassPill(text: String, accent: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(accent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(accent.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.28 : 0.72),
+                                accent.opacity(0.26)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+            )
+    }
+}
+
+/// Adds the subtle 2.5pt vertical semantic accent bar on the left of Expert / External Agent replies.
+struct AppleReplyAttributionAccentContainer<Content: View>: View {
+    let attribution: AppleReplyAttribution?
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var barStyle: AnyShapeStyle? {
+        guard let attr = attribution, attr.kind != .nola else { return nil }
+        let indigo = colorScheme == .dark
+            ? Color(red: 0.506, green: 0.549, blue: 0.973)
+            : Color(red: 0.310, green: 0.275, blue: 0.898)
+        let teal = colorScheme == .dark
+            ? Color(red: 0.176, green: 0.831, blue: 0.749)
+            : Color(red: 0.051, green: 0.580, blue: 0.533)
+        switch attr.kind {
+        case .expert:
+            return AnyShapeStyle(indigo.opacity(colorScheme == .dark ? 0.78 : 0.68))
+        case .externalAgent:
+            return AnyShapeStyle(teal.opacity(colorScheme == .dark ? 0.80 : 0.70))
+        case .expertViaExternal:
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [indigo.opacity(0.80), teal.opacity(0.80)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        case .nola:
+            return nil
+        }
+    }
+
+    var body: some View {
+        if let barStyle {
+            HStack(alignment: .top, spacing: 10) {
+                Capsule(style: .continuous)
+                    .fill(barStyle)
+                    .frame(width: 2.5)
+                    .padding(.vertical, 2)
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}

@@ -5,6 +5,7 @@ import com.nola.data.remote.sse.SseEvent
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.HostAgentToolEvent
+import com.nola.domain.model.ReplyAttribution
 import com.nola.domain.model.encodeAgentTraceProjectionForMeta
 import com.nola.domain.model.encodeHostToolEventsForMeta
 import kotlinx.serialization.json.*
@@ -47,6 +48,7 @@ internal fun decodeWebHostChatHistory(
             id = row.getValue("id").jsonPrimitive.content, conversationId = localId,
             role = ChatRole.valueOf(row.getValue("role").jsonPrimitive.content),
             text = row.getValue("content").jsonPrimitive.content, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
+            replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(row),
         )
     }
     val pending = buildList {

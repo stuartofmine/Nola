@@ -5,6 +5,7 @@
     import { shouldShowMessageBody, stickReasoningToBottom } from '../../lib/chatHelpers';
     import { attachmentItemKey } from '../../lib/interactionQueue';
     import { extractMessageSources } from '../../lib/messageSources';
+    import { resolveReplyAttribution } from '../../lib/replyAttribution';
     import type { UiInteraction, UiSubmissionOutcome } from '../../lib/generativeUi';
     import type { V2Attachment, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
@@ -60,8 +61,27 @@
         onsurfaceRefresh: () => Promise<void>;
     } = $props();
 
+    const attribution = $derived(
+        msg.role === 'assistant' ? resolveReplyAttribution(msg) : null,
+    );
+    const isAttributed = $derived(Boolean(attribution && attribution.kind !== 'nola'));
     const msgExpertPalette = $derived(
-        msg.expertName ? resolveAccent(msg.expertId, msg.expertName, msg.expertColor) : null,
+        attribution && (attribution.kind === 'expert' || attribution.kind === 'expert_via_external')
+            ? resolveAccent(
+                  attribution.expert_id ?? msg.expertId,
+                  attribution.expert_name ?? msg.expertName ?? undefined,
+                  msg.expertColor,
+              )
+            : null,
+    );
+    const messageAriaLabel = $derived(
+        msg.role === 'user'
+            ? t($locale, 'chatInspector.you')
+            : attribution?.kind === 'expert' || attribution?.kind === 'expert_via_external'
+              ? `@${attribution.expert_name ?? msg.expertName ?? 'Expert'}`
+              : attribution?.kind === 'external_agent'
+                ? attribution.backend_name ?? t($locale, 'chatInspector.attributionExternalAgent')
+                : 'Nola',
     );
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
     const messageSources = $derived(
@@ -97,13 +117,17 @@
     class:user={msg.role === 'user'}
     class:editing={confirmingEdit}
     class:assistant={msg.role === 'assistant'}
-    class:expert-styled={Boolean(msgExpertPalette)}
+    class:attributed={isAttributed}
+    class:attributed-expert={attribution?.kind === 'expert'}
+    class:attributed-external={attribution?.kind === 'external_agent'}
+    class:attributed-hybrid={attribution?.kind === 'expert_via_external'}
     style:--expert-accent={msgExpertPalette?.accent}
     style:--expert-light={msgExpertPalette?.light}
     style:--expert-dark={msgExpertPalette?.dark}
     data-role={msg.role}
+    data-attribution={attribution?.kind ?? 'none'}
     data-message-id={msg.id}
-    aria-label={msg.role === 'user' ? t($locale, 'chatInspector.you') : msg.expertName ? `@${msg.expertName}` : 'Nola'}
+    aria-label={messageAriaLabel}
 >
     {#if msg.role === 'user'}
         <span class="sr-only">{t($locale, 'chatInspector.you')}</span>
@@ -123,13 +147,53 @@
             {/if}
         </div>
     {:else}
-        <div class="message-head">
+        <div class="message-head" class:external-strip={attribution?.kind === 'external_agent'}>
             <div class="message-role">
-                {#if msg.expertName}
-                    <span class="expert-role-badge">
-                        <span class="expert-dot" aria-hidden="true"></span>
-                        @{msg.expertName}
-                    </span>
+                {#if attribution?.kind === 'expert'}
+                    <div class="attribution-header attribution-expert">
+                        <span class="attribution-glass-pill expert-pill">
+                            <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                <path d="M8 1.75 9.65 5.85 14 7.5 9.65 9.15 8 13.25 6.35 9.15 2 7.5 6.35 5.85 8 1.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+                            </svg>
+                            <strong class="attribution-name">{attribution.expert_name ?? msg.expertName ?? t($locale, 'chatInspector.attributionExpert')}</strong>
+                            <span class="attribution-kind-tag expert-tag">{t($locale, 'chatInspector.attributionExpert')}</span>
+                        </span>
+                        {#if attribution.model_id}
+                            <span class="attribution-model">{attribution.model_id}</span>
+                        {/if}
+                    </div>
+                {:else if attribution?.kind === 'external_agent'}
+                    <div class="attribution-header attribution-external">
+                        <span class="attribution-glass-pill external-pill">
+                            <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" stroke="currentColor" stroke-width="1.35" />
+                                <path d="M4.75 6.25 6.75 8 4.75 9.75M8.25 9.75h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                            <strong class="attribution-name">{attribution.backend_name ?? attribution.backend_id ?? t($locale, 'chatInspector.attributionExternalAgent')}</strong>
+                            <span class="attribution-kind-tag external-tag">{t($locale, 'chatInspector.attributionExternalAgent')}</span>
+                        </span>
+                        {#if attribution.model_id}
+                            <code class="attribution-model-mono">{attribution.model_id}</code>
+                        {/if}
+                    </div>
+                {:else if attribution?.kind === 'expert_via_external'}
+                    <div class="attribution-header attribution-hybrid">
+                        <span class="attribution-glass-pill expert-pill">
+                            <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                <path d="M8 1.75 9.65 5.85 14 7.5 9.65 9.15 8 13.25 6.35 9.15 2 7.5 6.35 5.85 8 1.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+                            </svg>
+                            <strong class="attribution-name">{attribution.expert_name ?? msg.expertName ?? t($locale, 'chatInspector.attributionExpert')}</strong>
+                            <span class="attribution-kind-tag expert-tag">{t($locale, 'chatInspector.attributionExpert')}</span>
+                        </span>
+                        {#if attribution.backend_name || attribution.backend_id}
+                            <span class="attribution-via-pill">
+                                {t($locale, 'chatInspector.attributionViaBackend', { backend: attribution.backend_name ?? attribution.backend_id ?? '' })}
+                            </span>
+                        {/if}
+                        {#if attribution.model_id}
+                            <code class="attribution-model-mono">{attribution.model_id}</code>
+                        {/if}
+                    </div>
                 {:else}
                     <span class="nola-role-mark">
                         <span class="nola-role-glyph" aria-hidden="true">n</span>
@@ -369,20 +433,118 @@
         border-radius: 0;
         background: transparent;
     }
-    .message.expert-styled {
-        padding: 16px 18px;
-        border-radius: var(--radius-message, 22px);
+    .message.assistant.attributed {
+        position: relative;
+        padding: 8px 4px 8px 16px;
+    }
+    .message.assistant.attributed::before {
+        content: '';
+        position: absolute;
+        left: 2px;
+        top: 8px;
+        bottom: 8px;
+        width: 2.5px;
+        border-radius: 999px;
+        background: var(--attr-expert-accent);
+    }
+    .message.assistant.attributed-external::before {
+        background: var(--attr-external-accent);
+    }
+    .message.assistant.attributed-hybrid::before {
+        background: linear-gradient(180deg, var(--attr-expert-accent) 0%, var(--attr-external-accent) 100%);
+    }
+    .message-head.external-strip {
+        padding: 5px 8px;
+        margin: -2px -4px 2px -4px;
+        border-radius: 12px;
+        background: var(--attr-external-strip);
+        border: 1px solid color-mix(in srgb, var(--attr-external-border) 55%, transparent);
+    }
+    .attribution-header {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+    }
+    .attribution-glass-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 9px 3px 7px;
+        border-radius: 999px;
+        font-size: 12px;
+        line-height: 1.25;
+        backdrop-filter: blur(14px) saturate(160%);
+        -webkit-backdrop-filter: blur(14px) saturate(160%);
+        box-shadow: inset 0 1px 0 var(--glass-specular-top);
+    }
+    .attribution-glass-pill.expert-pill {
+        color: var(--attr-expert-accent);
+        background: var(--attr-expert-bg);
+        border: 1px solid var(--attr-expert-border);
+    }
+    .attribution-glass-pill.external-pill {
+        color: var(--attr-external-accent);
+        background: var(--attr-external-bg);
+        border: 1px solid var(--attr-external-border);
+    }
+    .attribution-icon {
+        width: 13px;
+        height: 13px;
+        flex: none;
+    }
+    .attribution-name {
+        color: var(--content);
+        font-weight: 650;
+        font-size: 12.5px;
+        letter-spacing: -0.01em;
+    }
+    .attribution-kind-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+    }
+    .attribution-kind-tag.expert-tag {
+        color: var(--attr-expert-accent);
+        background: color-mix(in srgb, var(--attr-expert-accent) 13%, transparent);
+    }
+    .attribution-kind-tag.external-tag {
+        color: var(--attr-external-accent);
+        background: color-mix(in srgb, var(--attr-external-accent) 13%, transparent);
+    }
+    .attribution-via-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--attr-external-accent);
+        background: var(--attr-external-bg);
+        border: 1px solid var(--attr-external-border);
+        backdrop-filter: blur(12px) saturate(150%);
+        -webkit-backdrop-filter: blur(12px) saturate(150%);
+        box-shadow: inset 0 1px 0 var(--glass-specular-top);
+    }
+    .attribution-model {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--muted);
+    }
+    .attribution-model-mono {
+        font-family: var(--font-code);
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--muted);
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--composer-pill-bg);
         border: 1px solid var(--hairline);
-        border-left: 3px solid var(--expert-accent, var(--info));
-        background: var(--expert-light, var(--surface));
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .message.expert-styled {
-            background: var(--expert-dark, var(--panel));
-        }
-    }
-    :global(:root[data-appearance='dark']) .message.expert-styled {
-        background: var(--expert-dark, var(--panel));
     }
     .message-head {
         display: flex;
@@ -417,20 +579,6 @@
         font-size: 13px;
         font-weight: 700;
         line-height: 1;
-    }
-    .expert-role-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        color: var(--content);
-    }
-    .expert-dot {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-        background: var(--expert-accent, var(--info));
-        flex: none;
     }
     .message-actions {
         display: flex;

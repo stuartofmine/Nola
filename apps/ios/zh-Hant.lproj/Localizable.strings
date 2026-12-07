@@ -2462,3 +2462,6 @@
 "information.hero.attentionEmpty" = "新增文件或資料來源，讓 Nola 更懂你的背景與資料";
 "information.hero.attentionHealthy" = "一切就緒 · 所有資料與資料來源均保持同步";
 "information.section.entries" = "資料入口";
+"reply.attribution.expert" = "專家";
+"reply.attribution.external_agent" = "外部代理";
+"reply.attribution.via_backend" = "經由 %@";

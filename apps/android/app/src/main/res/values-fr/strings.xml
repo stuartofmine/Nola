@@ -1336,4 +1336,7 @@
     <string name="information_hero_attention_empty">Ajoutez des fichiers ou sources pour enrichir le contexte de Nola</string>
     <string name="information_hero_attention_healthy">Tout est à jour · Vos savoirs et sources sont synchronisés</string>
     <string name="information_section_entries">Accès rapides</string>
+    <string name="reply_attribution_expert">Expert</string>
+    <string name="reply_attribution_external_agent">Agent externe</string>
+    <string name="reply_attribution_via_backend">via %1$s</string>
 </resources>

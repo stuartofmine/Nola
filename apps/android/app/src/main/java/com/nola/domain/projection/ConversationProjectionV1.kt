@@ -38,6 +38,7 @@ data class ConversationProjectionV1(
         val revision: Long,
         val createdAtMs: Long,
         val parts: List<Part>,
+        val replyAttribution: com.nola.domain.model.ReplyAttribution? = null,
     )
 
     enum class Role { User, Assistant, System }
@@ -363,6 +364,7 @@ object ConversationProjectionV1Decoder {
             revision = objectValue.requiredLong("revision"),
             createdAtMs = objectValue.requiredLong("created_at_ms"),
             parts = objectValue.requiredArray("parts").map { decodePart(it, messageId) },
+            replyAttribution = com.nola.domain.model.ReplyAttribution.parseOptionalFromMessageJson(objectValue),
         )
     }
 

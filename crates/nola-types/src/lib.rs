@@ -38,6 +38,92 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+/// Authoritative classification of who produced an assistant reply so all 5
+/// client platforms distinguish normal Nola replies, Expert replies, External
+/// Agent replies (Codex, Antigravity, Claude Code, OpenCode), and combined
+/// Expert-via-External replies without client-side heuristics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyAttributionKind {
+    #[default]
+    Nola,
+    Expert,
+    ExternalAgent,
+    ExpertViaExternal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReplyAttribution {
+    pub kind: ReplyAttributionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+impl ReplyAttribution {
+    /// Canonical human-readable display name for an execution backend ID.
+    pub fn display_backend_name(backend_id: &str) -> String {
+        match backend_id.trim().to_ascii_lowercase().as_str() {
+            "codex" => "Codex".into(),
+            "antigravity" | "agy" => "Antigravity".into(),
+            "claude_code" | "claude" => "Claude Code".into(),
+            "opencode" => "OpenCode".into(),
+            "nola" | "" => "Nola".into(),
+            other => other.to_string(),
+        }
+    }
+
+    /// Build a canonical `ReplyAttribution` from optional expert, execution backend, and model metadata.
+    pub fn resolve(
+        expert_id: Option<&str>,
+        expert_name: Option<&str>,
+        backend_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> Self {
+        let exp_id = expert_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let exp_name = expert_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let raw_backend = backend_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"));
+        let b_id = raw_backend.map(|s| s.to_ascii_lowercase());
+        let b_name = raw_backend.map(Self::display_backend_name);
+        let m_id = model_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let has_expert = exp_id.is_some() || exp_name.is_some();
+        let has_external = b_id.is_some();
+        let kind = match (has_expert, has_external) {
+            (true, true) => ReplyAttributionKind::ExpertViaExternal,
+            (true, false) => ReplyAttributionKind::Expert,
+            (false, true) => ReplyAttributionKind::ExternalAgent,
+            (false, false) => ReplyAttributionKind::Nola,
+        };
+        Self {
+            kind,
+            expert_id: exp_id,
+            expert_name: exp_name,
+            backend_id: b_id,
+            backend_name: b_name,
+            model_id: m_id,
+        }
+    }
+}
+
 /// Core session metadata persisted in `nola-store`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -92,5 +178,25 @@ mod tests {
         assert!(second >= future);
         let third = now_ms();
         assert!(third >= second);
+    }
+
+    #[test]
+    fn reply_attribution_resolves_all_four_kinds_and_backend_names() {
+        let nola = ReplyAttribution::resolve(None, None, Some("nola"), Some("gpt-6.2-sol"));
+        assert_eq!(nola.kind, ReplyAttributionKind::Nola);
+        assert_eq!(nola.backend_id, None);
+
+        let expert = ReplyAttribution::resolve(Some("exp-1"), Some("Architect"), None, Some("gpt-6.2-sol"));
+        assert_eq!(expert.kind, ReplyAttributionKind::Expert);
+        assert_eq!(expert.expert_name.as_deref(), Some("Architect"));
+
+        let ext = ReplyAttribution::resolve(None, None, Some("antigravity"), Some("gemini-4-neon"));
+        assert_eq!(ext.kind, ReplyAttributionKind::ExternalAgent);
+        assert_eq!(ext.backend_name.as_deref(), Some("Antigravity"));
+
+        let both = ReplyAttribution::resolve(Some("exp-1"), Some("Architect"), Some("codex"), Some("gpt-6.2-sol"));
+        assert_eq!(both.kind, ReplyAttributionKind::ExpertViaExternal);
+        assert_eq!(both.expert_name.as_deref(), Some("Architect"));
+        assert_eq!(both.backend_name.as_deref(), Some("Codex"));
     }
 }

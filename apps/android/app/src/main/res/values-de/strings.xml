@@ -1336,4 +1336,7 @@
     <string name="information_hero_attention_empty">Dateien oder Quellen hinzufügen, um Nolas Kontext zu erweitern</string>
     <string name="information_hero_attention_healthy">Alles aktuell · Wissen und Quellen sind synchronisiert</string>
     <string name="information_section_entries">Bereiche</string>
+    <string name="reply_attribution_expert">Experte</string>
+    <string name="reply_attribution_external_agent">Externer Agent</string>
+    <string name="reply_attribution_via_backend">über %1$s</string>
 </resources>

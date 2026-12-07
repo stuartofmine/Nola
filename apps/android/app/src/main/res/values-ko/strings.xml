@@ -1327,4 +1327,7 @@
     <string name="information_hero_attention_empty">파일이나 데이터 소스를 추가해 Nola의 배경 지식을 풍부하게 하세요</string>
     <string name="information_hero_attention_healthy">모두 정상 · 지식과 데이터 소스가 최신 상태입니다</string>
     <string name="information_section_entries">자료 바로가기</string>
+    <string name="reply_attribution_expert">전문가</string>
+    <string name="reply_attribution_external_agent">외부 에이전트</string>
+    <string name="reply_attribution_via_backend">%1$s 경유</string>
 </resources>

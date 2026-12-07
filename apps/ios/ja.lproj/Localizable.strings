@@ -2676,3 +2676,6 @@
 "information.hero.attentionEmpty" = "ファイルやデータソースを追加して背景知識を充実させましょう";
 "information.hero.attentionHealthy" = "すべて正常 · 知識とデータソースは最新です";
 "information.section.entries" = "ライブラリ項目";
+"reply.attribution.expert" = "エキスパート";
+"reply.attribution.external_agent" = "外部エージェント";
+"reply.attribution.via_backend" = "%@ 経由";

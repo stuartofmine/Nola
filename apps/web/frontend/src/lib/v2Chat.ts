@@ -15,6 +15,21 @@ import {
     type ChatConversation,
 } from './chatConversations';
 import type { UiInteraction, UiSnapshot, UiSubmissionOutcome } from './generativeUi';
+import {
+    parseReplyAttribution,
+    resolveReplyAttribution,
+    formatBackendDisplayName,
+    type ReplyAttribution,
+    type ReplyAttributionKind,
+} from './replyAttribution';
+
+export {
+    parseReplyAttribution,
+    resolveReplyAttribution,
+    formatBackendDisplayName,
+    type ReplyAttribution,
+    type ReplyAttributionKind,
+};
 
 export type V2PermissionProfile = 'workspace_auto' | 'cautious' | 'allow_all';
 export type V2PermissionScope = 'once' | 'session' | 'always';
@@ -228,6 +243,10 @@ export interface V2ExpertReply {
     content: string;
     status?: string;
     color?: string;
+    backendId?: string;
+    backendName?: string;
+    modelId?: string;
+    replyAttribution?: ReplyAttribution;
     createdAtMs?: number;
 }
 
@@ -404,6 +423,10 @@ export interface V2Message {
     expertId?: string;
     expertName?: string;
     expertColor?: string;
+    executionBackend?: string;
+    modelId?: string;
+    replyAttribution?: ReplyAttribution;
+    reply_attribution?: ReplyAttribution;
     expertReplies?: V2ExpertReply[];
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[];
     createdAtMs?: number;
@@ -745,16 +768,47 @@ export function parseV2ExpertReplies(raw: unknown): V2ExpertReply[] {
     if (!Array.isArray(raw)) return [];
     return raw
         .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
-        .map(r => ({
-            expertId: typeof r.expertId === 'string' ? r.expertId : typeof r.expert_id === 'string' ? r.expert_id : undefined,
-            expertName: String(r.expertName ?? r.expert_name ?? r.name ?? r.speaker ?? 'Expert'),
-            role: typeof r.role === 'string' ? r.role : undefined,
-            content: String(r.content ?? r.text ?? r.reply ?? ''),
-            error: typeof r.error === 'string' ? r.error : undefined,
-            status: typeof r.status === 'string' ? r.status : undefined,
-            color: typeof r.color === 'string' ? r.color : undefined,
-            createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : typeof r.created_at_ms === 'number' ? r.created_at_ms : undefined,
-        }))
+        .map(r => {
+            const replyAttribution = parseReplyAttribution(r.reply_attribution ?? r.replyAttribution);
+            const backendId =
+                typeof r.backendId === 'string'
+                    ? r.backendId
+                    : typeof r.backend_id === 'string'
+                      ? r.backend_id
+                      : typeof r.executionBackend === 'string'
+                        ? r.executionBackend
+                        : typeof r.execution_backend === 'string'
+                          ? r.execution_backend
+                          : undefined;
+            const backendName =
+                typeof r.backendName === 'string'
+                    ? r.backendName
+                    : typeof r.backend_name === 'string'
+                      ? r.backend_name
+                      : undefined;
+            const modelId =
+                typeof r.modelId === 'string'
+                    ? r.modelId
+                    : typeof r.model_id === 'string'
+                      ? r.model_id
+                      : typeof r.model === 'string'
+                        ? r.model
+                        : undefined;
+            return {
+                expertId: typeof r.expertId === 'string' ? r.expertId : typeof r.expert_id === 'string' ? r.expert_id : undefined,
+                expertName: String(r.expertName ?? r.expert_name ?? r.name ?? r.speaker ?? 'Expert'),
+                role: typeof r.role === 'string' ? r.role : undefined,
+                content: String(r.content ?? r.text ?? r.reply ?? ''),
+                error: typeof r.error === 'string' ? r.error : undefined,
+                status: typeof r.status === 'string' ? r.status : undefined,
+                color: typeof r.color === 'string' ? r.color : undefined,
+                backendId,
+                backendName,
+                modelId,
+                replyAttribution,
+                createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : typeof r.created_at_ms === 'number' ? r.created_at_ms : undefined,
+            };
+        })
         .filter(r => r.content || r.expertName);
 }
 
@@ -788,6 +842,21 @@ export async function loadV2MessagesWithUsage(
               const expertId = typeof m.expertId === 'string' ? m.expertId : typeof m.expert_id === 'string' ? m.expert_id : undefined;
               const expertName = typeof m.expertName === 'string' ? m.expertName : typeof m.expert_name === 'string' ? m.expert_name : undefined;
               const expertColor = typeof m.expertColor === 'string' ? m.expertColor : typeof m.expert_color === 'string' ? m.expert_color : undefined;
+              const executionBackend =
+                  typeof m.executionBackend === 'string'
+                      ? m.executionBackend
+                      : typeof m.execution_backend === 'string'
+                        ? m.execution_backend
+                        : undefined;
+              const modelId =
+                  typeof m.modelId === 'string'
+                      ? m.modelId
+                      : typeof m.model_id === 'string'
+                        ? m.model_id
+                        : typeof m.model === 'string'
+                          ? m.model
+                          : undefined;
+              const replyAttribution = parseReplyAttribution(m.reply_attribution ?? m.replyAttribution);
               return {
                   id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
                   seq: typeof m.seq === 'number' ? m.seq : undefined,
@@ -805,6 +874,9 @@ export async function loadV2MessagesWithUsage(
                   expertId,
                   expertName,
                   expertColor,
+                  executionBackend,
+                  modelId,
+                  replyAttribution,
                   expertReplies: expertReplies.length ? expertReplies : undefined,
                   createdAtMs: typeof m.createdAtMs === 'number' ? m.createdAtMs : undefined,
               };
@@ -1331,6 +1403,31 @@ export function dispatchV2StreamFrame(
                     content,
                     status: typeof payloadObj.status === 'string' ? payloadObj.status : 'completed',
                     color: typeof payloadObj.color === 'string' ? payloadObj.color : undefined,
+                    backendId:
+                        typeof payloadObj.backendId === 'string'
+                            ? payloadObj.backendId
+                            : typeof payloadObj.backend_id === 'string'
+                              ? payloadObj.backend_id
+                              : typeof payloadObj.executionBackend === 'string'
+                                ? payloadObj.executionBackend
+                                : typeof payloadObj.execution_backend === 'string'
+                                  ? payloadObj.execution_backend
+                                  : undefined,
+                    backendName:
+                        typeof payloadObj.backendName === 'string'
+                            ? payloadObj.backendName
+                            : typeof payloadObj.backend_name === 'string'
+                              ? payloadObj.backend_name
+                              : undefined,
+                    modelId:
+                        typeof payloadObj.modelId === 'string'
+                            ? payloadObj.modelId
+                            : typeof payloadObj.model_id === 'string'
+                              ? payloadObj.model_id
+                              : undefined,
+                    replyAttribution: parseReplyAttribution(
+                        payloadObj.reply_attribution ?? payloadObj.replyAttribution,
+                    ),
                     createdAtMs: Date.now(),
                 });
             }
@@ -2830,6 +2927,9 @@ export interface V2LiveTurnSnapshot {
     }>;
     ui_surfaces: unknown[];
     expert_replies: unknown[];
+    execution_backend?: string | null;
+    reply_attribution?: ReplyAttribution | null;
+    replyAttribution?: ReplyAttribution | null;
     compaction_notice?: string | null;
     usage?: V2TokenUsage;
     started_at_ms: number;
@@ -3004,7 +3104,16 @@ export function parseRuntimeSnapshot(
         active_run_id: typeof raw.active_run_id === 'string' ? raw.active_run_id : null,
         live_turn:
             raw.live_turn && typeof raw.live_turn === 'object'
-                ? (raw.live_turn as V2LiveTurnSnapshot)
+                ? (() => {
+                      const lt = raw.live_turn as Record<string, unknown>;
+                      const parsedAttr = parseReplyAttribution(
+                          lt.reply_attribution ?? lt.replyAttribution,
+                      );
+                      return {
+                          ...(lt as unknown as V2LiveTurnSnapshot),
+                          reply_attribution: parsedAttr ?? null,
+                      };
+                  })()
                 : null,
         pending_interactions,
         control: {

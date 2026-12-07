@@ -332,8 +332,13 @@ struct MacMessageView: View {
 
             VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 7) {
                 if message.role == .assistant {
+                    AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 10) {
-                        if showsRoleAvatar && assistantBubbleFill == nil { AppleConversationSignature() }
+                        if let attribution = message.replyAttribution, !attribution.isDefaultNola {
+                            AppleReplyAttributionHeader(attribution: attribution)
+                        } else if showsRoleAvatar && assistantBubbleFill == nil {
+                            AppleConversationSignature()
+                        }
                         // Retire only exact Parts successfully adopted by the
                         // committed reader, not all traces of a broad kind.
                         let traces = uncoveredTraceItems
@@ -437,6 +442,7 @@ struct MacMessageView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(String(localized: "Response"))
                     .accessibilityValue(message.canonicalPresentation == nil && message.journalReference == nil ? message.text : "")
+                    }
                 } else {
                     if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         ExpertMentionText(
