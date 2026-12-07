@@ -164,13 +164,10 @@
                     </div>
                 {:else if attribution?.kind === 'external_agent'}
                     <div class="attribution-header attribution-external">
+                        <strong class="attribution-name">Nola</strong>
                         <span class="attribution-glass-pill external-pill">
-                            <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" stroke="currentColor" stroke-width="1.35" />
-                                <path d="M4.75 6.25 6.75 8 4.75 9.75M8.25 9.75h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-                            </svg>
+                            <span aria-hidden="true">●</span>
                             <strong class="attribution-name">{attribution.backend_name ?? attribution.backend_id ?? t($locale, 'chatInspector.attributionExternalAgent')}</strong>
-                            <span class="attribution-kind-tag external-tag">{t($locale, 'chatInspector.attributionExternalAgent')}</span>
                         </span>
                         {#if attribution.model_id}
                             <code class="attribution-model-mono">{attribution.model_id}</code>

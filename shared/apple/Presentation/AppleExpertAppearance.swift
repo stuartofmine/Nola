@@ -183,40 +183,52 @@ struct AppleReplyAttributionHeader: View {
     var body: some View {
         if attribution.kind != .nola {
             HStack(spacing: 7) {
-                Image(systemName: attribution.kind == .externalAgent ? "terminal.fill" : "person.crop.circle.badge.checkmark")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(primaryAccent)
-                    .frame(width: 22, height: 22)
-                    .background(primaryAccent.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(colorScheme == .dark ? 0.30 : 0.75),
-                                        primaryAccent.opacity(0.28)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 0.75
-                            )
-                    )
-
-                Text(primaryTitle)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                if attribution.kind == .expert || attribution.kind == .expertViaExternal {
-                    glassPill(text: expertPillLabel, accent: indigoAccent)
-                }
                 if attribution.kind == .externalAgent {
-                    glassPill(text: externalPillLabel, accent: tealAccent)
-                }
-                if attribution.kind == .expertViaExternal, let backend = attribution.backendName {
-                    let viaFmt = NSLocalizedString("reply.attribution.via_backend", value: "via %@", comment: "Delegated via external backend")
-                    glassPill(text: String(format: viaFmt, backend), accent: tealAccent)
+                    Text(verbatim: "n")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .frame(width: 21, height: 21)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                        .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                        .accessibilityHidden(true)
+                    Text(verbatim: "Nola")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    externalAgentDotBadge(
+                        name: attribution.backendName ?? attribution.backendID ?? externalPillLabel
+                    )
+                } else {
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(primaryAccent)
+                        .frame(width: 22, height: 22)
+                        .background(primaryAccent.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(colorScheme == .dark ? 0.30 : 0.75),
+                                            primaryAccent.opacity(0.28)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.75
+                                )
+                        )
+
+                    Text(primaryTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    glassPill(text: expertPillLabel, accent: indigoAccent)
+
+                    if attribution.kind == .expertViaExternal, let backend = attribution.backendName {
+                        externalAgentDotBadge(name: backend)
+                    }
                 }
                 if let modelID = attribution.modelID, !modelID.isEmpty {
                     Text(verbatim: modelID)
@@ -227,6 +239,36 @@ struct AppleReplyAttributionHeader: View {
             }
             .padding(.bottom, 2)
         }
+    }
+
+    @ViewBuilder
+    private func externalAgentDotBadge(name: String) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: "●")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(tealAccent)
+            Text(verbatim: name)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tealAccent)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(tealAccent.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule(style: .continuous))
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.28 : 0.72),
+                            tealAccent.opacity(0.26)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
     }
 
     private var primaryTitle: String {

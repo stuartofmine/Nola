@@ -1400,6 +1400,13 @@ pub fn dispatch_command(
             let control = crate::runtime_state::load_conversation_control_state(store, conv_id);
             serde_json::to_value(&control).map_err(|e| ("internal_error", e.to_string()))
         }
+        "execution_backends_usage" => {
+            let backend_id = args.str_non_empty(&["backend_id", "id"]);
+            let force = args.bool_any(&["refresh", "force"]).unwrap_or(false);
+            Ok(json!({
+                "backends": crate::execution_backends::query_usage(backend_id, force)
+            }))
+        }
         "conversation_control_patch" => {
             let conv_id = args.req_str_non_empty(&["conversation_id", "session_id", "id"], "invalid_params", "missing conversation_id")?;
             let patch = args.get("patch").unwrap_or(args);

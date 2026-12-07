@@ -963,7 +963,7 @@ nonisolated enum MacLocalExecutionBackendCatalog {
         let output = Pipe()
         let errors = Pipe()
         process.executableURL = executableURL
-          process.arguments = ["--list-execution-backends"]
+          process.arguments = ["--list-execution-backends", "--with-usage"]
           process.standardOutput = output
           process.standardError = errors
         let appEnvironment = MacAppEnvironment.shared

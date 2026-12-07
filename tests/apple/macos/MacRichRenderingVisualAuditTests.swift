@@ -384,6 +384,86 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
         )
     }
 
+    func testComposerTextKit1AndHighContrastGlyphsLightAndDark() throws {
+        @MainActor
+        struct ComposerTextHarness: View {
+            @State var state: MacComposerDisplayState
+            @FocusState var focused: Bool
+            var body: some View {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    MacComposerView(
+                        state: state,
+                        actions: MacComposerActionSink { _ in true },
+                        composerFocused: $focused
+                    )
+                    .padding(16)
+                }
+                .frame(width: 640, height: 180)
+                .background(MacDesignColor.canvas)
+            }
+        }
+
+        func findComposerTextView(in view: NSView) -> MacAttachmentPasteTextView? {
+            if let tv = view as? MacAttachmentPasteTextView { return tv }
+            for sub in view.subviews {
+                if let found = findComposerTextView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        for (scheme, expectDark) in [(ColorScheme.light, false), (ColorScheme.dark, true)] {
+            let state = MacComposerDisplayState(
+                conversationID: "conv-contrast-\(expectDark ? "dark" : "light")",
+                draft: "Hello 你好世界",
+                attachments: [],
+                isRunning: false,
+                isVisiblyRunning: false,
+                reasoningOptions: [],
+                reasoningPreference: "automatic",
+                permissionMode: .cautious,
+                isPlanMode: false,
+                permissionConfigurationState: .saved,
+                activePermissionMode: .cautious,
+                isSubmissionBlocked: false,
+                submissionBlockReason: nil,
+                attachmentImportNotice: nil
+            )
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 180),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            window.appearance = NSAppearance(named: expectDark ? .darkAqua : .aqua)
+            let hosting = NSHostingView(
+                rootView: ComposerTextHarness(state: state).environment(\.colorScheme, scheme)
+            )
+            hosting.frame = NSRect(x: 0, y: 0, width: 640, height: 180)
+            window.contentView = hosting
+            window.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            let tv = try XCTUnwrap(findComposerTextView(in: hosting), "Expected MacAttachmentPasteTextView in composer hierarchy")
+            XCTAssertNil(tv.textLayoutManager, "Composer must stay on TextKit 1 to avoid macOS 15 mid-flight TextKit 2 -> 1 blank rendering")
+            XCTAssertEqual(tv.layoutManager?.allowsNonContiguousLayout, false)
+            XCTAssertTrue(tv.autoresizingMask.contains(.width))
+            XCTAssertGreaterThan(tv.frame.width, 100)
+            XCTAssertGreaterThan(tv.textContainer?.containerSize.width ?? 0, 100)
+
+            let fg = try XCTUnwrap(tv.textColor?.usingColorSpace(.sRGB))
+            let markedFG = try XCTUnwrap((tv.markedTextAttributes?[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB))
+            if expectDark {
+                XCTAssertGreaterThan(fg.redComponent, 0.85)
+                XCTAssertGreaterThan(markedFG.redComponent, 0.85)
+            } else {
+                XCTAssertLessThan(fg.redComponent, 0.2)
+                XCTAssertLessThan(markedFG.redComponent, 0.2)
+            }
+        }
+    }
+
     // MARK: - 2. Academic Paper Rich Markdown (Inline & Display Math, Tables, Code, Quotes) Visual & Pixel Audit
 
     func testAcademicMathTablesCodeRichMarkdownDarkAndLightAudit() async throws {

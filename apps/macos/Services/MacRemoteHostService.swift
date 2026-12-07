@@ -1051,6 +1051,35 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         }
     }
 
+    struct UsageQuota: Hashable, Sendable, Decodable {
+        let available: Bool
+        let source: String?
+        let planType: String?
+        let allowed: Bool?
+        let limitReached: Bool?
+        let usedPercent: Int?
+        let remainingPercent: Int?
+        let windowSeconds: Int?
+        let resetAfterSeconds: Int?
+        let hasCredits: Bool?
+        let unlimited: Bool?
+        let creditsBalance: String?
+        let summary: String?
+        let error: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case available, source, allowed, unlimited, summary, error
+            case planType = "plan_type"
+            case limitReached = "limit_reached"
+            case usedPercent = "used_percent"
+            case remainingPercent = "remaining_percent"
+            case windowSeconds = "window_seconds"
+            case resetAfterSeconds = "reset_after_seconds"
+            case hasCredits = "has_credits"
+            case creditsBalance = "credits_balance"
+        }
+    }
+
     let id: String
     let displayName: String
     let availability: String
@@ -1059,6 +1088,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
     let models: [Model]
     let defaultModelID: String?
     let capabilities: Capabilities?
+    let usageQuota: UsageQuota?
 
     var isAvailable: Bool { availability == "available" }
 
@@ -1071,6 +1101,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         case models
         case capabilities
         case defaultModelID = "default_model_id"
+        case usageQuota = "usage_quota"
     }
 
     init(from decoder: Decoder) throws {
@@ -1085,7 +1116,8 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
             diagnostic: try container.decodeIfPresent(String.self, forKey: .diagnostic),
             models: try container.decodeIfPresent([Model].self, forKey: .models) ?? [],
             defaultModelID: try container.decodeIfPresent(String.self, forKey: .defaultModelID),
-            capabilities: try container.decode(Capabilities.self, forKey: .capabilities)
+            capabilities: try container.decode(Capabilities.self, forKey: .capabilities),
+            usageQuota: try container.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
         )
     }
 
@@ -1097,7 +1129,8 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         diagnostic: String?,
         models: [Model] = [],
         defaultModelID: String? = nil,
-        capabilities: Capabilities? = nil
+        capabilities: Capabilities? = nil,
+        usageQuota: UsageQuota? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -1107,6 +1140,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         self.models = models
         self.defaultModelID = defaultModelID
         self.capabilities = capabilities
+        self.usageQuota = usageQuota
     }
 }
 
