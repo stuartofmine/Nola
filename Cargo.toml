@@ -51,7 +51,7 @@ libc = "0.2"
 lopdf = { version = "0.42", default-features = false, features = ["wasm_js"] }
 quick-xml = "0.41"
 regex = "1.10"
-reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots"] }
+reqwest = { version = "0.11", default-features = false, features = ["blocking", "json"] }
 ring = "0.17"
 rquickjs = "0.14"
 rusqlite = { version = "0.31", features = ["bundled"] }

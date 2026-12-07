@@ -931,7 +931,7 @@
                 if (!selectedModelId || !list.some(m => m.id === selectedModelId)) {
                     selectedModelId = fallbackId;
                 }
-            } else if (selectedModelId && !list.some(m => m.id === selectedModelId)) {
+            } else if ((!selectedModelId && list.length === 1) || (selectedModelId && !list.some(m => m.id === selectedModelId))) {
                 selectedModelId = fallbackId;
             }
             if (list.length > 0) {
