@@ -382,7 +382,16 @@ pub(super) fn handle_sse_chat_turn(
     let plan_selection = chatgpt_plan_selection(sess.as_ref(), &body);
     let using_plan = !is_external_turn && plan_selection.is_some();
     if !using_plan {
-        apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body);
+        if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body) {
+            drop(cancel_guard);
+            let _ = respond_api_json(
+                req,
+                400,
+                &json!({"ok": false, "error": e}),
+                crypto_tok.as_deref(),
+            );
+            return;
+        }
     }
     let mut route = if is_external_turn {
         nola_types::ModelRouteConfig {

@@ -207,7 +207,7 @@
     }
     function switchAndUse(model: Model) {
         return changeModel(model, async () => {
-            if (!model.running) await api(`/api/local-models/${encodeURIComponent(model.id)}/start`, { method: 'POST' });
+            if (!model.running) await api(`/api/local-models/${encodeURIComponent(model.id)}/start`, { method: 'POST', body: JSON.stringify({ stopOthers: true }) });
             if (!disposed) await api(`/api/local-models/${encodeURIComponent(model.id)}/select`, { method: 'POST', body: JSON.stringify({ waitReady: true }) });
         });
     }
@@ -330,7 +330,10 @@
                                 <div class="actions">
                                     {#if model.installed}
                                         {#if model.running}
-                                            <button type="button" class="primary" onclick={() => action(model, 'stop')} disabled={!!busy}>{t($locale, 'models.stop')}</button>
+                                            {#if !model.selected}
+                                                <button type="button" class="primary" onclick={() => switchAndUse(model)} disabled={!!busy}>{t($locale, 'models.select')}</button>
+                                            {/if}
+                                            <button type="button" class={model.selected ? 'primary' : ''} onclick={() => action(model, 'stop')} disabled={!!busy}>{t($locale, 'models.stop')}</button>
                                         {:else if canRun}
                                             <button type="button" class="primary" onclick={() => switchAndUse(model)} disabled={!!busy}>{t($locale, 'local.switchAndUse')}</button>
                                         {:else}

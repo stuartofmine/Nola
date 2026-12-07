@@ -288,9 +288,26 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
         });
     }
 
+    let effective_proto = conn
+        .and_then(|c| c.protocol.as_deref())
+        .or_else(|| body.get("protocol").and_then(|v| v.as_str()))
+        .unwrap_or("openai_chat")
+        .to_ascii_lowercase();
     let trimmed = base_url.trim_end_matches('/');
     let probe_url = if trimmed.ends_with("/models") {
         trimmed.to_string()
+    } else if matches!(effective_proto.as_str(), "gemini" | "google_gemini") {
+        if trimmed.ends_with("/v1beta") || trimmed.ends_with("/v1") {
+            format!("{trimmed}/models")
+        } else {
+            format!("{trimmed}/v1beta/models")
+        }
+    } else if matches!(effective_proto.as_str(), "anthropic" | "anthropic_messages") {
+        if trimmed.ends_with("/v1") {
+            format!("{trimmed}/models")
+        } else {
+            format!("{trimmed}/v1/models")
+        }
     } else {
         format!("{trimmed}/models")
     };
@@ -378,10 +395,12 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
                 })
             });
         if let Some(k) = key {
-            if c.protocol.as_deref() == Some("anthropic") {
+            if matches!(effective_proto.as_str(), "anthropic" | "anthropic_messages") {
                 req_builder = req_builder
                     .header("x-api-key", k)
                     .header("anthropic-version", "2023-06-01");
+            } else if matches!(effective_proto.as_str(), "gemini" | "google_gemini") {
+                req_builder = req_builder.header("x-goog-api-key", k);
             } else {
                 req_builder = req_builder.bearer_auth(k);
             }

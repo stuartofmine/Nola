@@ -247,8 +247,18 @@ pub(super) fn managed_local_models_dir() -> PathBuf {
     default_home_dir().join(".nola/models")
 }
 
+#[cfg(test)]
 pub(super) fn confined_local_model_dest_path(
     requested_dest: Option<&str>,
+    fallback_name: &str,
+) -> PathBuf {
+    confined_local_model_dest_path_scoped(requested_dest, None, None, fallback_name)
+}
+
+pub(super) fn confined_local_model_dest_path_scoped(
+    requested_dest: Option<&str>,
+    source: Option<&str>,
+    repo: Option<&str>,
     fallback_name: &str,
 ) -> PathBuf {
     let sanitize_name = |raw: &str| -> String {
@@ -272,12 +282,30 @@ pub(super) fn confined_local_model_dest_path(
         .and_then(|s| Path::new(s).file_name().and_then(|n| n.to_str()))
         .map(sanitize_name)
         .filter(|s| !s.is_empty() && s != "." && s != "..");
-    let final_name = from_req
+    let base_name = from_req
         .or_else(|| {
             let s = sanitize_name(fallback_name);
             (!s.is_empty() && s != "." && s != "..").then_some(s)
         })
         .unwrap_or_else(|| format!("model-{}.gguf", &new_id()[..8]));
+    let mut prefix_parts = Vec::new();
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        let s = sanitize_name(src);
+        if !s.is_empty() && s != "." && s != ".." {
+            prefix_parts.push(s);
+        }
+    }
+    if let Some(rp) = repo.map(str::trim).filter(|s| !s.is_empty()) {
+        let s = sanitize_name(rp);
+        if !s.is_empty() && s != "." && s != ".." && !base_name.starts_with(&s) {
+            prefix_parts.push(s);
+        }
+    }
+    let final_name = if prefix_parts.is_empty() {
+        base_name
+    } else {
+        format!("{}__{}", prefix_parts.join("__"), base_name)
+    };
     managed_local_models_dir().join(final_name)
 }
 
@@ -1065,4 +1093,70 @@ pub(super) fn update_local_model_configuration(
         .upsert_record("local_model", id, &existing)
         .map_err(|e| (500, json!({"error": e.to_string()})))?;
     Ok(existing)
+}
+
+pub(super) fn apply_local_parameters_to_model_entry(
+    entry: &mut crate::config::ModelEntry,
+    params: Option<&Value>,
+) {
+    let Some(p) = params.and_then(|v| v.as_object()) else {
+        return;
+    };
+    if let Some(ctx) = p
+        .get("contextTokens")
+        .or_else(|| p.get("maxContextLength"))
+        .or_else(|| p.get("context_window"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .filter(|&n| n >= 512)
+    {
+        entry.context_window = Some(ctx);
+    }
+    if let Some(compact) = p
+        .get("compactThresholdTokens")
+        .or_else(|| p.get("compact_threshold_tokens"))
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .filter(|&n| n >= 1_024)
+    {
+        entry.compact_threshold_tokens = Some(compact);
+    }
+    if let Some(temp) = p.get("temperature").and_then(|v| v.as_f64()) {
+        entry.temperature = Some(temp);
+    }
+    if let Some(top_p) = p
+        .get("topP")
+        .or_else(|| p.get("top_p"))
+        .and_then(|v| v.as_f64())
+    {
+        entry.top_p = Some(top_p);
+    }
+    if let Some(top_k) = p
+        .get("topK")
+        .or_else(|| p.get("top_k"))
+        .and_then(|v| v.as_u64())
+    {
+        entry.top_k = Some(top_k as u32);
+    }
+}
+
+pub(super) fn sync_local_model_config_to_applied_config(
+    store: &Store,
+    id: &str,
+    record: &Value,
+) {
+    let conn_id = format!("local:{id}");
+    let mut cfg = load_active_config(store);
+    let params = record.get("parameters");
+    let mut changed = false;
+    if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
+        for m in &mut conn.models {
+            apply_local_parameters_to_model_entry(m, params);
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = crate::config::save_applied_config(store, &cfg);
+        crate::web_api::sync_web_model_profiles_cache(store);
+    }
 }
