@@ -11,6 +11,7 @@ pub mod ffi;
 pub(crate) mod json_args;
 pub mod lan_discovery;
 pub mod model_catalog;
+pub mod model_control;
 pub(crate) mod model_import;
 pub mod remote_host_client;
 pub mod runtime_state;

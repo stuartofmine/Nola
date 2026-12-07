@@ -26,7 +26,7 @@ use nola_modules::code_memory::codebase_architecture;
 use nola_modules::local_models_plugins::{
     find_binary_on_path, install_plugin_package, active_desktop_plugin_pages, list_harness_plugins,
     probe_engine_status, probe_hardware, recommend_local_models, reconcile_enabled_plugins,
-    run_engine_setup, search_hub_models, ModelDownloadManager, ModelDownloadPlan, KIND_LOCAL_MODEL,
+    run_engine_setup, ModelDownloadManager, ModelDownloadPlan, KIND_LOCAL_MODEL,
     KIND_PLUGIN,
 };
 use nola_modules::skills::{
