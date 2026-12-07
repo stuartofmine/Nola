@@ -24,6 +24,8 @@ pub enum ModelProtocol {
     SiwcResponses,
     #[serde(rename = "gemini", alias = "google_gemini", alias = "google")]
     Gemini,
+    #[serde(rename = "antigravity_acp", alias = "antigravity", alias = "agy_acp", alias = "agy")]
+    AntigravityAcp,
 }
 
 /// Alias for `ModelProtocol` used by callers referring to wire protocol contracts.
@@ -37,6 +39,7 @@ impl ModelProtocol {
             Self::AnthropicMessages => "anthropic",
             Self::SiwcResponses => "siwc_responses",
             Self::Gemini => "gemini",
+            Self::AntigravityAcp => "antigravity_acp",
         }
     }
 
@@ -55,6 +58,8 @@ impl ModelProtocol {
             }
             "gemini" | "google_gemini" | "google-gemini" | "gemini_api" | "gemini-api"
             | "google" => Some(Self::Gemini),
+            "antigravity_acp" | "antigravity-acp" | "antigravity" | "agy_acp" | "agy-acp"
+            | "agy" => Some(Self::AntigravityAcp),
             _ => None,
         }
     }

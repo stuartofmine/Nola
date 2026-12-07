@@ -86,17 +86,19 @@ pub fn parse_provider_models_catalog(
 ) -> Result<Vec<Value>, String> {
     let root: Value = serde_json::from_slice(raw_json)
         .map_err(|e| format!("invalid model catalog JSON: {e}"))?;
-    let models = root.arr_any(&["data"])
+    let models = root.arr_any(&["data", "models"])
         .ok_or_else(|| {
-            "endpoint did not return a valid OpenAI/Anthropic model list (expected JSON with 'data' array)".to_string()
+            "endpoint did not return a valid OpenAI/Anthropic/Gemini model list (expected JSON with 'data' or 'models' array)".to_string()
         })?;
     let mut out = Vec::with_capacity(models.len());
     for entry in models {
-        let Some(id) = entry.str_non_empty(&["id"])
+        let Some(raw_id) = entry.str_non_empty(&["id", "slug", "name"])
         else {
             continue;
         };
-        let display_name = entry.str_non_empty(&["display_name", "name"])
+        let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+        let display_name = entry.str_non_empty(&["display_name", "displayName", "title", "name"])
+            .map(|s| s.strip_prefix("models/").unwrap_or(s))
             .unwrap_or(id);
 
         let mut reasoning_levels: Vec<String> = Vec::new();
@@ -124,6 +126,7 @@ pub fn parse_provider_models_catalog(
         let context_window = parse_u64(entry.get("context_window"))
             .or_else(|| parse_u64(entry.get("context_length")))
             .or_else(|| parse_u64(entry.get("max_model_len")))
+            .or_else(|| parse_u64(entry.get("inputTokenLimit")))
             .or_else(|| parse_u64(limits.and_then(|m| m.get("context"))))
             .or_else(|| parse_u64(top_provider.and_then(|m| m.get("context_length"))))
             .or_else(|| parse_u64(meta.and_then(|m| m.get("n_ctx_train"))));
@@ -131,6 +134,7 @@ pub fn parse_provider_models_catalog(
         let output_limit = parse_u64(entry.get("output_limit"))
             .or_else(|| parse_u64(entry.get("max_output_tokens")))
             .or_else(|| parse_u64(entry.get("max_completion_tokens")))
+            .or_else(|| parse_u64(entry.get("outputTokenLimit")))
             .or_else(|| parse_u64(limits.and_then(|m| m.get("output"))))
             .or_else(|| parse_u64(top_provider.and_then(|m| m.get("max_completion_tokens"))));
 
@@ -162,12 +166,18 @@ pub fn parse_provider_models_catalog(
             || supported_params.contains(&"include_reasoning")
             || supported_params.contains(&"reasoning_effort");
         let reasoning_supported = parse_bool(entry.get("reasoning"))
+            .or_else(|| parse_bool(entry.get("thinking")))
+            .or_else(|| parse_bool(entry.pointer("/capabilities/thinking/supported")))
+            .or_else(|| parse_bool(entry.pointer("/capabilities/thinking")))
+            .or_else(|| parse_bool(entry.pointer("/capabilities/reasoning/supported")))
+            .or_else(|| parse_bool(entry.pointer("/capabilities/reasoning")))
+            .or_else(|| parse_bool(entry.pointer("/reasoning/supported")))
             .or(if supports_reasoning_param {
                 Some(true)
             } else {
                 None
             });
-        if reasoning_levels.is_empty() && supports_reasoning_param {
+        if reasoning_levels.is_empty() && (supports_reasoning_param || reasoning_supported == Some(true)) {
             reasoning_levels = vec![
                 "none".into(),
                 "low".into(),
@@ -750,7 +760,13 @@ fn ensure_metadata_cache_loaded(allow_network_refresh: bool, timeout_secs: u64) 
             if let Ok(bytes) = std::fs::read(&cache_path) {
                 if let Ok(persisted) = serde_json::from_slice::<PersistedMetadataRegistry>(&bytes) {
                     guard.fetched_at_ms = persisted.fetched_at_ms;
-                    guard.models = persisted.models;
+                    for (k, v) in persisted.models {
+                        guard
+                            .models
+                            .entry(k)
+                            .and_modify(|existing| merge_metadata(existing, v.clone()))
+                            .or_insert(v);
+                    }
                 }
             }
             overlay_codex_cache(&mut guard.models);
@@ -784,7 +800,13 @@ fn ensure_metadata_cache_loaded(allow_network_refresh: bool, timeout_secs: u64) 
         overlay_codex_cache(&mut fetched);
         let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
         guard.fetched_at_ms = now;
-        guard.models = fetched;
+        for (k, v) in fetched {
+            guard
+                .models
+                .entry(k)
+                .and_modify(|existing| merge_metadata(existing, v.clone()))
+                .or_insert(v);
+        }
     } else {
         let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
         guard.last_failed_fetch_ms = now;
@@ -885,6 +907,157 @@ pub fn resolve_sampling_parameters_capability(
         }
     }
     has_explicit_sampling_value
+}
+
+/// Resolve whether reasoning (and its supported effort levels) should be enabled on a route:
+/// 1. Explicit capability override (`explicit_caps`) wins.
+/// 2. Provider/registry metadata (`models.dev` compact cache + local Codex `models_cache.json`)
+///    applies next (`reasoning: Some(true | false)` or non-empty `reasoning_levels`).
+/// 3. Name-based fallback heuristic (`fallback_reasoning`, `fallback_levels`) is used only when
+///    neither explicit config nor provider/registry metadata specifies reasoning support.
+pub fn resolve_reasoning_capability(
+    explicit_caps: Option<&nola_types::ModelCapabilities>,
+    endpoint: &str,
+    model_id: &str,
+    fallback_reasoning: bool,
+    fallback_levels: &[String],
+    allow_network_refresh: bool,
+) -> (bool, Vec<String>) {
+    if let Some(caps) = explicit_caps {
+        return (caps.reasoning, caps.supported_reasoning_levels.clone());
+    }
+    if !model_id.trim().is_empty() {
+        let is_local = !endpoint.trim().is_empty() && nola_llm::is_loopback_url(endpoint);
+        if let Some(meta) =
+            lookup_known_model_metadata(endpoint, model_id, allow_network_refresh && !is_local)
+        {
+            if let Some(reasoning) = meta.reasoning {
+                let levels = if !reasoning {
+                    Vec::new()
+                } else if !meta.reasoning_levels.is_empty() {
+                    meta.reasoning_levels
+                } else if !fallback_levels.is_empty() {
+                    fallback_levels.to_vec()
+                } else {
+                    vec!["low".into(), "medium".into(), "high".into()]
+                };
+                return (reasoning, levels);
+            }
+            if !meta.reasoning_levels.is_empty() {
+                return (true, meta.reasoning_levels);
+            }
+        }
+    }
+    (fallback_reasoning, fallback_levels.to_vec())
+}
+
+/// Resolve max output tokens from explicit config or provider/registry metadata (`output_limit`).
+pub fn resolve_model_output_limit(
+    configured: Option<usize>,
+    endpoint: &str,
+    model_id: &str,
+    allow_network_refresh: bool,
+) -> Option<usize> {
+    if let Some(limit) = configured.filter(|&v| v > 0) {
+        return Some(limit);
+    }
+    if !model_id.trim().is_empty() {
+        let is_local = !endpoint.trim().is_empty() && nola_llm::is_loopback_url(endpoint);
+        if let Some(meta) =
+            lookup_known_model_metadata(endpoint, model_id, allow_network_refresh && !is_local)
+        {
+            if let Some(limit) = meta.output_limit.filter(|&v| v > 0) {
+                return Some(limit);
+            }
+        }
+    }
+    None
+}
+
+/// Ingest a live provider `/models` JSON response into the in-memory metadata cache so
+/// subsequent `resolve_reasoning_capability`, `resolve_model_context_window`,
+/// `resolve_model_output_limit`, and `resolve_sampling_parameters_capability` calls
+/// honor provider-declared capabilities for newly discovered or custom models.
+pub fn ingest_provider_models_json(endpoint: &str, wire_protocol: &str, raw_json: &[u8]) {
+    let Ok(entries) = parse_provider_models_catalog(raw_json, wire_protocol) else {
+        return;
+    };
+    if entries.is_empty() {
+        return;
+    }
+    let provider_prefix = infer_provider_from_endpoint(endpoint);
+    let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
+    for entry in entries {
+        let Some(model_id) = entry.str_non_empty(&["model_id", "id"]) else {
+            continue;
+        };
+        let exec_caps = entry.get("execution_capabilities");
+        let reasoning_levels: Vec<String> = entry
+            .arr_any(&["reasoning_levels"])
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reasoning = exec_caps
+            .and_then(|c| parse_bool(c.get("reasoning")))
+            .or_else(|| {
+                if !reasoning_levels.is_empty() {
+                    Some(true)
+                } else {
+                    None
+                }
+            });
+        let modalities: Vec<String> = entry
+            .arr_any(&["modalities"])
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let meta = KnownModelMetadata {
+            context_window: parse_u64(entry.get("context_window"))
+                .map(|v| v as usize)
+                .filter(|&v| v >= 512),
+            output_limit: parse_u64(entry.get("output_limit"))
+                .map(|v| v as usize)
+                .filter(|&v| v > 0),
+            reasoning,
+            reasoning_levels,
+            modalities,
+            tool_calls: exec_caps.and_then(|c| parse_bool(c.get("toolCalls"))),
+            sampling_parameters: exec_caps.and_then(|c| parse_bool(c.get("samplingParameters"))),
+        };
+        let id_lower = model_id.to_ascii_lowercase();
+        let bare = id_lower
+            .rsplit_once('/')
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_else(|| id_lower.clone());
+        if let Some(prov) = provider_prefix {
+            let scoped = format!("{prov}/{id_lower}");
+            guard
+                .models
+                .entry(scoped)
+                .and_modify(|existing| merge_metadata(existing, meta.clone()))
+                .or_insert_with(|| meta.clone());
+        }
+        guard
+            .models
+            .entry(id_lower.clone())
+            .and_modify(|existing| merge_metadata(existing, meta.clone()))
+            .or_insert_with(|| meta.clone());
+        if bare != id_lower {
+            guard
+                .models
+                .entry(bare)
+                .and_modify(|existing| merge_metadata(existing, meta.clone()))
+                .or_insert(meta);
+        }
+    }
 }
 
 /// Fill ONLY missing metadata fields on discovered catalog entries from a supplied lookup map.
@@ -1145,5 +1318,86 @@ mod tests {
         let claude = lookup_metadata_in_map(&map, "https://api.anthropic.com/v1", "claude-opus-4-7").unwrap();
         assert_eq!(claude.context_window, Some(1_000_000));
         assert_eq!(claude.output_limit, Some(128_000));
+    }
+
+    #[test]
+    fn parse_provider_models_catalog_extracts_reasoning_from_gemini_anthropic_and_openai() {
+        // 1. Gemini `/v1beta/models` format (`models` array, `thinking`, `inputTokenLimit`, `outputTokenLimit`)
+        let gemini_raw = br#"{
+            "models": [
+                {
+                    "name": "models/gemini-4-neon",
+                    "displayName": "Gemini 4 Neon",
+                    "thinking": true,
+                    "inputTokenLimit": 1048576,
+                    "outputTokenLimit": 65536
+                },
+                {
+                    "name": "models/gemini-embedding-2",
+                    "displayName": "Gemini Embedding 2",
+                    "thinking": false,
+                    "inputTokenLimit": 8192
+                }
+            ]
+        }"#;
+        let gemini_catalog = parse_provider_models_catalog(gemini_raw, "gemini").unwrap();
+        assert_eq!(gemini_catalog.len(), 2);
+        assert_eq!(gemini_catalog[0]["model_id"], "gemini-4-neon");
+        assert_eq!(gemini_catalog[0]["context_window"], 1_048_576);
+        assert_eq!(gemini_catalog[0]["output_limit"], 65_536);
+        assert_eq!(gemini_catalog[0]["execution_capabilities"]["reasoning"], true);
+        assert_eq!(gemini_catalog[1]["execution_capabilities"]["reasoning"], false);
+
+        // 2. Anthropic `/v1/models` format (`capabilities.thinking.supported`)
+        let anthropic_raw = br#"{
+            "data": [
+                {
+                    "id": "claude-sonnet-5-5",
+                    "display_name": "Claude Sonnet 5.5",
+                    "capabilities": { "thinking": { "supported": true } }
+                },
+                {
+                    "id": "claude-legacy-fast",
+                    "display_name": "Claude Legacy Fast",
+                    "capabilities": { "thinking": { "supported": false } }
+                }
+            ]
+        }"#;
+        let anthropic_catalog = parse_provider_models_catalog(anthropic_raw, "anthropic").unwrap();
+        assert_eq!(anthropic_catalog[0]["execution_capabilities"]["reasoning"], true);
+        assert_eq!(anthropic_catalog[1]["execution_capabilities"]["reasoning"], false);
+
+        // 3. Ingesting live provider `/models` JSON immediately drives `resolve_reasoning_capability`
+        //    and `resolve_model_output_limit` even for unknown brand-new model names!
+        let custom_raw = br#"{
+            "data": [
+                {
+                    "id": "brand-new-model-2027-alpha",
+                    "context_window": 2000000,
+                    "max_output_tokens": 131072,
+                    "supported_reasoning_levels": ["low", "high", "xhigh"]
+                }
+            ]
+        }"#;
+        ingest_provider_models_json("https://api.example-provider.test/v1", "responses", custom_raw);
+        let (has_reasoning, levels) = resolve_reasoning_capability(
+            None,
+            "https://api.example-provider.test/v1",
+            "brand-new-model-2027-alpha",
+            false,
+            &[],
+            false,
+        );
+        assert!(has_reasoning);
+        assert_eq!(levels, vec!["low", "high", "xhigh"]);
+        assert_eq!(
+            resolve_model_output_limit(
+                None,
+                "https://api.example-provider.test/v1",
+                "brand-new-model-2027-alpha",
+                false,
+            ),
+            Some(131_072)
+        );
     }
 }

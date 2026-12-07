@@ -16,6 +16,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::anthropic::AnthropicMessagesAdapter;
+use crate::antigravity_acp::AntigravityAcpAdapter;
 use crate::gemini::GeminiAdapter;
 use crate::openai_chat::OpenAiChatAdapter;
 use crate::openai_responses::OpenAiResponsesAdapter;
@@ -578,6 +579,7 @@ pub fn adapter_for(protocol: ModelProtocol) -> Box<dyn ProviderWireAdapter> {
         ModelProtocol::AnthropicMessages => Box::new(AnthropicMessagesAdapter),
         ModelProtocol::SiwcResponses => Box::new(SiwcResponsesAdapter),
         ModelProtocol::Gemini => Box::new(GeminiAdapter),
+        ModelProtocol::AntigravityAcp => Box::new(AntigravityAcpAdapter),
     }
 }
 

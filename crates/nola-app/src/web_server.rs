@@ -4457,6 +4457,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "siwc_responses" => "siwc_responses",
                         "responses" | "openai_responses" => "openai_responses",
                         "gemini" | "google_gemini" => "gemini",
+                        "antigravity_acp" | "antigravity" | "agy_acp" | "agy" => "antigravity_acp",
                         _ => "openai_chat",
                     };
 

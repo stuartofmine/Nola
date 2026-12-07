@@ -76,7 +76,7 @@ const EXAMPLE_CONFIG_JSONC: &str = r#"{
   "llm": {
     "default_model": {
       "connection": "openai",
-      "model": "gpt-4.1",
+      "model": "gpt-6.2-sol",
     },
     "connections": [
       {
@@ -87,10 +87,9 @@ const EXAMPLE_CONFIG_JSONC: &str = r#"{
         "api_key_env": "OPENAI_API_KEY",
         "models": [
           {
-            "id": "gpt-4.1",
-            "context_window": 262144,
-            "max_output_tokens": 16384,
-            "temperature": 0.2,
+            "id": "gpt-6.2-sol",
+            "context_window": 1050000,
+            "max_output_tokens": 128000,
           },
         ],
       },

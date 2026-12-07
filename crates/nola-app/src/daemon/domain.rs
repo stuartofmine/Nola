@@ -527,6 +527,10 @@ pub(crate) fn normalize_wire_protocol(raw: &str) -> String {
         "anthropic" | "anthropic_messages" | "anthropic-messages" => "anthropic".to_string(),
         "responses" | "openai_responses" | "openai-responses" => "responses".to_string(),
         "siwc_responses" | "siwc-responses" => "siwc_responses".to_string(),
+        "gemini" | "google_gemini" | "google-gemini" => "gemini".to_string(),
+        "antigravity_acp" | "antigravity-acp" | "antigravity" | "agy_acp" | "agy" => {
+            "antigravity_acp".to_string()
+        }
         _ => "chat_completions".to_string(),
     }
 }
@@ -737,7 +741,7 @@ fn parse_enabled_model_key(
     if let Some((prefix, rest)) = trimmed.split_once(':') {
         if matches!(
             prefix,
-            "chat_completions" | "responses" | "siwc_responses" | "anthropic"
+            "chat_completions" | "responses" | "siwc_responses" | "anthropic" | "gemini" | "antigravity_acp"
         ) && !rest.is_empty()
         {
             let proto = normalize_wire_protocol(prefix);
