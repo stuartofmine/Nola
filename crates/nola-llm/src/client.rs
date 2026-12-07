@@ -388,8 +388,8 @@ impl LlmClient {
         check_cancelled(cancel)?;
 
         let mut routes: Vec<&ModelRouteConfig> = vec![route];
-        // Preserve SIWC no-fallback invariant: SIWC routes must NEVER silently fall back.
-        if route.protocol != ModelProtocol::SiwcResponses {
+        // Preserve SIWC / Antigravity ACP no-fallback invariant.
+        if !matches!(route.protocol, ModelProtocol::SiwcResponses | ModelProtocol::AntigravityAcp) {
             let fallbacks = if !call_params.fallbacks.is_empty() {
                 &call_params.fallbacks
             } else {
@@ -501,6 +501,14 @@ impl LlmClient {
             } else {
                 req.clone()
             };
+            if route.protocol == ModelProtocol::AntigravityAcp {
+                return crate::antigravity_acp::complete_antigravity_acp(
+                    route,
+                    &sanitized,
+                    cancel,
+                    on_delta,
+                );
+            }
             let built =
                 adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
             self.write_audit_snapshot(&built.url, &built.body);

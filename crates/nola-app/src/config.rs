@@ -736,6 +736,64 @@ fn hydrate_secrets_from_vault(store: &Store, cfg: &mut AppliedConfig) {
 /// Load applied config from `store` (hydrating API keys from `Vault`), falling back to
 /// layered config file discovery (`.nola/config.jsonc` / `.nola/config.json` up to git root,
 /// then `$HOME/.nola/config.jsonc` / `$HOME/.nola/config.json`).
+/// Default commented starter template created once on first run when neither
+/// `$NOLA_HOME/config.jsonc` nor `$NOLA_HOME/config.json` exists.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"{
+  // Nola configuration template (JSONC — comments are supported).
+  // Docs: https://github.com/stuartofmine/Nola
+  "llm": {
+    // Example default model selection:
+    // "default_model": { "connection": "antigravity", "model": "gemini-4-neon-high" },
+    "connections": [
+      // Example 1: Antigravity ACP (uses local `agy acp --login` OAuth, no API key needed)
+      // Run `nola model antigravity connect --default` to auto-populate all live models.
+      // {
+      //   "id": "antigravity",
+      //   "endpoint": "agy://local",
+      //   "protocol": "antigravity_acp",
+      //   "models": [{ "id": "gemini-4-neon-high" }]
+      // },
+      // Example 2: OpenAI-compatible / DeepSeek / OpenRouter
+      // {
+      //   "id": "openai",
+      //   "endpoint": "https://api.openai.com/v1",
+      //   "protocol": "responses",
+      //   "api_key_env": "OPENAI_API_KEY",
+      //   "models": [{ "id": "gpt-6.2-sol" }]
+      // }
+    ]
+  }
+}
+"#;
+
+/// Create `$NOLA_HOME/config.jsonc` on first run if neither `config.jsonc` nor
+/// `config.json` exists yet. Never overwrites existing user configuration.
+pub fn ensure_default_config_template() -> Option<PathBuf> {
+    let dir = default_home_dir().join(".nola");
+    let jsonc = dir.join("config.jsonc");
+    let json = dir.join("config.json");
+    if jsonc.exists() || json.exists() {
+        return None;
+    }
+    if fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if let Ok(mut file) = opts.open(&jsonc) {
+        use std::io::Write;
+        if file.write_all(DEFAULT_CONFIG_TEMPLATE.as_bytes()).is_ok() {
+            return Some(jsonc);
+        }
+    }
+    None
+}
+
 pub fn load_applied_config(store: &Store) -> AppliedConfig {
     if let Ok(Some(val)) = store.get_kv(KV_APPLIED_CONFIG) {
         if let Ok(mut cfg) = serde_json::from_value::<AppliedConfig>(val.clone()) {
@@ -753,6 +811,8 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
                 return cfg;
             }
         }
+    } else {
+        let _ = ensure_default_config_template();
     }
     AppliedConfig::default()
 }
@@ -1159,9 +1219,23 @@ fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &st
 
 /// Resolve the active `ModelRouteConfig` from `AppliedConfig` + environment fallbacks.
 pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, String> {
-    if let Some(sel) = &cfg.llm.default_model {
-        if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == sel.connection) {
-            let entry = conn.models.iter().find(|m| m.id == sel.model);
+    let resolved_selection: Option<(String, String)> = cfg
+        .llm
+        .default_model
+        .as_ref()
+        .filter(|sel| cfg.llm.connections.iter().any(|c| c.id == sel.connection))
+        .map(|sel| (sel.connection.clone(), sel.model.clone()))
+        .or_else(|| {
+            cfg.llm.connections.iter().find_map(|c| {
+                c.models
+                    .first()
+                    .map(|m| (c.id.clone(), m.id.clone()))
+            })
+        });
+
+    if let Some((sel_connection, sel_model)) = resolved_selection {
+        if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == sel_connection) {
+            let entry = conn.models.iter().find(|m| m.id == sel_model);
             let proto_raw = conn
                 .protocol
                 .as_deref()
@@ -1170,9 +1244,23 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
             let protocol = ModelProtocol::parse(proto_raw).unwrap_or(ModelProtocol::OpenAiChat);
             let api_key = resolve_api_key(conn);
             let mut caps = crate::web_api::infer_model_capabilities(
-                &sel.model,
+                &sel_model,
                 entry.and_then(|e| e.capabilities.as_ref()),
             );
+            let allow_net = cfg.network_policy.as_deref() != Some("deny");
+            let (resolved_reasoning, resolved_reasoning_levels) =
+                crate::model_catalog::resolve_reasoning_capability(
+                    entry.and_then(|e| e.capabilities.as_ref()),
+                    &conn.endpoint,
+                    &sel_model,
+                    caps.reasoning,
+                    &caps.supported_reasoning_levels,
+                    allow_net,
+                );
+            caps.reasoning = resolved_reasoning;
+            caps.stream_reasoning = resolved_reasoning;
+            caps.supports_reasoning_summary = resolved_reasoning;
+            caps.supported_reasoning_levels = resolved_reasoning_levels;
             let temp = entry.and_then(|e| e.temperature);
             let top_p = entry.and_then(|e| e.top_p);
             let top_k = entry.and_then(|e| e.top_k);
@@ -1180,25 +1268,31 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
                 crate::model_catalog::resolve_sampling_parameters_capability(
                     entry.and_then(|e| e.capabilities.as_ref()),
                     &conn.endpoint,
-                    &sel.model,
+                    &sel_model,
                     temp.is_some() || top_p.is_some() || top_k.is_some(),
-                    cfg.network_policy.as_deref() != Some("deny"),
+                    allow_net,
                 );
             let resolved_ctx = crate::model_catalog::resolve_model_context_window(
                 entry.and_then(|e| e.context_window),
                 &conn.endpoint,
-                &sel.model,
-                cfg.network_policy.as_deref() != Some("deny"),
+                &sel_model,
+                allow_net,
+            );
+            let resolved_max_out = crate::model_catalog::resolve_model_output_limit(
+                entry.and_then(|e| e.max_output_tokens),
+                &conn.endpoint,
+                &sel_model,
+                allow_net,
             );
             return Ok(ModelRouteConfig {
                 connection_id: conn.id.clone(),
                 endpoint: conn.endpoint.clone(),
                 protocol,
-                model: sel.model.clone(),
+                model: sel_model,
                 api_key,
                 context_window: resolved_ctx,
                 compact_threshold_tokens: entry.and_then(|e| e.compact_threshold_tokens),
-                max_output_tokens: entry.and_then(|e| e.max_output_tokens),
+                max_output_tokens: resolved_max_out,
                 temperature: temp,
                 top_p,
                 top_k,
@@ -1670,5 +1764,41 @@ mod tests {
         assert!(reg.get("render_ui_surface").is_none());
         assert!(reg.get("delete_ui_surface").is_none());
         assert!(reg.get("read_file").is_some());
+    }
+
+    #[test]
+    fn resolve_model_route_auto_selects_first_connection_when_default_unset() {
+        let mut cfg = AppliedConfig::default();
+        cfg.llm.connections.push(ConnectionConfig {
+            id: "siwc-test".to_string(),
+            endpoint: "https://chatgpt.com/backend-api/codex".to_string(),
+            protocol: Some("siwc_responses".to_string()),
+            provider: Some("openai".to_string()),
+            api_key: Some("tok-test".to_string()),
+            api_key_env: None,
+            models: vec![
+                ModelEntry {
+                    id: "gpt-5.4".to_string(),
+                    ..Default::default()
+                },
+                ModelEntry {
+                    id: "gpt-5.3-codex".to_string(),
+                    ..Default::default()
+                },
+            ],
+        });
+        // default_model is None -> should auto-select first connection + first model
+        let route = resolve_model_route(&cfg).expect("should auto-select first connection");
+        assert_eq!(route.connection_id, "siwc-test");
+        assert_eq!(route.model, "gpt-5.4");
+
+        // default_model points to stale/missing connection -> should fall back to first valid connection
+        cfg.llm.default_model = Some(DefaultModelSelection {
+            connection: "deleted-conn".to_string(),
+            model: "old-model".to_string(),
+        });
+        let route = resolve_model_route(&cfg).expect("should fall back when default connection is missing");
+        assert_eq!(route.connection_id, "siwc-test");
+        assert_eq!(route.model, "gpt-5.4");
     }
 }

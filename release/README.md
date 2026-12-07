@@ -47,7 +47,8 @@ xcrun notarytool store-credentials Nola-Notary --team-id "$TEAM_ID" --apple-id "
 ```sh
 codesign --verify --deep --strict "$APP"
 codesign -dv --verbose=4 "$APP" 2>&1
-productbuild --component "$APP" /Applications "$UNSIGNED_PKG"
+pkgbuild --component "$APP" --install-location /Applications --scripts scripts/releases/pkg_scripts "$COMPONENT_PKG"
+productbuild --package "$COMPONENT_PKG" "$UNSIGNED_PKG"
 export NOLA_INSTALLER_IDENTITY="Developer ID Installer: $SIGNER_NAME ($TEAM_ID)"
 scripts/releases/notarize_pkg.sh "$UNSIGNED_PKG" "$PACKAGES/Nola-macos-aarch64-$VERSION.pkg"
 ```

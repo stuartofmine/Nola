@@ -2488,10 +2488,10 @@ private data class ApiProviderPreset(
 )
 
 private val API_PROVIDER_PRESETS = listOf(
-    ApiProviderPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", ModelWireProtocol.Responses),
-    ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-20250514", ModelWireProtocol.Anthropic),
-    ApiProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", ModelWireProtocol.ChatCompletions),
-    ApiProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini", ModelWireProtocol.ChatCompletions),
+    ApiProviderPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-6.2-sol", ModelWireProtocol.Responses),
+    ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-5-5", ModelWireProtocol.Anthropic),
+    ApiProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", ModelWireProtocol.ChatCompletions),
+    ApiProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-6.2-sol", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", "llama3.2", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("custom", null, "", "", ModelWireProtocol.ChatCompletions),
 )
