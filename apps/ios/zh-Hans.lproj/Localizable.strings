@@ -2820,3 +2820,6 @@
 "information.hero.attentionEmpty" = "添加文档或数据源，让 Nola 更懂你的背景与资料";
 "information.hero.attentionHealthy" = "一切就绪 · 所有资料与数据源均保持同步";
 "information.section.entries" = "资料入口";
+"reply.attribution.expert" = "专家";
+"reply.attribution.external_agent" = "外部代理";
+"reply.attribution.via_backend" = "经由 %@";

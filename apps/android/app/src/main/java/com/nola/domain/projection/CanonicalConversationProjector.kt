@@ -125,6 +125,7 @@ object CanonicalConversationProjector {
                 text = text,
                 createdAt = message.createdAtMs,
                 meta = metadata.takeIf(Map<String, String>::isNotEmpty),
+                replyAttribution = message.replyAttribution,
                 historicalParts = message.parts.filterIsInstance<ConversationProjectionV1.Part.Historical>(),
                 canonicalParts = message.parts,
             )

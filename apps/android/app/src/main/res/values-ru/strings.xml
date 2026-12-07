@@ -1336,4 +1336,7 @@
     <string name="information_hero_attention_empty">Добавьте файлы или источники, чтобы расширить контекст Nola</string>
     <string name="information_hero_attention_healthy">Всё готово · Знания и источники актуальны</string>
     <string name="information_section_entries">Разделы</string>
+    <string name="reply_attribution_expert">Эксперт</string>
+    <string name="reply_attribution_external_agent">Внешний агент</string>
+    <string name="reply_attribution_via_backend">через %1$s</string>
 </resources>

@@ -4865,13 +4865,18 @@ final class MacWorkspaceModel {
             attachmentNames: attachmentNames,
             attachmentURLs: attachmentURLs
         )
+        let pendingAttribution = AppleReplyAttribution.resolve(
+            backendID: runExecutionBackend,
+            modelID: runModelID
+        )
         let pendingAssistantMessage = MacChatMessage(
             id: assistantMessageID,
             role: .assistant,
             text: "",
             createdAt: .now,
             presentation: .processing(),
-            deliveryState: .running
+            deliveryState: .running,
+            replyAttribution: pendingAttribution.isDefaultNola ? nil : pendingAttribution
         )
         guard conversations.contains(where: { $0.id == selectedConversationID }) else {
             isRunning = false
@@ -9148,6 +9153,11 @@ final class MacWorkspaceModel {
                     ) { message in
                         let messageSeparator = message.text.isEmpty ? "" : "\n\n---\n\n"
                         message.text += messageSeparator + block
+                        message.replyAttribution = AppleReplyAttribution.resolve(
+                            expertName: expertName,
+                            backendID: message.replyAttribution?.backendID,
+                            modelID: message.replyAttribution?.modelID
+                        )
                     }
                     updateActivity(
                         title: expertName,

@@ -1338,4 +1338,7 @@
     <string name="information_hero_attention_empty">ファイルやデータソースを追加して背景知識を充実させましょう</string>
     <string name="information_hero_attention_healthy">すべて正常 · 知識とデータソースは最新です</string>
     <string name="information_section_entries">ライブラリ項目</string>
+    <string name="reply_attribution_expert">エキスパート</string>
+    <string name="reply_attribution_external_agent">外部エージェント</string>
+    <string name="reply_attribution_via_backend">%1$s 経由</string>
 </resources>

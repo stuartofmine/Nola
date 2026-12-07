@@ -4290,9 +4290,15 @@ fun MessageBubble(
                 .semantics { onLongClick { messageLongPress(); true } }),
         horizontalAlignment = alignment
     ) {
+        val replyAttribution = if (!isUser) message.replyAttribution?.takeUnless { it.isNola } else null
         if (readOnlyHistory && historyAuthor != null) {
             Text(historyAuthor, Modifier.testTag("chat.history.author.${message.id}").padding(bottom = 4.dp),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (!isUser && replyAttribution != null) {
+            ReplyAttributionHeader(
+                attribution = replyAttribution,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         } else if (!isUser && assistantContainerColor == null) {
             Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4428,6 +4434,7 @@ fun MessageBubble(
         } else {
             val assistantCardShape = RoundedCornerShape(NolaRadius.message)
             val assistantCardFill = assistantContainerColor ?: MaterialTheme.colorScheme.surface
+            Box(modifier = Modifier.replyAttributionAccentBar(replyAttribution)) {
             Column(
                 modifier = Modifier
                     .widthIn(max = compactExpertWidth?.coerceAtMost(720.dp) ?: 720.dp)
@@ -4539,6 +4546,7 @@ fun MessageBubble(
                 }
                 if (hasCanonicalSources) CanonicalSourceCards(message.canonicalParts.filter { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation }, onReadText)
                 if (!hasCanonicalSources && answerSources.isNotEmpty()) AnswerSourcesList(answerSources)
+            }
             }
         }
         if (!isUser && !isActiveResponse) {

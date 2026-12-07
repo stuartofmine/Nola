@@ -2690,3 +2690,6 @@
 "information.hero.attentionEmpty" = "Добавьте файлы или источники, чтобы расширить контекст Nola";
 "information.hero.attentionHealthy" = "Всё готово · Знания и источники актуальны";
 "information.section.entries" = "Разделы";
+"reply.attribution.expert" = "Эксперт";
+"reply.attribution.external_agent" = "Внешний агент";
+"reply.attribution.via_backend" = "через %@";

@@ -72,6 +72,7 @@ data class ConversationMessage(
     val text: String,
     val createdAt: Long = System.currentTimeMillis(),
     val meta: Map<String, String>? = null,
+    val replyAttribution: ReplyAttribution? = null,
     @kotlinx.serialization.Transient
     val historicalParts: List<com.nola.domain.projection.ConversationProjectionV1.Part.Historical> = emptyList(),
     @kotlinx.serialization.Transient

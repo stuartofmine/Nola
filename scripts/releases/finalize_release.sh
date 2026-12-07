@@ -74,7 +74,9 @@ git -C "$PUBLIC_WORK" ls-remote origin refs/heads/main
 
 echo "==> 4. Signing & notarizing macOS arm64 CLI..."
 CLI_TAR="$PACKAGES/Nola-cli-macos-aarch64-$VERSION.tar.gz"
-rm -f "$CLI_TAR"
+if [[ -f "$CLI_TAR" ]]; then
+    echo "Skipping macOS CLI (already notarized & packaged: $CLI_TAR)"
+else
 CLI_BIN="$RELEASE_DIR/staging/macos-cli/nola"
 codesign --force --identifier com.nola.cli --sign "$APP_IDENTITY" --options runtime --timestamp "$CLI_BIN"
 ditto -c -k "$CLI_BIN" "$RELEASE_DIR/staging/cli-notary.zip"
@@ -98,6 +100,7 @@ with tempfile.TemporaryDirectory() as tmp:
         tf.add(stage, arcname=stage.name)
 print("Packaged:", out)
 PY
+fi
 
 echo "==> 5. Building, exporting Developer ID Nola.app & notarizing PKG (with auto-launch postinstall)..."
 MAC_PKG="$PACKAGES/Nola-macos-aarch64-$VERSION.pkg"

@@ -97,12 +97,14 @@ nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
     var uiHistoryReferences: [AppleUISurfaceReference] = []
     var journalReference: MacJournalMessageReference? = nil
     var scopedJournalText: String? = nil
+    var replyAttribution: AppleReplyAttribution? = nil
 
     // Store location is supplied by the live repository, never by an imported
     // message/archive. Journal display bindings are ephemeral read handles.
     private enum CodingKeys: String, CodingKey {
         case id, role, text, createdAt, attachmentNames, attachmentURLs, attachmentMetadata
         case presentation, deliveryState, deferredContent, historicalDetails, canonicalItemIDs
+        case replyAttribution
     }
 
     init(
@@ -120,7 +122,8 @@ nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
         canonicalMessageID: String? = nil,
         canonicalPresentation: MacCanonicalMessagePresentation? = nil,
         uiSurfaceParts: [AppleUISurfacePart] = [],
-        uiHistoryReferences: [AppleUISurfaceReference] = []
+        uiHistoryReferences: [AppleUISurfaceReference] = [],
+        replyAttribution: AppleReplyAttribution? = nil
     ) {
         self.id = id
         self.role = role
@@ -137,6 +140,7 @@ nonisolated struct MacChatMessage: Identifiable, Hashable, Codable, Sendable {
         self.canonicalPresentation = canonicalPresentation
         self.uiSurfaceParts = uiSurfaceParts
         self.uiHistoryReferences = uiHistoryReferences
+        self.replyAttribution = replyAttribution
     }
 }
 

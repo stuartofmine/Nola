@@ -678,11 +678,20 @@ private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     private func legacyGlassBody(_ content: Content) -> some View {
         let rimGradient = LinearGradient(
             colors: [
-                colorScheme == .dark ? Color.white.opacity(0.24) : Color.white.opacity(0.88),
-                colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.08)
+                colorScheme == .dark ? Color.white.opacity(0.30) : Color.white.opacity(0.92),
+                colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
+                colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.11)
             ],
             startPoint: .top,
             endPoint: .bottom
+        )
+        let innerSpecular = LinearGradient(
+            colors: [
+                colorScheme == .dark ? Color.white.opacity(strong ? 0.14 : 0.08) : Color.white.opacity(strong ? 0.72 : 0.50),
+                Color.clear
+            ],
+            startPoint: .top,
+            endPoint: .center
         )
         return content
             .background {
@@ -690,9 +699,10 @@ private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                     shape.fill(.ultraThinMaterial)
                     shape.fill(
                         colorScheme == .dark
-                            ? Color(white: 0.14).opacity(strong ? 0.44 : 0.28)
-                            : Color.white.opacity(strong ? 0.56 : 0.38)
+                            ? Color(white: 0.14).opacity(strong ? 0.46 : 0.30)
+                            : Color.white.opacity(strong ? 0.62 : 0.42)
                     )
+                    shape.fill(innerSpecular)
                 }
             }
             .overlay {
@@ -705,10 +715,10 @@ private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                 .allowsHitTesting(false)
             }
             .shadow(
-                color: showShadow ? Color.black.opacity(colorScheme == .dark ? 0.40 : 0.07) : .clear,
-                radius: showShadow ? (colorScheme == .dark ? 18 : 12) : 0,
+                color: showShadow ? Color.black.opacity(colorScheme == .dark ? 0.42 : 0.08) : .clear,
+                radius: showShadow ? (colorScheme == .dark ? 20 : 14) : 0,
                 x: 0,
-                y: showShadow ? (colorScheme == .dark ? 8 : 5) : 0
+                y: showShadow ? (colorScheme == .dark ? 9 : 5) : 0
             )
     }
 }
