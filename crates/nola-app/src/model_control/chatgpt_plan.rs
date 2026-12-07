@@ -17,8 +17,8 @@ const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const REVOKE: &str = "https://auth.openai.com/api/accounts/oauth/revoke";
 const JWKS: &str = "https://auth.openai.com/.well-known/jwks.json";
 const ISSUER: &str = "https://auth.openai.com";
-pub(super) const RESOURCE: &str = "https://api.openai.com/v1";
-pub(super) const SOURCE_PREFIX: &str = "chatgpt-plan:";
+pub(crate) const RESOURCE: &str = "https://api.openai.com/v1";
+pub(crate) const SOURCE_PREFIX: &str = "chatgpt-plan:";
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
 const SECRET: &str = "web:chatgpt-plan:v1";
@@ -382,7 +382,7 @@ fn sign_out(store: &Store) -> Result<Value> {
     save(&vault,&account)?;
     Ok(json!({"state":"signed_out","remoteRevoked":confirmed,"models":[]}))
 }
-pub(super) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) {
+pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) {
     let result = match action {
         "status" => status(store),
         "start" => start(store),
@@ -404,7 +404,7 @@ pub(super) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) 
     match result { Ok(result) => (200,result), Err(e) => (400,json!({"error":e})) }
 }
 fn profile_id(source: &str, model: &str) -> String { format!("{source}/{model}") }
-pub(super) fn add_profiles(store: &Store, payload: &mut Value) {
+pub(crate) fn add_profiles(store: &Store, payload: &mut Value) {
     let Ok(account) = read_if_present(store) else { return; };
     if !account.plan_enabled() { return; }
     let Some(profiles) = payload["profiles"].as_array_mut() else { return; };
@@ -418,14 +418,14 @@ pub(super) fn add_profiles(store: &Store, payload: &mut Value) {
         }));
     }
 }
-pub(super) fn is_loopback_host(host: &str) -> bool {
+pub(crate) fn is_loopback_host(host: &str) -> bool {
     !host.is_empty() && !host.bytes().any(|b| b"/?#@\\".contains(&b) || b.is_ascii_whitespace())
         && Url::parse(&format!("http://{host}")).is_ok_and(|url| {
             matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
         })
 }
-pub(super) fn is_plan_reference(s: &str) -> bool { s.starts_with(SOURCE_PREFIX) }
-pub(super) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
+pub(crate) fn is_plan_reference(s: &str) -> bool { s.starts_with(SOURCE_PREFIX) }
+pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
     let _guard = SESSION.lock().map_err(|_| "session_unavailable")?;
     let _account = account_lock(store)?;
     let vault = vault(store)?;

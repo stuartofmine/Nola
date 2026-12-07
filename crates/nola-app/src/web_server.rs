@@ -41,7 +41,7 @@ use nola_modules::{
     recommend_local_models_for_source, reconcile_enabled_plugins, run_engine_setup_with_opt_in,
     search_hub_models, spawn_background_goal_worker, verify_inbound_webhook_token,
     AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager,
-    ModelDownloadPlan, ModulesSuite, RoomRuntime,
+    ModulesSuite, RoomRuntime,
 };
 use nola_store::{EventPage, Store, Vault};
 use nola_tools::{
@@ -49,7 +49,7 @@ use nola_tools::{
     ToolRegistry,
 };
 use nola_types::{
-    new_id, now_ms, sha256_hex, HostCapabilities, MemoryItem, ModelCapabilities, PermissionProfile,
+    new_id, now_ms, sha256_hex, HostCapabilities, MemoryItem, PermissionProfile,
     PluginRecord, Session,
 };
 use serde_json::{json, Value};
@@ -57,14 +57,14 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::config::{
     build_frozen_system_blocks, default_home_dir, load_active_config,
-    resolve_model_route, resolve_vault_path_for_store, save_applied_config, vault_secret_key,
+    resolve_model_route, resolve_vault_path_for_store, save_applied_config,
     ConnectionConfig, DefaultModelSelection, ModelEntry,
 };
 use crate::web_api::{
     build_agent_settings_snapshot, build_dashboard_snapshot, build_model_profiles_response,
     build_workspace_review, canonical_automation_format, conversation_configuration_json,
     conversation_knowledge_key, ensure_host_id, ensure_source_store_epoch,
-    infer_model_capabilities, load_conversation_knowledge, memory_item_to_record_with_store,
+    load_conversation_knowledge, memory_item_to_record_with_store,
     memory_meta_key, ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
     persist_memory_v2_metadata, host_skills, reconstruct_v2_messages,
     session_meta_key,
@@ -77,7 +77,7 @@ pub(crate) use activity::build_conversation_task_projection_items;
 mod attachments;
 mod auth;
 mod chat_sse;
-mod chatgpt_plan;
+pub(super) use crate::model_control::chatgpt_plan;
 mod gateway;
 mod helpers;
 mod interactions;
@@ -4407,438 +4407,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/model-profiles/catalog/replace") => {
-            if let Some(endpoints) = body.arr_any(&["endpoints"]) {
-                let mut cfg = load_active_config(&store);
-                let prev_default = cfg.llm.default_model.clone();
-                let prev_conns_full = cfg.llm.connections.clone();
-                let prev_conns: BTreeMap<_, _> = cfg
-                    .llm
-                    .connections
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.id.clone(),
-                            (c.api_key.clone(), c.api_key_env.clone(), c.provider.clone()),
-                        )
-                    })
-                    .collect();
-                let existing_managed_profile_ids: HashSet<String> = store
-                    .get_kv("web_model_profiles")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|p| {
-                        let has_conn_id = p.str_any(&["connectionId"])
-                            .is_some_and(|s| !s.trim().is_empty());
-                        if has_conn_id {
-                            p.pointer("/endpoint/id")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                let managed_record_ids: HashSet<String> = suite
-                    .list_records::<Value>("model_connection")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|rec| {
-                        let id = rec
-                            .get("id")
-                            .or_else(|| rec.pointer("/connection/id"))
-                            .and_then(|v| v.as_str())?
-                            .to_string();
-                        let src = rec
-                            .get("source")
-                            .or_else(|| rec.pointer("/connection/source"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("custom");
-                        (src != "manual_legacy").then_some(id)
-                    })
-                    .collect();
-                let is_managed_connection = |c: &ConnectionConfig| -> bool {
-                    c.id.starts_with("local:")
-                        || c.provider.as_deref().is_some_and(|p| {
-                            !p.is_empty() && p != "manual_legacy" && p != "openai-compatible"
-                        })
-                        || managed_record_ids.contains(&c.id)
-                        || existing_managed_profile_ids.contains(&c.id)
-                };
-
-                let mut new_conns = Vec::new();
-                let mut new_conn_ids: HashSet<String> = HashSet::new();
-                let mut flattened_profiles = Vec::new();
-                let mut best_default: Option<(i64, String, String)> = None;
-
-                for (ep_idx, ep) in endpoints.iter().enumerate() {
-                    let ep_id = ep.str_any(&["id"])
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id);
-                    new_conn_ids.insert(ep_id.clone());
-                    let ep_name = ep.str_any(&["name"])
-                        .unwrap_or(&ep_id)
-                        .to_string();
-                    let base_url = ep.str_or(&["baseURL", "url"], "")
-                        .to_string();
-                    let wire_proto = ep.str_or(&["wireProtocol", "protocol"], "chat_completions")
-                        .to_string();
-                    let ep_enabled = ep.bool_any(&["enabled"]).unwrap_or(true);
-                    let rust_proto = match wire_proto.as_str() {
-                        "anthropic" => "anthropic",
-                        "siwc_responses" => "siwc_responses",
-                        "responses" | "openai_responses" => "openai_responses",
-                        "gemini" | "google_gemini" => "gemini",
-                        "antigravity_acp" | "antigravity" | "agy_acp" | "agy" => "antigravity_acp",
-                        _ => "openai_chat",
-                    };
-
-                    let mut conn_models = Vec::new();
-                    if let Some(models) = ep.arr_any(&["models"]) {
-                        for (m_idx, m) in models.iter().enumerate() {
-                            let model_name = m.str_or(&["modelName", "modelId"], "")
-                                .to_string();
-                            if model_name.is_empty() {
-                                continue;
-                            }
-                            let prof_id = m.str_any(&["id"])
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| format!("{ep_id}:{model_name}"));
-                            let display_name = m.str_any(&["displayName"])
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(&model_name)
-                                .to_string();
-                            let enabled =
-                                m.bool_any(&["enabled"]).unwrap_or(true);
-                            let priority = m.i64_any(&["priority"]).unwrap_or(50);
-                            let caps: Vec<String> = m.arr_any(&["capabilities"])
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                                        .collect()
-                                })
-                                .unwrap_or_else(|| vec!["chat".into()]);
-                            let params = m.get("parameters").cloned().unwrap_or_else(|| json!({}));
-
-                            if ep_enabled && enabled && caps.iter().any(|c| c == "chat") {
-                                let replace = best_default
-                                    .as_ref()
-                                    .map(|(p, _, _)| priority > *p)
-                                    .unwrap_or(true);
-                                if replace {
-                                    best_default =
-                                        Some((priority, ep_id.clone(), model_name.clone()));
-                                }
-                            }
-
-                            let inferred = infer_model_capabilities(&model_name, None);
-                            let persisted_caps = m
-                                .get("executionCapabilities")
-                                .and_then(|v| v.as_object())
-                                .map(|ec| {
-                                    let reasoning_flag = ec.bool_any(&["reasoning"])
-                                        .unwrap_or(inferred.reasoning);
-                                    let supported_levels = m
-                                        .pointer("/reasoning/efforts")
-                                        .or_else(|| m.pointer("/reasoning/supportedLevels"))
-                                        .and_then(|v| v.as_array())
-                                        .map(|a| {
-                                            a.iter()
-                                                .filter_map(|x| x.as_str().map(ToString::to_string))
-                                                .collect::<Vec<_>>()
-                                        })
-                                        .unwrap_or_else(|| {
-                                            if reasoning_flag {
-                                                vec!["low".into(), "medium".into(), "high".into()]
-                                            } else {
-                                                Vec::new()
-                                            }
-                                        });
-                                    let supports_summary = m
-                                        .pointer("/reasoning/supportsSummary")
-                                        .and_then(|v| v.as_bool())
-                                        .unwrap_or(reasoning_flag);
-                                    ModelCapabilities {
-                                        tool_calls: ec.bool_any(&["toolCalls"])
-                                            .unwrap_or(inferred.tool_calls),
-                                        image_input: ec.bool_any(&["imageInput"])
-                                            .unwrap_or(inferred.image_input),
-                                        native_pdf_input: ec.bool_any(&["nativePdfInput"])
-                                            .unwrap_or(inferred.native_pdf_input),
-                                        reasoning: reasoning_flag,
-                                        sampling_parameters: ec.bool_any(&["samplingParameters"])
-                                            .unwrap_or(inferred.sampling_parameters),
-                                        stream_reasoning: reasoning_flag,
-                                        supported_reasoning_levels: supported_levels,
-                                        supports_reasoning_summary: supports_summary,
-                                    }
-                                });
-                            let reasoning_effort = m
-                                .pointer("/reasoning/defaultPreference")
-                                .or_else(|| m.pointer("/reasoning/defaultEffort"))
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| {
-                                    !s.is_empty()
-                                        && !s.eq_ignore_ascii_case("auto")
-                                        && !s.eq_ignore_ascii_case("default")
-                                })
-                                .map(ToString::to_string);
-                            if ep_enabled && enabled && caps.iter().any(|c| c == "chat") {
-                                conn_models.push(ModelEntry {
-                                    id: model_name.clone(),
-                                    context_window: params.u64_any(&["maxContextLength"])
-                                        .map(|n| n as usize)
-                                        .filter(|&n| n >= 512),
-                                    compact_threshold_tokens: params.u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
-                                        .map(|n| n as usize)
-                                        .filter(|&n| n >= 1_024),
-                                    max_output_tokens: params.u64_any(&["maxOutputTokens"])
-                                        .map(|n| n as usize),
-                                    temperature: params.get("temperature").and_then(|v| v.as_f64()),
-                                    top_p: params
-                                        .get("topP")
-                                        .or_else(|| params.get("top_p"))
-                                        .and_then(|v| v.as_f64()),
-                                    top_k: params.u64_any(&["topK", "top_k"])
-                                        .filter(|&n| n >= 1)
-                                        .and_then(|n| u32::try_from(n).ok()),
-                                    reasoning_effort,
-                                    capabilities: persisted_caps,
-                                });
-                            }
-
-                            flattened_profiles.push(json!({
-                                    "id": prof_id,
-                                    "profile_id": prof_id,
-                                    "provider": "openai-compatible",
-                                    "connectionId": Value::Null,
-                                    "modelId": model_name,
-                                    "modelName": model_name,
-                                    "model_name": model_name,
-                                    "displayName": display_name,
-                                    "display_name": display_name,
-                                    "revision": 2,
-                                    "enabled": enabled,
-                                    "selected": false,
-                                    "priority": priority,
-                                    "order": m_idx,
-                                    "capabilities": caps,
-                                    "executionCapabilities": m.get("executionCapabilities").cloned().unwrap_or_else(|| json!({
-                                        "toolCalls": inferred.tool_calls,
-                                        "imageInput": inferred.image_input,
-                                        "reasoning": inferred.reasoning,
-                                        "samplingParameters": inferred.sampling_parameters,
-                                        "samplingRequiresNoReasoning": false,
-                                        "chatOutputTokenField": "auto"
-                                    })),
-                                    "executionCapabilityStatus": "tools_enabled",
-                                    "reasoning": m.get("reasoning").cloned().unwrap_or_else(|| json!({
-                                        "control": if inferred.reasoning { "automatic" } else { "unsupported" }
-                                    })),
-                                    "parameters": params,
-                                    "protocol": wire_proto,
-                                    "endpoint": {
-                                        "id": ep_id,
-                                        "name": ep_name,
-                                        "url": base_url,
-                                        "baseURL": base_url,
-                                        "protocol": wire_proto,
-                                        "wireProtocol": wire_proto,
-                                        "enabled": ep_enabled,
-                                        "order": ep_idx
-                                    }
-                                }));
-                        }
-                    }
-
-                    let (prev_key, prev_env, prev_provider) = prev_conns
-                        .get(&ep_id)
-                        .cloned()
-                        .unwrap_or((None, None, None));
-                    new_conns.push(ConnectionConfig {
-                        id: ep_id.clone(),
-                        endpoint: base_url,
-                        protocol: Some(rust_proto.into()),
-                        provider: prev_provider,
-                        api_key: prev_key,
-                        api_key_env: prev_env,
-                        models: conn_models,
-                    });
-                    if !ep_name.trim().is_empty() && ep_name != ep_id {
-                        cfg.connection_extras.entry(ep_id.clone()).or_default().name =
-                            Some(ep_name);
-                    }
+            match crate::model_control::remote::replace_remote_catalog(&store, &suite, &body) {
+                Ok(resp) => {
+                    let _ = respond_api_json(req, 200, &resp, crypto_tok);
                 }
-
-                // Preserve managed / imported / local connections not included in legacy editable endpoints
-                // and NEVER delete their Vault secrets!
-                let mut preserved_ids: HashSet<String> = HashSet::new();
-                for old_conn in prev_conns_full {
-                    if !new_conn_ids.contains(&old_conn.id) && is_managed_connection(&old_conn) {
-                        preserved_ids.insert(old_conn.id.clone());
-                        new_conn_ids.insert(old_conn.id.clone());
-                        new_conns.push(old_conn);
-                    }
+                Err((status, payload)) => {
+                    let _ = respond_api_json(req, status, &payload, crypto_tok);
                 }
-
-                if let Some((_, ref def_conn, ref def_model)) = best_default {
-                    cfg.llm.default_model = Some(DefaultModelSelection {
-                        connection: def_conn.clone(),
-                        model: def_model.clone(),
-                    });
-                    for p in &mut flattened_profiles {
-                        let ep_match = p.pointer("/endpoint/id").and_then(|v| v.as_str())
-                            == Some(def_conn.as_str());
-                        let m_match =
-                            p.str_any(&["modelName"]) == Some(def_model.as_str());
-                        if ep_match && m_match {
-                            p["selected"] = json!(true);
-                        }
-                    }
-                } else if let Some(ref prev_def) = prev_default {
-                    if preserved_ids.contains(&prev_def.connection) {
-                        cfg.llm.default_model = Some(prev_def.clone());
-                    } else {
-                        cfg.llm.default_model = None;
-                    }
-                } else {
-                    cfg.llm.default_model = None;
-                }
-                cfg.llm.connections = new_conns;
-                if let Err(e) = save_applied_config(&store, &cfg) {
-                    let _ = respond_api_json(req, 400, &json!({"error": e}), crypto_tok);
-                    return;
-                }
-                // Delete orphaned Vault keys ONLY for removed legacy endpoints (never managed/local ones).
-                if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
-                    for old_id in prev_conns.keys() {
-                        if !new_conn_ids.contains(old_id) {
-                            let _ = vault.delete_secret(&vault_secret_key(old_id));
-                        }
-                    }
-                }
-                let _ = store.set_kv("web_model_profiles", &Value::Array(flattened_profiles));
-            } else if let Some(profiles) = body.get("profiles") {
-                let _ = store.set_kv("web_model_profiles", profiles);
             }
-            let _ = respond_api_json(req, 200, &build_model_profiles_response(&store), crypto_tok);
         }
 
         // --- Local Models (Real Hardware, Engine Probe, Process Lifecycle & Recommendations) ---
         (Method::Get, "/api/local-models") => {
-            let llama_status = probe_engine_status("llama.cpp");
-            let vllm_status = probe_engine_status("vllm");
-            let llama_ready = llama_status.bool_any(&["ready"])
-                .unwrap_or(false);
-            let vllm_ready = vllm_status.bool_any(&["ready"])
-                .unwrap_or(false);
-            let hardware = probe_hardware();
-            let running = LocalModelProcessManager::global().list_running_models();
-            let running_ids: HashSet<String> = running
-                .iter()
-                .filter_map(|r| {
-                    r.str_any(&["id"])
-                        .map(ToString::to_string)
-                })
-                .collect();
-            let cfg = load_active_config(&store);
-            let selected_local_id = cfg
-                .llm
-                .default_model
-                .as_ref()
-                .and_then(|d| d.connection.strip_prefix("local:").map(ToString::to_string));
-            let raw_items: Vec<Value> = suite.list_records("local_model").unwrap_or_default();
-            let mut disk_usage_bytes: u64 = 0;
-            let items: Vec<Value> = raw_items
-                .into_iter()
-                .map(|mut m| {
-                    let id = m.str_or(&["id"], "")
-                        .to_string();
-                    let is_running = running_ids.contains(&id);
-                    let is_selected = selected_local_id.as_deref() == Some(id.as_str());
-                    if let Some(obj) = m.as_object_mut() {
-                        obj.insert("running".into(), json!(is_running));
-                        obj.insert("selected".into(), json!(is_selected));
-                        obj.entry("installed".to_string())
-                            .or_insert_with(|| json!(true));
-                        if !obj.contains_key("runtime") {
-                            if let Some(eng) = obj.get("engine").and_then(|v| v.as_str()) {
-                                obj.insert("runtime".into(), json!(eng));
-                            }
-                        }
-                        let size_bytes = obj
-                            .get("downloadBytes")
-                            .or_else(|| obj.get("size_bytes"))
-                            .and_then(|v| v.as_u64());
-                        if let Some(bytes) = size_bytes {
-                            obj.entry("downloadBytes".to_string())
-                                .or_insert_with(|| json!(bytes));
-                            if obj.get("installed").and_then(|v| v.as_bool()) != Some(false) {
-                                disk_usage_bytes = disk_usage_bytes.saturating_add(bytes);
-                            }
-                        }
-                        obj.entry("deviceCompatible".to_string())
-                            .or_insert_with(|| json!(true));
-                        obj.entry("configurationRevision".to_string())
-                            .or_insert_with(|| json!(1));
-                        obj.entry("minimumContextWindowTokens".to_string())
-                            .or_insert_with(|| json!(2048));
-                        let mut default_params = json!({
-                            "contextTokens": 8192,
-                            "temperature": 0.7,
-                            "topP": 0.9,
-                            "topK": 40,
-                            "minP": 0.05,
-                            "batchSize": 512,
-                            "threads": 4,
-                            "gpuLayers": if matches!(llama_status["backend"].as_str(), Some("cuda" | "vulkan" | "metal")) { Value::Null } else { json!(0) },
-                            "flashAttention": false
-                        });
-                        if let (Some(dp), Some(existing_p)) = (
-                            default_params.as_object_mut(),
-                            obj.get("parameters").and_then(|v| v.as_object()),
-                        ) {
-                            for (k, v) in existing_p {
-                                dp.insert(k.clone(), v.clone());
-                            }
-                        }
-                        obj.insert("parameters".into(), default_params);
-                    }
-                    m
-                })
-                .collect();
-            let mut dl_status = ModelDownloadManager::global().current_status(&store);
-            enrich_download_status_json(&store, &mut dl_status);
-            let acquisition = if dl_status.str_any(&["status"]) == Some("idle") {
-                Value::Null
-            } else {
-                dl_status.clone()
-            };
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "models": items,
-                    "diskUsageBytes": disk_usage_bytes,
-                    "minimumContextWindowTokens": 2048,
-                    "binaryAvailable": llama_ready,
-                    "engineStatus": llama_status,
-                    "runtimes": [
-                        { "id": "llama.cpp", "binaryAvailable": llama_ready },
-                        { "id": "vllm", "binaryAvailable": vllm_ready }
-                    ],
-                    "runningRuntimes": running,
-                    "hardware": hardware,
-                    "acquisition": acquisition,
-                    "downloadStatus": dl_status
-                }),
-                crypto_tok,
-            );
+            let snapshot = crate::model_control::local::list_local_models_snapshot(&store, &suite);
+            let _ = respond_api_json(req, 200, &snapshot, crypto_tok);
         }
         (Method::Get, "/api/local-models/search") => {
             let q = parse_query_str(query, "q")
@@ -4866,100 +4448,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let eng = body.str_or(&["engine"], "llama.cpp");
             let src = body.str_or(&["source"], "huggingface");
             let mirror = body.str_any(&["mirror", "mirror_base"]);
-            let effective_mirror = mirror.or_else(|| {
-                if src.eq_ignore_ascii_case("modelscope") {
-                    Some("https://hf-mirror.com")
-                } else {
-                    None
-                }
-            });
-            let hw = probe_hardware();
-            match search_hub_models(q, eng, effective_mirror) {
-                Ok(results) => {
-                    let resolved_results = if matches!(
-                        eng.to_ascii_lowercase().as_str(),
-                        "llama.cpp" | "llama" | "lmstudio"
-                    ) {
-                        let resolved =
-                            nola_modules::local_models_plugins::resolve_hub_gguf_candidates_with_base(
-                                &results,
-                                effective_mirror,
-                            );
-                        if !resolved.is_empty() {
-                            resolved
-                        } else {
-                            results.clone()
-                        }
-                    } else {
-                        results.clone()
-                    };
-                    let device_label = if hw.bool_any(&["unifiedMemory"]) == Some(true) {
-                        "unified"
-                    } else {
-                        "cpu"
-                    };
-                    let candidates: Vec<Value> = resolved_results
-                            .iter()
-                            .map(|item| {
-                                let repo = item.str_or(&["repository", "id"], "")
-                                    .to_string();
-                                let download_bytes = item.u64_any(&["downloadBytes"])
-                                    .unwrap_or(0);
-                                let est_mem = item.u64_any(&["estimatedMemoryBytes"])
-                                    .unwrap_or(download_bytes);
-                                let ctx_tokens = item.u64_any(&["contextTokens"])
-                                    .unwrap_or(32_768);
-                                let mut plan = item
-                                    .get("plan")
-                                    .filter(|v| v.is_object())
-                                    .cloned()
-                                    .unwrap_or_else(|| json!({}));
-                                if let Some(pobj) = plan.as_object_mut() {
-                                    pobj.entry("engine".to_string()).or_insert_with(|| json!(eng));
-                                    pobj.entry("source".to_string()).or_insert_with(|| json!(src));
-                                    pobj.entry("repository".to_string()).or_insert_with(|| json!(repo));
-                                    pobj.entry("device".to_string()).or_insert_with(|| json!(device_label));
-                                    if let Some(variant) = item.str_any(&["variant"]) {
-                                        pobj.entry("variant".to_string()).or_insert_with(|| json!(variant));
-                                    }
-                                }
-                                let mut cand = item.clone();
-                                if let Some(obj) = cand.as_object_mut() {
-                                    obj.entry("repository".to_string()).or_insert_with(|| json!(repo));
-                                    obj.entry("source".to_string()).or_insert_with(|| json!(src));
-                                    obj.entry("revision".to_string()).or_insert_with(|| json!("main"));
-                                    obj.entry("downloadBytes".to_string()).or_insert_with(|| json!(download_bytes));
-                                    obj.entry("estimatedMemoryBytes".to_string()).or_insert_with(|| json!(est_mem));
-                                    obj.entry("contextTokens".to_string()).or_insert_with(|| json!(ctx_tokens));
-                                    obj.insert("plan".into(), plan);
-                                }
-                                cand
-                            })
-                            .collect();
-                    let rec_source = if results
-                        .iter()
-                        .any(|r| r.bool_any(&["offlineFallback"]) == Some(false))
-                    {
-                        "hub"
-                    } else {
-                        "mixed"
-                    };
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "query": q,
-                            "engine": eng,
-                            "source": src,
-                            "hardware": hw,
-                            "candidates": candidates,
-                            "recommendationSource": rec_source,
-                            "results": results,
-                            "models": results
-                        }),
-                        crypto_tok,
-                    );
+            match crate::model_control::local::search_local_models_response(q, eng, src, mirror) {
+                Ok(payload) => {
+                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
                 }
                 Err(e) => {
                     let _ =
@@ -5037,134 +4528,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/local-models/install-plan") => {
-            let eng = body
-                .get("engine")
-                .or_else(|| body.pointer("/plan/engine"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("llama.cpp")
-                .to_string();
-            let source = body
-                .get("source")
-                .or_else(|| body.pointer("/plan/source"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("huggingface")
-                .to_ascii_lowercase();
-            let repo = body
-                .get("repository")
-                .or_else(|| body.pointer("/plan/repository"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let first_file = body
-                .pointer("/plan/files/0")
-                .or_else(|| body.pointer("/files/0"));
-            let file_name = first_file
-                .and_then(|f| {
-                    f.str_any(&["filename", "name", "path"])
-                })
-                .or_else(|| {
-                    body.pointer("/plan/variant")
-                        .or_else(|| body.get("variant"))
-                        .and_then(|v| v.as_str())
-                })
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let url = body.val_any(&["url", "downloadUrl", "download_url"])
-                .or_else(|| body.pointer("/plan/url"))
-                .or_else(|| first_file.and_then(|f| f.get("url")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| build_local_model_download_url(&source, &repo, file_name.as_deref()));
-            let Some(download_url) = url else {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"ok": false, "error": "missing_download_url"}),
-                    crypto_tok,
-                );
-                return;
-            };
-            let model_name = body
-                .get("name")
-                .or_else(|| body.pointer("/plan/name"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| file_name.clone())
-                .or_else(|| (!repo.is_empty()).then(|| repo.clone()))
-                .unwrap_or_else(|| format!("model-{}", &new_id()[..8]));
-            let requested_dest = body.str_any(&["dest_path", "destPath"]);
-            let _ = fs::create_dir_all(managed_local_models_dir());
-            let dest_path = confined_local_model_dest_path_scoped(
-                requested_dest,
-                Some(source.as_str()),
-                (!repo.is_empty()).then_some(repo.as_str()),
-                &model_name,
-            )
-                .display()
-                .to_string();
-            let expected_bytes = body.val_any(&["expected_bytes", "expectedBytes", "totalBytes"])
-                .or_else(|| first_file.and_then(|f| f.get("bytes")))
-                .and_then(|v| v.as_u64());
-            let sha256 = body
-                .get("sha256")
-                .or_else(|| first_file.and_then(|f| f.get("sha256")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let quantization = body
-                .get("quantization")
-                .or_else(|| body.pointer("/plan/quantization"))
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            let plan = ModelDownloadPlan {
-                id: body.str_any(&["id", "downloadId"])
-                    .map(ToString::to_string),
-                name: model_name,
-                engine: eng,
-                url: download_url,
-                dest_path,
-                sha256,
-                quantization,
-                expected_bytes,
-            };
-            match ModelDownloadManager::global().start_download(&store, plan) {
-                Ok(dl_state) => {
-                    let _ = store.set_kv(
-                        "local_model_download_meta",
-                        &json!({
-                            "id": dl_state.download_id,
-                            "repository": repo,
-                            "source": source
-                        }),
-                    );
-                    let mut job = serde_json::to_value(&dl_state).unwrap_or_else(|_| json!({}));
-                    if let Some(obj) = job.as_object_mut() {
-                        obj.insert("id".into(), json!(dl_state.download_id));
-                        obj.insert("repository".into(), json!(repo));
-                        obj.insert("source".into(), json!(source));
-                        if obj.get("totalBytes").is_none()
-                            || obj.get("totalBytes") == Some(&Value::Null)
-                        {
-                            obj.insert("totalBytes".into(), json!(expected_bytes.unwrap_or(0)));
-                        }
-                    }
-                    let _ =
-                        respond_api_json(req, 200, &json!({"ok": true, "job": job}), crypto_tok);
+            match crate::model_control::local::start_local_model_install_plan(&store, &body) {
+                Ok(payload) => {
+                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
                 }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                Err((status, payload)) => {
+                    let _ = respond_api_json(req, status, &payload, crypto_tok);
                 }
             }
         }
@@ -5253,102 +4622,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/local-models/")
                     .trim_end_matches("/start"),
             );
-            let rec = suite.get_record::<Value>("local_model", &id).ok().flatten();
-            let engine = body.str_any(&["engine"])
-                .or_else(|| {
-                    rec.as_ref()
-                        .and_then(|r| r.str_any(&["engine"]))
-                })
-                .unwrap_or("llama.cpp");
-            let model_path = body.str_any(&["model_path", "path"])
-                .or_else(|| {
-                    rec.as_ref()
-                        .and_then(|r| r.str_any(&["path"]))
-                })
-                .unwrap_or("");
-            if body.bool_any(&["stopOthers", "stop_others"]).unwrap_or(false) {
-                for entry in LocalModelProcessManager::global().list_running_models() {
-                    if let Some(other_id) = entry.str_any(&["id"]) {
-                        if other_id != id {
-                            let _ = LocalModelProcessManager::global().stop_local_model(other_id);
-                        }
-                    }
+            match crate::model_control::local::start_local_model(&suite, &id, &body) {
+                Ok(payload) => {
+                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
                 }
-            }
-            let port_num = match body.get("port") {
-                None => {
-                    let busy_internal = LocalModelProcessManager::global().list_running_models().iter()
-                        .any(|entry| entry["port"] == 8081 && entry["id"] != id);
-                    let busy_external = !busy_internal
-                        && std::net::TcpListener::bind(("127.0.0.1", 8081)).is_err();
-                    if busy_internal || busy_external {
-                        match std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|socket| socket.local_addr()) {
-                            Ok(address) => address.port(),
-                            Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); return; }
-                        }
-                    } else { 8081 }
-                }
-                Some(value) => match value.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port > 0) {
-                    Some(port) => port,
-                    None => { reply_err(req, 400, "invalid_port", crypto_tok); return; }
-                }
-            };
-            let mut extra_args: Vec<String> = body.arr_any(&["extra_args", "args"])
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let saved_params = body
-                .get("parameters")
-                .filter(|v| v.is_object())
-                .or_else(|| {
-                    rec.as_ref()
-                        .and_then(|r| r.get("parameters"))
-                        .filter(|v| v.is_object())
-                });
-            if let Some(params) = saved_params {
-                if engine.eq_ignore_ascii_case("llama.cpp") || engine.eq_ignore_ascii_case("llama")
-                {
-                    let param_args = LocalModelProcessManager::llama_server_args_from_parameters(
-                        params,
-                        &extra_args,
-                    );
-                    extra_args.extend(param_args);
-                } else if engine.eq_ignore_ascii_case("vllm") && !extra_args.iter().any(|a| a == "--max-model-len" || a.starts_with("--max-model-len=")) {
-                    if let Some(window) = params["contextTokens"].as_u64().filter(|n| *n > 0) {
-                        extra_args.extend(["--max-model-len".into(), window.to_string()]);
-                    }
-                }
-            }
-            // Match the catalog's starter context instead of letting llama.cpp
-            // allocate the model's full native context for a new installation.
-            if matches!(engine.to_ascii_lowercase().as_str(), "llama.cpp" | "llama-server" | "llama") {
-                let defaults = LocalModelProcessManager::llama_server_args_from_parameters(
-                    &json!({"contextTokens": 8192}),
-                    &extra_args,
-                );
-                extra_args.extend(defaults);
-            }
-            match LocalModelProcessManager::global().start_local_model(
-                &id,
-                engine,
-                model_path,
-                port_num,
-                &extra_args,
-            ) {
-                Ok(started) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "runtime": started}),
-                        crypto_tok,
-                    );
-                }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                Err((status, payload)) => {
+                    let _ = respond_api_json(req, status, &payload, crypto_tok);
                 }
             }
         }
@@ -5373,89 +4652,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/local-models/")
                     .trim_end_matches("/select"),
             );
-            let running = LocalModelProcessManager::global().list_running_models();
-            let run_ep = running
-                .iter()
-                .find(|r| r.str_any(&["id"]) == Some(id.as_str()))
-                .and_then(|r| r.str_any(&["endpoint"]))
-                .map(|ep| format!("{}/v1", ep.trim_end_matches('/')));
-            let rec = suite.get_record::<Value>("local_model", &id).ok().flatten();
-            let preferred = rec.as_ref().and_then(|r| r["name"].as_str()).unwrap_or(&id);
-            let (endpoint, model_name) = if body["waitReady"] == true {
-                match LocalModelProcessManager::global().wait_for_served_model(
-                    &id, preferred, std::time::Duration::from_secs(90)
-                ) {
-                    Ok(route) => route,
-                    Err(error) => {
-                        let _ = respond_api_json(req, 503, &json!({"error":error}), crypto_tok);
-                        return;
-                    }
+            match crate::model_control::local::select_local_model(&store, &suite, &id, &body) {
+                Ok(payload) => {
+                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
                 }
-            } else {
-                let endpoint = body.str_any(&["endpoint"])
-                    .map(str::to_owned).or(run_ep).unwrap_or_else(|| "http://127.0.0.1:8081/v1".into());
-                (endpoint, preferred.to_owned())
-            };
-            let conn_id = format!("local:{id}");
-            let saved_params = rec.as_ref().and_then(|r| r.get("parameters"));
-            let mut cfg = load_active_config(&store);
-            if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
-                existing.endpoint = endpoint;
-                if let Some(m) = existing.models.iter_mut().find(|m| m.id == model_name) {
-                    apply_local_parameters_to_model_entry(m, saved_params);
-                } else {
-                    let mut entry = ModelEntry {
-                        id: model_name.clone(),
-                        context_window: None,
-                        compact_threshold_tokens: None,
-                        max_output_tokens: None,
-                        temperature: None,
-                        top_p: None,
-                        top_k: None,
-                        reasoning_effort: None,
-                        capabilities: None,
-                    };
-                    apply_local_parameters_to_model_entry(&mut entry, saved_params);
-                    existing.models.push(entry);
+                Err((status, payload)) => {
+                    let _ = respond_api_json(req, status, &payload, crypto_tok);
                 }
-            } else {
-                let mut entry = ModelEntry {
-                    id: model_name.clone(),
-                    context_window: None,
-                    compact_threshold_tokens: None,
-                    max_output_tokens: None,
-                    temperature: None,
-                    top_p: None,
-                    top_k: None,
-                    reasoning_effort: None,
-                    capabilities: None,
-                };
-                apply_local_parameters_to_model_entry(&mut entry, saved_params);
-                cfg.llm.connections.push(ConnectionConfig {
-                    id: conn_id.clone(),
-                    endpoint,
-                    protocol: Some("chat_completions".into()),
-                    provider: Some("local".into()),
-                    api_key: None,
-                    api_key_env: None,
-                    models: vec![entry],
-                });
             }
-            cfg.llm.default_model = Some(DefaultModelSelection {
-                connection: conn_id,
-                model: model_name,
-            });
-            if let Err(error) = save_applied_config(&store, &cfg) {
-                let _ = respond_api_json(req, 500, &json!({"error":error}), crypto_tok);
-                return;
-            }
-            sync_web_model_profiles_cache(&store);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "selectedId": id, "profiles": build_model_profiles_response(&store)}),
-                crypto_tok,
-            );
         }
         (Method::Post, p) | (Method::Patch, p)
             if p.starts_with("/api/local-models/") && p.ends_with("/configuration") =>
@@ -5464,9 +4668,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/local-models/")
                     .trim_end_matches("/configuration"),
             );
-            match update_local_model_configuration(&suite, &id, &body) {
+            match crate::model_control::local::update_local_model_configuration(
+                &store, &suite, &id, &body,
+            ) {
                 Ok(updated) => {
-                    sync_local_model_config_to_applied_config(&store, &id, &updated);
                     let _ = respond_api_json(
                         req,
                         200,
@@ -5628,48 +4833,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let selected_id = body.str_any(&["selected_model_id"])
                     .map(ToString::to_string);
                 let mut cfg = load_active_config(&store);
-                if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
-                    let normalized_enabled: Vec<String> = enabled_ids
-                        .iter()
-                        .map(|key| {
-                            key.split_once(':')
-                                .map(|(_, m)| m)
-                                .unwrap_or(key.as_str())
-                                .to_string()
-                        })
-                        .filter(|m| !m.is_empty())
-                        .collect();
-                    if body.get("enabled_model_ids").is_some() {
-                        conn.models.retain(|m| normalized_enabled.contains(&m.id));
-                    }
-                    for model_id in &normalized_enabled {
-                        if !conn.models.iter().any(|m| m.id == *model_id) {
-                            conn.models.push(ModelEntry {
-                                id: model_id.clone(),
-                                context_window: None,
-                                compact_threshold_tokens: None,
-                                max_output_tokens: None,
-                                temperature: None,
-                                top_p: None,
-                                top_k: None,
-                                reasoning_effort: None,
-                                capabilities: None,
-                            });
-                        }
-                    }
-                    if let Some(sel) = selected_id {
-                        let model_id = sel.split_once(':').map(|(_, m)| m).unwrap_or(sel.as_str());
-                        if !model_id.is_empty() && conn.models.iter().any(|m| m.id == model_id) {
-                            cfg.llm.default_model = Some(DefaultModelSelection {
-                                connection: conn_id.to_string(),
-                                model: model_id.to_string(),
-                            });
-                        }
-                    } else if cfg.llm.default_model.as_ref().is_some_and(|d| {
-                        d.connection == conn_id && !conn.models.iter().any(|m| m.id == d.model)
-                    }) {
-                        cfg.llm.default_model = None;
-                    }
+                if crate::model_control::remote::apply_connection_model_selection(
+                    &mut cfg,
+                    conn_id,
+                    &enabled_ids,
+                    body.get("enabled_model_ids").is_some(),
+                    selected_id.as_deref(),
+                    false,
+                ) {
                     let _ = save_applied_config(&store, &cfg);
                 }
                 let _ = store.set_kv(
@@ -5820,31 +4991,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/model-endpoints/")
                     .trim_end_matches("/credential"),
             );
-            let action = body.str_or(&["action"], "")
-                .trim();
-            let api_key = body.str_any(&["apiKey", "api_key", "secret"])
+            let action = body.str_or(&["action"], "").trim();
+            let api_key = body
+                .str_any(&["apiKey", "api_key", "secret"])
                 .map(|s| s.trim().to_string());
-            let mut cfg = load_active_config(&store);
-            if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
-                conn.api_key_env = None;
-                if action == "clear" {
-                    conn.api_key = None;
-                } else {
-                    conn.api_key = api_key.filter(|s| !s.is_empty());
+            match crate::model_control::remote::update_endpoint_credential(
+                &store, &ep_id, action, api_key,
+            ) {
+                Ok(payload) => reply_ok(req, &payload, crypto_tok),
+                Err((status, payload)) => {
+                    let _ = respond_api_json(req, status, &payload, crypto_tok);
                 }
-                if let Some(extras) = cfg.connection_extras.get_mut(&ep_id) {
-                    extras.credential_ref = None;
-                }
-                if let Err(e) = save_applied_config(&store, &cfg) {
-                    let _ = respond_api_json(req, 500, &json!({"error": e}), crypto_tok);
-                } else {
-                    bump_endpoint_credential_revision(&store, &ep_id);
-                    let payload = build_endpoint_credential_response(&store, &ep_id)
-                        .unwrap_or_else(|| json!({"ok": true, "endpointID": ep_id}));
-                    reply_ok(req, &payload, crypto_tok);
-                }
-            } else {
-                reply_err(req, 404, "endpoint_not_found", crypto_tok);
             }
         }
         (Method::Delete, p)
@@ -5854,30 +5011,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/model-endpoints/")
                     .trim_end_matches("/credential"),
             );
-            let mut cfg = load_active_config(&store);
-            if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
-                conn.api_key = None;
-                conn.api_key_env = None;
-                if let Some(extras) = cfg.connection_extras.get_mut(&ep_id) {
-                    extras.credential_ref = None;
-                }
-                let _ = save_applied_config(&store, &cfg);
-                bump_endpoint_credential_revision(&store, &ep_id);
-            }
-            let payload = build_endpoint_credential_response(&store, &ep_id).unwrap_or_else(|| {
-                json!({
-                    "ok": true,
-                    "endpointID": ep_id,
-                    "endpointId": ep_id,
-                    "baseURL": "",
-                    "wireProtocol": "chat_completions",
-                    "hasCredential": false,
-                    "credentialRevision": 1,
-                    "expectedRevisions": { &ep_id: 1 },
-                    "configured": false,
-                    "hasApiKey": false
-                })
-            });
+            let payload = crate::model_control::remote::clear_endpoint_credential(&store, &ep_id);
             reply_ok(req, &payload, crypto_tok);
         }
         (Method::Post, p) | (Method::Patch, p)
@@ -5887,83 +5021,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/model-endpoints/")
                     .trim_end_matches("/configuration"),
             );
-            let new_name = body.str_any(&["name"])
-                .map(ToString::to_string);
-            let new_enabled = body.bool_any(&["enabled"]);
-            let new_url = body.str_any(&["baseURL", "url"])
-                .map(ToString::to_string);
-            let new_proto = body.str_any(&["wireProtocol", "protocol"])
-                .map(ToString::to_string);
-            let mut cfg = load_active_config(&store);
-            if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
-                if let Some(ref url) = new_url {
-                    conn.endpoint = url.clone();
-                }
-                if let Some(ref proto) = new_proto {
-                    conn.protocol = Some(match proto.as_str() {
-                        "anthropic" => "anthropic".into(),
-                        "siwc_responses" => "siwc_responses".into(),
-                        "responses" | "openai_responses" => "openai_responses".into(),
-                        "gemini" | "google_gemini" => "gemini".into(),
-                        _ => "openai_chat".into(),
-                    });
-                }
-                if let Some(ref name) = new_name {
-                    cfg.connection_extras
-                        .entry(ep_id.clone())
-                        .or_default()
-                        .name = (!name.trim().is_empty()).then(|| name.trim().to_string());
-                }
-                if new_enabled == Some(false)
-                    && cfg
-                        .llm
-                        .default_model
-                        .as_ref()
-                        .is_some_and(|d| d.connection == ep_id)
-                {
-                    cfg.llm.default_model = None;
-                }
-                let _ = save_applied_config(&store, &cfg);
-            }
-            if let Ok(Some(Value::Array(mut profiles))) = store.get_kv("web_model_profiles") {
-                let mut changed = false;
-                for p_val in &mut profiles {
-                    if p_val.pointer("/endpoint/id").and_then(|v| v.as_str())
-                        == Some(ep_id.as_str())
-                    {
-                        changed = true;
-                        if let Some(ep_obj) =
-                            p_val.get_mut("endpoint").and_then(|v| v.as_object_mut())
-                        {
-                            if let Some(ref n) = new_name {
-                                ep_obj.insert("name".into(), json!(n));
-                            }
-                            if let Some(en) = new_enabled {
-                                ep_obj.insert("enabled".into(), json!(en));
-                            }
-                            if let Some(ref url) = new_url {
-                                ep_obj.insert("baseURL".into(), json!(url));
-                                ep_obj.insert("url".into(), json!(url));
-                            }
-                            if let Some(ref proto) = new_proto {
-                                ep_obj.insert("wireProtocol".into(), json!(proto));
-                                ep_obj.insert("protocol".into(), json!(proto));
-                            }
-                        }
-                        if let Some(p_obj) = p_val.as_object_mut() {
-                            if let Some(ref proto) = new_proto {
-                                p_obj.insert("protocol".into(), json!(proto));
-                            }
-                            let rev = p_obj.i64_any(&["revision"]).unwrap_or(1);
-                            p_obj.insert("revision".into(), json!(rev + 1));
-                        }
-                    }
-                }
-                if changed {
-                    let _ = store.set_kv("web_model_profiles", &Value::Array(profiles));
-                }
-            }
-            let _ = respond_api_json(req, 200, &build_model_profiles_response(&store), crypto_tok);
+            let payload =
+                crate::model_control::remote::update_endpoint_configuration(&store, &ep_id, &body);
+            let _ = respond_api_json(req, 200, &payload, crypto_tok);
         }
         (Method::Get, "/api/model-gateway/clients") => {
             let clients = store

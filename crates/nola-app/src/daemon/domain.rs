@@ -2046,38 +2046,16 @@ pub(super) fn dispatch_domain_command(
             } else {
                 selected_id.clone()
             };
-            if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
-                for key in &enabled_ids {
-                    let mid = key.split_once(':').map(|(_, m)| m).unwrap_or(key.as_str());
-                    if !mid.is_empty() && !conn.models.iter().any(|m| m.id == mid) {
-                        conn.models.push(crate::config::ModelEntry {
-                            id: mid.to_string(),
-                            context_window: None,
-                            compact_threshold_tokens: None,
-                            max_output_tokens: None,
-                            temperature: None,
-                            top_p: None,
-                            top_k: None,
-                            reasoning_effort: None,
-                            capabilities: None,
-                        });
-                    }
-                }
-                if let Some(ref sel) = selected_id.as_ref().or_else(|| {
-                    if cfg.llm.default_model.is_none() {
-                        auto_selected_id.as_ref()
-                    } else {
-                        None
-                    }
-                }) {
-                    let mid = sel.split_once(':').map(|(_, m)| m).unwrap_or(sel.as_str());
-                    if !mid.is_empty() {
-                        cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
-                            connection: conn_id.to_string(),
-                            model: mid.to_string(),
-                        });
-                    }
-                }
+            let prune_disabled =
+                input.get("enabled_model_ids").is_some() || input.get("models").is_some();
+            if crate::model_control::remote::apply_connection_model_selection(
+                &mut cfg,
+                conn_id,
+                &enabled_ids,
+                prune_disabled,
+                selected_id.as_deref(),
+                true,
+            ) {
                 crate::config::save_applied_config(store, &cfg)
                     .map_err(|e| ("storage_error", e))?;
             }

@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
+use crate::config::vault_secret_key;
 use crate::test_support::test_model_entry;
 
 fn test_web_server_state(
@@ -2966,8 +2967,9 @@ fn local_models_cas_404_409_and_clean_installation_delete() {
     let suite = ModulesSuite::new(store.clone(), dir.path().to_path_buf(), None);
 
     // 1. Missing model returns 404 (never resurrects deleted models)
-    let (status, err) = update_local_model_configuration(&suite, "missing-m", &json!({"name": "X"}))
-        .unwrap_err();
+    let (status, err) =
+        update_local_model_configuration(&store, &suite, "missing-m", &json!({"name": "X"}))
+            .unwrap_err();
     assert_eq!(status, 404);
     assert_eq!(err["error"], "not_found");
     assert!(suite
@@ -2996,6 +2998,7 @@ fn local_models_cas_404_409_and_clean_installation_delete() {
 
     // 3. CAS mismatch returns 409 conflict without mutating
     let (status_409, conflict) = update_local_model_configuration(
+        &store,
         &suite,
         "m-qwen",
         &json!({"expectedRevision": 2, "name": "Stale"}),
@@ -3007,6 +3010,7 @@ fn local_models_cas_404_409_and_clean_installation_delete() {
 
     // 4. Matching expectedRevision succeeds and increments revision
     let updated = update_local_model_configuration(
+        &store,
         &suite,
         "m-qwen",
         &json!({"expectedRevision": 3, "name": "Qwen-Updated"}),
