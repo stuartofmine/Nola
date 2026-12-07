@@ -426,12 +426,13 @@ nonisolated final class AppleModelCatalogTransport: NSObject, URLSessionDataDele
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             finish(.failure(URLError(.badServerResponse)))
             return
         }
-        guard response.expectedContentLength <= Int64(limit) else {
+        let maxBytes = (200..<300).contains(http.statusCode) ? limit : 64 * 1024
+        guard response.expectedContentLength <= Int64(maxBytes) else {
             completionHandler(.cancel)
             finish(.failure(URLError(.dataLengthExceedsMaximum)))
             return
@@ -558,8 +559,10 @@ nonisolated enum AppleModelCatalogDiscovery {
         }
         let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let basePath = path.isEmpty ? "" : "/" + path
-        if wireProtocol == "anthropic", path != "v1", !path.hasSuffix("/v1") {
-            components.path = basePath + "/v1/models"
+        if path.isEmpty {
+            components.path = "/v1/models"
+        } else if path.hasSuffix("/models") {
+            components.path = basePath
         } else {
             components.path = basePath + "/models"
         }
@@ -589,7 +592,7 @@ nonisolated enum AppleModelCatalogDiscovery {
             throw DiscoveryError.responseTooLarge(data.count)
         }
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let models = object["data"] as? [[String: Any]] else {
+              let models = (object["data"] as? [[String: Any]]) ?? (object["models"] as? [[String: Any]]) else {
             throw DiscoveryError.invalidPayload
         }
         #if canImport(NolaCore)
@@ -829,10 +832,31 @@ nonisolated enum AppleModelCatalogDiscovery {
     }
 
     static func discover(endpoint: String, wireProtocol: String, secret: String) async throws -> [Model] {
-        let request = try request(endpoint: endpoint, wireProtocol: wireProtocol, secret: secret)
+        let primaryRequest = try request(endpoint: endpoint, wireProtocol: wireProtocol, secret: secret)
         do {
-            let (data, response) = try await AppleModelCatalogTransport.fetch(request)
-            var models = try parse(data: data, response: response)
+            let (data, response) = try await AppleModelCatalogTransport.fetch(primaryRequest)
+            var models: [Model]
+            do {
+                models = try parse(data: data, response: response)
+            } catch DiscoveryError.httpStatus(404, _) {
+                // Retry with `/v1/models` if a custom base path returned 404 on `/models`.
+                if let url = primaryRequest.url,
+                   var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                   !components.path.contains("/v1/models"),
+                   components.path.hasSuffix("/models") {
+                    components.path = String(components.path.dropLast("/models".count)) + "/v1/models"
+                    if let fallbackURL = components.url {
+                        var fallbackRequest = primaryRequest
+                        fallbackRequest.url = fallbackURL
+                        let (fbData, fbResponse) = try await AppleModelCatalogTransport.fetch(fallbackRequest)
+                        models = try parse(data: fbData, response: fbResponse)
+                    } else {
+                        throw DiscoveryError.httpStatus(404, nil)
+                    }
+                } else {
+                    throw DiscoveryError.httpStatus(404, nil)
+                }
+            }
             if wireProtocol != "anthropic",
                !models.isEmpty,
                models.contains(where: { $0.reasoningLevels.isEmpty || $0.outputLimit == nil || $0.toolCalls == nil }),
@@ -844,7 +868,7 @@ nonisolated enum AppleModelCatalogDiscovery {
             return models
         } catch {
             if String(describing: error).localizedCaseInsensitiveContains("local network prohibited") {
-                let host = request.url?.host ?? endpoint
+                let host = primaryRequest.url?.host ?? endpoint
                 throw DiscoveryError.localNetworkProhibited(host)
             }
             throw error
