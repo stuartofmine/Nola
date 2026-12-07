@@ -208,13 +208,16 @@
         discardCatalog();
         await reload();
     }
-    async function saveCatalog() {
-        if (busy || !catalogDirty || dirty || catalogError) return;
-        busy = true; selectionError = ''; catalogWarning = '';
-        const stagedKeys = { ...pendingCredentials };
+    async function saveCatalog(candidate = draftCatalog, stagedKeys = { ...pendingCredentials }): Promise<string | null> {
+        if (busy) return t($locale, 'models.saving');
+        if (dirty) return t($locale, 'remote.unsaved_changes');
+        if (!catalogDraftDirty(savedCatalog, candidate)) return null;
+        const validation = catalogDraftValidationError(candidate);
+        if (validation) return modelValidationText($locale, validation);
+        busy = true; selectionError = ''; catalogWarning = ''; selectionNotice = '';
         try {
             const result = await api<{ profiles: RemoteProfile[]; credentialCleanupPending?: boolean }>('/api/model-profiles/catalog/replace', {
-                method: 'POST', body: JSON.stringify(catalogReplacement(savedCatalog, draftCatalog)),
+                method: 'POST', body: JSON.stringify(catalogReplacement(savedCatalog, candidate)),
             });
             savedCatalog = copyRemoteCatalog(result.profiles);
             draftCatalog = copyRemoteCatalog(result.profiles);
@@ -239,8 +242,22 @@
             if (credSaveFailed) catalogWarning = 'remote.credential_save_failed';
             else if (result.credentialCleanupPending) catalogWarning = 'remote.credential_cleanup_pending';
             else selectionNotice = t($locale, 'remote.saved');
-        } catch (cause) { selectionError = errorMessage(cause); }
+            return null;
+        } catch (cause) { return modelValidationText($locale, errorMessage(cause)); }
         finally { busy = false; }
+    }
+    async function createModel(profile: RemoteProfile, apiKey?: string): Promise<string | null> {
+        const next = [...draftCatalog, profile];
+        expandedEndpoints = { ...expandedEndpoints, [profile.endpoint.id]: true };
+        if (!catalogDirty) return saveCatalog(next, apiKey ? { [profile.endpoint.id]: apiKey } : {});
+        selectionNotice = '';
+        draftCatalog = next;
+        if (apiKey) pendingCredentials = { ...pendingCredentials, [profile.endpoint.id]: apiKey };
+        return null;
+    }
+    async function submitCatalog() {
+        const failure = await saveCatalog();
+        if (failure) selectionError = failure;
     }
     const beforeUnload = workspaceBeforeUnload(() => dirty || catalogDirty);
 </script>
@@ -254,12 +271,7 @@
         credentialGenerations = { ...credentialGenerations, [endpointID]: (credentialGenerations[endpointID] ?? 0) + 1 };
         const next = { ...discoveredModels }; delete next[endpointID]; discoveredModels = next;
     }} />
-<CreateRemoteModel bind:this={creation} profiles={draftCatalog} onStage={(profile, apiKey) => {
-    selectionNotice = '';
-    draftCatalog = [...draftCatalog, profile];
-    expandedEndpoints = { ...expandedEndpoints, [profile.endpoint.id]: true };
-    if (apiKey) pendingCredentials = { ...pendingCredentials, [profile.endpoint.id]: apiKey };
-}} />
+<CreateRemoteModel bind:this={creation} profiles={draftCatalog} stageOnly={catalogDirty} onCreate={createModel} />
 {#if selectionError}<div class="notice error" role="alert">{modelValidationText($locale, selectionError)} <button type="button" disabled={busy} onclick={reloadCatalog}>{t($locale, 'models.reload')}</button></div>{/if}
 {#if catalogDirty && catalogError}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
 {#if selectionNotice}<p role="status">{selectionNotice}</p>{/if}
@@ -327,6 +339,8 @@
                 </div>{/if}
             </div>
             {#each group.models as model (model.id)}
+                {@const canTest = !catalogDirty && model.enabled && model.endpoint.enabled && model.capabilities.includes('chat')
+                    && savedCatalog.some(saved => saved.id === model.id && saved.enabled && saved.endpoint.enabled)}
                 <article class="model">
                     <div class="row between"><div class="identity"><h2>{model.displayName || model.modelName}</h2><p class="muted">{model.modelName}</p></div><div class="actions wide-actions">
                         {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat')}
@@ -335,6 +349,9 @@
                             {:else}
                                 <button type="button" class="use-default-btn" disabled={busy} onclick={() => setModelAsDefault(model)}>{t($locale, 'remote.set_default')}</button>
                             {/if}
+                        {/if}
+                        {#if canTest}
+                            <a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)}>{t($locale, 'modelTest.title')}</a>
                         {/if}
                         <button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={() => edit(model)} disabled={busy}>{t($locale, 'models.configure')}…</button>
                         {#if model.provider === 'openai-compatible'}
@@ -345,6 +362,7 @@
                             <button type="button" class="danger" aria-label={t($locale, 'remote.delete_model')} disabled={busy || members.length <= 1} onclick={() => mutateCatalog('delete_model', model.id, model.displayName || model.modelName)}>{t($locale, 'remote.delete_model')}</button>
                         {/if}
                     </div><details class="compact-actions" use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
+                        {#if canTest}<a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)} onclick={event => closeMenu(event.currentTarget)}>{t($locale, 'modelTest.title')}</a>{/if}
                         {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat') && primaryModelId !== model.id}
                             <button type="button" onclick={event => { closeMenu(event.currentTarget); setModelAsDefault(model); }} disabled={busy}>{t($locale, 'remote.set_default')}</button>
                         {/if}
@@ -378,7 +396,7 @@
         <span class="sticky-save-label" role="status">{t($locale, 'remote.unsaved_changes')}</span>
         <div class="sticky-save-actions">
             <button type="button" class="danger" disabled={busy} onclick={confirmDiscardCatalog}>{t($locale, 'models.discard')}</button>
-            <button type="button" class="primary" disabled={busy || !!catalogError} onclick={saveCatalog}>{t($locale, busy ? 'models.saving' : 'models.save')}</button>
+            <button type="button" class="primary" disabled={busy || !!catalogError} onclick={submitCatalog}>{t($locale, busy ? 'models.saving' : 'models.save')}</button>
         </div>
     </div>
 {/if}

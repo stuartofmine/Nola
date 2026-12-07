@@ -14,7 +14,7 @@
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
-    let { profiles, onStage }: { profiles: RemoteProfile[]; onStage: (profile: RemoteProfile, apiKey?: string) => void } = $props();
+    let { profiles, stageOnly, onCreate }: { profiles: RemoteProfile[]; stageOnly: boolean; onCreate: (profile: RemoteProfile, apiKey?: string) => Promise<string | null> } = $props();
     let dialog: HTMLDialogElement;
     let confirmation: ConfirmationHandle;
     let endpointId = $state('');
@@ -34,6 +34,12 @@
     let advancedOpen = $state(false);
     let opened = $state(false);
     let baseline = $state('');
+    let saving = $state(false);
+    let submitError = $state('');
+    const suggestedEndpointName = $derived.by(() => {
+        if (!validEndpointURL(baseURL)) return '';
+        return new URL(baseURL.trim()).host;
+    });
     function draftSnapshot() {
         return JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, capabilities, executionCapabilities]);
     }
@@ -50,6 +56,11 @@
     ] as const;
     const activePreset = $derived(providerPresets.find(preset => preset.id !== 'custom' && preset.baseURL === baseURL.trim() && preset.wireProtocol === wireProtocol)?.id ?? 'custom');
     function applyPreset(preset: typeof providerPresets[number]) {
+        submitError = '';
+        if (activePreset !== preset.id) {
+            apiKey = '';
+            showApiKey = false;
+        }
         if (preset.id === 'custom') {
             endpointName = '';
             baseURL = '';
@@ -67,7 +78,6 @@
     );
     const apiKeyInvalid = $derived(!endpointId && Boolean(apiKey.trim()) && !isValidCredentialToken(apiKey));
     const validationErrorKey = $derived.by(() => {
-        if (!endpointId && !endpointName.trim()) return 'remote.validation_endpoint_name';
         if (!endpointId && !validEndpointURL(baseURL)) return 'remote.validation_url';
         if (apiKeyInvalid) return 'credential.invalidToken';
         if (!modelName.trim()) return 'remote.validation_model_id';
@@ -94,51 +104,60 @@
         modelName = initialModelName; displayName = ''; priority = 50; temperature = null; topP = null; topK = null; capabilities = ['chat'];
         executionCapabilities = importExecutionCapabilities();
         advancedOpen = false;
+        submitError = '';
         baseline = draftSnapshot();
         opened = true;
         void tick().then(() => {
             if (!opened || !dialog?.isConnected || dialog.open) return;
             dialog.showModal();
-            dialog.querySelector<HTMLInputElement>(initialEndpointName ? 'input[type=url]' : 'input:not(:disabled)')?.focus({preventScroll: true});
+            dialog.querySelector<HTMLInputElement>(endpointId ? 'input[data-model-id]' : 'input[type=url]')?.focus({preventScroll: true});
         });
     }
     async function close(event?: Event) {
         event?.preventDefault();
+        if (saving) return;
         if (dirty
             && !await confirmation.ask({ title: t($locale, 'remote.discard_title'), description: t($locale, 'remote.discard_body'),
                 confirmLabel: t($locale, 'models.discard'), cancelLabel: t($locale, 'models.continueEditing'), destructive: true })) return;
         apiKey = '';
         dialog.close(); opened = false;
     }
-    function save(event: SubmitEvent) {
+    async function save(event: SubmitEvent) {
         event.preventDefault();
+        if (saving) return;
+        submitError = '';
         if (!valid) {
             if (priorityInvalid) advancedOpen = true;
             return;
         }
         const existingEndpoint = profiles.find(profile => profile.endpoint.id === endpointId)?.endpoint;
         const endpoint = existingEndpoint ? { ...existingEndpoint } : {
-            id: newSourceId(), name: endpointName.trim(), baseURL: baseURL.trim(), wireProtocol,
+            id: newSourceId(), name: endpointName.trim() || suggestedEndpointName, baseURL: baseURL.trim(), wireProtocol,
             enabled: true, order: new Set(profiles.map(profile => profile.endpoint.id)).size,
         };
         const trimmedKey = !endpointId ? apiKey.trim() : '';
-        onStage({ id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
+        const profile: RemoteProfile = { id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
             modelName: modelName.trim(), revision: 0, enabled: true, selected: false, priority, endpoint,
             order: profiles.filter(profile => profile.endpoint.id === endpoint.id).length,
             capabilities: [...capabilities], executionCapabilities: { ...executionCapabilities }, reasoning: null,
             parameters: { temperature, topP, topK, maxOutputTokens: 16384,
-                presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' } }, trimmedKey || undefined);
-        apiKey = '';
-        dialog.close(); opened = false;
+                presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' } };
+        saving = true;
+        try {
+            const failure = await onCreate(profile, trimmedKey || undefined);
+            if (failure) { submitError = failure; return; }
+            apiKey = '';
+            dialog.close(); opened = false;
+        } finally { saving = false; }
     }
 </script>
 
 <svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return; if (dirty) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
-    <form onsubmit={save}>
-        <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
-        <div class="fields">
+    <form onsubmit={save} aria-busy={saving}>
+        <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
+        <div class="fields" inert={saving}>
             {#if !endpointId}
                 <div class="presets" role="group" aria-label={t($locale, 'remote.presets')}>
                     <span class="presets-label">{t($locale, 'remote.presets')}</span>
@@ -146,8 +165,8 @@
                         <button type="button" class="preset-chip" aria-pressed={activePreset === preset.id} onclick={() => applyPreset(preset)}>{preset.label || t($locale, 'remote.preset.custom')}</button>
                     {/each}
                 </div>
-                <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" required /></label>
                 <label>{t($locale, 'remote.base_url')}<input type="url" bind:value={baseURL} placeholder="https://api.example.com/v1" required /></label>
+                <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={providerPresets.find(p => p.id === activePreset)?.modelHint || ''} required /></label>
                 <label>
                     {t($locale, 'remote.api_key_optional')}
                     <div class="secret-input-row">
@@ -164,22 +183,24 @@
                         </button>
                     </div>
                 </label>
-            {:else}<p class="muted">{endpointName} · {baseURL}</p>{/if}
-            <label>{t($locale, 'remote.model_id')}<input bind:value={modelName} maxlength="512" placeholder={providerPresets.find(p => p.id === activePreset)?.modelHint || ''} required /></label>
-            <label>{t($locale, 'remote.display_name')}<input bind:value={displayName} maxlength="512" placeholder={modelName} /></label>
-            <div class="uses"><span>{t($locale, 'remote.capabilities_hint')}</span>{#each uses as use}<label><input type="checkbox" value={use} bind:group={capabilities} />{t($locale, `remote.capability.${use}`)}</label>{/each}</div>
-            <div class="uses"><span>{t($locale, 'remote.execution_capabilities_hint')}</span>
-                <label><input type="checkbox" bind:checked={executionCapabilities.toolCalls} />{t($locale, 'remote.execution.tool_calls')}</label>
-                <label><input type="checkbox" bind:checked={executionCapabilities.imageInput} />{t($locale, 'remote.execution.image_input')}</label>
-                <label><input type="checkbox" bind:checked={executionCapabilities.reasoning} />{t($locale, 'remote.execution.reasoning')}</label>
-                <label><input type="checkbox" bind:checked={executionCapabilities.samplingParameters} />{t($locale, 'remote.execution.sampling')}</label>
-            </div>
-            <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
+            {:else}<p class="muted">{endpointName} · {baseURL}</p>
+            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={providerPresets.find(p => p.id === activePreset)?.modelHint || ''} required /></label>
+            {/if}
             <details class="disclosure" bind:open={advancedOpen}>
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="advanced-fields">
+                    <label>{t($locale, 'remote.display_name')}<input bind:value={displayName} maxlength="512" placeholder={modelName} /></label>
+                    <div class="uses"><span>{t($locale, 'remote.capabilities_hint')}</span>{#each uses as use}<label><input type="checkbox" value={use} bind:group={capabilities} />{t($locale, `remote.capability.${use}`)}</label>{/each}</div>
+                    <div class="uses"><span>{t($locale, 'remote.execution_capabilities_hint')}</span>
+                        <label><input type="checkbox" bind:checked={executionCapabilities.toolCalls} />{t($locale, 'remote.execution.tool_calls')}</label>
+                        <label><input type="checkbox" bind:checked={executionCapabilities.imageInput} />{t($locale, 'remote.execution.image_input')}</label>
+                        <label><input type="checkbox" bind:checked={executionCapabilities.reasoning} />{t($locale, 'remote.execution.reasoning')}</label>
+                        <label><input type="checkbox" bind:checked={executionCapabilities.samplingParameters} />{t($locale, 'remote.execution.sampling')}</label>
+                    </div>
+                    <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
                     {#if !endpointId}
-                        <label>{t($locale, 'remote.protocol')}<select bind:value={wireProtocol}><option value="chat_completions">Chat Completions</option><option value="responses">Responses</option><option value="siwc_responses">ChatGPT Responses (SIWC)</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Google Gemini</option></select></label>
+                        <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" placeholder={suggestedEndpointName} /></label>
+                        <label>{t($locale, 'remote.protocol')}<select bind:value={wireProtocol}><option value="chat_completions">Chat Completions</option><option value="responses">Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Google Gemini</option></select></label>
                     {/if}
                     <label>{t($locale, 'models.temperature')}<input type="number" value={temperature == null ? '' : temperature} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={event => { const raw = event.currentTarget.value; temperature = raw === '' ? null : event.currentTarget.valueAsNumber; if (raw !== '' && !executionCapabilities.samplingParameters) executionCapabilities.samplingParameters = true; }} min="0" max="2" step="any" /></label>
                     <label>{t($locale, 'modelDisplay.topP')}<input type="number" value={topP == null ? '' : topP} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={event => { const raw = event.currentTarget.value; topP = raw === '' ? null : event.currentTarget.valueAsNumber; if (raw !== '' && !executionCapabilities.samplingParameters) executionCapabilities.samplingParameters = true; }} min="0" max="1" step="any" /></label>
@@ -197,8 +218,9 @@
                 </div>
             </details>
         </div>
-        {#if validationErrorKey && opened}<p class="validation-hint" role="status">{t($locale, validationErrorKey)}</p>{/if}
-        <div class="actions"><button type="button" onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={!valid}>{t($locale, 'remote.stage_changes')}</button></div>
+        {#if submitError}<p class="validation-hint" role="alert">{submitError}</p>
+        {:else if validationErrorKey && opened}<p class="validation-hint" role="status">{t($locale, validationErrorKey)}</p>{/if}
+        <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : stageOnly ? 'remote.stage_changes' : 'remote.add_model')}</button></div>
     </form>
 </dialog>
-<style>dialog{overflow:hidden}dialog form{display:flex;flex-direction:column;gap:16px;max-height:calc(100dvh - 96px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px}header h2{margin:0}.close{display:grid;place-items:center;width:44px;min-height:44px;padding:0;border-color:transparent;background:transparent}header,.actions,form>.validation-hint{flex:none}.fields{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border:0;padding:0;margin:0}.secret-input-row{display:flex;align-items:center;gap:8px}.secret-input-row input{flex:1;min-width:0}.toggle-secret-btn{flex:none;white-space:nowrap}.validation-hint{margin:0;color:var(--warning);font-size:12.5px;overflow-wrap:anywhere}.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets-label{flex-basis:100%;font-size:12px;color:var(--muted)}.preset-chip{min-height:34px;padding:4px 10px;font-size:12.5px;border-radius:999px;background:var(--choice-bg);border-color:var(--choice-border)}.preset-chip[aria-pressed='true']{background:var(--primary-bg);border-color:var(--primary-border);color:var(--on-primary);font-weight:600}.advanced-fields{display:grid;gap:12px;padding-top:10px}.uses{display:flex;flex-wrap:wrap;gap:8px 12px;font-size:12px}.uses span{flex-basis:100%;color:var(--muted)}.uses label{display:flex;align-items:center;gap:5px}.uses input{width:auto}.muted{color:var(--muted);overflow-wrap:anywhere}</style>
+<style>dialog{overflow:hidden}dialog form{display:flex;flex-direction:column;gap:16px;max-height:calc(100dvh - 96px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px}header h2{margin:0}.close{display:grid;place-items:center;width:44px;min-height:44px;padding:0;border-color:transparent;background:transparent}header,.actions,form>.validation-hint{flex:none}.fields{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border:0;padding:2px;margin:0;min-inline-size:0}.secret-input-row{display:flex;align-items:center;gap:8px}.secret-input-row input{flex:1;min-width:0}.toggle-secret-btn{flex:none;white-space:nowrap}.validation-hint{margin:0;color:var(--warning);font-size:12.5px;overflow-wrap:anywhere}.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets-label{flex-basis:100%;font-size:12px;color:var(--muted)}.preset-chip{min-height:34px;padding:4px 10px;font-size:12.5px;border-radius:999px;background:var(--choice-bg);border-color:var(--choice-border)}.preset-chip[aria-pressed='true']{background:var(--primary-bg);border-color:var(--primary-border);color:var(--on-primary);font-weight:600}.advanced-fields{display:grid;gap:12px;padding-top:10px}.uses{display:flex;flex-wrap:wrap;gap:8px 12px;font-size:12px}.uses span{flex-basis:100%;color:var(--muted)}.uses label{display:flex;align-items:center;gap:5px}.uses input{width:auto}.muted{color:var(--muted);overflow-wrap:anywhere}</style>

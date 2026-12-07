@@ -480,6 +480,11 @@ impl LlmClient {
         let cancel = call_params.cancel.as_ref();
         check_cancelled(cancel)?;
 
+        let plan = route.connection_id.starts_with("chatgpt-plan:");
+        if plan && route.protocol != ModelProtocol::OpenAiResponses {
+            return Err(LlmError::Wire("Invalid ChatGPT plan protocol".into()));
+        }
+        let stream = stream || plan;
         let adapter = adapter_for(route.protocol);
         let runtime = transport::runtime()?;
         let mut last_err = None;

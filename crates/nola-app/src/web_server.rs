@@ -38,7 +38,7 @@ use nola_modules::{
     built_in_role_templates, check_for_update, index_data_source,
     install_plugin_package, list_data_source_usage,
     list_harness_plugins, parse_inbound_webhook_payload, probe_engine_status, probe_hardware,
-    recommend_local_models, reconcile_enabled_plugins, run_engine_setup_with_opt_in,
+    recommend_local_models_for_source, reconcile_enabled_plugins, run_engine_setup_with_opt_in,
     search_hub_models, spawn_background_goal_worker, verify_inbound_webhook_token,
     AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager,
     ModelDownloadPlan, ModulesSuite, RoomRuntime,
@@ -77,6 +77,7 @@ pub(crate) use activity::build_conversation_task_projection_items;
 mod attachments;
 mod auth;
 mod chat_sse;
+mod chatgpt_plan;
 mod gateway;
 mod helpers;
 mod interactions;
@@ -793,6 +794,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         || header_value(&req, "authorization").is_some();
     let local_trust =
         !tailcat.ingress && compute_local_trust(loopback, env_token_override, raw_path, has_explicit_auth);
+    let plan_local_trust = local_trust && header_value(&req, "host")
+        .is_some_and(chatgpt_plan::is_loopback_host);
     if !local_trust && path.starts_with("/api/") && !is_public_api && !req_authenticated {
         let _ = respond_json(req, 401, &json!({"error": "unauthorized"}));
         return;
@@ -4106,6 +4109,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 body,
                 crypto_tok_owned,
                 paired_mobile,
+                plan_local_trust,
             );
         }
         (Method::Get, p)
@@ -4299,7 +4303,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Models & Local Model Runtime ---
         (Method::Get, "/api/models") | (Method::Get, "/api/model-profiles") => {
-            let _ = respond_api_json(req, 200, &build_model_profiles_response(&store), crypto_tok);
+            let mut payload = build_model_profiles_response(&store);
+            if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
+            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+        }
+        (Method::Get, "/api/chatgpt-plan/status") | (Method::Post, "/api/chatgpt-plan/start")
+        | (Method::Post, "/api/chatgpt-plan/cancel") | (Method::Post, "/api/chatgpt-plan/disconnect")
+        | (Method::Post, "/api/chatgpt-plan/refresh-models") => {
+            if !plan_local_trust {
+                reply_err(req, 403, "chatgpt_plan_local_only", crypto_tok);
+                return;
+            }
+            let action = path.trim_start_matches("/api/chatgpt-plan/");
+            let (status, payload) = chatgpt_plan::handle(&store, action, &body);
+            let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Post, "/api/models/config") | (Method::Post, "/api/model-profiles") => {
             let mut cfg = load_active_config(&store);
@@ -4748,7 +4765,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             "minP": 0.05,
                             "batchSize": 512,
                             "threads": 4,
-                            "gpuLayers": 0,
+                            "gpuLayers": if matches!(llama_status["backend"].as_str(), Some("cuda" | "vulkan" | "metal")) { Value::Null } else { json!(0) },
                             "flashAttention": false
                         });
                         if let (Some(dp), Some(existing_p)) = (
@@ -5095,12 +5112,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/local-models/recommend") => {
-            let hw = body
+            let mut hw = body
                 .get("hardware")
                 .filter(|v| v.is_object())
                 .cloned()
                 .unwrap_or_else(probe_hardware);
-            let mut rec = recommend_local_models(&hw);
+            hw["llamaBackend"] = probe_engine_status("llama.cpp")["backend"].clone();
+            let mut rec = recommend_local_models_for_source(
+                &hw, body.str_or(&["source"], "huggingface"),
+            );
             let q_filter = body.str_or(&["query"], "")
                 .trim()
                 .to_ascii_lowercase();
@@ -5212,6 +5232,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         extra_args.extend(["--max-model-len".into(), window.to_string()]);
                     }
                 }
+            }
+            // Match the catalog's starter context instead of letting llama.cpp
+            // allocate the model's full native context for a new installation.
+            if matches!(engine.to_ascii_lowercase().as_str(), "llama.cpp" | "llama-server" | "llama") {
+                let defaults = LocalModelProcessManager::llama_server_args_from_parameters(
+                    &json!({"contextTokens": 8192}),
+                    &extra_args,
+                );
+                extra_args.extend(defaults);
             }
             match LocalModelProcessManager::global().start_local_model(
                 &id,
