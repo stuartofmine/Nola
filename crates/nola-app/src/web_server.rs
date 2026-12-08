@@ -2863,6 +2863,162 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crypto_tok,
             );
         }
+        (Method::Get, "/api/orchestration/runs") => {
+            let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(&store);
+            reply_ok(req, &json!({"ok": true, "runs": runs}), crypto_tok);
+        }
+        (Method::Post, "/api/orchestration/runs") => {
+            let title = body
+                .str_or(&["title"], "External Agent Orchestration")
+                .to_string();
+            let conversation_id = body
+                .str_non_empty(&["conversation_id", "conversationId"])
+                .map(ToString::to_string);
+            let merge_policy =
+                crate::orchestrator::MergePolicy::parse(body.str_any(&["merge_policy", "mergePolicy"]));
+            let Some(raw_items) = body.arr_any(&["items", "work_items", "workItems"]) else {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({"ok": false, "error": "missing_work_items"}),
+                    crypto_tok,
+                );
+                return;
+            };
+            let specs: Result<Vec<crate::orchestrator::WorkItemSpec>, _> = raw_items
+                .iter()
+                .map(|v| serde_json::from_value(v.clone()))
+                .collect();
+            match specs {
+                Ok(specs) => match crate::orchestrator::ExternalAgentOrchestrator::global()
+                    .create_and_start_run(
+                        &store,
+                        title,
+                        conversation_id,
+                        suite.workspace_root.clone(),
+                        merge_policy,
+                        specs,
+                    ) {
+                    Ok((run, items)) => {
+                        let _ = respond_api_json(
+                            req,
+                            200,
+                            &json!({"ok": true, "run": run, "work_items": items}),
+                            crypto_tok,
+                        );
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(
+                            req,
+                            400,
+                            &json!({"ok": false, "error": e}),
+                            crypto_tok,
+                        );
+                    }
+                },
+                Err(e) => {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({"ok": false, "error": format!("invalid work items: {e}")}),
+                        crypto_tok,
+                    );
+                }
+            }
+        }
+        (Method::Get, p) if p.starts_with("/api/orchestration/runs/") && !p.ends_with("/cancel") => {
+            let run_id = percent_decode_path(p.trim_start_matches("/api/orchestration/runs/"));
+            match crate::orchestrator::ExternalAgentOrchestrator::global()
+                .get_run_detail(&store, &run_id)
+            {
+                Some(detail) => reply_ok(req, &detail, crypto_tok),
+                None => reply_err(req, 404, "orchestration_run_not_found", crypto_tok),
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/orchestration/runs/") && p.ends_with("/cancel") => {
+            let run_id = percent_decode_path(
+                p.trim_start_matches("/api/orchestration/runs/")
+                    .trim_end_matches("/cancel"),
+            );
+            match crate::orchestrator::ExternalAgentOrchestrator::global()
+                .cancel_run(&store, &run_id)
+            {
+                Ok(res) => reply_ok(req, &res, crypto_tok),
+                Err(e) => {
+                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/followup") => {
+            let work_id = percent_decode_path(
+                p.trim_start_matches("/api/orchestration/work/")
+                    .trim_end_matches("/followup"),
+            );
+            let prompt = body.str_or(&["prompt", "message"], "");
+            if prompt.trim().is_empty() {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({"ok": false, "error": "missing_prompt"}),
+                    crypto_tok,
+                );
+                return;
+            }
+            match crate::orchestrator::ExternalAgentOrchestrator::global()
+                .send_followup(&store, &work_id, prompt)
+            {
+                Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Get, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/diff") => {
+            let work_id = percent_decode_path(
+                p.trim_start_matches("/api/orchestration/work/")
+                    .trim_end_matches("/diff"),
+            );
+            match crate::orchestrator::ExternalAgentOrchestrator::global()
+                .inspect_work_diff(&store, &work_id)
+            {
+                Ok(report) => reply_ok(
+                    req,
+                    &serde_json::to_value(&report).unwrap_or(Value::Null),
+                    crypto_tok,
+                ),
+                Err(e) => {
+                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/merge") => {
+            let work_id = percent_decode_path(
+                p.trim_start_matches("/api/orchestration/work/")
+                    .trim_end_matches("/merge"),
+            );
+            match crate::orchestrator::ExternalAgentOrchestrator::global()
+                .merge_work_branch(&store, &work_id)
+            {
+                Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
+                Err(e) => {
+                    let _ = respond_api_json(req, 409, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/discard") => {
+            let work_id = percent_decode_path(
+                p.trim_start_matches("/api/orchestration/work/")
+                    .trim_end_matches("/discard"),
+            );
+            match crate::orchestrator::ExternalAgentOrchestrator::global()
+                .discard_work_branch(&store, &work_id)
+            {
+                Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") =>
         {
