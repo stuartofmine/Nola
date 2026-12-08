@@ -6,6 +6,8 @@
 
 ![通知中心与防骚扰策略桌面端原型](figures/notification-redesign-desktop-prototype.png)
 
+![移动端活动与结果（数据 + 动作一体化）及通知设置原型](figures/notification-redesign-mobile-prototype.png)
+
 ---
 
 ## 1. 现状问题诊断

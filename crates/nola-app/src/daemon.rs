@@ -1465,6 +1465,20 @@ pub fn dispatch_command(
                 .storage_err()?;
             Ok(json!({"ok": true, "focus": focus}))
         }
+        "orchestration_merge" => {
+            let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
+            match crate::orchestrator::ExternalAgentOrchestrator::global().merge_work_branch(store, work_id) {
+                Ok(item) => Ok(json!({"ok": true, "work_item": item})),
+                Err(e) => Err(("orchestration_error", e)),
+            }
+        }
+        "orchestration_discard" => {
+            let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
+            match crate::orchestrator::ExternalAgentOrchestrator::global().discard_work_branch(store, work_id) {
+                Ok(item) => Ok(json!({"ok": true, "work_item": item})),
+                Err(e) => Err(("orchestration_error", e)),
+            }
+        }
         "conversation_control_patch" => {
             let conv_id = args.req_str_non_empty(&["conversation_id", "session_id", "id"], "invalid_params", "missing conversation_id")?;
             let patch = args.get("patch").unwrap_or(args);
@@ -2419,6 +2433,170 @@ pub fn dispatch_command(
                         "goal", "goal", section, action_kind, &title, &summary, status,
                         needs_resp, false, 0, 0, created_ms, updated_ms,
                     ));
+                }
+            }
+
+            // 6. Multi-agent orchestration work items (ready_to_merge / running / failed) with inline actions.
+            let include_orchestration = source_filter.is_none_or(|src| {
+                src.eq_ignore_ascii_case("agent")
+                    || src.eq_ignore_ascii_case("background")
+                    || src.eq_ignore_ascii_case("orchestration")
+            });
+            if include_orchestration {
+                let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store);
+                for run in runs {
+                    let conv_id = run.str_or(&["conversation_id"], "");
+                    let run_title = run.str_or(&["title"], "Orchestration");
+                    let items = run
+                        .get("work_items")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    for wi in items {
+                        let wid = wi.str_or(&["id"], "");
+                        if wid.is_empty() {
+                            continue;
+                        }
+                        let st = wi.str_or(&["status"], "").to_ascii_lowercase();
+                        let (status, section, action_kind, needs_resp, tier, actions) = match st.as_str() {
+                            "ready_to_merge" => (
+                                "waiting",
+                                "attention",
+                                "merge_branch",
+                                true,
+                                "actionable",
+                                json!([
+                                    {"id": "merge_branch", "style": "primary", "target_id": wid},
+                                    {"id": "discard_branch", "style": "destructive", "target_id": wid},
+                                    {"id": "open_conversation", "style": "secondary", "target_id": conv_id}
+                                ]),
+                            ),
+                            "running" | "verifying" => (
+                                "running",
+                                "running",
+                                "inspect",
+                                false,
+                                "digest",
+                                json!([{"id": "open_conversation", "style": "secondary", "target_id": conv_id}]),
+                            ),
+                            "failed" => (
+                                "failed",
+                                "attention",
+                                "retry",
+                                true,
+                                "actionable",
+                                json!([{"id": "open_conversation", "style": "primary", "target_id": conv_id}]),
+                            ),
+                            _ => continue,
+                        };
+                        if needs_response_filter == Some(true) && !needs_resp {
+                            continue;
+                        }
+                        if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                            continue;
+                        }
+                        let wi_title = wi.str_or(&["title"], run_title);
+                        let branch = wi.str_non_empty(&["branch"]);
+                        let backend = wi.str_or(&["backend"], "nola");
+                        let summary = wi
+                            .str_non_empty(&["error", "summary"])
+                            .map(|s| clean_summary(s, 160))
+                            .unwrap_or_else(|| match branch {
+                                Some(b) => format!("{backend} · {b}"),
+                                None => backend.to_string(),
+                            });
+                        if !matches_query(wi_title, &summary, wid) {
+                            continue;
+                        }
+                        let updated_ms = wi.i64_any(&["updated_at_ms"]).unwrap_or_else(now_ms);
+                        let mut item = make_entry(
+                            &format!("orch:{wid}"),
+                            &format!("orch-{wid}"),
+                            conv_id,
+                            "",
+                            "agent",
+                            "orchestration",
+                            section,
+                            action_kind,
+                            wi_title,
+                            &summary,
+                            status,
+                            needs_resp,
+                            status == "running",
+                            0,
+                            0,
+                            updated_ms,
+                            updated_ms,
+                        );
+                        item["work_id"] = json!(wid);
+                        item["backend"] = json!(backend);
+                        item["tier"] = json!(tier);
+                        if let Some(b) = branch {
+                            item["branch"] = json!(b);
+                        }
+                        item["actions"] = actions;
+                        entries.push(item);
+                    }
+                }
+            }
+
+            // 7. Unread Core notifications (9-locale rendered, strict allowlist, no health/holiday spam).
+            let include_notifications = source_filter.is_none_or(|src| {
+                src.eq_ignore_ascii_case("notification")
+                    || src.eq_ignore_ascii_case("attention")
+                    || src.eq_ignore_ascii_case("background")
+            });
+            if include_notifications {
+                let req_locale = pick_str(&[input, args], &["locale"]);
+                let (notifs, _) = nola_modules::list_notifications(store, req_locale, true, None, 30)
+                    .unwrap_or_default();
+                for n in notifs {
+                    let (section, status, needs_resp, tier_str) = match n.tier {
+                        nola_modules::NotificationTier::Critical => ("attention", "waiting", true, "critical"),
+                        nola_modules::NotificationTier::Actionable => ("attention", "waiting", true, "actionable"),
+                        nola_modules::NotificationTier::Digest | nola_modules::NotificationTier::Silent => {
+                            ("outcome", "completed", false, "digest")
+                        }
+                    };
+                    if needs_response_filter == Some(true) && !needs_resp {
+                        continue;
+                    }
+                    if section_filter.is_some_and(|sec| !sec.eq_ignore_ascii_case(section)) {
+                        continue;
+                    }
+                    if !matches_query(&n.title, &n.body, &n.id) {
+                        continue;
+                    }
+                    let conv_id = n.conversation_id.as_deref().unwrap_or("");
+                    let mut actions = Vec::new();
+                    if !conv_id.is_empty() {
+                        actions.push(json!({"id": "open_conversation", "style": "primary", "target_id": conv_id}));
+                    }
+                    actions.push(json!({"id": "mark_read", "style": "secondary", "target_id": n.id}));
+                    let mut item = make_entry(
+                        &format!("notif:{}", n.id),
+                        &format!("notif-{}", n.id),
+                        conv_id,
+                        "",
+                        "notification",
+                        "notification",
+                        section,
+                        if needs_resp { "reply" } else { "open" },
+                        &n.title,
+                        &n.body,
+                        status,
+                        needs_resp,
+                        false,
+                        0,
+                        0,
+                        n.created_at_ms,
+                        n.updated_at_ms,
+                    );
+                    item["notification_id"] = json!(n.id);
+                    item["count"] = json!(n.count);
+                    item["tier"] = json!(tier_str);
+                    item["actions"] = Value::Array(actions);
+                    entries.push(item);
                 }
             }
 

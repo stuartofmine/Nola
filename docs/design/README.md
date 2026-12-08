@@ -17,7 +17,7 @@
 | 主题 | 桌面端原型 | 移动端原型 | 对应规范 |
 | --- | --- | --- | --- |
 | **统一 Agent（专家 × 执行引擎）与多代理编排** | [agent-orchestration-desktop-prototype.png](shared/figures/agent-orchestration-desktop-prototype.png) | [agent-orchestration-mobile-prototype.png](shared/figures/agent-orchestration-mobile-prototype.png) | [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md) |
-| **通知系统重设计（Core 收口 / 9 语言 / 防骚扰）** | [notification-redesign-desktop-prototype.png](shared/figures/notification-redesign-desktop-prototype.png) | — | [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md) |
+| **通知系统重设计（Core 收口 / 9 语言 / 数据+动作一体）** | [notification-redesign-desktop-prototype.png](shared/figures/notification-redesign-desktop-prototype.png) | [notification-redesign-mobile-prototype.png](shared/figures/notification-redesign-mobile-prototype.png) | [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md) |
 | **回复归属与外部代理用量（浅色）** | [reply-attribution-desktop-prototype.png](shared/figures/reply-attribution-desktop-prototype.png) | [reply-attribution-mobile-prototype.png](shared/figures/reply-attribution-mobile-prototype.png) | [回复归属与外部代理设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md) |
 | **Liquid Glass 深色桌面界面** | [liquid-glass-dark-desktop-prototype.png](shared/figures/liquid-glass-dark-desktop-prototype.png) | — | [视觉系统与组件规范](shared/DESIGN_SYSTEM.md) |
 | **活动中心（Activity Center）** | [activity-desktop-prototype.jpg](shared/figures/activity-desktop-prototype.jpg) | [activity-mobile-prototype.jpg](shared/figures/activity-mobile-prototype.jpg) | [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md) |
