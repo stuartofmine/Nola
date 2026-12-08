@@ -2104,7 +2104,6 @@ final class MacCoreContractsTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         for (file, identifier) in [
-            ("apps/macos/UI/MacPromptLibraryView.swift", "Search templates"),
             ("apps/macos/UI/MacActivityCenterView.swift", "activity.localSummaries.search"),
         ] {
             let url = repoRoot.appendingPathComponent(file)

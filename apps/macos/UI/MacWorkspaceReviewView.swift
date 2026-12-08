@@ -39,6 +39,7 @@ struct MacWorkspaceSnapshotToken: Equatable {
 
 struct MacWorkspaceReviewView: View {
     let route: MacWorkspaceReviewRoute
+    @Environment(\.macActivityApplicationClient) private var activityClient
 
     @State private var activePath: String
     @State private var snapshotGeneration: UInt64 = 0
@@ -305,9 +306,10 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func loadOrchestrationRuns() async {
+        let client = activityClient
         let loaded: [MacOrchestrationRun] = await Task.detached {
             guard let data = try? JSONSerialization.data(withJSONObject: ["type": "orchestration_list"]),
-                  let raw = try? MacApplicationServiceClient.shared.execute(commandData: data),
+                  let raw = try? client.executeRawCommand(data),
                   let decoded = try? JSONDecoder().decode(MacOrchestrationListPayload.self, from: raw) else {
                 return []
             }
@@ -319,9 +321,10 @@ struct MacWorkspaceReviewView: View {
     private func runOrchestrationCommand(_ type: String, key: String, value: String) async {
         orchestrationBusyID = value
         defer { orchestrationBusyID = nil }
+        let client = activityClient
         await Task.detached {
             guard let data = try? JSONSerialization.data(withJSONObject: ["type": type, key: value]) else { return }
-            _ = try? MacApplicationServiceClient.shared.execute(commandData: data)
+            _ = try? client.executeRawCommand(data)
         }.value
         await loadSnapshot()
         await loadOrchestrationRuns()

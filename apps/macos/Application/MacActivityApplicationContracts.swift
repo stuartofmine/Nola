@@ -8,6 +8,11 @@ import SwiftUI
 nonisolated protocol MacActivityApplicationClient: Sendable {
     func listActivity(_ query: AppleActivityQuery) throws -> AppleActivityPage
     func activityDetail(_ entry: AppleActivityEntry) throws -> AppleActivityDetail?
+    func executeRawCommand(_ data: Data) throws -> Data
+}
+
+extension MacActivityApplicationClient {
+    nonisolated func executeRawCommand(_ data: Data) throws -> Data { Data() }
 }
 
 extension MacApplicationPort: MacActivityApplicationClient {}
