@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Host execution backend discovery and usage/quota probing for CLI, Web, and native clients.
 use nola_modules::local_models_plugins::find_binary_on_path;
+use nola_types::{
+    is_supported_external_agent, ExternalAgentId, ExternalAgentSpec, SUPPORTED_EXTERNAL_AGENTS,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,41 +12,32 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE_CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Canonical execution-backend catalog owned by Rust Core so all 5 platforms
-/// render identical runtime choices without hardcoding backend lists.
+fn resolve_agent_binary(spec: &ExternalAgentSpec) -> Option<PathBuf> {
+    spec.binary_env_override
+        .and_then(|env_key| std::env::var(env_key).ok())
+        .and_then(|p| find_binary_on_path(&p))
+        .or_else(|| find_binary_on_path(spec.binary_name))
+}
+
+/// Canonical execution-backend catalog owned by Rust Core (`nola_types::SUPPORTED_EXTERNAL_AGENTS`)
+/// so all 5 platforms render identical runtime choices without hardcoding backend lists.
 pub fn execution_backend_catalog() -> Vec<Value> {
-    vec![
-        json!({
-            "id": "nola",
-            "display_name": "Nola",
-            "kind": "builtin",
-            "installed": true
-        }),
-        json!({
-            "id": "codex",
-            "display_name": "Codex CLI",
+    let mut out = Vec::with_capacity(1 + SUPPORTED_EXTERNAL_AGENTS.len());
+    out.push(json!({
+        "id": "nola",
+        "display_name": "Nola",
+        "kind": "builtin",
+        "installed": true
+    }));
+    for spec in SUPPORTED_EXTERNAL_AGENTS {
+        out.push(json!({
+            "id": spec.canonical_id,
+            "display_name": spec.display_name,
             "kind": "external_cli",
-            "installed": find_binary_on_path("codex").is_some()
-        }),
-        json!({
-            "id": "claude_code",
-            "display_name": "Claude Code",
-            "kind": "external_cli",
-            "installed": find_binary_on_path("claude").is_some()
-        }),
-        json!({
-            "id": "antigravity",
-            "display_name": "Antigravity",
-            "kind": "external_cli",
-            "installed": find_binary_on_path("agy").is_some()
-        }),
-        json!({
-            "id": "opencode",
-            "display_name": "OpenCode",
-            "kind": "external_cli",
-            "installed": find_binary_on_path("opencode").is_some()
-        }),
-    ]
+            "installed": resolve_agent_binary(spec).is_some()
+        }));
+    }
+    out
 }
 
 fn usage_cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
@@ -365,7 +359,8 @@ fn query_opencode_usage(available: bool) -> Value {
     })
 }
 
-fn cached_usage(id: &str, available: bool, force_refresh: bool) -> Value {
+fn cached_usage(agent: ExternalAgentId, available: bool, force_refresh: bool) -> Value {
+    let id = agent.as_str();
     if !force_refresh {
         if let Ok(guard) = usage_cache().lock() {
             if let Some((ts, val)) = guard.get(id) {
@@ -375,12 +370,11 @@ fn cached_usage(id: &str, available: bool, force_refresh: bool) -> Value {
             }
         }
     }
-    let fresh = match id {
-        "codex" => query_codex_usage(),
-        "claude_code" => query_claude_usage(),
-        "antigravity" => query_antigravity_usage(available),
-        "opencode" => query_opencode_usage(available),
-        _ => json!({"available": false, "queried_at_ms": now_ms()}),
+    let fresh = match agent {
+        ExternalAgentId::Codex => query_codex_usage(),
+        ExternalAgentId::ClaudeCode => query_claude_usage(),
+        ExternalAgentId::Antigravity => query_antigravity_usage(available),
+        ExternalAgentId::OpenCode => query_opencode_usage(available),
     };
     if let Ok(mut guard) = usage_cache().lock() {
         guard.insert(id.to_string(), (Instant::now(), fresh.clone()));
@@ -389,23 +383,22 @@ fn cached_usage(id: &str, available: bool, force_refresh: bool) -> Value {
 }
 
 pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<Value> {
-    let backends = inventory(false);
+    let filter_agent = backend_id.and_then(ExternalAgentId::parse);
+    if backend_id.is_some() && filter_agent.is_none() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    for b in backends {
-        let id = b["id"].as_str().unwrap_or("");
-        if id == "nola" {
-            continue;
-        }
-        if let Some(filter) = backend_id {
-            if filter != id {
+    for spec in SUPPORTED_EXTERNAL_AGENTS {
+        if let Some(target) = filter_agent {
+            if spec.id != target {
                 continue;
             }
         }
-        let available = b["available"].as_bool().unwrap_or(false);
-        let usage = cached_usage(id, available, force_refresh);
+        let available = resolve_agent_binary(spec).is_some();
+        let usage = cached_usage(spec.id, available, force_refresh);
         out.push(json!({
-            "id": id,
-            "display_name": b["display_name"],
+            "id": spec.canonical_id,
+            "display_name": spec.display_name,
             "available": available,
             "usage_quota": usage
         }));
@@ -417,7 +410,7 @@ pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
     inventory_with_usage(experts_only, false)
 }
 
-pub(crate) fn inventory_with_usage(experts_only: bool, include_usage: bool) -> Vec<Value> {
+pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> Vec<Value> {
     let ver = env!("CARGO_PKG_VERSION");
     let mut backends = vec![json!({
         "id": "nola",
@@ -433,37 +426,21 @@ pub(crate) fn inventory_with_usage(experts_only: bool, include_usage: bool) -> V
             "streams_tools": true, "supports_resume": true, "supports_cancel": true
         }
     })];
-    for (id, display_name, bin) in [
-        ("codex", "Codex", "codex"),
-        ("claude_code", "Claude Code", "claude"),
-        ("antigravity", "Antigravity", "agy"),
-        ("opencode", "OpenCode", "opencode"),
-    ] {
-        if experts_only && id != "codex" {
-            continue;
-        }
-        let found = if id == "antigravity" {
-            std::env::var("NOLA_AGY_BIN")
-                .ok()
-                .and_then(|p| find_binary_on_path(&p))
-                .or_else(|| find_binary_on_path(bin))
-        } else {
-            find_binary_on_path(bin)
-        };
-        let available = found.is_some();
+    for spec in SUPPORTED_EXTERNAL_AGENTS {
+        let available = resolve_agent_binary(spec).is_some();
         let diagnostic = if available {
             Value::Null
         } else {
-            json!(format!("{bin} binary not found on PATH"))
+            json!(format!("{} binary not found on PATH", spec.binary_name))
         };
-        let models = if available && id == "codex" {
+        let models = if available && spec.id == ExternalAgentId::Codex {
             codex_catalog()
         } else {
             json!([])
         };
         let mut entry = json!({
-            "id": id,
-            "display_name": display_name,
+            "id": spec.canonical_id,
+            "display_name": spec.display_name,
             "availability": if available { "available" } else { "unavailable" },
             "available": available,
             "version": Value::Null,
@@ -471,12 +448,13 @@ pub(crate) fn inventory_with_usage(experts_only: bool, include_usage: bool) -> V
             "models": models,
             "default_model_id": Value::Null,
             "capabilities": {
-                "supports_permission_bridge": id == "codex",
-                "supports_cancel": matches!(id, "codex" | "antigravity")
+                "supports_permission_bridge": spec.supports_permission_bridge,
+                "supports_cancel": spec.supports_cancel,
+                "supports_resume": spec.supports_resume
             }
         });
         if include_usage {
-            entry["usage_quota"] = cached_usage(id, available, false);
+            entry["usage_quota"] = cached_usage(spec.id, available, false);
         }
         backends.push(entry);
     }
@@ -484,10 +462,7 @@ pub(crate) fn inventory_with_usage(experts_only: bool, include_usage: bool) -> V
 }
 
 pub(crate) fn is_external_backend(backend: Option<&str>) -> bool {
-    matches!(
-        backend.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-        Some("codex" | "claude_code" | "antigravity" | "opencode")
-    )
+    is_supported_external_agent(backend)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,8 +491,11 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
         return vec![ExternalAgentStreamEvent::TextDelta(format!("{line}\n"))];
     };
     let mut events = Vec::new();
-    match backend {
-        "antigravity" => {
+    let Some(agent) = ExternalAgentId::parse(backend) else {
+        return events;
+    };
+    match agent {
+        ExternalAgentId::Antigravity => {
             match v["event"].as_str().unwrap_or("") {
                 "init" => {
                     if let Some(cid) = v["conversation_id"].as_str().filter(|s| !s.is_empty()) {
@@ -556,7 +534,7 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                 _ => {}
             }
         }
-        "claude_code" => {
+        ExternalAgentId::ClaudeCode => {
             if let Some(sid) = v["session_id"].as_str().filter(|s| !s.is_empty()) {
                 events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
             }
@@ -599,7 +577,7 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                 _ => {}
             }
         }
-        "codex" => {
+        ExternalAgentId::Codex => {
             match v["type"].as_str().unwrap_or("") {
                 "thread.started" => {
                     if let Some(tid) = v["thread_id"].as_str().filter(|s| !s.is_empty()) {
@@ -636,7 +614,7 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                 }
             }
         }
-        "opencode" => {
+        ExternalAgentId::OpenCode => {
             if let Some(sid) = v["sessionID"]
                 .as_str()
                 .or_else(|| v["session_id"].as_str())
@@ -654,7 +632,6 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                 events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
             }
         }
-        _ => {}
     }
     events
 }
@@ -676,18 +653,12 @@ where
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    let normalized = backend.trim().to_ascii_lowercase();
-    let bin_path = match normalized.as_str() {
-        "codex" => find_binary_on_path("codex"),
-        "claude_code" => find_binary_on_path("claude"),
-        "antigravity" => std::env::var("NOLA_AGY_BIN")
-            .ok()
-            .and_then(|p| find_binary_on_path(&p))
-            .or_else(|| find_binary_on_path("agy")),
-        "opencode" => find_binary_on_path("opencode"),
-        other => return Err(format!("Unsupported external agent backend: {other}")),
-    }
-    .ok_or_else(|| format!("External agent binary for '{normalized}' not found on PATH"))?;
+    let agent = ExternalAgentId::parse(backend)
+        .ok_or_else(|| format!("Unsupported external agent backend: {}", backend.trim()))?;
+    let spec = agent.spec();
+    let normalized = spec.canonical_id;
+    let bin_path = resolve_agent_binary(spec)
+        .ok_or_else(|| format!("External agent binary for '{normalized}' not found on PATH"))?;
 
     let mut cmd = Command::new(&bin_path);
     cmd.current_dir(workspace)
@@ -698,8 +669,8 @@ where
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
 
-    match normalized.as_str() {
-        "codex" => {
+    match agent {
+        ExternalAgentId::Codex => {
             if let Some(sid) = clean_session {
                 cmd.args(["exec", "resume", "--json", "--skip-git-repo-check", sid, prompt]);
             } else {
@@ -710,7 +681,7 @@ where
                 cmd.arg(prompt);
             }
         }
-        "claude_code" => {
+        ExternalAgentId::ClaudeCode => {
             cmd.args(["-p", "--output-format", "stream-json", "--verbose"]);
             if let Some(m) = clean_model {
                 cmd.args(["--model", m]);
@@ -720,7 +691,7 @@ where
             }
             cmd.arg(prompt);
         }
-        "antigravity" => {
+        ExternalAgentId::Antigravity => {
             cmd.args(["--output-format", "stream-json"]);
             if let Some(m) = clean_model {
                 cmd.args(["--model", m]);
@@ -730,7 +701,7 @@ where
             }
             cmd.args(["-p", prompt]);
         }
-        "opencode" => {
+        ExternalAgentId::OpenCode => {
             cmd.args(["run", "--format", "json"]);
             if let Some(m) = clean_model {
                 cmd.args(["--model", m]);
@@ -740,7 +711,6 @@ where
             }
             cmd.arg(prompt);
         }
-        _ => unreachable!(),
     }
 
     let mut child = cmd
@@ -919,5 +889,53 @@ mod tests {
         assert_eq!(parsed["available"], true);
         assert_eq!(parsed["remaining_percent"], 75);
         assert_eq!(parsed["summary"], "75% left (5h)");
+    }
+
+    #[test]
+    fn catalog_inventory_and_usage_converge_to_core_supported_external_agents() {
+        let expected_ids: Vec<&str> = SUPPORTED_EXTERNAL_AGENTS
+            .iter()
+            .map(|spec| spec.canonical_id)
+            .collect();
+        let expected_names: Vec<&str> = SUPPORTED_EXTERNAL_AGENTS
+            .iter()
+            .map(|spec| spec.display_name)
+            .collect();
+
+        let catalog = execution_backend_catalog();
+        assert_eq!(catalog[0]["id"], "nola");
+        let catalog_ext_ids: Vec<&str> = catalog[1..]
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        let catalog_ext_names: Vec<&str> = catalog[1..]
+            .iter()
+            .filter_map(|v| v["display_name"].as_str())
+            .collect();
+        assert_eq!(catalog_ext_ids, expected_ids);
+        assert_eq!(catalog_ext_names, expected_names);
+
+        let inv = inventory(false);
+        assert_eq!(inv[0]["id"], "nola");
+        let inv_ext_ids: Vec<&str> = inv[1..]
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .collect();
+        let inv_ext_names: Vec<&str> = inv[1..]
+            .iter()
+            .filter_map(|v| v["display_name"].as_str())
+            .collect();
+        assert_eq!(inv_ext_ids, expected_ids);
+        assert_eq!(inv_ext_names, expected_names);
+
+        // Aliases are accepted by is_external_backend.
+        for spec in SUPPORTED_EXTERNAL_AGENTS {
+            assert!(is_external_backend(Some(spec.canonical_id)));
+            for alias in spec.aliases {
+                assert!(is_external_backend(Some(alias)));
+            }
+        }
+        assert!(!is_external_backend(Some("nola")));
+        assert!(!is_external_backend(Some("nonexistent_agent")));
     }
 }

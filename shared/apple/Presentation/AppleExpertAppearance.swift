@@ -102,8 +102,8 @@ nonisolated struct AppleReplyAttribution: Codable, Hashable, Sendable {
         switch backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "codex": return "Codex"
         case "antigravity", "agy": return "Antigravity"
-        case "claude_code", "claude": return "Claude Code"
-        case "opencode": return "OpenCode"
+        case "claude_code", "claude-code", "claude": return "Claude Code"
+        case "opencode", "open_code", "open-code": return "OpenCode"
         case "nola", "": return "Nola"
         default: return backendID
         }
