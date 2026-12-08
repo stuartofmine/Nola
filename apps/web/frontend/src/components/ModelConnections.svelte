@@ -288,7 +288,12 @@
     .connection-count { flex-shrink: 0; font-size: 12px; color: var(--muted); text-align: end; }
     .connection-identity strong { font-size: 1rem; overflow-wrap: anywhere; }
     .connection-body { padding: 12px 0 24px; }
-    .integrations { border-top: 1px solid var(--border); padding-top: 8px; }
+    .integrations { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 10px; }
+    .integrations :global(details) { border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--surface); padding: 2px 14px; }
+    .integrations :global(details > summary) { list-style: none; display: flex; align-items: center; justify-content: space-between; font-weight: 500; font-size: .875rem; padding: 12px 2px; }
+    .integrations :global(details > summary::-webkit-details-marker) { display: none; }
+    .integrations :global(details > summary::after) { content: '›'; font-size: 1rem; color: var(--muted); transition: transform .15s ease; }
+    .integrations :global(details[open] > summary::after) { transform: rotate(90deg); }
 
     form, .plan { display: grid; gap: 12px; padding: 12px 0; }
     .model { display: flex; align-items: center; gap: 10px; min-height: 44px; } .model input { width: auto; flex: none; }
