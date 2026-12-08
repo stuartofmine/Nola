@@ -1043,11 +1043,41 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         let id: String
         let displayName: String
         let providerID: String?
+        let reasoningEfforts: [String]
+        let defaultReasoningEffort: String?
 
         private enum CodingKeys: String, CodingKey {
             case id
             case displayName = "display_name"
             case providerID = "provider_id"
+            case reasoningEfforts = "reasoning_efforts"
+            case defaultReasoningEffort = "default_reasoning_effort"
+        }
+
+        init(
+            id: String,
+            displayName: String,
+            providerID: String? = nil,
+            reasoningEfforts: [String] = [],
+            defaultReasoningEffort: String? = nil
+        ) {
+            self.id = id
+            self.displayName = displayName
+            self.providerID = providerID
+            self.reasoningEfforts = reasoningEfforts
+            self.defaultReasoningEffort = defaultReasoningEffort
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let id = try container.decode(String.self, forKey: .id)
+            self.init(
+                id: id,
+                displayName: try container.decodeIfPresent(String.self, forKey: .displayName) ?? id,
+                providerID: try container.decodeIfPresent(String.self, forKey: .providerID),
+                reasoningEfforts: try container.decodeIfPresent([String].self, forKey: .reasoningEfforts) ?? [],
+                defaultReasoningEffort: try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort)
+            )
         }
     }
 
@@ -1087,6 +1117,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
     let diagnostic: String?
     let models: [Model]
     let defaultModelID: String?
+    let defaultReasoningEffort: String?
     let capabilities: Capabilities?
     let usageQuota: UsageQuota?
 
@@ -1101,6 +1132,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         case models
         case capabilities
         case defaultModelID = "default_model_id"
+        case defaultReasoningEffort = "default_reasoning_effort"
         case usageQuota = "usage_quota"
     }
 
@@ -1116,6 +1148,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
             diagnostic: try container.decodeIfPresent(String.self, forKey: .diagnostic),
             models: try container.decodeIfPresent([Model].self, forKey: .models) ?? [],
             defaultModelID: try container.decodeIfPresent(String.self, forKey: .defaultModelID),
+            defaultReasoningEffort: try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort),
             capabilities: try container.decode(Capabilities.self, forKey: .capabilities),
             usageQuota: try container.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
         )
@@ -1129,6 +1162,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         diagnostic: String?,
         models: [Model] = [],
         defaultModelID: String? = nil,
+        defaultReasoningEffort: String? = nil,
         capabilities: Capabilities? = nil,
         usageQuota: UsageQuota? = nil
     ) {
@@ -1139,6 +1173,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         self.diagnostic = diagnostic
         self.models = models
         self.defaultModelID = defaultModelID
+        self.defaultReasoningEffort = defaultReasoningEffort
         self.capabilities = capabilities
         self.usageQuota = usageQuota
     }

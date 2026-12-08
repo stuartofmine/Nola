@@ -3074,6 +3074,16 @@ export interface V2ExecutionBackendUsageQuota {
     error?: string | null;
 }
 
+export interface V2ExecutionBackendModelOption {
+    id: string;
+    display_name: string;
+    is_default?: boolean;
+    supports_reasoning?: boolean;
+    reasoning_efforts?: string[];
+    default_reasoning_effort?: string | null;
+    context_window?: number | null;
+}
+
 export interface V2ExecutionBackendInstallCommand {
     via: string;
     command: string;
@@ -3084,6 +3094,9 @@ export interface V2ExecutionBackendUsageItem {
     display_name: string;
     available: boolean;
     version?: string | null;
+    default_model_id?: string | null;
+    default_reasoning_effort?: string | null;
+    models?: V2ExecutionBackendModelOption[];
     install_commands?: V2ExecutionBackendInstallCommand[];
     usage_quota?: V2ExecutionBackendUsageQuota | null;
 }

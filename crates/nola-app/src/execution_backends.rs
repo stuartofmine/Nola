@@ -131,41 +131,6 @@ fn agy_app_gateway_enabled() -> bool {
     }
 }
 
-fn opencode_catalog() -> Value {
-    let Some(home) = home_dir() else {
-        return json!([]);
-    };
-    let path = home.join(".config/opencode/opencode.json");
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return json!([]);
-    };
-    let Ok(cfg) = serde_json::from_str::<Value>(&raw) else {
-        return json!([]);
-    };
-    let mut models = Vec::new();
-    if let Some(providers) = cfg.get("provider").and_then(Value::as_object) {
-        for (prov_id, prov_val) in providers {
-            if let Some(prov_models) = prov_val.get("models").and_then(Value::as_object) {
-                for (model_id, model_val) in prov_models {
-                    let full_id = format!("{prov_id}/{model_id}");
-                    let display = model_val
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(model_id);
-                    models.push(json!({
-                        "id": full_id,
-                        "display_name": display,
-                        "is_default": false,
-                        "supports_reasoning": false,
-                        "context_window": model_val.pointer("/limit/context").and_then(Value::as_u64)
-                    }));
-                }
-            }
-        }
-    }
-    json!(models)
-}
-
 fn parse_agy_usage_json(v: &Value) -> Value {
     let groups = v
         .pointer("/command/data/groups")
@@ -288,7 +253,56 @@ fn codex_home() -> Option<PathBuf> {
         .or_else(|| home_dir().map(|h| h.join(".codex")))
 }
 
-fn codex_catalog() -> Value {
+struct ExternalCatalogInfo {
+    models: Value,
+    default_model_id: Option<String>,
+    default_reasoning_effort: Option<String>,
+}
+
+fn agy_models_cache() -> &'static Mutex<Option<(Instant, Vec<Value>, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>, Option<String>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn parse_toml_top_level_string(raw: &str, key: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            break;
+        }
+        let Some((lhs, rhs)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if lhs.trim() != key {
+            continue;
+        }
+        let val = rhs.split('#').next().unwrap_or("").trim();
+        let unquoted = val
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(val)
+            .trim();
+        if !unquoted.is_empty() {
+            return Some(unquoted.to_string());
+        }
+    }
+    None
+}
+
+fn codex_catalog_info() -> ExternalCatalogInfo {
+    let config_raw = codex_home()
+        .and_then(|p| std::fs::read_to_string(p.join("config.toml")).ok());
+    let default_model_id = config_raw
+        .as_deref()
+        .and_then(|raw| parse_toml_top_level_string(raw, "model"));
+    let default_reasoning_effort = config_raw
+        .as_deref()
+        .and_then(|raw| parse_toml_top_level_string(raw, "model_reasoning_effort"));
+
     let cache = codex_home()
         .and_then(|p| std::fs::File::open(p.join("models_cache.json")).ok())
         .and_then(|f| serde_json::from_reader::<_, Value>(f).ok());
@@ -299,16 +313,231 @@ fn codex_catalog() -> Value {
         .flatten()
         .filter(|v| v["visibility"] == "list")
         .filter_map(|v| {
+            let id = v["slug"].as_str()?;
+            let efforts: Vec<String> = v["supported_reasoning_levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| {
+                    item.as_str()
+                        .or_else(|| item["effort"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .collect();
+            let model_default_effort = v["default_reasoning_level"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             Some(json!({
-                "id": v["slug"].as_str()?,
-                "display_name": v["display_name"].as_str().or(v["slug"].as_str())?,
-                "is_default": false,
-                "supports_reasoning": v["supported_reasoning_levels"].as_array().is_some_and(|a| !a.is_empty()),
+                "id": id,
+                "display_name": v["display_name"].as_str().or(Some(id))?,
+                "is_default": default_model_id.as_deref() == Some(id),
+                "supports_reasoning": !efforts.is_empty(),
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": model_default_effort,
                 "context_window": v["context_window"].as_u64()
             }))
         })
         .collect();
-    json!(models)
+    ExternalCatalogInfo {
+        models: json!(models),
+        default_model_id,
+        default_reasoning_effort,
+    }
+}
+
+fn claude_catalog_info() -> ExternalCatalogInfo {
+    let settings = home_dir()
+        .and_then(|h| std::fs::read_to_string(h.join(".claude/settings.json")).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let default_model_id = settings
+        .as_ref()
+        .and_then(|v| v["model"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let default_reasoning_effort = settings
+        .as_ref()
+        .and_then(|v| v["effortLevel"].as_str().or_else(|| v["effort"].as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let efforts = ["low", "medium", "high", "xhigh", "max"];
+    let mut models = vec![
+        json!({
+            "id": "opus",
+            "display_name": "Claude Opus",
+            "is_default": default_model_id.as_deref() == Some("opus"),
+            "supports_reasoning": true,
+            "reasoning_efforts": efforts,
+            "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+        }),
+        json!({
+            "id": "sonnet",
+            "display_name": "Claude Sonnet",
+            "is_default": default_model_id.as_deref() == Some("sonnet"),
+            "supports_reasoning": true,
+            "reasoning_efforts": efforts,
+            "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+        }),
+        json!({
+            "id": "haiku",
+            "display_name": "Claude Haiku",
+            "is_default": default_model_id.as_deref() == Some("haiku"),
+            "supports_reasoning": true,
+            "reasoning_efforts": efforts,
+            "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("low")
+        }),
+    ];
+    if let Some(ref custom) = default_model_id {
+        if !["opus", "sonnet", "haiku"].contains(&custom.as_str()) {
+            models.insert(
+                0,
+                json!({
+                    "id": custom,
+                    "display_name": custom,
+                    "is_default": true,
+                    "supports_reasoning": true,
+                    "reasoning_efforts": efforts,
+                    "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+                }),
+            );
+        }
+    }
+    ExternalCatalogInfo {
+        models: json!(models),
+        default_model_id,
+        default_reasoning_effort,
+    }
+}
+
+fn antigravity_catalog_info(bin: Option<&Path>) -> ExternalCatalogInfo {
+    let settings = home_dir()
+        .and_then(|h| std::fs::read_to_string(h.join(".gemini/antigravity-cli/settings.json")).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let mut default_model_id = settings
+        .as_ref()
+        .and_then(|v| v["model"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let default_reasoning_effort = settings
+        .as_ref()
+        .and_then(|v| {
+            v["effort"]
+                .as_str()
+                .or_else(|| v["thinkingLevel"].as_str())
+                .or_else(|| v["reasoningEffort"].as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let efforts = ["low", "medium", "high", "xhigh", "max"];
+    let cached = agy_models_cache()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|(ts, _, _)| ts.elapsed() < Duration::from_secs(300))
+                .map(|(_, models, cur)| (models.clone(), cur.clone()))
+        });
+    let (models, probed_current) = if let Some(hit) = cached {
+        hit
+    } else if let Some(bin_path) = bin {
+        let probe = nola_llm::discover_agy_models(bin_path.to_str());
+        let list: Vec<Value> = probe
+            .models
+            .into_iter()
+            .map(|m| {
+                let is_def = probe.current_model.as_deref() == Some(m.model_id.as_str())
+                    || default_model_id.as_deref() == Some(m.model_id.as_str());
+                json!({
+                    "id": m.model_id,
+                    "display_name": if m.display_name.trim().is_empty() { m.model_id.clone() } else { m.display_name },
+                    "is_default": is_def,
+                    "supports_reasoning": true,
+                    "reasoning_efforts": efforts,
+                    "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+                })
+            })
+            .collect();
+        if let Ok(mut guard) = agy_models_cache().lock() {
+            *guard = Some((Instant::now(), list.clone(), probe.current_model.clone()));
+        }
+        (list, probe.current_model)
+    } else {
+        (Vec::new(), None)
+    };
+    if default_model_id.is_none() {
+        default_model_id = probed_current;
+    }
+    ExternalCatalogInfo {
+        models: json!(models),
+        default_model_id,
+        default_reasoning_effort,
+    }
+}
+
+fn opencode_catalog_info() -> ExternalCatalogInfo {
+    let cfg = home_dir()
+        .and_then(|h| std::fs::read_to_string(h.join(".config/opencode/opencode.json")).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let default_model_id = cfg
+        .as_ref()
+        .and_then(|v| v["model"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let efforts = ["minimal", "low", "medium", "high", "max"];
+    let mut models = Vec::new();
+    if let Some(providers) = cfg.as_ref().and_then(|c| c.get("provider")).and_then(Value::as_object) {
+        for (prov_id, prov_val) in providers {
+            if let Some(prov_models) = prov_val.get("models").and_then(Value::as_object) {
+                for (model_id, model_val) in prov_models {
+                    let full_id = format!("{prov_id}/{model_id}");
+                    let display = model_val
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(model_id);
+                    models.push(json!({
+                        "id": full_id,
+                        "display_name": display,
+                        "is_default": default_model_id.as_deref() == Some(full_id.as_str()),
+                        "supports_reasoning": true,
+                        "reasoning_efforts": efforts,
+                        "default_reasoning_effort": Value::Null,
+                        "context_window": model_val.pointer("/limit/context").and_then(Value::as_u64)
+                    }));
+                }
+            }
+        }
+    }
+    ExternalCatalogInfo {
+        models: json!(models),
+        default_model_id,
+        default_reasoning_effort: None,
+    }
+}
+
+fn catalog_info_for(agent: ExternalAgentId, bin: Option<&Path>) -> ExternalCatalogInfo {
+    if bin.is_none() {
+        return ExternalCatalogInfo {
+            models: json!([]),
+            default_model_id: None,
+            default_reasoning_effort: None,
+        };
+    }
+    match agent {
+        ExternalAgentId::Codex => codex_catalog_info(),
+        ExternalAgentId::ClaudeCode => claude_catalog_info(),
+        ExternalAgentId::Antigravity => antigravity_catalog_info(bin),
+        ExternalAgentId::OpenCode => opencode_catalog_info(),
+    }
 }
 
 fn format_window_label(secs: u64) -> String {
@@ -645,12 +874,16 @@ pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<
                     let bin = resolve_agent_binary(spec);
                     let available = bin.is_some();
                     let version = bin.as_deref().and_then(probe_binary_version);
+                    let catalog = catalog_info_for(spec.id, bin.as_deref());
                     let usage = cached_usage(spec.id, bin.as_deref(), version.as_deref(), force_refresh);
                     json!({
                         "id": spec.canonical_id,
                         "display_name": spec.display_name,
                         "available": available,
                         "version": version,
+                        "default_model_id": catalog.default_model_id,
+                        "default_reasoning_effort": catalog.default_reasoning_effort,
+                        "models": catalog.models,
                         "install_commands": spec.install_commands(),
                         "usage_quota": usage
                     })
@@ -697,15 +930,7 @@ pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> 
                     } else {
                         json!(format!("{} binary not found on PATH", spec.binary_name))
                     };
-                    let models = if available {
-                        match spec.id {
-                            ExternalAgentId::Codex => codex_catalog(),
-                            ExternalAgentId::OpenCode => opencode_catalog(),
-                            ExternalAgentId::ClaudeCode | ExternalAgentId::Antigravity => json!([]),
-                        }
-                    } else {
-                        json!([])
-                    };
+                    let catalog = catalog_info_for(spec.id, bin.as_deref());
                     let mut entry = json!({
                         "id": spec.canonical_id,
                         "display_name": spec.display_name,
@@ -714,8 +939,9 @@ pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> 
                         "version": version,
                         "diagnostic": diagnostic,
                         "install_commands": spec.install_commands(),
-                        "models": models,
-                        "default_model_id": Value::Null,
+                        "models": catalog.models,
+                        "default_model_id": catalog.default_model_id,
+                        "default_reasoning_effort": catalog.default_reasoning_effort,
                         "capabilities": {
                             "supports_permission_bridge": spec.supports_permission_bridge,
                             "supports_cancel": spec.supports_cancel,
@@ -911,11 +1137,112 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
     events
 }
 
+pub(crate) fn build_external_agent_args(
+    agent: ExternalAgentId,
+    prompt: &str,
+    external_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    external_session_id: Option<&str>,
+) -> Vec<String> {
+    let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
+    let clean_effort = reasoning_effort
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("default")
+                && !s.eq_ignore_ascii_case("auto")
+                && !s.eq_ignore_ascii_case("none")
+        });
+    let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let mut args: Vec<String> = Vec::new();
+    match agent {
+        ExternalAgentId::Codex => {
+            if let Some(sid) = clean_session {
+                args.extend(["exec", "resume", "--json", "--skip-git-repo-check"].map(String::from));
+                if let Some(m) = clean_model {
+                    args.push("--model".into());
+                    args.push(m.into());
+                }
+                if let Some(eff) = clean_effort {
+                    args.push("-c".into());
+                    args.push(format!("model_reasoning_effort=\"{eff}\""));
+                }
+                args.push(sid.into());
+                args.push(prompt.into());
+            } else {
+                args.extend(["exec", "--json", "--skip-git-repo-check"].map(String::from));
+                if let Some(m) = clean_model {
+                    args.push("--model".into());
+                    args.push(m.into());
+                }
+                if let Some(eff) = clean_effort {
+                    args.push("-c".into());
+                    args.push(format!("model_reasoning_effort=\"{eff}\""));
+                }
+                args.push(prompt.into());
+            }
+        }
+        ExternalAgentId::ClaudeCode => {
+            args.extend(["-p", "--output-format", "stream-json", "--verbose"].map(String::from));
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.into());
+            }
+            if let Some(eff) = clean_effort {
+                args.push("--effort".into());
+                args.push(eff.into());
+            }
+            if let Some(sid) = clean_session {
+                args.push("--resume".into());
+                args.push(sid.into());
+            }
+            args.push(prompt.into());
+        }
+        ExternalAgentId::Antigravity => {
+            args.extend(["--output-format", "stream-json"].map(String::from));
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.into());
+            }
+            if let Some(eff) = clean_effort {
+                args.push("--effort".into());
+                args.push(eff.into());
+            }
+            if let Some(sid) = clean_session {
+                args.push("--resume".into());
+                args.push(sid.into());
+            }
+            args.push("-p".into());
+            args.push(prompt.into());
+        }
+        ExternalAgentId::OpenCode => {
+            args.extend(["run", "--format", "json"].map(String::from));
+            if let Some(m) = clean_model {
+                args.push("--model".into());
+                args.push(m.into());
+            }
+            if let Some(eff) = clean_effort {
+                args.push("--variant".into());
+                args.push(eff.into());
+                args.push("--thinking".into());
+            }
+            if let Some(sid) = clean_session {
+                args.push("--session".into());
+                args.push(sid.into());
+            }
+            args.push(prompt.into());
+        }
+    }
+    args
+}
+
 pub(crate) fn run_external_agent_turn<F>(
     backend: &str,
     prompt: &str,
     workspace: &std::path::Path,
     external_model: Option<&str>,
+    reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     mut on_event: F,
@@ -935,58 +1262,19 @@ where
     let bin_path = resolve_agent_binary(spec)
         .ok_or_else(|| format!("External agent binary for '{normalized}' not found on PATH"))?;
 
+    let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let mut cmd = Command::new(&bin_path);
     cmd.current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
-    let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
-
-    match agent {
-        ExternalAgentId::Codex => {
-            if let Some(sid) = clean_session {
-                cmd.args(["exec", "resume", "--json", "--skip-git-repo-check", sid, prompt]);
-            } else {
-                cmd.args(["exec", "--json", "--skip-git-repo-check"]);
-                if let Some(m) = clean_model {
-                    cmd.args(["--model", m]);
-                }
-                cmd.arg(prompt);
-            }
-        }
-        ExternalAgentId::ClaudeCode => {
-            cmd.args(["-p", "--output-format", "stream-json", "--verbose"]);
-            if let Some(m) = clean_model {
-                cmd.args(["--model", m]);
-            }
-            if let Some(sid) = clean_session {
-                cmd.args(["--resume", sid]);
-            }
-            cmd.arg(prompt);
-        }
-        ExternalAgentId::Antigravity => {
-            cmd.args(["--output-format", "stream-json"]);
-            if let Some(m) = clean_model {
-                cmd.args(["--model", m]);
-            }
-            if let Some(sid) = clean_session {
-                cmd.args(["--resume", sid]);
-            }
-            cmd.args(["-p", prompt]);
-        }
-        ExternalAgentId::OpenCode => {
-            cmd.args(["run", "--format", "json"]);
-            if let Some(m) = clean_model {
-                cmd.args(["--model", m]);
-            }
-            if let Some(sid) = clean_session {
-                cmd.args(["--session", sid]);
-            }
-            cmd.arg(prompt);
-        }
-    }
+        .stderr(Stdio::piped())
+        .args(build_external_agent_args(
+            agent,
+            prompt,
+            external_model,
+            reasoning_effort,
+            external_session_id,
+        ));
 
     let mut child = cmd
         .spawn()
@@ -1262,5 +1550,64 @@ mod tests {
         assert_eq!(parsed["reset_at"], "2026-12-12T21:51:29Z");
         assert!(parsed["summary"].as_str().unwrap().contains("60% (weekly)"));
         assert!(parsed["summary"].as_str().unwrap().contains("81% (5h)"));
+    }
+
+    #[test]
+    fn build_external_agent_args_injects_verified_model_and_effort_flags() {
+        let codex = build_external_agent_args(
+            ExternalAgentId::Codex,
+            "hi",
+            Some("gpt-6.2-sol"),
+            Some("high"),
+            None,
+        );
+        assert!(codex.windows(2).any(|w| w == ["--model", "gpt-6.2-sol"]));
+        assert!(codex
+            .windows(2)
+            .any(|w| w == ["-c", "model_reasoning_effort=\"high\""]));
+
+        let claude = build_external_agent_args(
+            ExternalAgentId::ClaudeCode,
+            "hi",
+            Some("opus"),
+            Some("xhigh"),
+            Some("sess-1"),
+        );
+        assert!(claude.windows(2).any(|w| w == ["--model", "opus"]));
+        assert!(claude.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        assert!(claude.windows(2).any(|w| w == ["--resume", "sess-1"]));
+
+        let agy = build_external_agent_args(
+            ExternalAgentId::Antigravity,
+            "hi",
+            Some("gemini-4-neon"),
+            Some("max"),
+            None,
+        );
+        assert!(agy.windows(2).any(|w| w == ["--model", "gemini-4-neon"]));
+        assert!(agy.windows(2).any(|w| w == ["--effort", "max"]));
+
+        let opencode = build_external_agent_args(
+            ExternalAgentId::OpenCode,
+            "hi",
+            Some("anthropic/claude-opus"),
+            Some("high"),
+            None,
+        );
+        assert!(opencode
+            .windows(2)
+            .any(|w| w == ["--model", "anthropic/claude-opus"]));
+        assert!(opencode.windows(2).any(|w| w == ["--variant", "high"]));
+        assert!(opencode.iter().any(|a| a == "--thinking"));
+
+        // "default" / "auto" effort leaves agent's own default untouched.
+        let default_eff = build_external_agent_args(
+            ExternalAgentId::ClaudeCode,
+            "hi",
+            None,
+            Some("default"),
+            None,
+        );
+        assert!(!default_eff.iter().any(|a| a == "--effort"));
     }
 }

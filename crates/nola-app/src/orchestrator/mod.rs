@@ -909,6 +909,7 @@ impl ExternalAgentOrchestrator {
                 &effective_prompt,
                 &workspace_dir,
                 item.model.as_deref(),
+                None,
                 item.external_session_id.as_deref(),
                 &cancel,
                 |ev| {
@@ -1103,6 +1104,7 @@ impl ExternalAgentOrchestrator {
             followup_prompt,
             &workspace_dir,
             item.model.as_deref(),
+            None,
             item.external_session_id.as_deref(),
             &cancel,
             |ev| {
