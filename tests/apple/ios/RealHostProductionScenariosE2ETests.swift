@@ -298,7 +298,7 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
                     log("[PROD \(label)] v2ToolFinished: id=\(callID) name=\(name) isError=\(isError) summary=\(summary.prefix(100))")
                     toolFinishes.append((name: name, isError: isError, summary: summary))
 
-                case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target):
+                case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target, _):
                     log("[PROD \(label)] v2PermissionRequested: id=\(requestID) tool=\(tool) allowSession=\(allowSessionGrant) target=\(target) preview=\(preview.prefix(60)) reason=\(reason.prefix(60))")
                     permissionRequests.append((requestID: requestID, tool: tool, allowSessionGrant: allowSessionGrant))
                     switch permissionAction {

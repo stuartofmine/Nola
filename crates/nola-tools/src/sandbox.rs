@@ -130,6 +130,29 @@ fn is_safe_temp_dir(canon: &Path) -> bool {
 /// `(allow network*)` vs `(deny network*)`.
 ///
 /// All paths are JSON-encoded literals so spaces/quotes cannot inject SBPL syntax.
+#[cfg(target_os = "macos")]
+fn darwin_user_temp_dir() -> Option<std::path::PathBuf> {
+    let mut buf = vec![0u8; 1024];
+    // SAFETY: confstr writes at most `buf.len()` NUL-terminated bytes into `buf`.
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+        )
+    };
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    let s = std::str::from_utf8(&buf[..n.saturating_sub(1)]).ok()?;
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(trimmed))
+    }
+}
+
 pub fn build_seatbelt_profile(
     workspace_root: &Path,
     profile: PermissionProfile,
@@ -140,6 +163,10 @@ pub fn build_seatbelt_profile(
         if !tmpdir_env.is_empty() {
             candidate_tmpdirs.push(std::path::PathBuf::from(tmpdir_env));
         }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(darwin_tmp) = darwin_user_temp_dir() {
+        candidate_tmpdirs.push(darwin_tmp);
     }
     build_seatbelt_profile_with_tmpdirs(
         workspace_root,
@@ -178,6 +205,9 @@ pub(crate) fn build_seatbelt_profile_with_tmpdirs(
         }
         if let Ok(canon) = std::fs::canonicalize(cand) {
             if is_safe_temp_dir(&canon) {
+                if let Ok(rel) = canon.strip_prefix("/private") {
+                    writable_dirs.insert(Path::new("/").join(rel));
+                }
                 writable_dirs.insert(canon);
             }
         }
@@ -651,5 +681,66 @@ mod tests {
                 "Seatbelt must block creating/writing {sock_probe}"
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_real_cpp_compile_succeeds_even_with_isolated_nola_tmpdir() {
+        if !probe_seatbelt_available() || !Path::new("/usr/bin/g++").exists() {
+            return;
+        }
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws = ws_dir.path();
+        let fake_nola_tmp = ws.join("NolaTemporary");
+        std::fs::create_dir_all(&fake_nola_tmp).unwrap();
+
+        let src = ws.join("hello.cpp");
+        let bin = ws.join("hello");
+        std::fs::write(
+            &src,
+            "#include <iostream>\nint main() { std::cout << \"seatbelt_ok\\n\"; return 0; }\n",
+        )
+        .unwrap();
+
+        // Simulate macOS Nola GUI overriding TMPDIR to an isolated non-system path
+        // while xcrun/g++ still writes its xcrun_db cache to Darwin's _CS_DARWIN_USER_TEMP_DIR.
+        let mut candidates = vec![fake_nola_tmp.clone()];
+        if let Some(darwin_tmp) = darwin_user_temp_dir() {
+            candidates.push(darwin_tmp);
+        }
+        let sbpl = build_seatbelt_profile_with_tmpdirs(
+            ws,
+            PermissionProfile::Cautious,
+            false,
+            &candidates,
+        )
+        .unwrap();
+
+        let compile_out = Command::new("/usr/bin/sandbox-exec")
+            .env("TMPDIR", &fake_nola_tmp)
+            .args([
+                "-p",
+                &sbpl,
+                "/usr/bin/g++",
+                "-o",
+                bin.to_str().unwrap(),
+                src.to_str().unwrap(),
+            ])
+            .output()
+            .expect("sandbox-exec g++ failed to spawn");
+        assert!(
+            compile_out.status.success(),
+            "real g++ compile inside Seatbelt failed with isolated TMPDIR:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&compile_out.stdout),
+            String::from_utf8_lossy(&compile_out.stderr),
+        );
+
+        let run_out = Command::new("/usr/bin/sandbox-exec")
+            .env("TMPDIR", &fake_nola_tmp)
+            .args(["-p", &sbpl, bin.to_str().unwrap()])
+            .output()
+            .expect("sandbox-exec compiled binary failed to spawn");
+        assert!(run_out.status.success());
+        assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "seatbelt_ok");
     }
 }

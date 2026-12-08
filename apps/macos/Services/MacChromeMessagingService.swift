@@ -11,6 +11,8 @@ nonisolated struct MacChromeMessagingConfiguration: Equatable, Sendable {
     static let defaultHostID = "chrome-default"
     static let defaultLocalUserID = "mac-local-user"
     static let extensionID = "abebajkkopomanodfidanihmfklgibbo"
+    static let chromeWebStoreExtensionID = "jehlokkgfkkahdepoanebeonapkdbbic"
+    static let allowedExtensionIDs = [extensionID, chromeWebStoreExtensionID]
 
     let serverURL: URL
     let token: String
@@ -430,9 +432,9 @@ nonisolated struct MacChromeExtensionInstaller {
             "description": "Nola for Mac Chrome bridge",
             "path": Self.launcherURL.path,
             "type": "stdio",
-            "allowed_origins": [
-                "chrome-extension://\(MacChromeMessagingConfiguration.extensionID)/"
-            ]
+            "allowed_origins": MacChromeMessagingConfiguration.allowedExtensionIDs.map {
+                "chrome-extension://\($0)/"
+            }
         ]
         let data = try JSONSerialization.data(
             withJSONObject: manifest,

@@ -1306,6 +1306,9 @@ struct MacChatWorkspaceView: View {
             }
         case .chat:
             conversationContent
+        case .models:
+            MacModelCenterView(remoteHost: remoteHost, navigation: .shared)
+                .transition(.opacity)
         case .extensions:
             MacExpertsAndSkillsCenterView(
                 roomWorkspace: roomWorkspace,
@@ -1481,8 +1484,8 @@ struct MacChatWorkspaceView: View {
                             codeReference = nil
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .frame(width: 28, height: 28)
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
                         }
                         .macToolbarIcon()
                         .help(String(localized: "Close"))
@@ -1729,14 +1732,14 @@ struct MacChatWorkspaceView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "desktopcomputer")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                 Text("\(hostSelectorTitle) · \(statusSuffix)")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
             }
             .foregroundStyle(isOnline ? Color.green : pillTint)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(pillTint.opacity(0.12), in: Capsule(style: .continuous))
             .overlay {
                 Capsule(style: .continuous)
@@ -1788,33 +1791,33 @@ struct MacChatWorkspaceView: View {
             Button {
                 showsRemoteHostWorkspacePopover.toggle()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: "desktopcomputer")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(MacDesignColor.brand)
                         .accessibilityHidden(true)
                     Text(hostSelectorTitle)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: 96, alignment: .leading)
+                        .frame(maxWidth: 108, alignment: .leading)
                     Text("·")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Image(systemName: "folder")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(effectiveRemoteWorkspaceIsScratch ? Color.orange : MacDesignColor.brand)
                         .accessibilityHidden(true)
                     Text(shortRemoteWorkspaceLabel)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .frame(maxWidth: 140, alignment: .leading)
+                        .frame(maxWidth: 160, alignment: .leading)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
                 .background(
                     MacDesignColor.brand.opacity(0.09),
                     in: Capsule(style: .continuous)
@@ -1899,10 +1902,10 @@ struct MacChatWorkspaceView: View {
                 } icon: {
                     conversationMenuIcon("nola-folder")
                 }
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.84))
             }
-            .menuStyle(MacPillMenuStyle(height: 28))
+            .menuStyle(MacPillMenuStyle(height: 32))
             .help(model.effectiveWorkspaceURL.path)
             .accessibilityLabel(
                 "\(String(localized: "Workspace")): \(model.workspaceDisplayName)"
@@ -1954,14 +1957,14 @@ struct MacChatWorkspaceView: View {
         Button { showsAgentRooms = true } label: {
             HStack(spacing: 4) {
                 Text(verbatim: "@")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
                 Text("chat.experts.title")
                     .lineLimit(1)
             }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .frame(height: 28)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.primary.opacity(0.84))
+            .padding(.horizontal, 10)
+            .frame(height: 32)
             .fixedSize(horizontal: true, vertical: false)
             .macComposerPill(isActive: showsAgentRooms)
         }
@@ -1988,7 +1991,7 @@ struct MacChatWorkspaceView: View {
                !summary.isEmpty {
                 Button {
                     MacModelCenterNavigationState.shared.showExternalAgents()
-                    openWindow(id: "model-center")
+                    selectedSection = .models
                 } label: {
                     HStack(spacing: 4) {
                         Circle()
@@ -2071,7 +2074,7 @@ struct MacChatWorkspaceView: View {
             } else {
                 MacModelCenterNavigationState.shared.showRemoteModels()
             }
-            openWindow(id: "model-center")
+            selectedSection = .models
         }
     }
 
@@ -2281,7 +2284,7 @@ struct MacChatWorkspaceView: View {
             if model.executionHost == .local {
                 Button {
                     MacModelCenterNavigationState.shared.showLocalModels()
-                    openWindow(id: "model-center")
+                    selectedSection = .models
                 } label: {
                     Label(String(localized: "管理与下载本地模型…", table: "ModelCenter"), systemImage: "arrow.down.circle")
                 }
@@ -2293,16 +2296,16 @@ struct MacChatWorkspaceView: View {
             Label {
                 Text(modelSelectorTitle)
                     .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 220, alignment: .leading)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 136)
             } icon: {
                 Image(systemName: model.executionHost == .remote ? "network" : "cpu")
             }
-            .font(.system(size: 11.5, weight: .medium))
+            .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
         }
-        .menuStyle(MacPillMenuStyle(height: 28))
-        .frame(minWidth: 96)
+        .menuStyle(MacPillMenuStyle(height: 32))
+        .frame(minWidth: 72)
         .layoutPriority(1)
         .help({
             if usesNolaModelBackend,

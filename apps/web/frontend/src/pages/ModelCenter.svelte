@@ -628,10 +628,10 @@
     {/if}
 </dialog>
 <style>
-    .models-header { max-width: 1120px; margin-inline: auto; border-bottom: 0; padding: 40px 32px 24px; align-items: start; }
+    .models-header { max-width: 1320px; margin-inline: auto; border-bottom: 0; padding: 40px 32px 24px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
-    .models-content { max-width: 1120px; padding: 0 32px 48px; gap: 20px; }
+    .models-content { max-width: 1320px; padding: 0 32px 48px; gap: 20px; }
     .models-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
     .tabs button { padding-inline: 16px; }
     #panel-api :global(.profile-settings) { margin-block: 0 24px; }

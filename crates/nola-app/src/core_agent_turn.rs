@@ -711,6 +711,21 @@ fn parse_route_config(
     if model.is_empty() {
         return Err("missing non-empty 'route.model'".into());
     }
+    if crate::model_control::chatgpt_plan::is_plan_reference(endpoint)
+        || crate::model_control::chatgpt_plan::is_plan_reference(&model)
+    {
+        let source = if crate::model_control::chatgpt_plan::is_plan_reference(endpoint) {
+            endpoint.to_string()
+        } else {
+            model
+                .split_once('/')
+                .map(|(prefix, _)| prefix.to_string())
+                .unwrap_or_default()
+        };
+        let route = crate::model_control::chatgpt_plan::route(store, &source, &model)
+            .map_err(|e| format!("chatgpt_plan route unavailable: {e}"))?;
+        return Ok((false, route));
+    }
     if !is_local_host && endpoint.is_empty() {
         return Err("missing non-empty 'route.endpoint' for remote route".into());
     }

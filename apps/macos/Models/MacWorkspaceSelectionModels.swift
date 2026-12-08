@@ -112,21 +112,28 @@ enum MacResponseStyle: String, CaseIterable, Identifiable {
 
 enum MacWorkspaceSection: String, Identifiable {
     case chat
+    case models
     case extensions
     case automations
     case memory
     case pluginPage
 
-    static let sidebarSections: [Self] = [.chat, .extensions, .automations, .memory]
+    static let sidebarSections: [Self] = [.chat, .models, .extensions, .automations, .memory]
     var id: String { rawValue }
 
     static func initialSection(environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
-        sidebarSections.first { $0.rawValue == environment["NOLA_MAC_INITIAL_SECTION"] } ?? .chat
+        if let envSection = environment["NOLA_MAC_INITIAL_SECTION"],
+           let match = sidebarSections.first(where: { $0.rawValue == envSection }) {
+            return match
+        }
+        let saved = MacAssistantPreferences.initialSection
+        return sidebarSections.first { $0.rawValue == saved } ?? .chat
     }
 
     var title: LocalizedStringKey {
         switch self {
         case .chat: return "Conversations"
+        case .models: return "mac.window.model_center"
         case .extensions: return "Capability library"
         case .pluginPage: return "Runtime plugins"
         case .memory: return "Memory & Sources"
@@ -137,6 +144,7 @@ enum MacWorkspaceSection: String, Identifiable {
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
+        case .models: return "square.stack.3d.up"
         case .extensions: return "puzzlepiece.extension"
         case .pluginPage: return "rectangle.on.rectangle"
         case .memory: return "brain.head.profile"

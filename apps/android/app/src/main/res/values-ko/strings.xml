@@ -1330,4 +1330,12 @@
     <string name="reply_attribution_expert">전문가</string>
     <string name="reply_attribution_external_agent">외부 에이전트</string>
     <string name="reply_attribution_via_backend">%1$s 경유</string>
+    <string name="models_chatgpt_title">ChatGPT로 로그인</string>
+    <string name="models_chatgpt_subtitle">ChatGPT 계정을 연동해 API 키 없이 GPT 모델을 바로 사용할 수 있습니다.</string>
+    <string name="models_chatgpt_sign_in_button">ChatGPT로 로그인</string>
+    <string name="models_chatgpt_pending">브라우저 인증을 기다리는 중…</string>
+    <string name="models_chatgpt_reopen">열기</string>
+    <string name="models_chatgpt_refresh">모델 새로고침</string>
+    <string name="models_chatgpt_sign_out">로그아웃</string>
+    <string name="models_chatgpt_use">사용</string>
 </resources>

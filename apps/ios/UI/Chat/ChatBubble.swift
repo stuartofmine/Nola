@@ -293,64 +293,70 @@ struct ChatBubble: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(DesignTokens.secondaryContentColor)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(unique.prefix(showsAllSources ? unique.count : 6).enumerated()), id: \.element.id) { index, reference in
-                        HStack(spacing: 2) {
-                            Button {
-                                if let fileURL = reference.fileURL { openAttachmentPreview(fileURL) }
-                                else if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
-                                else { sourceDetails = reference }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(verbatim: "\(index + 1)")
-                                        .font(.caption.weight(.semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(DesignTokens.secondaryContentColor)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(unique.prefix(showsAllSources ? unique.count : 3).enumerated()), id: \.element.id) { index, reference in
+                    let hostLabel = reference.webURL?.host(percentEncoded: false)
+                    HStack(spacing: 8) {
+                        Button {
+                            if let fileURL = reference.fileURL { openAttachmentPreview(fileURL) }
+                            else if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
+                            else { sourceDetails = reference }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(verbatim: "[\(index + 1)]")
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                                VStack(alignment: .leading, spacing: 1) {
                                     Text(reference.displayTitle)
                                         .font(.footnote.weight(.medium))
                                         .foregroundStyle(DesignTokens.contentColor)
                                         .lineLimit(1)
+                                    if let hostLabel, !hostLabel.isEmpty {
+                                        Text(verbatim: hostLabel)
+                                            .font(.caption2)
+                                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                                            .lineLimit(1)
+                                    }
                                 }
-                                .padding(.leading, 12)
-                                .padding(.trailing, 6)
-                                .frame(minHeight: 38)
-                                .contentShape(Rectangle())
+                                Spacer(minLength: 4)
                             }
-                            .buttonStyle(.plain)
-                            Button { sourceDetails = reference } label: {
-                                Image(systemName: "info.circle")
-                                    .font(.footnote)
-                                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                                    .frame(minWidth: 32, minHeight: 38)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text("chat.request.diagnostic_details"))
-                        }
-                        .padding(.trailing, 4)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.75)
-                        )
-                    }
-                    if unique.count > 6 {
-                        Button { showsAllSources.toggle() } label: {
-                            (showsAllSources ? Text("chat.sources.fewer") : Text("chat.sources.all"))
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 38)
-                                .contentShape(Capsule())
-                                .background(Capsule(style: .continuous).fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)))
+                            .padding(.leading, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("chat.sources.toggle")
+                        Button { sourceDetails = reference } label: {
+                            Image(systemName: "info.circle")
+                                .font(.footnote)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .frame(minWidth: 34, minHeight: 38)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("chat.request.diagnostic_details"))
                     }
+                    .padding(.trailing, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.06) : DesignTokens.surfaceColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+                    )
+                }
+                if unique.count > 3 {
+                    Button { showsAllSources.toggle() } label: {
+                        (showsAllSources ? Text("chat.sources.fewer") : Text("chat.sources.all"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.sources.toggle")
                 }
             }
         }

@@ -113,10 +113,15 @@ internal fun CanonicalActivityCards(
     val expanded = choices.expandedFor(activity) ?: false
     val reduceMotion = rememberReduceMotionEnabled()
     val singleReasoning = visible.singleOrNull() as? ConversationProjectionV1.Part.Reasoning
-    val heading = if (isLive) R.string.chat_processing else if (singleReasoning == null) R.string.chat_execution_process else when {
+    val hasReasoning = visible.any { it is ConversationProjectionV1.Part.Reasoning }
+    val heading = if (isLive) R.string.chat_processing else if (singleReasoning != null) when {
         reasoningIsFinished(singleReasoning.state, isLive) -> R.string.thinking_process
         singleReasoning.summary.isNullOrBlank() -> R.string.chat_processing
         else -> R.string.chat_thinking
+    } else if (hasReasoning) {
+        R.string.thinking_process
+    } else {
+        R.string.chat_execution_process
     }
     val current = currentExecutionActivity(activity, isLive)
     val currentTitle = when (current) {
@@ -156,7 +161,12 @@ internal fun CanonicalActivityCards(
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                executionProcessHeading(isLive, currentTitle, stringResource(R.string.chat_processing), stringResource(heading)),
+                executionProcessHeading(
+                    isLive,
+                    currentTitle,
+                    stringResource(if (hasReasoning) R.string.chat_thinking else R.string.chat_processing),
+                    stringResource(heading),
+                ),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelLarge,
                 color = if (isLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
@@ -360,19 +370,71 @@ internal fun CanonicalSourceCards(parts: List<ConversationProjectionV1.Part>, on
     val context = LocalContext.current
     val references = canonicalBibliography(parts)
     var expanded by remember(parts.firstOrNull()?.partId) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (references.isNotEmpty()) Text("${stringResource(R.string.chat_sources_title)} ${references.size}",
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val rowShape = RoundedCornerShape(11.dp)
+    val rowFill = if (NolaColors.isDark) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (references.isNotEmpty()) Text(
+            "${stringResource(R.string.chat_sources_title)} ${references.size}",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         references.take(if (expanded) references.size else 3).forEachIndexed { index, (part, facts) ->
             key(part.partId) {
                 var details by remember(part.partId) { mutableStateOf(false) }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("[${index + 1}] ${facts.title}", Modifier.weight(1f).heightIn(min = 48.dp)
-                        .clickable(enabled = isExternalAnswerSource(facts.uri), role = androidx.compose.ui.semantics.Role.Button) {
-                            openAnswerSource(context, AnswerSource(id = facts.identity, sourceId = facts.sourceId, title = facts.title, uri = facts.uri, mimeType = facts.mimeType))
-                        }.padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = { details = true }) { Icon(Icons.Filled.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                val hostLabel = remember(facts.uri) { runCatching { android.net.Uri.parse(facts.uri).host }.getOrNull()?.takeIf { it.isNotBlank() } }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .background(rowFill, rowShape)
+                        .border(0.75.dp, NolaColors.hairlineBorder, rowShape)
+                        .padding(start = 10.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .clickable(enabled = isExternalAnswerSource(facts.uri), role = androidx.compose.ui.semantics.Role.Button) {
+                                openAnswerSource(context, AnswerSource(id = facts.identity, sourceId = facts.sourceId, title = facts.title, uri = facts.uri, mimeType = facts.mimeType))
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "[${index + 1}]",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                facts.title,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (hostLabel != null) {
+                                Text(
+                                    hostLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = { details = true }, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            Icons.Filled.Info,
+                            stringResource(R.string.canonical_details),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
                 if (details) com.nola.ui.components.NolaAlertDialog(onDismissRequest = { details = false }, title = { Text(facts.title) },
                     text = { SelectionContainer { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -2465,3 +2465,10 @@
 "reply.attribution.expert" = "전문가";
 "reply.attribution.external_agent" = "외부 에이전트";
 "reply.attribution.via_backend" = "%@ 경유";
+"model.chatgpt.title" = "ChatGPT로 로그인";
+"model.chatgpt.subtitle" = "ChatGPT 계정을 연동해 API 키 없이 GPT 모델을 바로 사용할 수 있습니다.";
+"model.chatgpt.sign_in_button" = "ChatGPT로 로그인";
+"model.chatgpt.pending" = "브라우저 인증을 기다리는 중…";
+"model.chatgpt.reopen" = "열기";
+"model.chatgpt.refresh" = "모델 새로고침";
+"model.chatgpt.sign_out" = "로그아웃";

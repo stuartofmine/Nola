@@ -2827,3 +2827,10 @@
 "reply.attribution.expert" = "Expert";
 "reply.attribution.external_agent" = "External Agent";
 "reply.attribution.via_backend" = "via %@";
+"model.chatgpt.title" = "Sign in with ChatGPT";
+"model.chatgpt.subtitle" = "Import your ChatGPT account to use GPT models directly without an API key.";
+"model.chatgpt.sign_in_button" = "Sign in with ChatGPT";
+"model.chatgpt.pending" = "Waiting for browser authorization…";
+"model.chatgpt.reopen" = "Open";
+"model.chatgpt.refresh" = "Refresh models";
+"model.chatgpt.sign_out" = "Sign Out";

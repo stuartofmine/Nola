@@ -600,34 +600,34 @@ private struct MacExternalAgentCardView: View {
             }
 
             if backend.isAvailable && (activeModel != nil || !efforts.isEmpty || !backend.models.isEmpty) {
-                Divider().opacity(0.45)
+                Divider().opacity(0.75)
                 HStack(alignment: .center, spacing: 8) {
                     if let activeModelName = activeModel?.displayName ?? backend.defaultModelID, !activeModelName.isEmpty {
                         Text(verbatim: activeModelName)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(accentColor.opacity(0.10), in: Capsule())
-                            .overlay(Capsule().stroke(accentColor.opacity(0.24), lineWidth: 1))
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(accentColor.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().stroke(accentColor.opacity(0.30), lineWidth: 1))
                             .lineLimit(1)
                     }
                     if !efforts.isEmpty {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 4) {
                             ForEach(efforts, id: \.self) { level in
                                 let isActive = activeEffort?.caseInsensitiveCompare(level) == .orderedSame
                                 Text(verbatim: level)
-                                    .font(.caption2.weight(isActive ? .semibold : .regular))
-                                    .foregroundStyle(isActive ? accentColor : .secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
+                                    .font(.caption.weight(isActive ? .semibold : .regular))
+                                    .foregroundStyle(isActive ? accentColor : .primary.opacity(0.75))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
                                     .background(
                                         isActive ? Color(nsColor: .controlBackgroundColor) : Color.clear,
                                         in: Capsule()
                                     )
                             }
                         }
-                        .padding(2)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
+                        .padding(3)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
                     }
                     Spacer(minLength: 4)
                     if !backend.models.isEmpty {
@@ -636,17 +636,17 @@ private struct MacExternalAgentCardView: View {
                                 isModelsExpanded.toggle()
                             }
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Text(verbatim: "\(backend.models.count)")
-                                    .font(.caption.monospacedDigit())
+                                    .font(.caption.weight(.medium).monospacedDigit())
                                 Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
+                                    .font(.caption.weight(.semibold))
                                     .rotationEffect(.degrees(isModelsExpanded ? 90 : 0))
                             }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.primary.opacity(0.05), in: Capsule())
+                            .foregroundStyle(.primary.opacity(0.8))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.08), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -657,18 +657,18 @@ private struct MacExternalAgentCardView: View {
                         ForEach(backend.models.prefix(12)) { item in
                             HStack(spacing: 8) {
                                 Text(verbatim: item.displayName)
-                                    .font(.caption.weight(item.id == backend.defaultModelID ? .semibold : .regular))
+                                    .font(.callout.weight(item.id == backend.defaultModelID ? .semibold : .regular))
                                     .lineLimit(1)
                                 Spacer()
                                 if !item.reasoningEfforts.isEmpty {
                                     Text(verbatim: item.reasoningEfforts.joined(separator: " · "))
-                                        .font(.caption2)
+                                        .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                             }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
                             .background(
                                 item.id == backend.defaultModelID
                                     ? accentColor.opacity(0.08)

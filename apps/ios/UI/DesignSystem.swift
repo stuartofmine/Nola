@@ -32,24 +32,24 @@ struct DesignTokens {
     static let primaryColor = mobileColor(0x111113, 0xF5F5F7)
     static let actionColor = mobileColor(0x18181B, 0xF5F5F7)
     static let contentColor = primaryColor
-    static let secondaryContentColor = mobileColor(0x52525B, 0xA1A1AA)
+    static let secondaryContentColor = mobileColor(0x4A4A54, 0xB4B4BE)
     static let onActionColor = mobileColor(0xFFFFFF, 0x000000)
     static let onAccentColor = onActionColor
-    static let accentSubtleColor = mobileColor(0xE8E8ED, 0x2A2A2D)
-    static let activePillColor = mobileColor(0xE8E8ED, 0x2A2A2D)
-    static let chatBackgroundColor = mobileColor(0xF6F6F8, 0x000000)
+    static let accentSubtleColor = mobileColor(0xEAE8E3, 0x2A2A2F)
+    static let activePillColor = mobileColor(0xEAE8E3, 0x2A2A2F)
+    static let chatBackgroundColor = mobileColor(0xF7F6F3, 0x09090B)
     static let successColor = Color("NolaSuccess")
     static let warningColor = Color("NolaWarning")
     static let dangerColor = Color("NolaDanger")
     static let infoColor = mobileColor(0x2563EB, 0x6CA8FF)
 
     // Both Apple clients align fallback surfaces with canonical Liquid Obsidian & Porcelain tokens.
-    static let backgroundColor = mobileColor(0xF6F6F8, 0x000000)
-    static let chromeColor = mobileColor(0xF6F6F8, 0x000000)
-    static let surfaceColor = mobileColor(0xFFFFFF, 0x1C1C1E)
+    static let backgroundColor = mobileColor(0xF7F6F3, 0x09090B)
+    static let chromeColor = mobileColor(0xF7F6F3, 0x09090B)
+    static let surfaceColor = mobileColor(0xFFFFFF, 0x18181B)
     static let cardBackgroundColor = surfaceColor
-    static let elevatedColor = mobileColor(0xFFFFFF, 0x242426)
-    static let rowFillColor = mobileColor(0xEFEFF2, 0x161618)
+    static let elevatedColor = mobileColor(0xFFFFFF, 0x222226)
+    static let rowFillColor = mobileColor(0xF1EFEA, 0x1E1E22)
     static let choiceFillColor = mobileColor(0xF2F2F7, 0x242426)
     static let choiceSelectedFillColor = mobileColor(0x18181B, 0x2C2C2E)
     static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
@@ -67,11 +67,11 @@ struct DesignTokens {
     static let separatorColor = mobileColor(0xE5E5EA, 0x262629)
 
     static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07)
+        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.075)
     }
 
     static func glassRimColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.08)
+        colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09)
     }
 
     static func glassTintColor(for colorScheme: ColorScheme, strong: Bool = false) -> Color {
@@ -536,6 +536,12 @@ struct NolaCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor, border: strokeColor,
                                           cornerRadius: DesignTokens.radius_card))
+        .shadow(
+            color: colorScheme == .dark ? Color.clear : Color.black.opacity(0.035),
+            radius: 10,
+            x: 0,
+            y: 3
+        )
     }
 }
 

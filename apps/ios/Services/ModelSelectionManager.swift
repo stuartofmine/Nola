@@ -45,6 +45,10 @@ nonisolated public struct ModelInfo: Codable, Identifiable, Hashable {
     public let executionCapabilities: ModelExecutionCapabilities?
     public let cloudCredential: IOSCloudCredentialBinding?
 
+    public var isChatGPTPlan: Bool {
+        id.hasPrefix("chatgpt-plan:") || (baseURL?.hasPrefix("chatgpt-plan:") == true)
+    }
+
     public init(
         id: String,
         name: String,
@@ -369,7 +373,7 @@ public final class ModelSelectionManager {
         let managedConnection = existing.flatMap { try? JSONSerialization.jsonObject(with: Data($0.sourceJSON.utf8)) as? [String: Any] }?["connectionID"] as? String
         if managedConnection != nil {
             _ = try resolvedCloudProfileForRun(model, using: store)
-        } else if !model.isLocal, !model.isWebBackend {
+        } else if !model.isLocal, !model.isWebBackend, !model.isChatGPTPlan {
             _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)
         } else {
             guard let expected = UInt64(exactly: existing?.revision ?? 0) else {
@@ -390,7 +394,7 @@ public final class ModelSelectionManager {
     public static func saveAddedModels(_ models: [ModelInfo]) {
         guard let store = IOSApplicationRuntime.shared else { return }
         for model in persistWebHostTokens(in: models) {
-            if !model.isLocal, !model.isWebBackend {
+            if !model.isLocal, !model.isWebBackend, !model.isChatGPTPlan {
                 do {
                     let existing = try store.modelProfile(id: model.id)
                     _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)

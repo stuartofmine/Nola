@@ -2693,3 +2693,10 @@
 "reply.attribution.expert" = "Эксперт";
 "reply.attribution.external_agent" = "Внешний агент";
 "reply.attribution.via_backend" = "через %@";
+"model.chatgpt.title" = "Войти через ChatGPT";
+"model.chatgpt.subtitle" = "Подключите аккаунт ChatGPT, чтобы использовать модели GPT напрямую без API-ключа.";
+"model.chatgpt.sign_in_button" = "Войти через ChatGPT";
+"model.chatgpt.pending" = "Ожидание авторизации в браузере…";
+"model.chatgpt.reopen" = "Открыть";
+"model.chatgpt.refresh" = "Обновить модели";
+"model.chatgpt.sign_out" = "Выйти";

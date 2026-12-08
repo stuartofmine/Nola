@@ -339,74 +339,50 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         MacApplicationServiceClient(databaseURL: databaseURL, socketURL: socketURL)
     }
 
-    func execute(
-        commandData: Data,
-        requestID: String = UUID().uuidString.lowercased(),
-        queryCancellation: MacApplicationQueryCancellation? = nil,
-        expectedRevision: UInt64? = nil,
-        onCommittedRevision: ((UInt64?) -> Void)? = nil
-    ) throws -> Data {
-        try Self.requireLinkedContract()
-        // Establish a live writer before sending this stable operation
-        // identity. A transport failure is recovered by querying its durable
-        // receipt; the write command itself is never replayed implicitly.
-        try queryCancellation?.checkCancellation()
-        try MacApplicationServiceSupervisor.shared.ensureRunning(
-            databaseURL: databaseURL,
-            socketURL: socketURL
-        )
-        guard var command = try JSONSerialization.jsonObject(
-            with: commandData,
-            options: [.fragmentsAllowed]
-        ) as? [String: Any],
-              let commandType = command.removeValue(forKey: "type") as? String,
-              !commandType.isEmpty else {
-            throw MacApplicationServiceError.invalidResponse
-        }
-        let isProjectionQuery: Bool
+    static func isProjectionQuery(commandType: String, arguments: [String: Any]) -> Bool {
         switch commandType {
         case "agent_room":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["child_history", "peer_exchanges", "child_conversations", "role_templates", "directory", "read", "list", "for_conversation", "submission", "submissions", "execution_intent", "list_rooms", "list_experts", "list_role_templates", "list_templates", "get_room"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["child_history", "peer_exchanges", "child_conversations", "role_templates", "directory", "read", "list", "for_conversation", "submission", "submissions", "execution_intent", "list_rooms", "list_experts", "list_role_templates", "list_templates", "get_room"].contains(operation ?? "")
         case "runtime_task":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["get", "list", "list_all", "read_owned_cancellation"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["get", "list", "list_all", "read_owned_cancellation"].contains(operation ?? "")
         case "auxiliary_invocation":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = operation == "inspect" || operation == "inspect_source"
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return operation == "inspect" || operation == "inspect_source"
         case "data_source":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["get", "list", "get_conversation_override", "resolve_for_conversation", "resolve_sources", "list_usage"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["get", "list", "get_conversation_override", "resolve_for_conversation", "resolve_sources", "list_usage"].contains(operation ?? "")
         case "context":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["count_checkpoints", "prepare_compaction", "prepare_maintenance", "load_checkpoint"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["count_checkpoints", "prepare_compaction", "prepare_maintenance", "load_checkpoint"].contains(operation ?? "")
         case "conversation_plan":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = command["plan"] == nil && ["get", "history", "diff"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return arguments["plan"] == nil && ["get", "history", "diff"].contains(operation ?? "")
         case "model":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["get_profile", "list_profiles", "get_runtime", "get_connection", "list_connections", "get_account", "list_accounts", "list_gateway_attempts"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["get_profile", "list_profiles", "get_runtime", "get_connection", "list_connections", "get_account", "list_accounts", "list_gateway_attempts"].contains(operation ?? "")
         case "skill":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["list", "list_editors", "get", "get_editor", "load_catalog", "github_search"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["list", "list_editors", "get", "get_editor", "load_catalog", "github_search"].contains(operation ?? "")
         case "mcp":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["list", "get"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["list", "get"].contains(operation ?? "")
         case "automation":
-            let nested = command["command"] as? [String: Any]
+            let nested = arguments["command"] as? [String: Any]
             let operation = nested?["type"] as? String
             let readOnlyOps: Set<String> = ["list", "list_all", "get", "read", "load", "search", "query", "observe", "status"]
             if operation == "definition" || operation == "run" {
                 let subOperation = (nested?["command"] as? [String: Any])?["type"] as? String
-                isProjectionQuery = readOnlyOps.contains(subOperation ?? "")
+                return readOnlyOps.contains(subOperation ?? "")
             } else {
-                isProjectionQuery = readOnlyOps.contains(operation ?? "")
+                return readOnlyOps.contains(operation ?? "")
             }
         case "memory":
-            let operation = (command["command"] as? [String: Any])?["type"] as? String
-            isProjectionQuery = ["list", "get", "get_many", "usage_stats", "recall", "search"].contains(operation ?? "")
+            let operation = (arguments["command"] as? [String: Any])?["type"] as? String
+            return ["list", "get", "get_many", "usage_stats", "recall", "search"].contains(operation ?? "")
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
-             "conversation_runtime_snapshot", "conversation_control_get", "execution_backends_list", "execution_backends_usage", "notifications_list", "notifications_preferences_get", "orchestration_list", "orchestration_diff", "get_conversation_system_sources", "get_conversation_access",
+             "conversation_runtime_snapshot", "conversation_control_get", "execution_backends_list", "execution_backends_usage", "chatgpt_plan_status", "notifications_list", "notifications_preferences_get", "orchestration_list", "orchestration_diff", "get_conversation_system_sources", "get_conversation_access",
              "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting", "get_sync_cursor", "pending_sync_changes", "load_checkpoint",
              "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile",
              "query_automation_occurrences", "observe_automation_execution", "list_pending_automation_executions",
@@ -444,10 +420,37 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
              "trace_events_after", "trace_runs_for_conversation", "latest_trace_id",
              "step_compaction_summary", "evaluate_compaction_maintenance",
              "load_auxiliary_source_slot", "load_auxiliary_operation", "list_conversation_auxiliary_sources":
-            isProjectionQuery = true
+            return true
         default:
-            isProjectionQuery = false
+            return false
         }
+    }
+
+    func execute(
+        commandData: Data,
+        requestID: String = UUID().uuidString.lowercased(),
+        queryCancellation: MacApplicationQueryCancellation? = nil,
+        expectedRevision: UInt64? = nil,
+        onCommittedRevision: ((UInt64?) -> Void)? = nil
+    ) throws -> Data {
+        try Self.requireLinkedContract()
+        // Establish a live writer before sending this stable operation
+        // identity. A transport failure is recovered by querying its durable
+        // receipt; the write command itself is never replayed implicitly.
+        try queryCancellation?.checkCancellation()
+        try MacApplicationServiceSupervisor.shared.ensureRunning(
+            databaseURL: databaseURL,
+            socketURL: socketURL
+        )
+        guard var command = try JSONSerialization.jsonObject(
+            with: commandData,
+            options: [.fragmentsAllowed]
+        ) as? [String: Any],
+              let commandType = command.removeValue(forKey: "type") as? String,
+              !commandType.isEmpty else {
+            throw MacApplicationServiceError.invalidResponse
+        }
+        let isProjectionQuery = Self.isProjectionQuery(commandType: commandType, arguments: command)
         guard queryCancellation == nil || isProjectionQuery else {
             throw MacApplicationServiceError.invalidResponse
         }

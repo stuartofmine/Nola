@@ -1341,4 +1341,12 @@
     <string name="reply_attribution_expert">エキスパート</string>
     <string name="reply_attribution_external_agent">外部エージェント</string>
     <string name="reply_attribution_via_backend">%1$s 経由</string>
+    <string name="models_chatgpt_title">ChatGPT でサインイン</string>
+    <string name="models_chatgpt_subtitle">ChatGPT アカウントを連携して、API キーなしで GPT モデルを直接利用できます。</string>
+    <string name="models_chatgpt_sign_in_button">ChatGPT でサインイン</string>
+    <string name="models_chatgpt_pending">ブラウザでの認証を待っています…</string>
+    <string name="models_chatgpt_reopen">開く</string>
+    <string name="models_chatgpt_refresh">モデルを更新</string>
+    <string name="models_chatgpt_sign_out">サインアウト</string>
+    <string name="models_chatgpt_use">使用</string>
 </resources>

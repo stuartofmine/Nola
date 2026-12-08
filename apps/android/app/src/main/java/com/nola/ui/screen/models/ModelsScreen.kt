@@ -622,6 +622,29 @@ fun ModelsScreen(
                 verticalArrangement = Arrangement.spacedBy(NolaSpacing.xl),
             ) {
         if (activeTab == 0) {
+            LaunchedEffect(Unit) { viewModel.loadChatGptPlanStatus() }
+            ChatGptAccountCard(
+                status = state.chatGptPlan,
+                busy = state.chatGptPlanBusy,
+                error = state.chatGptPlanError,
+                selectedModelId = state.selectedModelId,
+                onSignIn = {
+                    viewModel.startChatGptSignIn { authUrl ->
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                        }
+                    }
+                },
+                onReopenUrl = { authUrl ->
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                    }
+                },
+                onCancel = viewModel::cancelChatGptSignIn,
+                onRefresh = viewModel::refreshChatGptModels,
+                onSignOut = viewModel::disconnectChatGptAccount,
+                onSelectModel = viewModel::selectChatGptModel,
+            )
             if (state.officialModels.isNotEmpty()) {
                 ModelListCard(
                     title = stringResource(R.string.models_api_models),
@@ -3079,5 +3102,184 @@ fun WebHostConfigSheet(
             onDiscard = onDismiss,
             onKeepEditing = { showDiscardDialog = false }
         )
+    }
+}
+
+@Composable
+private fun ChatGptAccountCard(
+    status: com.nola.data.local.AndroidApplicationRuntime.ChatGptPlanStatus?,
+    busy: Boolean,
+    error: String?,
+    selectedModelId: String?,
+    onSignIn: () -> Unit,
+    onReopenUrl: (String) -> Unit,
+    onCancel: () -> Unit,
+    onRefresh: () -> Unit,
+    onSignOut: () -> Unit,
+    onSelectModel: (String, String) -> Unit,
+) {
+    val brandGreen = Color(0xFF10A37F)
+    val isDark = NolaColors.isDark
+    val stateName = status?.state ?: "signed_out"
+    NolaCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(brandGreen.copy(alpha = if (isDark) 0.20f else 0.12f))
+                    .border(0.75.dp, brandGreen.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "G",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = brandGreen,
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.models_chatgpt_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = if (stateName == "connected" && !status?.account.isNullOrBlank()) {
+                        status?.account.orEmpty()
+                    } else {
+                        stringResource(R.string.models_chatgpt_subtitle)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (stateName == "connected") {
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(brandGreen)
+                )
+            }
+        }
+
+        if (!error.isNullOrBlank()) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        when (stateName) {
+            "pending" -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        stringResource(R.string.models_chatgpt_pending),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    status?.authorizationUrl?.let { url ->
+                        TextButton(onClick = { onReopenUrl(url) }) {
+                            Text(stringResource(R.string.models_chatgpt_reopen))
+                        }
+                    }
+                    TextButton(onClick = onCancel) {
+                        Text(stringResource(R.string.common_cancel), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            "connected" -> {
+                val models = status?.models.orEmpty()
+                if (models.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        models.forEach { item ->
+                            val isCurrent = selectedModelId == item.id
+                            val shape = RoundedCornerShape(11.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(shape)
+                                    .background(if (isCurrent) brandGreen.copy(alpha = 0.12f) else NolaColors.rowFill, shape)
+                                    .clickable { onSelectModel(item.id, item.name) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    item.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isCurrent) {
+                                    Icon(Icons.Filled.Check, contentDescription = null, tint = brandGreen, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Text(
+                                        stringResource(R.string.models_chatgpt_use),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = brandGreen,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onRefresh,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    ) {
+                        Text(stringResource(R.string.models_chatgpt_refresh), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    ) {
+                        Text(stringResource(R.string.models_chatgpt_sign_out), color = MaterialTheme.colorScheme.error, maxLines = 1)
+                    }
+                }
+            }
+
+            else -> {
+                Button(
+                    onClick = onSignIn,
+                    enabled = !busy,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = !busy),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("models.chatgpt.sign_in"),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.models_chatgpt_sign_in_button))
+                }
+            }
+        }
     }
 }

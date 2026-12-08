@@ -31,7 +31,7 @@ impl ToolHandler for WebSearchTool {
                     "additionalProperties": false
                 }),
             },
-            tier: ToolTier::Deferred,
+            tier: ToolTier::Core,
             domain: CapabilityDomain::Network,
             read_only: true,
         }

@@ -294,7 +294,21 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     // and user-local CLI directories. Probe standard user bin locations as fallback.
     #[cfg(unix)]
     {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let resolved_home = std::env::var_os("NOLA_REAL_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
+                    let s = h.to_string_lossy();
+                    if let Some((prefix, _)) = s.split_once("/Library/Application Support/Nola/") {
+                        if !prefix.is_empty() {
+                            return PathBuf::from(prefix);
+                        }
+                    }
+                    PathBuf::from(h)
+                })
+            });
+        if let Some(home) = resolved_home {
             for rel in [
                 ".local/bin",
                 ".gemini/antigravity-cli/bin",

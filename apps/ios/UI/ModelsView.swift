@@ -286,6 +286,13 @@ struct ModelsView: View {
 
     private var apiContent: some View {
             NolaPage {
+                IOSChatGPTAccountCard(
+                    runtime: container.applicationRuntime,
+                    selectedModelID: selectedModel?.id,
+                    onSelectModel: { model in
+                        select(model)
+                    }
+                )
                 IOSModelSetupForm(service: IOSModelConnectionService(application: container.applicationRuntime), draft: $apiDraft) { model in
                     container.chatManager.selectModel(model, persistAsDefault: false)
                     reloadModels()
@@ -552,15 +559,46 @@ struct ModelsView: View {
         )) {
             modelDetailContent(model)
         } label: {
+            let monogram = String(model.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased()
+            let badgeTint: Color = model.isWebBackend
+                ? Color(red: 0.06, green: 0.58, blue: 0.53)
+                : (model.isLocal ? Color(red: 0.42, green: 0.35, blue: 0.88) : Color(red: 0.25, green: 0.42, blue: 0.78))
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.name).font(.body).foregroundStyle(.primary)
-                    Text(modelDetail(model)).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: monogram.isEmpty ? "M" : monogram)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundStyle(isSelected(model) ? DesignTokens.onActionColor : badgeTint)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        isSelected(model)
+                            ? DesignTokens.actionColor
+                            : badgeTint.opacity(colorScheme == .dark ? 0.18 : 0.11),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                isSelected(model) ? Color.clear : badgeTint.opacity(colorScheme == .dark ? 0.28 : 0.16),
+                                lineWidth: 0.75
+                            )
+                    )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.name)
+                        .font(.body.weight(isSelected(model) ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(modelDetail(model))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                if isSelected(model) { Image(systemName: "checkmark").foregroundStyle(.primary) }
+                if isSelected(model) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(DesignTokens.actionColor)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .contentShape(Rectangle())
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
@@ -2284,6 +2322,292 @@ func webHostPairingErrorMessage(_ error: Error) -> String {
         return NSLocalizedString("model.web_host.error.unauthorized", value: "The access token was rejected. Copy the current token from the host and try again.", comment: "Web Host unauthorized")
     }
     return NSLocalizedString("model.web_host.error.generic", value: "The host could not be verified. Check the connection details and try again.", comment: "Generic Web Host connection failure")
+}
+
+nonisolated struct IOSChatGPTPlanModel: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+}
+
+nonisolated struct IOSChatGPTPlanStatus: Decodable, Equatable, Sendable {
+    let state: String
+    let attemptId: String?
+    let authorizationUrl: String?
+    let account: String?
+    let error: String?
+    let models: [IOSChatGPTPlanModel]?
+}
+
+private struct IOSChatGPTAccountCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let runtime: IOSApplicationRuntime
+    let selectedModelID: String?
+    let onSelectModel: (ModelInfo) -> Void
+
+    @State private var status: IOSChatGPTPlanStatus?
+    @State private var isBusy = false
+    @State private var errorMessage: String?
+    @State private var pollTask: Task<Void, Never>?
+
+    private let brandGreen = Color(red: 0.06, green: 0.64, blue: 0.50)
+
+    var body: some View {
+        NolaCard {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(brandGreen)
+                    .frame(width: 36, height: 36)
+                    .background(brandGreen.opacity(colorScheme == .dark ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(brandGreen.opacity(0.28), lineWidth: 0.75)
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(NSLocalizedString("model.chatgpt.title", value: "Sign in with ChatGPT", comment: "ChatGPT account sign in title"))
+                        .font(.headline)
+                        .foregroundStyle(DesignTokens.contentColor)
+                    Text(subtitleText)
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                if status?.state == "connected" {
+                    Circle()
+                        .fill(brandGreen)
+                        .frame(width: 8, height: 8)
+                }
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.dangerColor)
+            }
+
+            switch status?.state {
+            case "pending":
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(NSLocalizedString("model.chatgpt.pending", value: "Waiting for browser authorization…", comment: "ChatGPT OAuth pending"))
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                    Spacer()
+                    if let raw = status?.authorizationUrl, let url = URL(string: raw) {
+                        Button(NSLocalizedString("model.chatgpt.reopen", value: "Open", comment: "Reopen browser")) {
+                            UIApplication.shared.open(url)
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                    Button(NSLocalizedString("common.cancel", value: "Cancel", comment: "Cancel")) {
+                        cancelSignIn()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.dangerColor)
+                }
+
+            case "connected":
+                let planModels = status?.models ?? []
+                if !planModels.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(planModels) { item in
+                            let isCurrent = selectedModelID == item.id
+                            Button {
+                                let sourcePrefix = item.id.split(separator: "/", maxSplits: 1).first.map(String.init) ?? item.id
+                                let info = ModelInfo(
+                                    id: item.id,
+                                    name: "\(item.name) · ChatGPT",
+                                    source: "ChatGPT",
+                                    isLocal: false,
+                                    baseURL: sourcePrefix,
+                                    upstreamModelId: item.id,
+                                    wireProtocol: .responses
+                                )
+                                onSelectModel(info)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Text(verbatim: item.name)
+                                        .font(.subheadline.weight(isCurrent ? .semibold : .medium))
+                                        .foregroundStyle(DesignTokens.contentColor)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if isCurrent {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(brandGreen)
+                                    } else {
+                                        Text(NSLocalizedString("model.center.use", value: "Use", comment: "Use model button"))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(brandGreen)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(
+                                    (isCurrent ? brandGreen.opacity(0.12) : DesignTokens.rowFillColor),
+                                    in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        refreshModels()
+                    } label: {
+                        Text(NSLocalizedString("model.chatgpt.refresh", value: "Refresh models", comment: "Refresh ChatGPT models"))
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NolaSecondaryButtonStyle())
+                    .disabled(isBusy)
+
+                    Button(role: .destructive) {
+                        signOut()
+                    } label: {
+                        Text(NSLocalizedString("model.chatgpt.sign_out", value: "Sign Out", comment: "Sign out ChatGPT account"))
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NolaSecondaryButtonStyle())
+                    .disabled(isBusy)
+                }
+
+            default:
+                Button {
+                    startSignIn()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isBusy { ProgressView().controlSize(.small).tint(DesignTokens.onActionColor) }
+                        Text(NSLocalizedString("model.chatgpt.sign_in_button", value: "Sign in with ChatGPT", comment: "Start ChatGPT sign in"))
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NolaPrimaryButtonStyle())
+                .disabled(isBusy)
+                .accessibilityIdentifier("models.chatgpt.sign_in")
+            }
+        }
+        .task { await loadStatus() }
+        .onDisappear { pollTask?.cancel() }
+    }
+
+    private var subtitleText: String {
+        if status?.state == "connected", let account = status?.account, !account.isEmpty {
+            return account
+        }
+        return NSLocalizedString("model.chatgpt.subtitle", value: "Import your ChatGPT account to use GPT models directly without an API key.", comment: "ChatGPT account subtitle")
+    }
+
+    private func loadStatus() async {
+        let rt = runtime
+        let fetched = await Task.detached(priority: .userInitiated) {
+            try? rt.chatgptPlanStatus()
+        }.value
+        if let fetched {
+            status = fetched
+            if fetched.state == "pending" {
+                beginPolling()
+            }
+        }
+    }
+
+    private func startSignIn() {
+        isBusy = true
+        errorMessage = nil
+        let rt = runtime
+        Task {
+            do {
+                let next = try await Task.detached(priority: .userInitiated) {
+                    try rt.chatgptPlanAction("start")
+                }.value
+                status = next
+                isBusy = false
+                if let raw = next.authorizationUrl, let url = URL(string: raw),
+                   let scheme = url.scheme?.lowercased(), scheme == "https" {
+                    await UIApplication.shared.open(url)
+                }
+                beginPolling()
+            } catch {
+                isBusy = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func beginPolling() {
+        pollTask?.cancel()
+        let rt = runtime
+        pollTask = Task {
+            for _ in 0..<180 {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+                let latest = await Task.detached(priority: .utility) {
+                    try? rt.chatgptPlanStatus()
+                }.value
+                guard let latest else { continue }
+                status = latest
+                if latest.state != "pending" {
+                    if let err = latest.error, !err.isEmpty {
+                        errorMessage = err
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func cancelSignIn() {
+        pollTask?.cancel()
+        let attemptId = status?.attemptId
+        let rt = runtime
+        Task {
+            let next = await Task.detached(priority: .userInitiated) {
+                try? rt.chatgptPlanAction("cancel", attemptId: attemptId)
+            }.value
+            if let next { status = next }
+        }
+    }
+
+    private func refreshModels() {
+        isBusy = true
+        errorMessage = nil
+        let rt = runtime
+        Task {
+            do {
+                let next = try await Task.detached(priority: .userInitiated) {
+                    try rt.chatgptPlanAction("refresh-models")
+                }.value
+                status = next
+                isBusy = false
+            } catch {
+                isBusy = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func signOut() {
+        isBusy = true
+        errorMessage = nil
+        pollTask?.cancel()
+        let rt = runtime
+        Task {
+            do {
+                let next = try await Task.detached(priority: .userInitiated) {
+                    try rt.chatgptPlanAction("disconnect")
+                }.value
+                status = next
+                isBusy = false
+            } catch {
+                isBusy = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
 }
 
 #Preview {

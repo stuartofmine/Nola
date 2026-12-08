@@ -69,14 +69,13 @@ struct MacThinkingProcessRow: View {
     }
 
     private var collapsedTitle: String {
-        if isStreaming {
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return trimmed
-            }
-            return String(localized: "Processing…", table: "Chat")
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
         }
-        return String(localized: "Execution process", table: "Chat")
+        return isStreaming
+            ? String(localized: "Processing…", table: "Chat")
+            : String(localized: "Thinking Process")
     }
 
     var body: some View {

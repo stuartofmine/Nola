@@ -862,6 +862,12 @@ struct ChatComposer<ModelControl: View>: View {
             borderColor: composerBorderColor,
             borderWidth: 1
         )
+        .shadow(
+            color: DesignTokens.floatingShadowColor(for: colorScheme),
+            radius: focus.wrappedValue ? 14 : 8,
+            x: 0,
+            y: focus.wrappedValue ? 5 : 3
+        )
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
         .padding(.horizontal, 14)
         .tint(DesignTokens.actionColor)
@@ -994,6 +1000,7 @@ struct ChatComposer<ModelControl: View>: View {
                     Circle()
                         .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.actionColor : disabledSendFill))
                 )
+                .scaleEffect(canSend || isGenerating ? 1.0 : 0.94)
                 .frame(width: composerButtonSize, height: composerButtonSize)
         }
         .frame(width: composerButtonSize, height: composerButtonSize)
