@@ -102,7 +102,10 @@ if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource
             }
             Move-Item -LiteralPath $partial -Destination $zip -Force
         }
-        Invoke-Checked tar.exe -xf $zip -C $runtime
+        & tar.exe -xf $zip -C $runtime
+        if ($LASTEXITCODE -ne 0) {
+            throw "tar.exe failed extracting $($archive.name) with exit code $LASTEXITCODE"
+        }
     }
     $LlamaServer = Get-Item -LiteralPath (Join-Path $runtime "llama-server.exe")
     foreach ($library in @("ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")) {
