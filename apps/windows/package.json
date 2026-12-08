@@ -1,6 +1,6 @@
 {
   "name": "nola-windows",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "private": true,
   "description": "Tauri desktop client for the Nola Web Host on Windows",
   "scripts": {
