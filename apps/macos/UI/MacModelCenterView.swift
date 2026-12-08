@@ -424,7 +424,7 @@ private struct MacExternalAgentsUsageView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Text(String(localized: "External Agents"))
                         .font(.title3.weight(.semibold))
@@ -454,9 +454,16 @@ private struct MacExternalAgentsUsageView: View {
                     }
                     .padding(.vertical, 12)
                 } else {
-                    ForEach(backends.filter { $0.id != "nola" }) { backend in
-                        externalAgentCard(backend)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 340), spacing: 14, alignment: .top)],
+                        spacing: 14
+                    ) {
+                        ForEach(backends.filter { $0.id != "nola" }) { backend in
+                            MacExternalAgentCardView(backend: backend)
+                                .transition(.opacity.combined(with: .offset(y: 6)))
+                        }
                     }
+                    .animation(.spring(response: 0.38, dampingFraction: 0.84), value: backends.map(\.id))
                 }
             }
             .padding(MacDesignTokens.Layout.pageGutter)
@@ -464,47 +471,90 @@ private struct MacExternalAgentsUsageView: View {
         .task { await refresh() }
     }
 
-    @ViewBuilder
-    private func externalAgentCard(_ backend: MacRemoteExecutionBackend) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "terminal.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(backend.isAvailable ? Color.teal : Color.secondary)
-                    .frame(width: 28, height: 28)
+    private func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            backends = try await MacLocalExecutionBackendCatalog.fetch()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct MacExternalAgentCardView: View {
+    let backend: MacRemoteExecutionBackend
+    @State private var isHovered = false
+    @State private var isModelsExpanded = false
+
+    private var accentColor: Color {
+        switch backend.id {
+        case "codex": return Color(red: 0.05, green: 0.58, blue: 0.53)
+        case "claude_code": return Color(red: 0.79, green: 0.39, blue: 0.26)
+        case "antigravity": return Color(red: 0.31, green: 0.27, blue: 0.90)
+        case "opencode": return Color(red: 0.39, green: 0.40, blue: 0.95)
+        default: return .teal
+        }
+    }
+
+    private var activeModel: MacRemoteExecutionBackend.Model? {
+        if let defaultID = backend.defaultModelID,
+           let match = backend.models.first(where: { $0.id == defaultID }) {
+            return match
+        }
+        return backend.models.first
+    }
+
+    private var efforts: [String] {
+        activeModel?.reasoningEfforts ?? []
+    }
+
+    private var activeEffort: String? {
+        backend.defaultReasoningEffort ?? activeModel?.defaultReasoningEffort
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Text(String(backend.displayName.prefix(1)).uppercased())
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(backend.isAvailable ? accentColor : .secondary)
+                    .frame(width: 38, height: 38)
                     .background(
-                        (backend.isAvailable ? Color.teal : Color.secondary).opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        (backend.isAvailable ? accentColor : Color.secondary).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
                     )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .stroke((backend.isAvailable ? accentColor : Color.secondary).opacity(0.22), lineWidth: 1)
+                    )
+                    .scaleEffect(isHovered ? 1.04 : 1.0)
+
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(verbatim: backend.displayName)
                             .font(.headline)
                         if let version = backend.version, !version.isEmpty {
                             Text(verbatim: "v\(version)")
-                                .font(.caption.monospaced())
+                                .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
                         }
                     }
                     if let summary = backend.usageQuota?.summary, !summary.isEmpty {
                         Text(verbatim: summary)
                             .font(.callout)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     } else if let diagnostic = backend.diagnostic, !diagnostic.isEmpty {
                         Text(verbatim: diagnostic)
                             .font(.callout)
                             .foregroundStyle(.secondary)
-                    }
-                    let metaParts: [String] = [
-                        backend.defaultModelID.flatMap { id in
-                            backend.models.first(where: { $0.id == id })?.displayName ?? id
-                        },
-                        backend.defaultReasoningEffort.map { $0.capitalized }
-                    ].compactMap { $0 }.filter { !$0.isEmpty }
-                    if !metaParts.isEmpty {
-                        Text(verbatim: metaParts.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
                 Spacer()
@@ -519,13 +569,24 @@ private struct MacExternalAgentsUsageView: View {
 
             if let quota = backend.usageQuota, let remaining = quota.remainingPercent {
                 let fraction = max(0, min(1, Double(remaining) / 100.0))
-                VStack(alignment: .leading, spacing: 5) {
-                    ProgressView(value: fraction)
-                        .tint(remaining <= 15 ? .orange : .teal)
+                let barTint: Color = remaining <= 15 ? .red : (remaining <= 35 ? .orange : accentColor)
+                VStack(alignment: .leading, spacing: 6) {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(barTint.gradient)
+                                .frame(width: max(6, proxy.size.width * fraction))
+                                .animation(.spring(response: 0.55, dampingFraction: 0.86), value: fraction)
+                        }
+                    }
+                    .frame(height: 7)
+
                     HStack {
                         if let used = quota.usedPercent {
                             Text(verbatim: "\(used)% used · \(remaining)% left")
-                                .font(.caption)
+                                .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -537,25 +598,108 @@ private struct MacExternalAgentsUsageView: View {
                     }
                 }
             }
+
+            if backend.isAvailable && (activeModel != nil || !efforts.isEmpty || !backend.models.isEmpty) {
+                Divider().opacity(0.45)
+                HStack(alignment: .center, spacing: 8) {
+                    if let activeModelName = activeModel?.displayName ?? backend.defaultModelID, !activeModelName.isEmpty {
+                        Text(verbatim: activeModelName)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(accentColor.opacity(0.10), in: Capsule())
+                            .overlay(Capsule().stroke(accentColor.opacity(0.24), lineWidth: 1))
+                            .lineLimit(1)
+                    }
+                    if !efforts.isEmpty {
+                        HStack(spacing: 3) {
+                            ForEach(efforts, id: \.self) { level in
+                                let isActive = activeEffort?.caseInsensitiveCompare(level) == .orderedSame
+                                Text(verbatim: level)
+                                    .font(.caption2.weight(isActive ? .semibold : .regular))
+                                    .foregroundStyle(isActive ? accentColor : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        isActive ? Color(nsColor: .controlBackgroundColor) : Color.clear,
+                                        in: Capsule()
+                                    )
+                            }
+                        }
+                        .padding(2)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                    }
+                    Spacer(minLength: 4)
+                    if !backend.models.isEmpty {
+                        Button {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                isModelsExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(verbatim: "\(backend.models.count)")
+                                    .font(.caption.monospacedDigit())
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .rotationEffect(.degrees(isModelsExpanded ? 90 : 0))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.05), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if isModelsExpanded && !backend.models.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(backend.models.prefix(12)) { item in
+                            HStack(spacing: 8) {
+                                Text(verbatim: item.displayName)
+                                    .font(.caption.weight(item.id == backend.defaultModelID ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Spacer()
+                                if !item.reasoningEfforts.isEmpty {
+                                    Text(verbatim: item.reasoningEfforts.joined(separator: " · "))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                item.id == backend.defaultModelID
+                                    ? accentColor.opacity(0.08)
+                                    : Color.primary.opacity(0.035),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
         }
-        .padding(14)
+        .padding(16)
+        .background(
+            LinearGradient(
+                colors: [accentColor.opacity(0.055), Color.clear],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        )
         .macGlassSurface(
             in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous),
             strong: false,
-            showShadow: false,
+            showShadow: isHovered,
             interactive: false
         )
-    }
-
-    private func refresh() async {
-        guard !isLoading else { return }
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            backends = try await MacLocalExecutionBackendCatalog.fetch()
-        } catch {
-            errorMessage = error.localizedDescription
+        .offset(y: isHovered ? -1.5 : 0)
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isHovered)
+        .onHover { hovering in
+            isHovered = hovering
         }
     }
 }
