@@ -22,7 +22,14 @@ import javax.inject.Inject
 internal data class ActivityCursor(val created_at_ms: Long, val run_id: String)
 @Serializable
 internal data class ActivityQuery(val source: String?, val needs_response: Boolean,
-    val query: String, val cursor: ActivityCursor?, val limit: Int)
+    val query: String, val cursor: ActivityCursor?, val limit: Int,
+    val locale: String = java.util.Locale.getDefault().toLanguageTag())
+@Serializable
+internal data class ActivityAction(
+    val id: String,
+    val style: String? = null,
+    val target_id: String? = null,
+)
 @Serializable
 internal data class ActivityEntry(
     val run_id: String,
@@ -40,6 +47,13 @@ internal data class ActivityEntry(
     val action_kind: String? = null,
     val interaction_request_id: String? = null,
     val progress_text: String? = null,
+    val work_id: String? = null,
+    val branch: String? = null,
+    val backend: String? = null,
+    val notification_id: String? = null,
+    val count: Int? = null,
+    val tier: String? = null,
+    val actions: List<ActivityAction> = emptyList(),
 ) {
     fun resolvedSection(): String {
         if (!section.isNullOrBlank()) return section
@@ -165,6 +179,32 @@ internal class ActivityViewModel internal constructor(
     }
 
     fun closeDetail() { detailGeneration++; detailJob?.cancel(); mutableDetail.value = null }
+
+    fun executeCardAction(action: ActivityAction, entry: ActivityEntry) {
+        val targetId = action.target_id?.takeIf { it.isNotBlank() }
+        val command: JsonObject = when (action.id) {
+            "merge_branch" -> {
+                val wid = targetId ?: entry.work_id ?: return
+                buildJsonObject { put("type", "orchestration_merge"); put("work_id", wid) }
+            }
+            "discard_branch" -> {
+                val wid = targetId ?: entry.work_id ?: return
+                buildJsonObject { put("type", "orchestration_discard"); put("work_id", wid) }
+            }
+            "mark_read" -> {
+                val nid = targetId ?: entry.notification_id ?: return
+                buildJsonObject { put("type", "notifications_mark_read"); put("id", nid) }
+            }
+            else -> return
+        }
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { executeQuery(command) }
+                refresh(query.source, query.needs_response, query.query)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { }
+        }
+    }
 }
 
 internal fun sameActivityOwner(left: ActivityEntry, right: ActivityEntry): Boolean =
