@@ -1407,6 +1407,64 @@ pub fn dispatch_command(
                 "backends": crate::execution_backends::query_usage(backend_id, force)
             }))
         }
+        "notifications_list" => {
+            let req_locale = args.str_non_empty(&["locale"]);
+            let unread_only = args.bool_any(&["unread_only", "unreadOnly"]).unwrap_or(false);
+            let tier_filter = args.str_non_empty(&["tier"]).and_then(|t| match t {
+                "critical" => Some(nola_modules::NotificationTier::Critical),
+                "actionable" => Some(nola_modules::NotificationTier::Actionable),
+                "digest" => Some(nola_modules::NotificationTier::Digest),
+                _ => None,
+            });
+            let limit = args.u64_any(&["limit"]).unwrap_or(50) as usize;
+            let (items, unread_count) =
+                nola_modules::list_notifications(store, req_locale, unread_only, tier_filter, limit)
+                    .storage_err()?;
+            let preferences = nola_modules::load_notification_preferences(store);
+            Ok(json!({
+                "ok": true,
+                "locale": nola_modules::normalize_locale(req_locale),
+                "unread_count": unread_count,
+                "items": items,
+                "preferences": preferences
+            }))
+        }
+        "notifications_preferences_get" => {
+            let preferences = nola_modules::load_notification_preferences(store);
+            Ok(json!({"ok": true, "preferences": preferences}))
+        }
+        "notifications_preferences_patch" => {
+            let patch = args.get("patch").unwrap_or(args);
+            let preferences =
+                nola_modules::patch_notification_preferences(store, patch).storage_err()?;
+            Ok(json!({"ok": true, "preferences": preferences}))
+        }
+        "notifications_mark_read" => {
+            let id = args.str_non_empty(&["id", "notification_id"]);
+            let conv_id = args.str_non_empty(&["conversation_id", "conversationId"]);
+            let all = args.bool_any(&["all"]).unwrap_or(false);
+            let updated =
+                nola_modules::mark_notifications_read(store, id, conv_id, all).storage_err()?;
+            Ok(json!({"ok": true, "updated": updated}))
+        }
+        "notifications_delete" => {
+            let id = args.req_str_non_empty(&["id", "notification_id"], "invalid_params", "missing id")?;
+            let deleted = nola_modules::delete_notification(store, id).storage_err()?;
+            Ok(json!({"ok": true, "deleted": deleted, "id": id}))
+        }
+        "notifications_clear" => {
+            let deleted = nola_modules::clear_notifications(store).storage_err()?;
+            Ok(json!({"ok": true, "deleted": deleted}))
+        }
+        "notifications_report_focus" => {
+            let app_focused = args.bool_any(&["app_focused", "appFocused"]).unwrap_or(true);
+            let active_conversation_id = args
+                .str_non_empty(&["active_conversation_id", "activeConversationId", "conversation_id"])
+                .map(ToString::to_string);
+            let focus = nola_modules::report_client_focus(store, app_focused, active_conversation_id)
+                .storage_err()?;
+            Ok(json!({"ok": true, "focus": focus}))
+        }
         "conversation_control_patch" => {
             let conv_id = args.req_str_non_empty(&["conversation_id", "session_id", "id"], "invalid_params", "missing conversation_id")?;
             let patch = args.get("patch").unwrap_or(args);

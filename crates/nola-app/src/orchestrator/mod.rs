@@ -1149,6 +1149,40 @@ impl ExternalAgentOrchestrator {
         item.finished_at_ms = Some(now_ms());
         item.updated_at_ms = now_ms();
         persist_work_item(store, &item)?;
+        if matches!(item.status, WorkItemStatus::ReadyToMerge | WorkItemStatus::Failed) {
+            let run_meta = self.get_run(store, &item.run_id);
+            let mut params = std::collections::BTreeMap::new();
+            params.insert(
+                "title".to_string(),
+                run_meta
+                    .as_ref()
+                    .map(|r| r.title.clone())
+                    .unwrap_or_else(|| item.title.clone()),
+            );
+            params.insert(
+                "detail".to_string(),
+                item.error.clone().unwrap_or_else(|| item.title.clone()),
+            );
+            let kind = if item.status == WorkItemStatus::ReadyToMerge {
+                nola_modules::NotificationKind::OrchestrationReadyToMerge
+            } else {
+                nola_modules::NotificationKind::OrchestrationFailed
+            };
+            let _ = nola_modules::dispatch_notification(
+                store,
+                nola_modules::NotificationCandidate {
+                    kind,
+                    dedupe_key: format!("orch_work:{}:{:?}", item.id, item.status),
+                    collapse_key: format!("orch:{}", item.run_id),
+                    conversation_id: run_meta.and_then(|r| r.conversation_id),
+                    run_id: Some(item.run_id.clone()),
+                    params,
+                    duration_secs: None,
+                    source_tag: Some("orchestrator".to_string()),
+                },
+                None,
+            );
+        }
         Ok(item)
     }
 

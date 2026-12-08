@@ -2,10 +2,35 @@
     import { onMount } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { browserNotifications, notificationPreferenceKey } from '../lib/browserNotifications';
+    import {
+        fetchCoreNotificationPreferences,
+        patchCoreNotificationPreferences,
+        type CoreNotificationPreferences,
+    } from '../lib/notifications';
     let status = $state(browserNotifications.snapshot());
-    let busy = $state(false), error = $state('');
+    let prefs = $state<CoreNotificationPreferences | null>(null);
+    let busy = $state(false), prefsBusy = $state(false), error = $state('');
     let tested = $state(false);
     let disposed = false;
+    async function loadPrefs() {
+        try {
+            const loaded = await fetchCoreNotificationPreferences();
+            if (!disposed) prefs = loaded;
+        } catch { /* Optional when offline or unauthenticated. */ }
+    }
+    async function updatePrefs(patch: Record<string, unknown>) {
+        if (prefsBusy) return;
+        prefsBusy = true;
+        error = '';
+        try {
+            const updated = await patchCoreNotificationPreferences(patch);
+            if (!disposed) prefs = updated;
+        } catch {
+            if (!disposed) error = 'settings.notifications.failed';
+        } finally {
+            if (!disposed) prefsBusy = false;
+        }
+    }
     function refresh() {
         if (disposed) return;
         const next = browserNotifications.snapshot();
@@ -41,6 +66,7 @@
     }
     onMount(() => {
         refresh();
+        void loadPrefs();
         let permission: PermissionStatus | undefined;
         navigator.permissions?.query({name: 'notifications'}).then(result => {
             if (disposed) return;
@@ -53,17 +79,93 @@
 </script>
 <svelte:window onfocus={refresh} onstorage={event => { if (event.key === notificationPreferenceKey || event.key === null) refresh(); }} />
 <svelte:document onvisibilitychange={refresh} />
-<section class="card" aria-busy={busy}>
+<section class="card" aria-busy={busy || prefsBusy}>
     <h2>{t($locale, 'settings.category.notifications')}</h2>
     <p class="muted">{t($locale, 'settings.notifications.summary')}</p>
     <p role="status">{t($locale, `settings.notifications.${status.permission}`)}</p>
     {#if status.permission === 'denied'}<p class="muted">{t($locale, 'settings.notifications.deniedHint')}</p>{/if}
     {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
     <label><input type="checkbox" role="switch" checked={status.enabled} onchange={change} disabled={busy || (!status.enabled && (!status.supported || status.permission === 'denied'))} />{t($locale, 'settings.notifications.enable')}</label>
-    <div class="actions"><button type="button" disabled={busy} onclick={refresh}>{t($locale, 'models.reload')}</button><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button></div>
+    <div class="actions"><button type="button" disabled={busy} onclick={() => { refresh(); void loadPrefs(); }}>{t($locale, 'models.reload')}</button><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button></div>
     {#if tested}<p role="status">{t($locale, 'settings.notifications.testSent')}</p>{/if}
+
+    {#if prefs}
+        <div class="core-policy">
+            <h3>{t($locale, 'settings.notifications.corePolicyTitle')}</h3>
+            <p class="muted">{t($locale, 'settings.notifications.corePolicyHint')}</p>
+            <label>
+                <input
+                    type="checkbox"
+                    role="switch"
+                    checked={prefs.tiers.critical}
+                    disabled={prefsBusy}
+                    onchange={e => void updatePrefs({ tiers: { critical: e.currentTarget.checked } })}
+                />
+                {t($locale, 'settings.notifications.prefCritical')}
+            </label>
+            <label>
+                <input
+                    type="checkbox"
+                    role="switch"
+                    checked={prefs.tiers.actionable}
+                    disabled={prefsBusy}
+                    onchange={e => void updatePrefs({ tiers: { actionable: e.currentTarget.checked } })}
+                />
+                {t($locale, 'settings.notifications.prefActionable')}
+            </label>
+            <label>
+                <input
+                    type="checkbox"
+                    role="switch"
+                    checked={prefs.tiers.digest}
+                    disabled={prefsBusy}
+                    onchange={e => void updatePrefs({ tiers: { digest: e.currentTarget.checked } })}
+                />
+                {t($locale, 'settings.notifications.prefDigest')}
+            </label>
+            <label>
+                <input
+                    type="checkbox"
+                    role="switch"
+                    checked={prefs.quiet_hours.enabled}
+                    disabled={prefsBusy}
+                    onchange={e => void updatePrefs({ quiet_hours: { enabled: e.currentTarget.checked } })}
+                />
+                {t($locale, 'settings.notifications.quietHours')} ({String(prefs.quiet_hours.start_hour).padStart(2, '0')}:00–{String(prefs.quiet_hours.end_hour).padStart(2, '0')}:00)
+            </label>
+            <div class="rate-grid">
+                <label class="num-field">
+                    <span>{t($locale, 'settings.notifications.cooldownSecs')}</span>
+                    <input
+                        type="number"
+                        min="10"
+                        max="3600"
+                        value={prefs.cooldown_secs}
+                        disabled={prefsBusy}
+                        onchange={e => void updatePrefs({ cooldown_secs: Number(e.currentTarget.value) || 60 })}
+                    />
+                </label>
+                <label class="num-field">
+                    <span>{t($locale, 'settings.notifications.maxPerMinute')}</span>
+                    <input
+                        type="number"
+                        min="1"
+                        max="20"
+                        value={prefs.max_alerts_per_minute}
+                        disabled={prefsBusy}
+                        onchange={e => void updatePrefs({ max_alerts_per_minute: Number(e.currentTarget.value) || 2 })}
+                    />
+                </label>
+            </div>
+        </div>
+    {/if}
+
     <details><summary>{t($locale, 'settings.notifications.details')}</summary><p class="muted">{t($locale, 'settings.notifications.scope')}</p></details>
 </section>
 <style>
-    section{display:grid;gap:14px}h2,p{margin:0}label{display:flex;gap:8px;align-items:center}input{width:auto;flex-shrink:0}.actions{display:flex;flex-wrap:wrap;gap:8px}
+    section{display:grid;gap:14px}h2,h3,p{margin:0}h3{font-size:.9375rem}label{display:flex;gap:8px;align-items:center}input[type="checkbox"]{width:auto;flex-shrink:0}.actions{display:flex;flex-wrap:wrap;gap:8px}
+    .core-policy{display:grid;gap:10px;padding-top:12px;border-top:1px solid var(--border)}
+    .rate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+    .num-field{display:grid;gap:4px;align-items:stretch;font-size:.8125rem;color:var(--muted)}
+    .num-field input{width:100%}
 </style>

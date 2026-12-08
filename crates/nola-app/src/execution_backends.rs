@@ -9,6 +9,43 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// Canonical execution-backend catalog owned by Rust Core so all 5 platforms
+/// render identical runtime choices without hardcoding backend lists.
+pub fn execution_backend_catalog() -> Vec<Value> {
+    vec![
+        json!({
+            "id": "nola",
+            "display_name": "Nola",
+            "kind": "builtin",
+            "installed": true
+        }),
+        json!({
+            "id": "codex",
+            "display_name": "Codex CLI",
+            "kind": "external_cli",
+            "installed": find_binary_on_path("codex").is_some()
+        }),
+        json!({
+            "id": "claude_code",
+            "display_name": "Claude Code",
+            "kind": "external_cli",
+            "installed": find_binary_on_path("claude").is_some()
+        }),
+        json!({
+            "id": "antigravity",
+            "display_name": "Antigravity",
+            "kind": "external_cli",
+            "installed": find_binary_on_path("agy").is_some()
+        }),
+        json!({
+            "id": "opencode",
+            "display_name": "OpenCode",
+            "kind": "external_cli",
+            "installed": find_binary_on_path("opencode").is_some()
+        }),
+    ]
+}
+
 fn usage_cache() -> &'static Mutex<HashMap<String, (Instant, Value)>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Value)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))

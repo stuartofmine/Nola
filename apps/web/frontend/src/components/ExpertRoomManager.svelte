@@ -11,6 +11,7 @@
         listV2ModelChoices,
         upsertV2Expert,
         type V2AgentRoom,
+        type V2ExecutionBackendOption,
         type V2Expert,
         type V2ModelChoice,
         type V2RoleTemplate,
@@ -54,6 +55,7 @@
     ];
 
     let roleTemplates = $state<V2RoleTemplate[]>([]);
+    let executionBackends = $state<V2ExecutionBackendOption[]>([]);
     let models = $state<V2ModelChoice[]>([]);
     let loading = $state(false);
     let saving = $state(false);
@@ -79,17 +81,9 @@
     let searchQuery = $state('');
     let selectedTemplateId = $state('');
 
-    const EXECUTION_BACKEND_LABELS: Record<string, string> = {
-        nola: 'Nola',
-        codex: 'Codex CLI',
-        claude_code: 'Claude Code',
-        antigravity: 'Antigravity',
-        opencode: 'OpenCode',
-    };
-
     function formatExecutionBackend(backend?: string): string {
         if (!backend) return '';
-        return EXECUTION_BACKEND_LABELS[backend] ?? backend;
+        return executionBackends.find(b => b.id === backend)?.displayName ?? backend;
     }
 
     function expertFormSnapshot() {
@@ -172,6 +166,7 @@
             experts = dir.experts;
             rooms = dir.rooms;
             roleTemplates = dir.roleTemplates;
+            if (dir.executionBackends?.length) executionBackends = dir.executionBackends;
             models = modelList;
             onupdated?.(dir.experts, dir.rooms);
         } catch (cause) {
@@ -512,10 +507,9 @@
                     <span>{t($locale, 'rooms.executionBackend')}</span>
                     <select bind:value={expertExecutionBackend} disabled={saving}>
                         <option value="">{t($locale, 'rooms.executionBackendNola')}</option>
-                        <option value="codex">Codex CLI</option>
-                        <option value="claude_code">Claude Code</option>
-                        <option value="antigravity">Antigravity</option>
-                        <option value="opencode">OpenCode</option>
+                        {#each executionBackends.filter(b => b.id !== 'nola') as backend (backend.id)}
+                            <option value={backend.id}>{backend.displayName}</option>
+                        {/each}
                     </select>
                 </label>
                 <label class="field">
