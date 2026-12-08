@@ -1626,7 +1626,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "default_chat_model_resolution": default_chat_model_resolution,
         "default_chat_model_revision": 1,
         "skill_settings_backup_key": Value::Null,
-        "execution_backends": crate::execution_backends::inventory(true)
+        "execution_backends": crate::execution_backends::inventory(false)
     })
 }
 

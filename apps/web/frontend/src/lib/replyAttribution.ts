@@ -34,9 +34,13 @@ export interface ReplyAttributionInput {
 const KNOWN_BACKEND_DISPLAY_NAMES: Record<string, string> = {
     codex: 'Codex',
     antigravity: 'Antigravity',
+    agy: 'Antigravity',
     claude_code: 'Claude Code',
     'claude-code': 'Claude Code',
+    claude: 'Claude Code',
     opencode: 'OpenCode',
+    open_code: 'OpenCode',
+    'open-code': 'OpenCode',
 };
 
 const VALID_KINDS = new Set<ReplyAttributionKind>([

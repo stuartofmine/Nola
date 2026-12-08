@@ -2851,6 +2851,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crypto_tok,
             );
         }
+        (Method::Get, "/api/execution-backends") => {
+            let with_usage = parse_query_str(query, "with_usage")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            reply_ok(
+                req,
+                &json!({
+                    "backends": crate::execution_backends::inventory_with_usage(false, with_usage)
+                }),
+                crypto_tok,
+            );
+        }
         (Method::Get, "/api/execution-backends/usage") => {
             let force = parse_query_str(query, "refresh")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));

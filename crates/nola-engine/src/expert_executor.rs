@@ -38,23 +38,28 @@ pub fn resolve(
     if let Some(binding) = binding {
         let binding: Binding =
             serde_json::from_value(binding.clone()).map_err(|e| e.to_string())?;
-        match binding.backend.as_str() {
-            "codex" => {
-                if !network_allowed {
-                    return Err("network_denied".into());
+        let raw_backend = binding.backend.trim();
+        if raw_backend.eq_ignore_ascii_case("nola") {
+            // Fall through to parent Nola caller.
+        } else {
+            match nola_types::ExternalAgentId::parse(raw_backend) {
+                Some(nola_types::ExternalAgentId::Codex) => {
+                    if !network_allowed {
+                        return Err("network_denied".into());
+                    }
+                    let executor = CodexExecutor::new(binding)?;
+                    route.model = executor.model.clone().unwrap_or_else(|| "codex".into());
+                    route.connection_id = "codex".into();
+                    route.reasoning_effort = None;
+                    route.capabilities = ModelCapabilities::default();
+                    return Ok(Arc::new(executor));
                 }
-                let executor = CodexExecutor::new(binding)?;
-                route.model = executor.model.clone().unwrap_or_else(|| "codex".into());
-                route.connection_id = "codex".into();
-                route.reasoning_effort = None;
-                route.capabilities = ModelCapabilities::default();
-                return Ok(Arc::new(executor));
+                // CLI-only external agents (Claude Code, Antigravity, OpenCode) do not expose
+                // Nola's structured host-tool subagent execution loop; fall back cleanly to the
+                // parent Nola model caller using the expert's configured model selection (if any).
+                Some(_) => {}
+                None => return Err(format!("unsupported_expert_executor: {}", binding.backend)),
             }
-            // Claude Code CLI does not expose Nola's structured host-tool subagent
-            // execution loop; fall back cleanly to the parent Nola model caller using
-            // the expert's configured Nola model selection (if any).
-            "nola" | "claude_code" => {}
-            backend => return Err(format!("unsupported_expert_executor: {backend}")),
         }
     }
     if let Some(model) = selection.filter(|s| !s.trim().is_empty()) {

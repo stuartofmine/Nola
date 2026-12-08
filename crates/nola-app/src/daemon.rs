@@ -1400,6 +1400,14 @@ pub fn dispatch_command(
             let control = crate::runtime_state::load_conversation_control_state(store, conv_id);
             serde_json::to_value(&control).map_err(|e| ("internal_error", e.to_string()))
         }
+        "execution_backends_list" => {
+            let with_usage = args
+                .bool_any(&["with_usage", "withUsage", "include_usage", "includeUsage"])
+                .unwrap_or(false);
+            Ok(json!({
+                "backends": crate::execution_backends::inventory_with_usage(false, with_usage)
+            }))
+        }
         "execution_backends_usage" => {
             let backend_id = args.str_non_empty(&["backend_id", "id"]);
             let force = args.bool_any(&["refresh", "force"]).unwrap_or(false);
