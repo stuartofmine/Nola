@@ -476,6 +476,20 @@
                                 </button>
                             </div>
                         {/if}
+                        {#if item.available && (item.default_model_id || item.default_reasoning_effort || (item.models && item.models.length > 0))}
+                            {@const activeModel = item.models?.find(m => m.id === item.default_model_id)}
+                            <div class="external-agent-meta-pills">
+                                {#if activeModel?.display_name || item.default_model_id}
+                                    <span class="meta-pill">{activeModel?.display_name || item.default_model_id}</span>
+                                {/if}
+                                {#if item.default_reasoning_effort || activeModel?.default_reasoning_effort}
+                                    <span class="meta-pill">{item.default_reasoning_effort || activeModel?.default_reasoning_effort}</span>
+                                {/if}
+                                {#if item.models && item.models.length > 0}
+                                    <span class="meta-pill">{t($locale, 'models.title')} · {item.models.length}</span>
+                                {/if}
+                            </div>
+                        {/if}
                     </article>
                 {/each}
             {/if}
@@ -581,6 +595,8 @@
     .external-agent-install button { flex: none; min-height: 26px; padding: 2px 10px; font-size: .75rem; }
     .external-agent-usage-bar { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
     .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
+    .external-agent-meta-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .external-agent-meta-pills .meta-pill { font-size: .75rem; color: var(--muted); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }

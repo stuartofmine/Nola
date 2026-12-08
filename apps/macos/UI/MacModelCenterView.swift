@@ -477,8 +477,15 @@ private struct MacExternalAgentsUsageView: View {
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                     )
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: backend.displayName)
-                        .font(.headline)
+                    HStack(spacing: 6) {
+                        Text(verbatim: backend.displayName)
+                            .font(.headline)
+                        if let version = backend.version, !version.isEmpty {
+                            Text(verbatim: "v\(version)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if let summary = backend.usageQuota?.summary, !summary.isEmpty {
                         Text(verbatim: summary)
                             .font(.callout)
@@ -486,6 +493,17 @@ private struct MacExternalAgentsUsageView: View {
                     } else if let diagnostic = backend.diagnostic, !diagnostic.isEmpty {
                         Text(verbatim: diagnostic)
                             .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    let metaParts: [String] = [
+                        backend.defaultModelID.flatMap { id in
+                            backend.models.first(where: { $0.id == id })?.displayName ?? id
+                        },
+                        backend.defaultReasoningEffort.map { $0.capitalized }
+                    ].compactMap { $0 }.filter { !$0.isEmpty }
+                    if !metaParts.isEmpty {
+                        Text(verbatim: metaParts.joined(separator: " · "))
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }

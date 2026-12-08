@@ -440,6 +440,7 @@ pub(super) fn handle_sse_chat_turn(
     if let Some(eff) = effort_override.filter(|s| !s.is_empty() && *s != "automatic") {
         route.reasoning_effort = Some(eff.to_string());
     }
+    let turn_reasoning_effort = route.reasoning_effort.clone();
 
     // If a client attached raw PDF bytes (e.g. via dataUrl/data_base64) and the active model route
     // does not declare `native_pdf_input`, extract the PDF text and inject it into the prompt
@@ -1306,6 +1307,7 @@ pub(super) fn handle_sse_chat_turn(
                 &prompt,
                 &effective_workspace_root,
                 turn_execution_model.as_deref(),
+                turn_reasoning_effort.as_deref(),
                 turn_external_session_id.as_deref(),
                 &cancel,
                 |ev| match ev {
