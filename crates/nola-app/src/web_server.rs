@@ -7213,40 +7213,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
         }
-        (Method::Get, "/api/expert-prompt-templates") => {
-            // SECURITY: Return ONLY {id, name} — NEVER expose `system_prompt` bodies!
-            let mut seen: HashSet<String> = HashSet::new();
-            let mut templates: Vec<Value> = Vec::new();
-            for tpl in built_in_role_templates() {
-                if let (Some(id), Some(name)) = (
-                    tpl.str_any(&["id"]),
-                    tpl.str_any(&["name"]),
-                ) {
-                    if seen.insert(id.to_string()) {
-                        templates.push(json!({"id": id, "name": name}));
-                    }
-                }
-            }
-            for item in suite
-                .list_records::<Value>("expert_peer")
-                .unwrap_or_default()
-            {
-                if let (Some(id), Some(name)) = (
-                    item.str_any(&["id"]),
-                    item.str_any(&["name"]),
-                ) {
-                    if seen.insert(id.to_string()) {
-                        templates.push(json!({"id": id, "name": name}));
-                    }
-                }
-            }
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"revision": 1, "templates": templates}),
-                crypto_tok,
-            );
-        }
         (Method::Delete, p)
             if p.starts_with("/api/agent-rooms/experts/")
                 && !p
