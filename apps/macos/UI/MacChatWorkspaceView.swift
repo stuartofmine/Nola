@@ -2195,6 +2195,32 @@ struct MacChatWorkspaceView: View {
                             }
                         }
                     }
+                    let externalEfforts = selected?.reasoningEfforts.isEmpty == false
+                        ? (selected?.reasoningEfforts ?? [])
+                        : (descriptor.models.first?.reasoningEfforts ?? [])
+                    if !externalEfforts.isEmpty {
+                        let currentEffort = model.effectiveModelParameters.reasoningPreference ?? "automatic"
+                        let defaultHint = selected?.defaultReasoningEffort ?? descriptor.defaultReasoningEffort
+                        Section(String(localized: "Reasoning", table: "Chat")) {
+                            Button {
+                                model.selectExternalReasoningEffort("automatic")
+                            } label: {
+                                let label = defaultHint.map { "\(String(localized: "Default")) (\($0))" }
+                                    ?? String(localized: "Default")
+                                Label(label, systemImage: currentEffort == "automatic" ? "checkmark" : "sparkles")
+                            }
+                            ForEach(externalEfforts, id: \.self) { level in
+                                Button {
+                                    model.selectExternalReasoningEffort(level)
+                                } label: {
+                                    Label(
+                                        level.capitalized,
+                                        systemImage: currentEffort.caseInsensitiveCompare(level) == .orderedSame ? "checkmark" : "dial.medium"
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if showsHostInModelMenu {

@@ -3297,6 +3297,12 @@ final class MacWorkspaceModel {
         return true
     }
 
+    func selectExternalReasoningEffort(_ effort: String) {
+        var overrides = conversationModelOverride
+        overrides.reasoningPreference = effort
+        conversationModelOverride = overrides
+    }
+
     @discardableResult
     func selectComposerPermissionMode(_ mode: MacPermissionMode, conversationID: String) -> Bool {
         guard !conversationID.isEmpty, selectedConversationID == conversationID else { return false }

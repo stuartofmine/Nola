@@ -494,7 +494,10 @@ pub(super) fn execute_agent_turn(
             top_p: None,
             top_k: None,
             capabilities: nola_types::ModelCapabilities::default(),
-            reasoning_effort: None,
+            reasoning_effort: overrides
+                .as_ref()
+                .and_then(|o| o.reasoning_effort.clone())
+                .or_else(|| opts.reasoning_effort.clone()),
             prompt_cache_key: None,
         }
     } else {
@@ -1672,6 +1675,7 @@ pub(super) fn execute_agent_turn(
                 &effective_prompt,
                 workspace,
                 turn_execution_model.as_deref(),
+                run_cfg.route.reasoning_effort.as_deref(),
                 turn_external_session_id.as_deref(),
                 &cancel,
                 |ev| match ev {
