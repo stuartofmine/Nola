@@ -16,6 +16,9 @@ fn make_item(
         title: id.into(),
         prompt: "test".into(),
         backend: "codex".into(),
+        role_kind: WorkRoleKind::Subagent,
+        expert_id: None,
+        expert_name: None,
         model: None,
         workspace_mode: mode,
         owned_paths: owned_paths.into_iter().map(ToString::to_string).collect(),
@@ -194,4 +197,54 @@ fn coordinator_orchestration_tools_register_cleanly() {
             "expected orchestration tool '{name}' to be registered"
         );
     }
+}
+
+#[test]
+fn orchestrator_projects_mixed_expert_and_external_items_into_background_tasks() {
+    let store = Store::open_in_memory().unwrap();
+    let now = now_ms();
+    let sess = nola_types::Session {
+        id: "conv_orch_proj".into(),
+        title: "Orch test".into(),
+        workspace_root: "/tmp".into(),
+        model_connection: None,
+        model_id: None,
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+    store.upsert_session(&sess).unwrap();
+
+    let run = OrchestrationRun {
+        id: "orch_proj_1".into(),
+        conversation_id: Some("conv_orch_proj".into()),
+        title: "Mixed DAG".into(),
+        workspace_root: "/tmp".into(),
+        merge_policy: MergePolicy::Cautious,
+        status: OrchestrationRunStatus::Running,
+        work_item_ids: vec!["w_exp".into(), "w_ext".into()],
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+    persist_run(&store, &run).unwrap();
+
+    let mut w_exp = make_item("w_exp", WorkspaceMode::Inherit, vec![], vec![]);
+    w_exp.run_id = run.id.clone();
+    w_exp.role_kind = WorkRoleKind::Expert;
+    w_exp.expert_id = Some("exp_arch".into());
+    w_exp.expert_name = Some("Architect".into());
+    w_exp.backend = "nola".into();
+    w_exp.status = WorkItemStatus::Running;
+    persist_work_item(&store, &w_exp).unwrap();
+
+    let mut w_ext = make_item("w_ext", WorkspaceMode::Worktree, vec!["crates/"], vec!["w_exp"]);
+    w_ext.run_id = run.id.clone();
+    w_ext.backend = "codex".into();
+    w_ext.branch = Some("nola-agent/orch_proj_1/w_ext".into());
+    w_ext.status = WorkItemStatus::ReadyToMerge;
+    persist_work_item(&store, &w_ext).unwrap();
+
+    let tasks = crate::runtime_state::load_conversation_background_tasks(&store, "conv_orch_proj");
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().any(|t| t.id == "w_exp" && t.kind == "expert" && t.role == "Architect"));
+    assert!(tasks.iter().any(|t| t.id == "w_ext" && t.kind == "external_agent" && t.branch.as_deref() == Some("nola-agent/orch_proj_1/w_ext")));
 }

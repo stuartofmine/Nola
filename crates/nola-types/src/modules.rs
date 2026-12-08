@@ -108,6 +108,16 @@ pub struct ExpertPeer {
     pub system_prompt: String,
     pub model_override: Option<String>,
     pub allowed_tools: Vec<String>,
+    /// Optional execution runtime binding: `None` / `"nola"` (built-in engine) or
+    /// `"codex"` | `"claude_code"` | `"antigravity"` | `"opencode"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
+    /// Optional default workspace isolation when orchestrated (`"inherit"` | `"worktree"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace_mode: Option<String>,
+    /// Optional default verification command executed after edits inside isolated worktrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_verify_cmd: Option<String>,
     pub updated_at_ms: i64,
 }
 

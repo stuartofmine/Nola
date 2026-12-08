@@ -2637,6 +2637,9 @@ mod tests {
                     system_prompt: "Audit carefully.".into(),
                     model_override: None,
                     allowed_tools: Vec::new(),
+                    execution_backend: None,
+                    default_workspace_mode: None,
+                    default_verify_cmd: None,
                     updated_at_ms: now_ms(),
                 },
             )

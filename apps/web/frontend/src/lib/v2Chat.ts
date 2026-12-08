@@ -207,6 +207,9 @@ export interface V2Expert {
     subagentCallable?: boolean;
     color?: string;
     enabled?: boolean;
+    executionBackend?: string;
+    defaultWorkspaceMode?: 'inherit' | 'worktree';
+    defaultVerifyCmd?: string;
 }
 
 export interface V2AgentRoom {
@@ -1606,6 +1609,27 @@ function parseExpertItem(raw: unknown): V2Expert | null {
                   : true,
         color: typeof o.color === 'string' ? o.color : undefined,
         enabled: o.enabled !== false && !['disabled', 'archived'].includes(String(o.availability ?? '').toLowerCase()),
+        executionBackend:
+            typeof o.executionBackend === 'string'
+                ? o.executionBackend
+                : typeof o.execution_backend === 'string'
+                  ? o.execution_backend
+                  : undefined,
+        defaultWorkspaceMode: (() => {
+            const rawMode =
+                typeof o.defaultWorkspaceMode === 'string'
+                    ? o.defaultWorkspaceMode
+                    : typeof o.default_workspace_mode === 'string'
+                      ? o.default_workspace_mode
+                      : undefined;
+            return rawMode === 'worktree' || rawMode === 'inherit' ? rawMode : undefined;
+        })(),
+        defaultVerifyCmd:
+            typeof o.defaultVerifyCmd === 'string'
+                ? o.defaultVerifyCmd
+                : typeof o.default_verify_cmd === 'string'
+                  ? o.default_verify_cmd
+                  : undefined,
     };
 }
 
@@ -1685,6 +1709,9 @@ export async function upsertV2Expert(
         allowedTools?: string[];
         subagentCallable?: boolean;
         color?: string;
+        executionBackend?: string | null;
+        defaultWorkspaceMode?: 'inherit' | 'worktree' | null;
+        defaultVerifyCmd?: string | null;
     },
     signal?: AbortSignal,
 ): Promise<V2AgentRoomsDirectory> {
@@ -1700,6 +1727,15 @@ export async function upsertV2Expert(
                 system_prompt: input.systemPrompt?.trim() ?? '',
                 ...(input.modelOverride !== undefined
                     ? { model_override: input.modelOverride?.trim() ? input.modelOverride.trim() : null }
+                    : {}),
+                ...(input.executionBackend !== undefined
+                    ? { execution_backend: input.executionBackend?.trim() ? input.executionBackend.trim() : null }
+                    : {}),
+                ...(input.defaultWorkspaceMode !== undefined
+                    ? { default_workspace_mode: input.defaultWorkspaceMode || null }
+                    : {}),
+                ...(input.defaultVerifyCmd !== undefined
+                    ? { default_verify_cmd: input.defaultVerifyCmd?.trim() ? input.defaultVerifyCmd.trim() : null }
                     : {}),
                 allowed_tools: input.allowedTools ?? [],
                 defaults: {
@@ -3199,4 +3235,97 @@ export function deduplicateSeededDelta(
         }
     }
     return { append: delta, remainingSeeded: '' };
+}
+
+export interface OrchestrationWorkItem {
+    id: string;
+    run_id: string;
+    key: string;
+    title: string;
+    role: 'subagent' | 'expert';
+    expert_id?: string | null;
+    expert_name?: string | null;
+    backend: string;
+    status: string;
+    workspace_mode: 'inherit' | 'worktree';
+    branch?: string | null;
+    worktree_path?: string | null;
+    verify_cmd?: string | null;
+    verify_passed?: boolean | null;
+    summary?: string | null;
+    error?: string | null;
+    updated_at_ms: number;
+}
+
+export interface OrchestrationRun {
+    id: string;
+    conversation_id: string;
+    title: string;
+    repo_root: string;
+    base_ref: string;
+    status: string;
+    work_items: OrchestrationWorkItem[];
+    created_at_ms: number;
+    updated_at_ms: number;
+}
+
+export interface OrchestrationWorkDiff {
+    ok: boolean;
+    work_id: string;
+    branch?: string;
+    base_ref?: string;
+    stat?: string;
+    diff?: string;
+    changed_files?: string[];
+    error?: string;
+}
+
+export async function fetchOrchestrationRuns(
+    conversationId?: string,
+    signal?: AbortSignal,
+): Promise<OrchestrationRun[]> {
+    const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : '';
+    const res = await api<Record<string, unknown>>(`/api/orchestration/runs${query}`, { signal });
+    const list = Array.isArray(res.runs) ? res.runs : [];
+    return list as OrchestrationRun[];
+}
+
+export async function fetchOrchestrationWorkDiff(
+    workId: string,
+    signal?: AbortSignal,
+): Promise<OrchestrationWorkDiff> {
+    return api<OrchestrationWorkDiff>(`/api/orchestration/work/${encodeURIComponent(workId)}/diff`, { signal });
+}
+
+export async function mergeOrchestrationWork(
+    workId: string,
+    signal?: AbortSignal,
+): Promise<{ ok: boolean; error?: string }> {
+    return api<{ ok: boolean; error?: string }>(`/api/orchestration/work/${encodeURIComponent(workId)}/merge`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+        signal,
+    });
+}
+
+export async function discardOrchestrationWork(
+    workId: string,
+    signal?: AbortSignal,
+): Promise<{ ok: boolean; error?: string }> {
+    return api<{ ok: boolean; error?: string }>(`/api/orchestration/work/${encodeURIComponent(workId)}/discard`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+        signal,
+    });
+}
+
+export async function cancelOrchestrationRun(
+    runId: string,
+    signal?: AbortSignal,
+): Promise<{ ok: boolean; error?: string }> {
+    return api<{ ok: boolean; error?: string }>(`/api/orchestration/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+        signal,
+    });
 }
