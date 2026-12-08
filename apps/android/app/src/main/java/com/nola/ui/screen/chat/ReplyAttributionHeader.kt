@@ -65,7 +65,7 @@ internal fun Modifier.nolaTintedGlassPill(
     val sheenBrush = remember(isDark) {
         Brush.verticalGradient(
             colors = if (isDark) {
-                listOf(Color.White.copy(alpha = 0.10f), Color.Transparent)
+                listOf(Color.Transparent, Color.Transparent)
             } else {
                 listOf(Color.White.copy(alpha = 0.52f), Color.White.copy(alpha = 0.04f))
             },
@@ -75,9 +75,8 @@ internal fun Modifier.nolaTintedGlassPill(
         Brush.verticalGradient(
             colors = if (isDark) {
                 listOf(
-                    Color.White.copy(alpha = 0.28f),
-                    tint.copy(alpha = 0.36f),
-                    tint.copy(alpha = 0.14f),
+                    tint.copy(alpha = 0.28f),
+                    tint.copy(alpha = 0.28f),
                 )
             } else {
                 listOf(

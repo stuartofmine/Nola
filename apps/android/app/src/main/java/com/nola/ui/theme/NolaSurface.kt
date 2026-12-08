@@ -83,7 +83,7 @@ fun Modifier.nolaGlassSurface(
     val sheenBrush = remember(isDark) {
         androidx.compose.ui.graphics.Brush.verticalGradient(
             colors = if (isDark) {
-                listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.01f))
+                listOf(Color.Transparent, Color.Transparent)
             } else {
                 listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.04f))
             },
@@ -92,7 +92,7 @@ fun Modifier.nolaGlassSurface(
     val rimBrush = remember(isDark) {
         androidx.compose.ui.graphics.Brush.verticalGradient(
             colors = if (isDark) {
-                listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+                listOf(Color.White.copy(alpha = 0.11f), Color.White.copy(alpha = 0.11f))
             } else {
                 listOf(Color.White.copy(alpha = 0.92f), Color.Black.copy(alpha = 0.08f))
             },

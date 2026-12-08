@@ -362,10 +362,9 @@ private struct AppleActivityLiquidGlassModifier<S: InsettableShape>: ViewModifie
 
     private func legacyGlassBody(_ content: Content) -> some View {
         let rimGradient = LinearGradient(
-            colors: [
-                colorScheme == .dark ? Color.white.opacity(0.24) : Color.white.opacity(0.88),
-                colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.07)
-            ],
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(0.11), Color.white.opacity(0.11)]
+                : [Color.white.opacity(0.88), Color.black.opacity(0.07)],
             startPoint: .top,
             endPoint: .bottom
         )
