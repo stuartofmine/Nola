@@ -34,7 +34,16 @@ export {
 export type V2PermissionProfile = 'workspace_auto' | 'cautious' | 'allow_all';
 export type V2PermissionScope = 'once' | 'session' | 'always';
 export type V2PermissionResolution = 'allow_once' | 'allow_session' | 'allow_always' | 'deny';
-export type V2ReasoningEffort = 'automatic' | 'none' | 'low' | 'medium' | 'high';
+export type V2ReasoningEffort =
+    | 'automatic'
+    | 'none'
+    | 'minimal'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max'
+    | 'ultra';
 
 export function normalizeV2PermissionProfile(value: unknown): V2PermissionProfile {
     if (value === 'allow_all') return 'allow_all';
@@ -43,7 +52,16 @@ export function normalizeV2PermissionProfile(value: unknown): V2PermissionProfil
 }
 
 export function normalizeV2ReasoningEffort(value: unknown): V2ReasoningEffort {
-    if (value === 'none' || value === 'low' || value === 'medium' || value === 'high') {
+    if (
+        value === 'none' ||
+        value === 'minimal' ||
+        value === 'low' ||
+        value === 'medium' ||
+        value === 'high' ||
+        value === 'xhigh' ||
+        value === 'max' ||
+        value === 'ultra'
+    ) {
         return value;
     }
     return 'automatic';
@@ -557,6 +575,8 @@ export interface V2SendOptions {
     replacement?: { fromSeq: number; latestUserSeq: number };
     modelId?: string;
     modelSource?: string;
+    executionBackend?: string;
+    executionModel?: string;
     permissionProfile?: V2PermissionProfile;
     reasoningEffort?: Exclude<V2ReasoningEffort, 'automatic'>;
     attachments?: V2Attachment[];
@@ -1545,6 +1565,8 @@ export async function streamV2ChatMessage(
             ...(options.modelSource !== undefined
                 ? { selectedModelSource: options.modelSource, modelSource: options.modelSource }
                 : {}),
+            ...(options.executionBackend ? { execution_backend: options.executionBackend } : {}),
+            ...(options.executionModel ? { execution_model: options.executionModel } : {}),
             ...(options.permissionProfile ? { permissionProfile: options.permissionProfile } : {}),
             ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
             ...(options.attachments?.length ? { attachments: options.attachments } : {}),

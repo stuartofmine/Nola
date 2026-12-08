@@ -894,6 +894,8 @@ struct ChatView: View {
     @State private var currentHostComputerUseStatus: WebAgentProvider.HostComputerUseStatus?
     @State private var currentHostNativeBrowserStatus: WebAgentProvider.HostNativeBrowserStatus?
     @State private var currentHostExecutionBackends: [WebAgentProvider.HostAgentSettings.ExecutionBackend] = []
+    @State private var showsRuntimePickerSheet = false
+    @State private var selectedExternalModelID = ""
     @State private var currentHostSettings: WebAgentProvider.HostAgentSettings?
     @State private var currentHostWorkspaceRoot: String?
     @State private var currentHostWorkspaceIsScratch = false
@@ -2362,9 +2364,111 @@ struct ChatView: View {
                 .accessibilityValue(path)
             hostComposerButton(model, symbol: "desktopcomputer", tab: .models,
                                identifier: "chat.host_model.pill")
+            if !currentHostExecutionBackends.isEmpty {
+                runtimeCapsuleButton
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
+        .sheet(isPresented: $showsRuntimePickerSheet) {
+            iosRuntimePickerSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func externalBackendAccent(_ id: String) -> Color {
+        switch id {
+        case "codex": return Color(red: 0.05, green: 0.58, blue: 0.53)
+        case "claude_code": return Color(red: 0.79, green: 0.39, blue: 0.26)
+        case "antigravity": return Color(red: 0.31, green: 0.27, blue: 0.90)
+        case "opencode": return Color(red: 0.39, green: 0.40, blue: 0.95)
+        default: return DesignTokens.actionColor
+        }
+    }
+
+    private var activeExecutionBackendDescriptor: WebAgentProvider.HostAgentSettings.ExecutionBackend? {
+        currentHostExecutionBackends.first(where: { $0.id == currentExecutionBackend })
+    }
+
+    private var runtimeCapsuleButton: some View {
+        let isExternal = currentExecutionBackend != "nola"
+        let tone = externalBackendAccent(currentExecutionBackend)
+        let activeBackend = activeExecutionBackendDescriptor
+        let modelName: String? = {
+            guard isExternal else { return nil }
+            if !selectedExternalModelID.isEmpty {
+                return activeBackend?.models?.first(where: { $0.id == selectedExternalModelID })?.display_name
+                    ?? selectedExternalModelID
+            }
+            if let defId = activeBackend?.default_model_id {
+                return activeBackend?.models?.first(where: { $0.id == defId })?.display_name ?? defId
+            }
+            return nil
+        }()
+        let titleParts: [String] = [
+            activeBackend?.display_name ?? (isExternal ? currentExecutionBackend : "Nola"),
+            modelName
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return Button {
+            composerFocused = false
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showsRuntimePickerSheet = true
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(isExternal ? tone : Color.secondary.opacity(0.6))
+                    .frame(width: 6, height: 6)
+                Text(titleParts.joined(separator: " · "))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(isExternal ? tone : .primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                (isExternal ? tone.opacity(0.12) : Color.primary.opacity(0.06)),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isExternal ? tone.opacity(0.28) : Color.clear, lineWidth: 1)
+            )
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.nolaTactileControl)
+        .accessibilityIdentifier("chat.composer.runtimePill")
+    }
+
+    private var iosRuntimePickerSheet: some View {
+        IOSRuntimePickerSheetView(
+            backends: currentHostExecutionBackends,
+            currentExecutionBackend: currentExecutionBackend,
+            selectedExternalModelID: $selectedExternalModelID,
+            accentForBackend: externalBackendAccent,
+            onSelectBackend: { backendID in
+                do {
+                    try container.chatManager.selectExecutionBackendForCurrentConversation(
+                        backendID,
+                        availableBackendIDs: Set(
+                            currentHostExecutionBackends
+                                .filter { $0.availabilityState == .available }
+                                .map(\.id)
+                        )
+                    )
+                    currentExecutionBackend = backendID
+                    selectedExternalModelID = ""
+                } catch {
+                    container.logger.log(.error, "ChatView", "Failed to save execution unit", metadata: ["error": error.localizedDescription])
+                }
+            },
+            onDismiss: { showsRuntimePickerSheet = false }
+        )
     }
 
     private func hostComposerButton(_ title: String, symbol: String, tab: IOSHostWorkspacePickerSheet.Tab,
@@ -5322,6 +5426,182 @@ struct IOSHostWorkspacePickerSheet: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct IOSRuntimePickerSheetView: View {
+    let backends: [WebAgentProvider.HostAgentSettings.ExecutionBackend]
+    let currentExecutionBackend: String
+    @Binding var selectedExternalModelID: String
+    let accentForBackend: (String) -> Color
+    let onSelectBackend: (String) -> Void
+    let onDismiss: () -> Void
+
+    private var activeBackend: WebAgentProvider.HostAgentSettings.ExecutionBackend? {
+        backends.first(where: { $0.id == currentExecutionBackend })
+    }
+
+    private var isExternal: Bool {
+        currentExecutionBackend != "nola"
+    }
+
+    private var activeModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] {
+        activeBackend?.models ?? []
+    }
+
+    private var activeModel: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model? {
+        activeModels.first(where: { $0.id == selectedExternalModelID })
+            ?? activeModels.first(where: { $0.id == activeBackend?.default_model_id })
+            ?? activeModels.first
+    }
+
+    var body: some View {
+        let tone = accentForBackend(currentExecutionBackend)
+        let efforts = activeModel?.reasoning_efforts ?? []
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    engineSection
+                    if isExternal && !activeModels.isEmpty {
+                        modelSection(tone: tone)
+                    }
+                    if isExternal && !efforts.isEmpty {
+                        effortSection(efforts: efforts, tone: tone)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(String(localized: "chat.execution_unit.choose"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(String(localized: "common.done"), action: onDismiss)
+                }
+            }
+        }
+    }
+
+    private var engineSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "chat.execution_unit.choose"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(backends) { backend in
+                        engineChip(backend)
+                    }
+                }
+            }
+        }
+    }
+
+    private func engineChip(_ backend: WebAgentProvider.HostAgentSettings.ExecutionBackend) -> some View {
+        let isSelected = backend.id == currentExecutionBackend
+        let isAvailable = backend.availabilityState == .available
+        let tone = accentForBackend(backend.id)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                onSelectBackend(backend.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isAvailable ? tone : .secondary.opacity(0.4))
+                    .frame(width: 6, height: 6)
+                Text(backend.display_name)
+                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                if let ver = backend.version, !ver.isEmpty, backend.id != "nola" {
+                    Text("v\(ver)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                isSelected ? tone.opacity(0.14) : Color.primary.opacity(0.05),
+                in: Capsule()
+            )
+            .overlay(
+                Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isAvailable)
+        .opacity(isAvailable ? 1 : 0.45)
+    }
+
+    private func modelSection(tone: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "chat.host_workspace.models_section"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            VStack(spacing: 6) {
+                ForEach(activeModels) { m in
+                    modelRow(m, tone: tone)
+                }
+            }
+        }
+    }
+
+    private func modelRow(_ m: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model, tone: Color) -> some View {
+        let selected = selectedExternalModelID == m.id
+            || (selectedExternalModelID.isEmpty && m.id == activeBackend?.default_model_id)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                selectedExternalModelID = m.id
+            }
+        } label: {
+            HStack {
+                Text(m.display_name)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if let ctx = m.context_window, ctx > 0 {
+                    Text("\(ctx / 1000)k")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(tone)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                selected ? tone.opacity(0.10) : Color.primary.opacity(0.04),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func effortSection(efforts: [String], tone: Color) -> some View {
+        let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "chat.reasoning_effort.title"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(efforts, id: \.self) { level in
+                        let isDefault = defaultEff?.caseInsensitiveCompare(level) == .orderedSame
+                        Text(level.capitalized)
+                            .font(.caption.weight(isDefault ? .semibold : .regular))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(
+                                isDefault ? tone.opacity(0.14) : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                    }
+                }
+            }
         }
     }
 }
