@@ -827,13 +827,6 @@ struct MacExpertDirectoryManagementView: View {
             .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
                 if configuration.modelID.isEmpty { refreshReasoningEfforts() }
             }
-            .sheet(isPresented: $showsTemplateLibrary) {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Button("Done") { showsTemplateLibrary = false }.buttonStyle(MacActionButtonStyle())
-                        .keyboardShortcut(.cancelAction).padding()
-                    MacPromptLibraryView()
-                }.frame(minWidth: 700, minHeight: 580)
-            }
     }
 
     private var expertLiveIdentityBanner: some View {
@@ -945,27 +938,7 @@ struct MacExpertDirectoryManagementView: View {
     }
 
     @ViewBuilder private var templateControls: some View {
-        if roleTemplates.contains(where: { $0.id == configuration.templateID }) && !showsTemplateOverride {
-            Button("Choose another prompt template") { showsTemplateOverride = true }
-                .buttonStyle(.link).accessibilityIdentifier("mac-expert-change-template")
-        } else {
-            Picker("Prompt template", selection: $configuration.templateID) {
-                Text("Use default template").tag("")
-                if let role = roleTemplates.first(where: { $0.id == configuration.templateID }) {
-                    Text(role.localizedName(locale: locale)).tag(role.id)
-                }
-                ForEach(readableTemplates, id: \.id) { template in
-                    Text(template.name).tag(template.id.uuidString)
-                }
-                if !configuration.templateID.isEmpty,
-                   !readableTemplates.contains(where: { $0.id.uuidString == configuration.templateID }),
-                   !roleTemplates.contains(where: { $0.id == configuration.templateID }) {
-                    Text("Unavailable template: \(configuration.templateID)").tag(configuration.templateID)
-                }
-            }.accessibilityIdentifier("mac-expert-template")
-            Button("Manage prompt templates") { showsTemplateLibrary = true }
-                .buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac-expert-manage-templates")
-        }
+        EmptyView()
     }
 
     @ViewBuilder private var reasoningControls: some View {

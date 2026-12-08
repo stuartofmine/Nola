@@ -510,15 +510,6 @@ struct NolaMacApp: App {
         }
         .defaultSize(MacWindowMetrics.utilityDefault)
 
-        Window("mac.window.prompt_library", id: "prompt-library") {
-            MacApplicationStartupGate { MacPromptLibraryView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
         Window("mac.window.web_sources", id: "web-sources") {
             MacApplicationStartupGate { MacWebSourcesView() }
                 .frame(
@@ -639,11 +630,6 @@ private struct NolaMacCommands: Commands {
             }
             .keyboardShortcut("k", modifiers: .command)
             .disabled(actions == nil)
-
-            Button("mac.command.open_prompt_library") {
-                openWindow(id: "prompt-library")
-            }
-            .keyboardShortcut("p", modifiers: [.command, .shift])
 
             Divider()
 
