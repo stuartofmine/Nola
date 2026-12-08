@@ -31,7 +31,26 @@ struct MacActivityCenterView: View {
                     try await Task.detached { try client.listActivity(query) }.value
                 }, detail: { entry in
                     try await Task.detached { try client.activityDetail(entry) }.value
-                }, openSource: { source in openWindow(value: source) })
+                }, openSource: { source in openWindow(value: source) }, executeAction: { action, entry in
+                    let payload: [String: Any]?
+                    switch action.id {
+                    case "merge_branch":
+                        let wid = action.target_id ?? entry.work_id ?? ""
+                        payload = wid.isEmpty ? nil : ["type": "orchestration_merge", "work_id": wid]
+                    case "discard_branch":
+                        let wid = action.target_id ?? entry.work_id ?? ""
+                        payload = wid.isEmpty ? nil : ["type": "orchestration_discard", "work_id": wid]
+                    case "mark_read":
+                        let nid = action.target_id ?? entry.notification_id ?? ""
+                        payload = nid.isEmpty ? nil : ["type": "notifications_mark_read", "id": nid]
+                    default:
+                        payload = nil
+                    }
+                    guard let payload, let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+                    await Task.detached {
+                        _ = try? MacApplicationServiceClient.shared.execute(commandData: data)
+                    }.value
+                })
             }
         }
     }

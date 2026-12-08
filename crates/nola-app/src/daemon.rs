@@ -1465,6 +1465,28 @@ pub fn dispatch_command(
                 .storage_err()?;
             Ok(json!({"ok": true, "focus": focus}))
         }
+        "orchestration_list" => {
+            let conv_filter = args.str_non_empty(&["conversation_id", "conversationId"]);
+            let mut runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store);
+            if let Some(cid) = conv_filter {
+                runs.retain(|r| r.get("conversation_id").and_then(Value::as_str) == Some(cid));
+            }
+            Ok(json!({"ok": true, "runs": runs}))
+        }
+        "orchestration_diff" => {
+            let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
+            match crate::orchestrator::ExternalAgentOrchestrator::global().inspect_work_diff(store, work_id) {
+                Ok(report) => serde_json::to_value(&report).map_err(|e| ("internal_error", e.to_string())),
+                Err(e) => Err(("orchestration_error", e)),
+            }
+        }
+        "orchestration_cancel" => {
+            let run_id = args.req_str_non_empty(&["run_id", "runId", "id"], "invalid_params", "missing run_id")?;
+            match crate::orchestrator::ExternalAgentOrchestrator::global().cancel_run(store, run_id) {
+                Ok(run) => Ok(json!({"ok": true, "run": run})),
+                Err(e) => Err(("orchestration_error", e)),
+            }
+        }
         "orchestration_merge" => {
             let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
             match crate::orchestrator::ExternalAgentOrchestrator::global().merge_work_branch(store, work_id) {

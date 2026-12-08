@@ -74,12 +74,16 @@ impl ModulesSuite {
                     }
                 }
             }
+            let incoming_defaults = field("defaults").and_then(Value::as_object);
             for (snake_key, camel_key) in [
                 ("execution_backend", "executionBackend"),
                 ("default_workspace_mode", "defaultWorkspaceMode"),
                 ("default_verify_cmd", "defaultVerifyCmd"),
             ] {
-                if let Some(value) = field(snake_key).or_else(|| field(camel_key)) {
+                let candidate = field(snake_key)
+                    .or_else(|| field(camel_key))
+                    .or_else(|| incoming_defaults.and_then(|d| d.get(camel_key).or_else(|| d.get(snake_key))));
+                if let Some(value) = candidate {
                     if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                         object.insert(snake_key.into(), json!(text));
                     } else {
