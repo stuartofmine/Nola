@@ -1,7 +1,7 @@
 {
     "schema_version": 1,
-    "version": "0.0.3",
-    "build": 7,
+    "version": "0.0.4",
+    "build": 8,
     "channel": "internal",
     "feed_url": "https://raw.githubusercontent.com/stuartofmine/Nola/main/release/feed.json",
     "public_key": "sHaC/yBmnxvx8UE1FWvbIiynooT84xOx0CtlfMFYKeI="

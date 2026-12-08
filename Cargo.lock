@@ -1811,7 +1811,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nola-app"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "aes-gcm",
  "base64 0.21.7",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "nola-engine"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "chrono",
  "globset",
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "nola-llm"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytes",
  "nola-types",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "nola-mcp"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "base64",
  "getrandom 0.2.17",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "nola-modules"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "arborium",
  "base64",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "nola-store"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1941,7 +1941,7 @@ dependencies = [
 
 [[package]]
 name = "nola-tools"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "base64",
  "calamine",
@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "nola-types"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "chrono",
  "hex",
