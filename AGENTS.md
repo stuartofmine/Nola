@@ -106,6 +106,17 @@ Architecture, audit, and comparison prompts that mention capability names such a
 
 - **Style**: Four-space indentation across Swift, Kotlin, TypeScript, Rust, and Python. `UpperCamelCase` for types (`ServiceContainer`, `MainActivity`), `lowerCamelCase` for Swift/Kotlin/TypeScript functions/values, and `snake_case` for Python/Rust functions. Keep SPDX/file-overview headers on files that already use them. Avoid broad refactors in feature or bug-fix PRs. Ensure zero compiler warnings and zero `-D dead-code` violations in Rust.
 - **Standing Test Authorization**: The repository owner grants standing authorization for ordinary compilation and testing. Use isolated test databases and fixtures; never delete user data, alter production credentials, or poll locked physical iOS devices.
+- **Real-Environment & End-to-End Testing Mandate (真实环境测试铁律)**:
+  - **NEVER rely solely on mock JSON fixtures or clean developer-shell defaults** to claim a runtime, sandbox, external CLI, or UI fix works. Mock-only unit tests that pass while real user flows fail are unacceptable.
+  - **macOS GUI Isolated-Environment Parity**: Tests for Seatbelt sandboxes, shell toolchains, and external execution backends (`codex`, `claude`, `agy`, `opencode`) MUST explicitly simulate the real macOS GUI runtime environment:
+    - Overridden `HOME` pointing to `.../Library/Application Support/Nola/Runtime/Home` and overridden `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME`
+    - Overridden `TMPDIR` pointing to `.../Library/Application Support/Nola/Temporary`
+    - Minimal GUI `PATH=/usr/bin:/bin:/usr/sbin:/sbin`
+  - **Real Toolchain & Real CLI Verification**:
+    - Sandbox tests MUST execute real compiler/toolchain commands (e.g. compiling and running a real C++ program via `g++`/`xcrun` inside `/usr/bin/sandbox-exec`) under overridden `TMPDIR`.
+    - External agent tests MUST verify real binary discovery, real model catalog discovery (`models[]` non-empty when the CLI/cache exists on host), and real auth reuse (e.g. `agy usage --json` returning `SUCCESS` without triggering interactive OAuth code-paste prompts) under isolated `HOME` and minimal `PATH`.
+  - **Real Localization Output Verification**: UI i18n tests MUST assert the actual localized output in non-English locales (e.g. `zh-Hans`) for permission prompts, policy reasons, and status headers — never just check string key existence.
+  - **Bundled Native Runtime Sync**: Whenever Rust Core changes affect macOS/iOS/Android behavior, rebuild the bundled runtime (`./scripts/build_mac_runtime.sh`, `./scripts/build_apple_core.sh`, or `./scripts/build_android_core.sh`) or explicitly call out the rebuild before real-device testing.
 - **Test Locations**:
   - iOS: `tests/apple/ios/`, `tests/apple/ios-ui/` (`*Tests.swift`)
   - macOS: `tests/apple/macos/` (`*Tests.swift`)

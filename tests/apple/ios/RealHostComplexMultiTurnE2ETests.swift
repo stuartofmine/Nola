@@ -230,7 +230,7 @@ final class RealHostComplexMultiTurnE2ETests: XCTestCase {
                     log("[E2E \(label)] v2ToolFinished: id=\(callID) name=\(name) isError=\(isError) summary=\(summary.prefix(80))")
                     toolFinishes.append((name: name, isError: isError, summary: summary))
 
-                case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target):
+                case .v2PermissionRequested(let requestID, let tool, let reason, let allowSessionGrant, let preview, let target, _):
                     log("[E2E \(label)] v2PermissionRequested: id=\(requestID) tool=\(tool) reason=\(reason) sessionGrant=\(allowSessionGrant) preview=\(preview) target=\(target)")
                     permissionRequests.append((requestID: requestID, tool: tool))
                     if autoApprovePermission {

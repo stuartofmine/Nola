@@ -2465,3 +2465,10 @@
 "reply.attribution.expert" = "專家";
 "reply.attribution.external_agent" = "外部代理";
 "reply.attribution.via_backend" = "經由 %@";
+"model.chatgpt.title" = "使用 ChatGPT 帳號登入";
+"model.chatgpt.subtitle" = "匯入你的 ChatGPT 帳號，無需填寫 API Key 即可直接使用 GPT 模型。";
+"model.chatgpt.sign_in_button" = "登入 ChatGPT 帳號";
+"model.chatgpt.pending" = "等待瀏覽器完成授權…";
+"model.chatgpt.reopen" = "重新開啟";
+"model.chatgpt.refresh" = "重新整理模型";
+"model.chatgpt.sign_out" = "登出";

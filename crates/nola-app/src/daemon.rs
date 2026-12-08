@@ -1415,6 +1415,30 @@ pub fn dispatch_command(
                 "backends": crate::execution_backends::query_usage(backend_id, force)
             }))
         }
+        "chatgpt_plan_status" => {
+            let (status, payload) =
+                crate::model_control::chatgpt_plan::handle(store, "status", &json!({}));
+            if status >= 400 {
+                let msg = payload["error"].as_str().unwrap_or("chatgpt_plan_error");
+                Err(("invalid_request", msg.to_string()))
+            } else {
+                Ok(payload)
+            }
+        }
+        "chatgpt_plan_action" => {
+            let action = args
+                .str_non_empty(&["action"])
+                .ok_or(("invalid_request", "missing action".to_string()))?;
+            let body = args.get("body").cloned().unwrap_or_else(|| json!(args));
+            let (status, payload) =
+                crate::model_control::chatgpt_plan::handle(store, action, &body);
+            if status >= 400 {
+                let msg = payload["error"].as_str().unwrap_or("chatgpt_plan_error");
+                Err(("invalid_request", msg.to_string()))
+            } else {
+                Ok(payload)
+            }
+        }
         "notifications_list" => {
             let req_locale = args.str_non_empty(&["locale"]);
             let unread_only = args.bool_any(&["unread_only", "unreadOnly"]).unwrap_or(false);

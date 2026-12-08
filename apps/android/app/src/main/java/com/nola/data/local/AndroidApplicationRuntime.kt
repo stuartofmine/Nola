@@ -246,6 +246,48 @@ class AndroidApplicationRuntime(
         },
     )
 
+    data class ChatGptPlanModel(val id: String, val name: String)
+    data class ChatGptPlanStatus(
+        val state: String,
+        val attemptId: String? = null,
+        val authorizationUrl: String? = null,
+        val account: String? = null,
+        val error: String? = null,
+        val models: List<ChatGptPlanModel> = emptyList(),
+    )
+
+    private fun decodeChatGptPlanStatus(raw: JsonObject): ChatGptPlanStatus {
+        val modelsList = raw["models"]?.jsonArray?.mapNotNull { elem ->
+            val obj = elem.jsonObject
+            val id = obj.optStr("id") ?: return@mapNotNull null
+            val name = obj.optStr("name") ?: id
+            ChatGptPlanModel(id = id, name = name)
+        }.orEmpty()
+        return ChatGptPlanStatus(
+            state = raw.optStr("state") ?: "signed_out",
+            attemptId = raw.optStr("attemptId"),
+            authorizationUrl = raw.optStr("authorizationUrl"),
+            account = raw.optStr("account"),
+            error = raw.optStr("error"),
+            models = modelsList,
+        )
+    }
+
+    fun chatgptPlanStatus(): ChatGptPlanStatus =
+        decodeChatGptPlanStatus(exec("chatgpt_plan_status").jsonObject)
+
+    fun chatgptPlanAction(action: String, attemptId: String? = null): ChatGptPlanStatus =
+        decodeChatGptPlanStatus(
+            exec("chatgpt_plan_action") {
+                put("action", action)
+                if (attemptId != null) {
+                    put("body", kotlinx.serialization.json.buildJsonObject {
+                        put("attemptId", attemptId)
+                    })
+                }
+            }.jsonObject,
+        )
+
     data class SystemSources(val allowed: Set<String>, val selectable: Set<String>, val configurationRevision: Long?)
 
     fun systemSources(conversationId: String, change: Pair<String, Boolean>? = null): SystemSources {

@@ -6,6 +6,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
+    import { readWebPreferences } from '../lib/webPreferences';
     import {
         detectSlashCommandQuery,
         filterSlashCommands,
@@ -254,7 +255,7 @@
     let modelChoicesLoaded = $state(false);
     let selectedModelId = $state('');
     let externalBackends = $state<V2ExecutionBackendUsageItem[]>([]);
-    let selectedExecutionBackend = $state<string>('nola');
+    let selectedExecutionBackend = $state<string>(readWebPreferences().defaultExecutionBackend);
     let selectedExternalModelId = $state('');
     let defaultPermissionProfile = $state<V2PermissionProfile>('workspace_auto');
     let newChatPermissionTouched = $state(false);
@@ -2762,9 +2763,17 @@
                 return;
             }
         }
-        if (event.key === 'Enter' && !event.shiftKey && !isImeComposingKeyEvent(event, lastCompositionEndMs)) {
-            event.preventDefault();
-            void send();
+        const shortcut = readWebPreferences().sendShortcut;
+        if (event.key === 'Enter' && !isImeComposingKeyEvent(event, lastCompositionEndMs)) {
+            if (shortcut === 'mod_enter') {
+                if (event.metaKey || event.ctrlKey) {
+                    event.preventDefault();
+                    void send();
+                }
+            } else if (!event.shiftKey) {
+                event.preventDefault();
+                void send();
+            }
         }
     }
 
@@ -4158,13 +4167,13 @@
         box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
     }
     .status-note {
-        max-width: 780px;
+        max-width: 980px;
         margin: 24px auto;
         text-align: center;
-        font-size: 13px;
+        font-size: 13.5px;
     }
     .messages-list {
-        max-width: 780px;
+        max-width: 980px;
         margin: 0 auto;
         display: flex;
         flex-direction: column;
@@ -4224,10 +4233,10 @@
         min-height: 0;
     }
     .composer-wrap {
-        max-width: 820px;
+        max-width: 1020px;
         width: 100%;
         margin: 0 auto;
-        padding: 10px 20px max(18px, env(safe-area-inset-bottom));
+        padding: 10px 24px max(18px, env(safe-area-inset-bottom));
         background: var(--scrim-bottom);
         display: flex;
         flex-direction: column;

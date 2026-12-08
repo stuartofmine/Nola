@@ -243,10 +243,18 @@ nonisolated struct IOSMessagePartReadingKey: Hashable {
 }
 
 enum ChatExecutionProcessPolicy {
-    static func heading(live: Bool, currentTitle: String?, containsTools: Bool) -> String {
-        if live { return currentTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? NSLocalizedString("chat.processing", value: "Processing", comment: "Run remains active between steps") }
-        return containsTools ? NSLocalizedString("chat.execution_process", value: "Execution process", comment: "Ordered reasoning and tools") : L10n.chatThinkingProcess
+    static func heading(live: Bool, currentTitle: String?, containsTools: Bool, hasReasoning: Bool = false) -> String {
+        if live {
+            if let active = currentTitle?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                return active
+            }
+            return (hasReasoning || !containsTools)
+                ? L10n.chatThinkingShort
+                : NSLocalizedString("chat.processing", value: "Processing", comment: "Run remains active between steps")
+        }
+        return (hasReasoning || !containsTools)
+            ? L10n.chatThinkingProcess
+            : NSLocalizedString("chat.execution_process", value: "Execution process", comment: "Ordered reasoning and tools")
     }
 
     static func isTerminal(_ state: IOSConversationProjectionV1.ActivityState) -> Bool {
@@ -312,7 +320,7 @@ enum ChatExecutionProcessPolicy {
         return segment.parts.contains { part in
             switch part {
             case .reasoning(let reasoning): return !isTerminal(reasoning.state)
-            case .tool(let tool): return !isTerminal(tool.state)
+            case .tool: return true
             default: return false
             }
         }
@@ -345,6 +353,10 @@ struct ChatCanonicalExecutionProcess: View {
 
     private var containsTools: Bool {
         parts.contains { if case .tool = $0 { true } else { false } }
+    }
+
+    private var hasReasoning: Bool {
+        parts.contains { if case .reasoning = $0 { true } else { false } }
     }
 
     private var currentTitle: String? {
@@ -452,7 +464,7 @@ struct ChatCanonicalExecutionProcess: View {
                     }
                 }
                 .frame(width: 16, height: 16)
-                Text(ChatExecutionProcessPolicy.heading(live: isLive, currentTitle: currentTitle, containsTools: containsTools))
+                Text(ChatExecutionProcessPolicy.heading(live: isLive, currentTitle: currentTitle, containsTools: containsTools, hasReasoning: hasReasoning))
                     .lineLimit(1)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)

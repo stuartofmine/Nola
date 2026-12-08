@@ -27,7 +27,6 @@ struct MainTabView: View {
     @Environment(\.locale) private var locale
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var tabPillNamespace
     @EnvironmentObject var container: ServiceContainer
     @SceneStorage("main.selectedTab") private var selectedTabRawValue = NolaTab.chat.rawValue
     @State private var overrideSelectedTab: NolaTab?
@@ -51,11 +50,6 @@ struct MainTabView: View {
                     contentRevision: "\(colorScheme)-\(dynamicTypeSize)-\(locale.identifier)-\(layoutDirection)-\(selectedTabBinding.wrappedValue.rawValue)") { tab in
                     AnyView(tabContent(tab, compact: true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            if tab != .chat {
-                                compactNavigation(for: selectedTabBinding.wrappedValue)
-                            }
-                        }
                         .environmentObject(container)
                         .environment(\.colorScheme, colorScheme)
                         .environment(\.dynamicTypeSize, dynamicTypeSize)
@@ -161,12 +155,21 @@ struct MainTabView: View {
             .accessibilityIdentifier("screen.chat")
         case .activity:
             NavigationStack {
-                IOSConversationActivityView(isRootTab: true)
+                VStack(spacing: 0) {
+                    IOSConversationActivityView(isRootTab: true)
+                    if compact { compactNavigation(for: .activity) }
+                }
             }
         case .information:
-            IOSInformationView(path: $informationPath, pendingRequests: $informationRequests)
+            IOSInformationView(
+                path: $informationPath,
+                pendingRequests: $informationRequests,
+                rootFooter: compact ? AnyView(compactNavigation(for: .information)) : nil
+            )
         case .settings:
-            SettingsView()
+            SettingsView(
+                rootFooter: compact ? AnyView(compactNavigation(for: .settings)) : nil
+            )
         }
     }
 
@@ -174,8 +177,7 @@ struct MainTabView: View {
         IOSKeyboardAwareBottomBar {
             MainTabBottomBar(
                 selectedTab: tab,
-                selectedTabBinding: selectedTabBinding,
-                tabPillNamespace: tabPillNamespace
+                selectedTabBinding: selectedTabBinding
             )
         }
     }
@@ -282,22 +284,24 @@ struct ChatNavigationView<RootFooter: View>: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ChatConversationsList(search: $search, onSelect: { id in
-                expertContinuation = nil
-                if container.chatManager.currentConversationId != id {
-                    container.chatManager.currentConversationId = id
-                }
-                if path.last != id {
-                    path.append(id)
-                }
-            }, onContinueExpert: { request in
-                expertContinuation = request
-                container.chatManager.currentConversationId = request.parentID
-                path = [request.parentID]
-            })
-            // The tab bar travels with the list during push and interactive pop.
-            // The conversation gets its final viewport on its first frame.
-            .safeAreaInset(edge: .bottom, spacing: 0, content: rootFooter)
+            VStack(spacing: 0) {
+                ChatConversationsList(search: $search, onSelect: { id in
+                    expertContinuation = nil
+                    if container.chatManager.currentConversationId != id {
+                        container.chatManager.currentConversationId = id
+                    }
+                    if path.last != id {
+                        path.append(id)
+                    }
+                }, onContinueExpert: { request in
+                    expertContinuation = request
+                    container.chatManager.currentConversationId = request.parentID
+                    path = [request.parentID]
+                })
+                // Dock the floating capsule cleanly below the list so it never
+                // occludes rows, while still travelling with the root on push/pop.
+                rootFooter()
+            }
             .navigationDestination(for: UUID.self) { id in
                 ChatView(readingPositions: readingPositions, expertHistoryContinuation: expertContinuation).id(id)
                     .toolbar(.hidden, for: .tabBar)
@@ -344,7 +348,7 @@ private struct IOSKeyboardAwareBottomBar<Content: View>: View {
 private struct MainTabBottomBar: View {
     let selectedTab: NolaTab
     let selectedTabBinding: Binding<NolaTab>
-    let tabPillNamespace: Namespace.ID
+    @Namespace private var tabPillNamespace
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -398,20 +402,11 @@ private struct MainTabBottomBar: View {
         .frame(height: 56)
         .glassSurface(in: Capsule(style: .continuous), strong: true)
         .padding(.horizontal, 16)
-        .padding(.top, 4)
+        .padding(.top, 6)
         .padding(.bottom, 6)
         .background(
-            LinearGradient(
-                stops: [
-                    .init(color: DesignTokens.backgroundColor.opacity(0), location: 0),
-                    .init(color: DesignTokens.backgroundColor.opacity(0.75), location: 0.55),
-                    .init(color: DesignTokens.backgroundColor.opacity(0.96), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
+            DesignTokens.backgroundColor
+                .ignoresSafeArea(edges: .bottom)
         )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)

@@ -414,7 +414,7 @@
     }
     .message.user {
         align-self: flex-end;
-        max-width: min(84%, 640px);
+        max-width: min(82%, 760px);
         width: fit-content;
         padding: 11px 16px;
         border-radius: 20px 20px 6px 20px;

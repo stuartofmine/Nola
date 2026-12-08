@@ -1339,4 +1339,12 @@
     <string name="reply_attribution_expert">Experto</string>
     <string name="reply_attribution_external_agent">Agente externo</string>
     <string name="reply_attribution_via_backend">vía %1$s</string>
+    <string name="models_chatgpt_title">Iniciar sesión con ChatGPT</string>
+    <string name="models_chatgpt_subtitle">Importa tu cuenta de ChatGPT para usar modelos GPT directamente sin clave API.</string>
+    <string name="models_chatgpt_sign_in_button">Iniciar sesión con ChatGPT</string>
+    <string name="models_chatgpt_pending">Esperando autorización del navegador…</string>
+    <string name="models_chatgpt_reopen">Abrir</string>
+    <string name="models_chatgpt_refresh">Actualizar modelos</string>
+    <string name="models_chatgpt_sign_out">Cerrar sesión</string>
+    <string name="models_chatgpt_use">Usar</string>
 </resources>

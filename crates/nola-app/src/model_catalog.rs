@@ -782,35 +782,63 @@ fn ensure_metadata_cache_loaded(allow_network_refresh: bool, timeout_secs: u64) 
         return;
     }
 
-    if let Some(mut fetched) = fetch_models_dev_registry_live(timeout_secs) {
-        let persisted = PersistedMetadataRegistry {
-            fetched_at_ms: now,
-            models: fetched.clone(),
-        };
-        let cache_path = registry_cache_path();
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(serialized) = serde_json::to_vec(&persisted) {
-            let tmp = cache_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &serialized).is_ok() {
-                let _ = std::fs::rename(&tmp, &cache_path);
-            }
-        }
-        overlay_codex_cache(&mut fetched);
-        let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
-        guard.fetched_at_ms = now;
-        for (k, v) in fetched {
-            guard
-                .models
-                .entry(k)
-                .and_modify(|existing| merge_metadata(existing, v.clone()))
-                .or_insert(v);
-        }
-    } else {
-        let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
-        guard.last_failed_fetch_ms = now;
+    static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if REFRESH_IN_FLIGHT
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
     }
+
+    // Refresh asynchronously on a detached background thread so synchronous
+    // projection/startup reads (including iOS main-thread FFI calls) never
+    // block on reqwest::blocking::Client or trigger QoS priority inversions.
+    let _ = std::thread::Builder::new()
+        .name("nola-model-catalog-refresh".into())
+        .spawn(move || {
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    REFRESH_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _guard = Guard;
+            if let Some(mut fetched) = fetch_models_dev_registry_live(timeout_secs) {
+                let persisted = PersistedMetadataRegistry {
+                    fetched_at_ms: now,
+                    models: fetched.clone(),
+                };
+                let cache_path = registry_cache_path();
+                if let Some(parent) = cache_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Ok(serialized) = serde_json::to_vec(&persisted) {
+                    let tmp = cache_path.with_extension("json.tmp");
+                    if std::fs::write(&tmp, &serialized).is_ok() {
+                        let _ = std::fs::rename(&tmp, &cache_path);
+                    }
+                }
+                overlay_codex_cache(&mut fetched);
+                let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
+                guard.fetched_at_ms = now;
+                for (k, v) in fetched {
+                    guard
+                        .models
+                        .entry(k)
+                        .and_modify(|existing| merge_metadata(existing, v.clone()))
+                        .or_insert(v);
+                }
+            } else {
+                let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
+                guard.last_failed_fetch_ms = now;
+            }
+        });
 }
 
 /// Look up known model metadata from a parsed registry table by optional endpoint provider & model ID.

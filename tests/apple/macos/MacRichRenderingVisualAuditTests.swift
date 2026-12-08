@@ -1518,5 +1518,225 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
             MacJournalPartFlow.processDelivery(run: .running, segment: onlyCompleted[0], in: onlyCompleted),
             "Completed reasoning must not spin even while run is wrapping up"
         )
+
+        let completedTool = try decodePart("""
+        {"identity":{"source_store_epoch":"e1","conversation_id":"c1","run_id":"r1","assistant_message_id":"m1"},"part_id":"m1:tool","generation":"1","revision":"2","metadata_revision":"2","order_key":{"section":"main","position":"1"},"metadata":{"kind":"tool","data":{"execution_source":{"kind":"model"},"tool_call_id":"tc1","capability_id":"web_search","title":{"kind":"inline","value":"Web Search"},"origin":{"kind":"builtin"},"state":"completed","affected_resources":{"kind":"inline","value":[]},"artifacts":"0"}},"bodies":[]}
+        """)
+        let afterToolHandoff = MacJournalPartFlow.segments([completedReasoning, completedTool])
+        XCTAssertEqual(
+            MacJournalPartFlow.processDelivery(run: .running, segment: afterToolHandoff[0], in: afterToolHandoff),
+            .running,
+            "After a tool finishes during an active turn, the process header must stay running instead of flashing completed"
+        )
+
+        let afterToolThenText = MacJournalPartFlow.segments([completedReasoning, completedTool, textPart])
+        XCTAssertNil(
+            MacJournalPartFlow.processDelivery(run: .running, segment: afterToolThenText[0], in: afterToolThenText),
+            "Once body text follows the completed tool, the process header stops spinning"
+        )
+    }
+
+    func testPermissionReasonLocalizerTranslatesAllCanonicalPolicyReasonsInChinese() throws {
+        // Verify the real Permissions.xcstrings catalog contains zh-Hans translations for every
+        // canonical Rust policy reason and never leaks raw English strings.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let xcstringsURL = repoRoot.appendingPathComponent("apps/macos/Permissions.xcstrings")
+        let data = try Data(contentsOf: xcstringsURL)
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let strings = try XCTUnwrap(root["strings"] as? [String: [String: Any]])
+
+        let requiredKeys = [
+            "policy.reason.cautious_overwrite",
+            "policy.reason.cautious_tool",
+            "policy.reason.delete_file",
+            "policy.reason.computer_control",
+            "policy.reason.outside_workspace",
+            "policy.reason.mutating_mcp",
+            "policy.reason.network_tool",
+            "policy.reason.destructive_git",
+            "policy.reason.dangerous_shell",
+            "policy.reason.protected_metadata",
+        ]
+        for key in requiredKeys {
+            let entry = try XCTUnwrap(strings[key], "Missing Permissions.xcstrings key: \(key)")
+            let localizations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]])
+            let zhUnit = try XCTUnwrap(localizations["zh-Hans"]?["stringUnit"] as? [String: Any])
+            let zhValue = try XCTUnwrap(zhUnit["value"] as? String)
+            XCTAssertFalse(zhValue.isEmpty, "Empty zh-Hans translation for \(key)")
+            XCTAssertTrue(
+                zhValue.range(of: "\\p{Han}", options: .regularExpression) != nil,
+                "zh-Hans translation for \(key) must contain Chinese characters, got: \(zhValue)"
+            )
+        }
+
+        // Verify MacPermissionReasonLocalizer matches every canonical Rust policy reason format.
+        let samples = [
+            "cautious profile requires approval for bash",
+            "cautious profile requires approval to overwrite existing file via write_file",
+            "workspace_auto profile requires approval for delete_file",
+            "workspace_auto profile requires approval for desktop control via computer",
+            "computer control requires approval",
+            "workspace_auto profile requires approval for read_file outside workspace",
+            "workspace_auto profile requires approval for mutating MCP tool github.create_issue",
+            "workspace_auto profile requires approval for network tool web_fetch",
+            "workspace_auto profile requires approval for destructive git action 'reset --hard'",
+            "dangerous shell command (rm -rf) requires approval",
+            "modifying protected workspace metadata '.git/config' requires approval",
+        ]
+        for raw in samples {
+            let localized = MacPermissionReasonLocalizer.localized(raw, fallbackTool: "Terminal")
+            XCTAssertNotEqual(
+                localized,
+                raw,
+                "MacPermissionReasonLocalizer leaked raw English Rust policy reason: \(raw)"
+            )
+        }
+    }
+
+    func testMacFullscreenLayoutScaleAndChromeWebStoreAllowlistInvariants() {
+        XCTAssertGreaterThanOrEqual(
+            MacDesignTokens.Layout.chatTranscriptMaxWidth,
+            900,
+            "Fullscreen chat transcript width must not be overly narrow"
+        )
+        XCTAssertGreaterThanOrEqual(
+            MacDesignTokens.Layout.contentWidth,
+            1100,
+            "Fullscreen management content width must utilize wide displays"
+        )
+        XCTAssertGreaterThanOrEqual(
+            MacChatBubbleLayout.transcriptWidth(availableWidth: 1680),
+            900
+        )
+        XCTAssertTrue(
+            MacChromeMessagingConfiguration.allowedExtensionIDs.contains("jehlokkgfkkahdepoanebeonapkdbbic"),
+            "Native Messaging host must allow official Chrome Web Store extension ID"
+        )
+    }
+
+    func testMacAppEnvironmentExposesRealHomeAlongsideIsolatedHomeAndTmpdir() throws {
+        let root = try makeTempDirectory("mac-app-env")
+        let supportParent = root.appendingPathComponent("ApplicationSupport", isDirectory: true)
+        let cachesParent = root.appendingPathComponent("Caches", isDirectory: true)
+        let projectDir = root.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+
+        let appEnv = MacAppEnvironment(
+            applicationSupportRoot: supportParent,
+            cachesRoot: cachesParent
+        )
+        let realHome = FileManager.default.homeDirectoryForCurrentUser.path
+
+        let procEnv = appEnv.processEnvironment(
+            base: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"],
+            projectURL: projectDir
+        )
+        XCTAssertEqual(
+            procEnv["NOLA_REAL_HOME"],
+            realHome,
+            "MacAppEnvironment.processEnvironment must expose NOLA_REAL_HOME matching the real user home"
+        )
+        XCTAssertEqual(
+            procEnv["HOME"],
+            appEnv.runtimeHome.path,
+            "MacAppEnvironment.processEnvironment must isolate HOME to runtimeHome"
+        )
+        XCTAssertNotEqual(
+            procEnv["HOME"],
+            realHome,
+            "Isolated HOME must not point directly at the real user home"
+        )
+        XCTAssertEqual(
+            procEnv["TMPDIR"],
+            appEnv.temporaryDirectory.path,
+            "MacAppEnvironment.processEnvironment must isolate TMPDIR to temporaryDirectory"
+        )
+
+        let launchEnv = appEnv.launchAgentEnvironment(projectURL: projectDir)
+        XCTAssertEqual(
+            launchEnv["NOLA_REAL_HOME"],
+            realHome,
+            "MacAppEnvironment.launchAgentEnvironment must expose NOLA_REAL_HOME matching the real user home"
+        )
+        XCTAssertEqual(
+            launchEnv["NOLA_EXTERNAL_EXECUTION_HOME"],
+            realHome,
+            "MacAppEnvironment.launchAgentEnvironment must expose NOLA_EXTERNAL_EXECUTION_HOME matching the real user home"
+        )
+        XCTAssertEqual(launchEnv["HOME"], appEnv.runtimeHome.path)
+        XCTAssertEqual(launchEnv["TMPDIR"], appEnv.temporaryDirectory.path)
+    }
+
+    func testMacApplicationServiceClientReadOnlyAllowlistCoversCanonicalQueries() {
+        let requiredReadOnlyCommands = [
+            "chatgpt_plan_status",
+            "execution_backends_list",
+            "execution_backends_usage",
+            "conversation_runtime_snapshot",
+            "conversation_control_get",
+        ]
+        for command in requiredReadOnlyCommands {
+            XCTAssertTrue(
+                MacApplicationServiceClient.isProjectionQuery(commandType: command, arguments: [:]),
+                "MacApplicationServiceClient must classify '\(command)' as a read-only projection query"
+            )
+        }
+        XCTAssertFalse(
+            MacApplicationServiceClient.isProjectionQuery(commandType: "conversation_control_patch", arguments: [:]),
+            "Mutating command 'conversation_control_patch' must NOT be classified as read-only"
+        )
+        XCTAssertFalse(
+            MacApplicationServiceClient.isProjectionQuery(commandType: "unknown_mutation_command", arguments: [:]),
+            "Unknown commands must default to non-read-only"
+        )
+    }
+
+    func testPermissionsXcstringsAll9LocalesCoverAll10PolicyReasonKeys() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let xcstringsURL = repoRoot.appendingPathComponent("apps/macos/Permissions.xcstrings")
+        let data = try Data(contentsOf: xcstringsURL)
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let strings = try XCTUnwrap(root["strings"] as? [String: [String: Any]])
+
+        let requiredLocales = ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"]
+        let requiredKeys = [
+            "policy.reason.cautious_overwrite",
+            "policy.reason.cautious_tool",
+            "policy.reason.delete_file",
+            "policy.reason.computer_control",
+            "policy.reason.outside_workspace",
+            "policy.reason.mutating_mcp",
+            "policy.reason.network_tool",
+            "policy.reason.destructive_git",
+            "policy.reason.dangerous_shell",
+            "policy.reason.protected_metadata",
+        ]
+
+        for key in requiredKeys {
+            let entry = try XCTUnwrap(strings[key], "Missing Permissions.xcstrings key: \(key)")
+            let localizations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]])
+            for locale in requiredLocales {
+                let unit = try XCTUnwrap(
+                    localizations[locale]?["stringUnit"] as? [String: Any],
+                    "Missing '\(locale)' stringUnit for '\(key)' in Permissions.xcstrings"
+                )
+                let value = try XCTUnwrap(
+                    unit["value"] as? String,
+                    "Missing '\(locale)' value for '\(key)' in Permissions.xcstrings"
+                )
+                XCTAssertFalse(
+                    value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "Empty '\(locale)' translation for '\(key)' in Permissions.xcstrings"
+                )
+            }
+        }
     }
 }

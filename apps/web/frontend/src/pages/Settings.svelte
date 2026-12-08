@@ -26,6 +26,12 @@
     import ProviderSettings from '../components/ProviderSettings.svelte';
     import AssistantDefaultToggleSettings from '../components/AssistantDefaultToggleSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
+    import { readWebPreferences, writeWebPreferences, type ResponseStylePreference, type SendShortcutMode } from '../lib/webPreferences';
+    import type { V2ReasoningEffort } from '../lib/v2Chat';
+    let webPrefs = $state(readWebPreferences());
+    function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
+        webPrefs = writeWebPreferences({ [key]: value });
+    }
     let confirmation: ConfirmationDialog;
     let session = $state<SettingsSession>();
     let loading = $state(false), busy = $state(false);
@@ -161,6 +167,10 @@
     <section class="card preferences-card"><LanguagePreference />
     <label>{t($locale, 'shell.appearance')}<select bind:value={$appearance}>
         <option value="system">{t($locale, 'shell.appearanceSystem')}</option><option value="light">{t($locale, 'shell.appearanceLight')}</option><option value="dark">{t($locale, 'shell.appearanceDark')}</option>
+    </select></label>
+    <label>{t($locale, 'settings.sendShortcut')}<select value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>
+        <option value="enter">{t($locale, 'settings.sendShortcutEnter')}</option>
+        <option value="mod_enter">{t($locale, 'settings.sendShortcutModEnter')}</option>
     </select></label></section>
     <div id="settings-notifications"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
@@ -170,6 +180,45 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
         {#if narrow}<nav class="settings-child-links" aria-label={t($locale, 'settings.workspace')}><a class="button" href="/capabilities">{t($locale, 'shell.nav.capabilities')}</a><a class="button" href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a></nav>{/if}
         {#if visited.has('agent')}
+            <section class="card preferences-card">
+                <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
+                <label>{t($locale, 'settings.agentDefaults.executionBackend')}
+                    <select value={webPrefs.defaultExecutionBackend} onchange={e => updateWebPref('defaultExecutionBackend', e.currentTarget.value)}>
+                        <option value="nola">Nola</option>
+                        <option value="codex">Codex</option>
+                        <option value="claude_code">Claude Code</option>
+                        <option value="antigravity">Antigravity</option>
+                        <option value="opencode">OpenCode</option>
+                    </select>
+                </label>
+                <label>{t($locale, 'settings.agentDefaults.reasoning')}
+                    <select value={webPrefs.defaultReasoningEffort} onchange={e => updateWebPref('defaultReasoningEffort', e.currentTarget.value as V2ReasoningEffort)}>
+                        <option value="automatic">{t($locale, 'chatSession.automatic')}</option>
+                        <option value="none">{t($locale, 'chatSession.none')}</option>
+                        <option value="low">{t($locale, 'chatSession.low')}</option>
+                        <option value="medium">{t($locale, 'chatSession.medium')}</option>
+                        <option value="high">{t($locale, 'chatSession.high')}</option>
+                        <option value="xhigh">{t($locale, 'chatSession.xhigh')}</option>
+                        <option value="max">{t($locale, 'chatSession.max')}</option>
+                    </select>
+                </label>
+                <label>{t($locale, 'settings.agentDefaults.responseStyle')}
+                    <select value={webPrefs.responseStyle} onchange={e => updateWebPref('responseStyle', e.currentTarget.value as ResponseStylePreference)}>
+                        <option value="concise">{t($locale, 'chatSession.concise')}</option>
+                        <option value="balanced">{t($locale, 'chatSession.balanced')}</option>
+                        <option value="detailed">{t($locale, 'chatSession.detailed')}</option>
+                    </select>
+                </label>
+                <label>{t($locale, 'settings.agentDefaults.autoCompact')}
+                    <select value={String(webPrefs.autoCompactTriggerPercent)} onchange={e => updateWebPref('autoCompactTriggerPercent', Number(e.currentTarget.value))}>
+                        <option value="70">70%</option>
+                        <option value="75">75%</option>
+                        <option value="80">80%</option>
+                        <option value="85">85%</option>
+                        <option value="90">90%</option>
+                    </select>
+                </label>
+            </section>
             <AssistantDefaultToggleSettings
                 endpoint="/api/assistant/memory-default"
                 titleId="memory-default-title"

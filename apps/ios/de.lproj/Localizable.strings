@@ -2692,3 +2692,10 @@
 "reply.attribution.expert" = "Experte";
 "reply.attribution.external_agent" = "Externer Agent";
 "reply.attribution.via_backend" = "über %@";
+"model.chatgpt.title" = "Mit ChatGPT anmelden";
+"model.chatgpt.subtitle" = "Verbinde dein ChatGPT-Konto, um GPT-Modelle direkt ohne API-Schlüssel zu nutzen.";
+"model.chatgpt.sign_in_button" = "Mit ChatGPT anmelden";
+"model.chatgpt.pending" = "Warte auf Browser-Autorisierung…";
+"model.chatgpt.reopen" = "Öffnen";
+"model.chatgpt.refresh" = "Modelle aktualisieren";
+"model.chatgpt.sign_out" = "Abmelden";

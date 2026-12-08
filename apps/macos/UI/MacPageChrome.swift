@@ -136,8 +136,8 @@ enum MacDesignTokens {
             static let userBubbleBorder: UInt32 = 0x18181B
             static let userBubbleInk: UInt32 = 0xFFFFFF
             static let ink: UInt32 = 0x111113
-            static let inkSecondary: UInt32 = 0x52525B
-            static let inkMuted: UInt32 = 0x63636E
+            static let inkSecondary: UInt32 = 0x45454E
+            static let inkMuted: UInt32 = 0x565660
             static let border: UInt32 = 0xE5E5EA
             static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0x18181B
@@ -152,15 +152,15 @@ enum MacDesignTokens {
         enum Dark {
             static let canvas: UInt32 = 0x000000
             static let surface: UInt32 = 0x1C1C1E
-            static let surfaceSubtle: UInt32 = 0x161618
-            static let surfaceElevated: UInt32 = 0x242426
+            static let surfaceSubtle: UInt32 = 0x1A1A1E
+            static let surfaceElevated: UInt32 = 0x26262A
             static let userBubble: UInt32 = 0x2C2C2E
-            static let userBubbleBorder: UInt32 = 0x3A3A3D
+            static let userBubbleBorder: UInt32 = 0x3E3E44
             static let userBubbleInk: UInt32 = 0xF5F5F7
             static let ink: UInt32 = 0xF5F5F7
-            static let inkSecondary: UInt32 = 0xA1A1AA
-            static let inkMuted: UInt32 = 0x95959F
-            static let border: UInt32 = 0x262629
+            static let inkSecondary: UInt32 = 0xB8B8C2
+            static let inkMuted: UInt32 = 0xA8A8B4
+            static let border: UInt32 = 0x323238
             static let outline: UInt32 = 0x71717A
             static let accent: UInt32 = 0xF5F5F7
             static let onAccent: UInt32 = 0x000000
@@ -202,9 +202,9 @@ enum MacDesignTokens {
     }
 
     enum Typography {
-        static let inspectorBody: CGFloat = 13
-        static let inspectorDetail: CGFloat = 12
-        static let inspectorCaption: CGFloat = 11
+        static let inspectorBody: CGFloat = 13.5
+        static let inspectorDetail: CGFloat = 12.5
+        static let inspectorCaption: CGFloat = 11.5
     }
     enum Spacing {
         static let xxs: CGFloat = 4
@@ -236,16 +236,16 @@ enum MacDesignTokens {
     }
 
     enum Layout {
-        static let sidebarWidth: CGFloat = 244
-        static let inspectorWidth: CGFloat = 360
-        static let contentWidth: CGFloat = 900
-        static let pageGutter: CGFloat = 24
-        // Give desktop conversations more room without turning prose into
-        // full-window lines. The composer and transcript grow together;
-        // compact windows still use their available width.
-        static let chatTranscriptMaxWidth: CGFloat = 720
-        static let chatProseMaxWidth: CGFloat = 720
-        static let chatTranscriptHorizontalPadding: CGFloat = 24
+        static let sidebarWidth: CGFloat = 260
+        static let inspectorWidth: CGFloat = 380
+        static let contentWidth: CGFloat = 1180
+        static let pageGutter: CGFloat = 28
+        // Give desktop and fullscreen conversations generous reading room while
+        // keeping wide-screen prose balanced. The composer and transcript grow
+        // together; compact windows still use their available width.
+        static let chatTranscriptMaxWidth: CGFloat = 960
+        static let chatProseMaxWidth: CGFloat = 960
+        static let chatTranscriptHorizontalPadding: CGFloat = 28
         static let titlebarClearance: CGFloat = 30
     }
 
@@ -314,7 +314,7 @@ enum MacChatBubbleLayout {
         default:
             widthRatio = 0.68
         }
-        return min(max(0, transcriptWidth), min(620, max(260, transcriptWidth * widthRatio)))
+        return min(max(0, transcriptWidth), min(760, max(260, transcriptWidth * widthRatio)))
     }
 }
 
@@ -357,14 +357,14 @@ enum MacDesignColor {
     static let glassRim = MacDesignTokens.Palette.fallbackColor(
         light: 0x000000,
         dark: 0xFFFFFF,
-        lightAlpha: 0.08,
-        darkAlpha: 0.12
+        lightAlpha: 0.10,
+        darkAlpha: 0.18
     )
     static let hairline = MacDesignTokens.Palette.fallbackColor(
         light: 0x000000,
         dark: 0xFFFFFF,
-        lightAlpha: 0.07,
-        darkAlpha: 0.08
+        lightAlpha: 0.08,
+        darkAlpha: 0.12
     )
     static let sidebarGlass = MacDesignTokens.Palette.fallbackColor(
         light: MacDesignTokens.Palette.Light.canvas,

@@ -2391,6 +2391,25 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         return try execute(PatchCommand(conversation_id: conversationID, patch: patch))
     }
 
+    func chatgptPlanStatus() throws -> IOSChatGPTPlanStatus {
+        struct StatusCommand: Encodable {
+            let type = "chatgpt_plan_status"
+        }
+        return try execute(StatusCommand())
+    }
+
+    func chatgptPlanAction(_ action: String, attemptId: String? = nil) throws -> IOSChatGPTPlanStatus {
+        struct ActionBody: Encodable {
+            let attemptId: String?
+        }
+        struct ActionCommand: Encodable {
+            let type = "chatgpt_plan_action"
+            let action: String
+            let body: ActionBody
+        }
+        return try execute(ActionCommand(action: action, body: ActionBody(attemptId: attemptId)))
+    }
+
     private func execute<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result {
         try executeMutation(command)
     }

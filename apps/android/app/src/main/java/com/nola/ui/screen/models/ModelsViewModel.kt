@@ -114,6 +114,9 @@ data class ModelsUiState(
     val modelTestFirstTokenMs: Long? = null,
     val modelTestTotalMs: Long? = null,
     val modelTestError: String? = null,
+    val chatGptPlan: com.nola.data.local.AndroidApplicationRuntime.ChatGptPlanStatus? = null,
+    val chatGptPlanBusy: Boolean = false,
+    val chatGptPlanError: String? = null,
 )
 
 internal fun ModelsUiState.acceptParameterReload(
@@ -171,7 +174,103 @@ class ModelsViewModel @Inject constructor(
     private var modelTestGeneration = 0L
     private var activationGeneration = 0L
     private var hostProbeJob: Job? = null
+    private var chatGptPollJob: Job? = null
     private val lanHostDiscovery by lazy { com.nola.data.remote.AndroidLanHostDiscovery(context) }
+
+    fun loadChatGptPlanStatus() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { applicationRuntime.chatgptPlanStatus() }
+            }
+            result.onSuccess { status ->
+                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
+                if (status.state == "pending") startChatGptPolling()
+            }
+        }
+    }
+
+    fun startChatGptSignIn(onOpenUrl: (String) -> Unit) {
+        _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { applicationRuntime.chatgptPlanAction("start") }
+            }
+            result.onSuccess { status ->
+                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false, chatGptPlanError = status.error) }
+                status.authorizationUrl?.takeIf { it.startsWith("https://") }?.let(onOpenUrl)
+                startChatGptPolling()
+            }.onFailure { err ->
+                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: "Sign-in failed") }
+            }
+        }
+    }
+
+    private fun startChatGptPolling() {
+        chatGptPollJob?.cancel()
+        chatGptPollJob = viewModelScope.launch {
+            repeat(180) {
+                kotlinx.coroutines.delay(1000)
+                val status = withContext(Dispatchers.IO) {
+                    runCatching { applicationRuntime.chatgptPlanStatus() }.getOrNull()
+                } ?: return@repeat
+                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
+                if (status.state != "pending") return@launch
+            }
+        }
+    }
+
+    fun cancelChatGptSignIn() {
+        chatGptPollJob?.cancel()
+        val attemptId = _uiState.value.chatGptPlan?.attemptId
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                runCatching { applicationRuntime.chatgptPlanAction("cancel", attemptId) }.getOrNull()
+            }
+            if (status != null) {
+                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) }
+            }
+        }
+    }
+
+    fun refreshChatGptModels() {
+        _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { applicationRuntime.chatgptPlanAction("refresh-models") }
+            }
+            result.onSuccess { status ->
+                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message) }
+            }
+        }
+    }
+
+    fun disconnectChatGptAccount() {
+        chatGptPollJob?.cancel()
+        _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { applicationRuntime.chatgptPlanAction("disconnect") }
+            }
+            result.onSuccess { status ->
+                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message) }
+            }
+        }
+    }
+
+    fun selectChatGptModel(modelId: String, modelName: String) {
+        selectModel(
+            ModelInfo(
+                id = modelId,
+                name = "$modelName · ChatGPT",
+                source = ModelInfo.ModelSource.Cloud,
+                profileId = modelId,
+            )
+        )
+    }
 
     init {
         loadConnectionInventory()

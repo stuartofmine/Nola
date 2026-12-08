@@ -412,11 +412,13 @@ struct IOSInformationView: View {
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
     @Binding var path: [IOSWorkspaceDestination]
     @Binding var pendingRequests: [IOSInformationNavigationRequest]
+    var rootFooter: AnyView? = nil
     @State private var activeRequest: IOSInformationNavigationRequest?
     private let categories: [IOSWorkspaceDestination] = [.knowledge, .memory, .sources]
 
     var body: some View {
         NavigationStack(path: $path) {
+            VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if horizontalSizeClass != .compact {
@@ -522,6 +524,8 @@ struct IOSInformationView: View {
             .modifier(IOSWorkspaceTopEdge())
             .scrollContentBackground(.hidden)
             .background(DesignTokens.backgroundColor.ignoresSafeArea())
+            if let rootFooter { rootFooter }
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar)
