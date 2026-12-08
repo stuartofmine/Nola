@@ -132,7 +132,7 @@
         </div>
         <div class="actions">
             <button type="button" disabled={loading || busy} onclick={() => void load()}>
-                {t($locale, 'chatPage.refresh')}
+                {t($locale, 'rooms.refresh')}
             </button>
             {#if unreadCount > 0}
                 <button type="button" disabled={busy} onclick={() => void markAllRead()}>
