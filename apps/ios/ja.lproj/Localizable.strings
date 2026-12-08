@@ -2679,3 +2679,10 @@
 "reply.attribution.expert" = "エキスパート";
 "reply.attribution.external_agent" = "外部エージェント";
 "reply.attribution.via_backend" = "%@ 経由";
+"model.chatgpt.title" = "ChatGPT でサインイン";
+"model.chatgpt.subtitle" = "ChatGPT アカウントを連携して、API キーなしで GPT モデルを直接利用できます。";
+"model.chatgpt.sign_in_button" = "ChatGPT でサインイン";
+"model.chatgpt.pending" = "ブラウザでの認証を待っています…";
+"model.chatgpt.reopen" = "開く";
+"model.chatgpt.refresh" = "モデルを更新";
+"model.chatgpt.sign_out" = "サインアウト";

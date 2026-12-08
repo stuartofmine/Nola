@@ -22,7 +22,7 @@ final class MacAttachmentPasteTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         typingAttributes[.foregroundColor] = resolvedTextColor
-        if let storage = textStorage, storage.length > 0 {
+        if !hasMarkedText(), let storage = textStorage, storage.length > 0 {
             storage.addAttribute(.foregroundColor, value: resolvedTextColor, range: NSRange(location: 0, length: storage.length))
         }
         needsDisplay = true
@@ -56,18 +56,19 @@ final class MacAttachmentPasteTextView: NSTextView {
             : NSColor(srgbRed: 0.08, green: 0.09, blue: 0.12, alpha: 0.42)
         resolvedTextColor = fg
         resolvedPlaceholderColor = ph
-        appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        let targetAppearanceName: NSAppearance.Name = isDark ? .darkAqua : .aqua
+        if appearance?.name != targetAppearanceName {
+            appearance = NSAppearance(named: targetAppearanceName)
+        }
         drawsBackground = false
         backgroundColor = .clear
         textColor = fg
         insertionPointColor = NSColor(named: "AccentColor") ?? fg
         typingAttributes[.foregroundColor] = fg
-        markedTextAttributes = [
-            .foregroundColor: fg,
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .underlineColor: fg.withAlphaComponent(0.55),
-        ]
-        if let storage = textStorage, storage.length > 0 {
+        var marked = markedTextAttributes ?? [:]
+        marked[.foregroundColor] = fg
+        markedTextAttributes = marked
+        if !hasMarkedText(), let storage = textStorage, storage.length > 0 {
             storage.addAttribute(.foregroundColor, value: fg, range: NSRange(location: 0, length: storage.length))
         }
         needsDisplay = true
@@ -155,7 +156,7 @@ final class MacAttachmentPasteTextView: NSTextView {
             submitHandler?()
             return
         }
-        if submitsReturn, isReturn, editingModifiers.isEmpty, !hasMarkedText() {
+        if submitsReturn, MacAssistantPreferences.sendShortcut != "cmd_enter", isReturn, editingModifiers.isEmpty, !hasMarkedText() {
             submitHandler?()
             return
         }

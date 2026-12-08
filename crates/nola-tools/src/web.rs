@@ -292,7 +292,7 @@ impl ToolHandler for WebFetchTool {
                     "additionalProperties": false
                 }),
             },
-            tier: ToolTier::Deferred,
+            tier: ToolTier::Core,
             domain: CapabilityDomain::Network,
             read_only: true,
         }

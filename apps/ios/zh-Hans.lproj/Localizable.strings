@@ -2823,3 +2823,10 @@
 "reply.attribution.expert" = "专家";
 "reply.attribution.external_agent" = "外部代理";
 "reply.attribution.via_backend" = "经由 %@";
+"model.chatgpt.title" = "使用 ChatGPT 账号登录";
+"model.chatgpt.subtitle" = "导入你的 ChatGPT 账号，无需填写 API Key 即可直接使用 GPT 模型。";
+"model.chatgpt.sign_in_button" = "登录 ChatGPT 账号";
+"model.chatgpt.pending" = "等待浏览器完成授权…";
+"model.chatgpt.reopen" = "重新打开";
+"model.chatgpt.refresh" = "刷新模型";
+"model.chatgpt.sign_out" = "退出登录";

@@ -208,7 +208,8 @@ struct MacHostPermissionCard: View {
                 }
             }
             if !request.reason.isEmpty {
-                Text(request.reason).font(.system(size: 13)).foregroundStyle(.secondary)
+                Text(MacPermissionReasonLocalizer.localized(request.reason, fallbackTool: displayName))
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !request.permissionInstructions.isEmpty {
@@ -457,5 +458,72 @@ nonisolated enum MacPermissionArgumentPresentation {
                   options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
               let text = String(data: formatted, encoding: .utf8) else { return arguments }
         return text
+    }
+}
+
+nonisolated enum MacPermissionReasonLocalizer {
+    private static func localizedTool(_ rawTool: String, fallback: String) -> String {
+        let trimmed = rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        return MacToolPresentationPolicy.displayTitle(for: trimmed)
+    }
+
+    private static func format(_ key: String.LocalizationValue, _ arg: String) -> String {
+        String(format: String(localized: key, table: "Permissions"), arg)
+    }
+
+    static func localized(_ rawReason: String, fallbackTool: String) -> String {
+        let raw = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        let lower = raw.lowercased()
+
+        if lower == "computer control requires approval"
+            || lower == "workspace_auto profile requires approval for desktop control via computer" {
+            return String(localized: "policy.reason.computer_control", table: "Permissions")
+        }
+        if lower == "workspace_auto profile requires approval for delete_file" {
+            return String(localized: "policy.reason.delete_file", table: "Permissions")
+        }
+        if lower.hasPrefix("cautious profile requires approval to overwrite existing file via ") {
+            let tool = String(raw.dropFirst("cautious profile requires approval to overwrite existing file via ".count))
+            return format("policy.reason.cautious_overwrite", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("cautious profile requires approval for ") {
+            let tool = String(raw.dropFirst("cautious profile requires approval for ".count))
+            return format("policy.reason.cautious_tool", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("approval required for ") {
+            let tool = String(raw.dropFirst("approval required for ".count))
+            return format("policy.reason.cautious_tool", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for ") && lower.hasSuffix(" outside workspace") {
+            let inner = String(raw.dropFirst("workspace_auto profile requires approval for ".count).dropLast(" outside workspace".count))
+            return format("policy.reason.outside_workspace", localizedTool(inner, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for mutating mcp tool ") {
+            let tool = String(raw.dropFirst("workspace_auto profile requires approval for mutating mcp tool ".count))
+            return format("policy.reason.mutating_mcp", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for network tool ") {
+            let tool = String(raw.dropFirst("workspace_auto profile requires approval for network tool ".count))
+            return format("policy.reason.network_tool", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for destructive git action '") && raw.hasSuffix("'") {
+            let action = String(raw.dropFirst("workspace_auto profile requires approval for destructive git action '".count).dropLast())
+            return format("policy.reason.destructive_git", action)
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for ") {
+            let tool = String(raw.dropFirst("workspace_auto profile requires approval for ".count))
+            return format("policy.reason.cautious_tool", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("dangerous shell command (") && lower.hasSuffix(") requires approval") {
+            let detail = String(raw.dropFirst("dangerous shell command (".count).dropLast(") requires approval".count))
+            return format("policy.reason.dangerous_shell", detail)
+        }
+        if lower.hasPrefix("modifying protected workspace metadata '") && lower.hasSuffix("' requires approval") {
+            let detail = String(raw.dropFirst("modifying protected workspace metadata '".count).dropLast("' requires approval".count))
+            return format("policy.reason.protected_metadata", detail)
+        }
+        return raw
     }
 }

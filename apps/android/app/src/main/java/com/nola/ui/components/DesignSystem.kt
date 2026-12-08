@@ -104,9 +104,9 @@ object NolaColors {
     val danger: Color @Composable get() = MaterialTheme.colorScheme.error
     val info: Color @Composable get() = if (isDark) Color(0xFF6CA8FF) else Color(0xFF2563EB)
 
-    val bgLight = Color(0xFFF6F6F8)
-    val bgDark = Color(0xFF000000)
-    val chrome: Color @Composable get() = if (isDark) Color(0xFF161618) else Color(0xFFEFEFF2)
+    val bgLight = Color(0xFFF7F6F3)
+    val bgDark = Color(0xFF09090B)
+    val chrome: Color @Composable get() = if (isDark) Color(0xFF1A1A1E) else Color(0xFFF1EFEA)
     val userBubble: Color @Composable get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFF18181B)
     val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF3A3A3D) else Color(0xFF18181B)
     val userBubbleText: Color @Composable get() = if (isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF)
@@ -121,10 +121,10 @@ object NolaColors {
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val glassFill: Color @Composable get() = if (isDark) Color(0xA81C1C20) else Color(0xB8FFFFFF)
     val glassStrongFill: Color @Composable get() = if (isDark) Color(0xC418181C) else Color(0xD4FFFFFF)
-    val glassBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
-    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
-    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.13f) else Color.Black.copy(alpha = 0.08f)
-    val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)
+    val glassBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.085f)
+    val hairlineBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.075f)
+    val composerBorderUnfocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.09f)
+    val composerBorderFocused: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.24f)
     val composerDisabledFill: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val segmentTrack: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.055f) else MaterialTheme.colorScheme.surfaceContainer
     val segmentSelected: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surface

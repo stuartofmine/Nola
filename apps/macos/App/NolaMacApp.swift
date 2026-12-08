@@ -819,6 +819,14 @@ struct MacSettingsView: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("nola.mac.settings.category") private var selectedCategory = MacSettingsCategory.general
     @State private var launchAtLogin = MacLaunchAtLoginService.isEnabled
+    @State private var sendShortcut = MacAssistantPreferences.sendShortcut
+    @State private var initialSection = MacAssistantPreferences.initialSection
+    @State private var defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
+    @State private var defaultPermissionProfile = MacAssistantPreferences.defaultPermissionProfile
+    @State private var defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
+    @State private var defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
+    @State private var autoCompactTriggerPercent = MacAssistantPreferences.autoCompactTriggerPercent
+    @State private var defaultWorkspacePath = MacAssistantPreferences.defaultWorkspacePath
     @State private var hostURL = ""
     @State private var hostToken = ""
     @State private var savedHostURL: URL?
@@ -3097,6 +3105,44 @@ struct MacSettingsView: View {
         switch category {
         case .general:
             Section { AppleAppearancePicker() }
+            Section(macSettingsText("mac.settings.section.interaction", "Input & Navigation")) {
+                Picker(
+                    macSettingsText("mac.settings.send_shortcut", "Send message with"),
+                    selection: Binding(
+                        get: { sendShortcut },
+                        set: { value in
+                            sendShortcut = value
+                            MacAssistantPreferences.setSendShortcut(value)
+                        }
+                    )
+                ) {
+                    Text(verbatim: "Return").tag("enter")
+                    Text(verbatim: "⌘ + Return").tag("cmd_enter")
+                }
+                Picker(
+                    macSettingsText("mac.settings.initial_section", "Start in"),
+                    selection: Binding(
+                        get: { initialSection },
+                        set: { value in
+                            initialSection = value
+                            MacAssistantPreferences.setInitialSection(value)
+                        }
+                    )
+                ) {
+                    ForEach(MacWorkspaceSection.sidebarSections) { section in
+                        Text(section.title).tag(section.rawValue)
+                    }
+                }
+                LabeledContent(macSettingsText("mac.settings.language", "Language")) {
+                    Button(macSettingsText("mac.settings.open_language_settings", "System Language Settings…")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
             notificationSettingsSections
             Section { AppleSoftwareUpdateSection() }
             Section(macSettingsText("mac.settings.section.startup", "Startup")) {
@@ -3165,6 +3211,111 @@ struct MacSettingsView: View {
                 Text(macSettingsText("mac.settings.agent.defaults_detail", "These defaults apply globally. Individual conversations can choose whether to use memory and retrieval."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                Picker(
+                    macSettingsText("mac.settings.agent.default_execution_backend", "Default execution engine"),
+                    selection: Binding(
+                        get: { defaultExecutionBackend },
+                        set: { value in
+                            defaultExecutionBackend = value
+                            MacAssistantPreferences.setDefaultExecutionBackend(value)
+                        }
+                    )
+                ) {
+                    Text(verbatim: "Nola").tag("nola")
+                    Text(verbatim: "Codex").tag("codex")
+                    Text(verbatim: "Claude Code").tag("claude_code")
+                    Text(verbatim: "Antigravity").tag("antigravity")
+                    Text(verbatim: "OpenCode").tag("opencode")
+                }
+                Picker(
+                    macSettingsText("mac.settings.agent.default_permission", "Default permission mode"),
+                    selection: Binding(
+                        get: { defaultPermissionProfile },
+                        set: { value in
+                            defaultPermissionProfile = value
+                            MacAssistantPreferences.setDefaultPermissionProfile(value)
+                        }
+                    )
+                ) {
+                    Text(String(localized: "Cautious")).tag("cautious")
+                    Text(String(localized: "Allow All")).tag("allow_all")
+                }
+                Picker(
+                    macSettingsText("mac.settings.agent.default_reasoning", "Default reasoning effort"),
+                    selection: Binding(
+                        get: { defaultReasoningEffort },
+                        set: { value in
+                            defaultReasoningEffort = value
+                            MacAssistantPreferences.setDefaultReasoningEffort(value)
+                        }
+                    )
+                ) {
+                    Text(String(localized: "Automatic")).tag("automatic")
+                    Text(verbatim: "None").tag("none")
+                    Text(verbatim: "Low").tag("low")
+                    Text(verbatim: "Medium").tag("medium")
+                    Text(verbatim: "High").tag("high")
+                    Text(verbatim: "XHigh").tag("xhigh")
+                    Text(verbatim: "Max").tag("max")
+                }
+                Picker(
+                    macSettingsText("mac.settings.agent.response_style", "Response style"),
+                    selection: Binding(
+                        get: { defaultResponseStyle },
+                        set: { value in
+                            defaultResponseStyle = value
+                            MacAssistantPreferences.setDefaultResponseStyle(value)
+                        }
+                    )
+                ) {
+                    Text(String(localized: "Concise")).tag("concise")
+                    Text(String(localized: "Balanced")).tag("balanced")
+                    Text(String(localized: "Detailed")).tag("detailed")
+                }
+                Picker(
+                    macSettingsText("mac.settings.agent.auto_compact", "Auto-compact context at"),
+                    selection: Binding(
+                        get: { autoCompactTriggerPercent },
+                        set: { value in
+                            autoCompactTriggerPercent = value
+                            MacAssistantPreferences.setAutoCompactTriggerPercent(value)
+                        }
+                    )
+                ) {
+                    ForEach([70, 75, 80, 85, 90], id: \.self) { pct in
+                        Text(verbatim: "\(pct)%").tag(pct)
+                    }
+                }
+                LabeledContent(macSettingsText("mac.settings.agent.default_workspace", "Default workspace")) {
+                    HStack(spacing: 8) {
+                        Text(defaultWorkspacePath.isEmpty ? String(localized: "None") : defaultWorkspacePath)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 220, alignment: .trailing)
+                        Button(String(localized: "Choose…")) {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.allowsMultipleSelection = false
+                            if panel.runModal() == .OK, let url = panel.url {
+                                defaultWorkspacePath = url.path
+                                MacAssistantPreferences.setDefaultWorkspacePath(url.path)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        if !defaultWorkspacePath.isEmpty {
+                            Button(String(localized: "Clear")) {
+                                defaultWorkspacePath = ""
+                                MacAssistantPreferences.setDefaultWorkspacePath("")
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                        }
+                    }
+                }
                 Toggle(
                     macSettingsText("mac.settings.agent.memory_default", "Use long-term memory by default"),
                     isOn: Binding(

@@ -2109,7 +2109,7 @@ internal fun ChatScreen(
                                         color = if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 170.dp),
+                                        modifier = Modifier.widthIn(max = 132.dp),
                                     )
                                     Icon(
                                         imageVector = Icons.Filled.ExpandMore,
@@ -4679,7 +4679,7 @@ fun MessageBubble(
                 ) {
                     ThinkingBlock(
                         thinking = if (thinkingEnabled) thinking else "",
-                        finished = !isStreaming || thinkingFinished
+                        finished = !isStreaming || (thinkingFinished && message.text.isNotEmpty())
                     )
                 }
                 if (message.canonicalParts.isNotEmpty()) {
@@ -5163,13 +5163,51 @@ internal fun AnswerSourcesList(sources: List<AnswerSource>) {
     val context = LocalContext.current
     val references = sources.distinctBy { listOf(it.uri, it.section, it.page, it.lineStart, it.lineEnd) }
     var expanded by remember(sources.firstOrNull()?.id) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("${stringResource(R.string.chat_sources_title)} ${references.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val rowShape = RoundedCornerShape(11.dp)
+    val rowFill = if (NolaColors.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "${stringResource(R.string.chat_sources_title)} ${references.size}",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         references.take(if (expanded) references.size else 3).forEachIndexed { index, source ->
-            Text("[${index + 1}] ${source.title}", Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clickable(enabled = isExternalAnswerSource(source.uri), role = Role.Button) { openAnswerSource(context, source) }
-                .padding(vertical = 10.dp), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val hostLabel = remember(source.uri) { runCatching { Uri.parse(source.uri).host }.getOrNull()?.takeIf { it.isNotBlank() } }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(rowShape)
+                    .background(rowFill, rowShape)
+                    .border(0.75.dp, NolaColors.hairlineBorder, rowShape)
+                    .clickable(enabled = isExternalAnswerSource(source.uri), role = Role.Button) { openAnswerSource(context, source) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "[${index + 1}]",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        source.title,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (hostLabel != null) {
+                        Text(
+                            hostLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
         if (references.size > 3) TextButton(onClick = { expanded = !expanded }) {
             Text(stringResource(if (expanded) R.string.chat_sources_fewer else R.string.chat_sources_all), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

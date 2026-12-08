@@ -38,7 +38,9 @@ fn run_command_with_timeout(
     use std::io::Read;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    apply_real_user_env(&mut cmd);
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -242,9 +244,39 @@ fn now_ms() -> i64 {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    if let Some(real) = std::env::var_os("NOLA_REAL_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(real));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let s = home.to_string_lossy();
+        // macOS Nola isolates its bundled runtime with HOME=.../Library/Application Support/Nola/Runtime/Home.
+        // External CLIs (codex, claude, agy, opencode) store their auth & model caches in the real user home.
+        if let Some((prefix, _)) = s.split_once("/Library/Application Support/Nola/") {
+            if !prefix.is_empty() {
+                return Some(PathBuf::from(prefix));
+            }
+        }
+        return Some(PathBuf::from(home));
+    }
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+}
+
+fn apply_real_user_env(cmd: &mut std::process::Command) {
+    if let Some(real_home) = home_dir() {
+        cmd.env("HOME", &real_home);
+        for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+            if let Some(val) = std::env::var_os(key) {
+                if val
+                    .to_string_lossy()
+                    .contains("/Library/Application Support/Nola/")
+                {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+    }
 }
 
 fn codex_home() -> Option<PathBuf> {
@@ -1264,6 +1296,7 @@ where
 
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let mut cmd = Command::new(&bin_path);
+    apply_real_user_env(&mut cmd);
     cmd.current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1609,5 +1642,101 @@ mod tests {
             None,
         );
         assert!(!default_eff.iter().any(|a| a == "--effort"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_external_agent_discovery_works_under_macos_isolated_runtime_home_and_minimal_path() {
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let orig_home = std::env::var_os("HOME");
+        let orig_real_home = std::env::var_os("NOLA_REAL_HOME");
+        let orig_xdg_cfg = std::env::var_os("XDG_CONFIG_HOME");
+        let orig_path = std::env::var_os("PATH");
+
+        let real_home = orig_home
+            .as_ref()
+            .map(PathBuf::from)
+            .expect("HOME must be set on macOS");
+        let isolated_home = real_home.join("Library/Application Support/Nola/Runtime/Home");
+        let isolated_xdg = real_home.join("Library/Application Support/Nola/Configuration");
+
+        struct EnvRestore {
+            orig_home: Option<std::ffi::OsString>,
+            orig_real_home: Option<std::ffi::OsString>,
+            orig_xdg_cfg: Option<std::ffi::OsString>,
+            orig_path: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                match &self.orig_home {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+                match &self.orig_real_home {
+                    Some(v) => std::env::set_var("NOLA_REAL_HOME", v),
+                    None => std::env::remove_var("NOLA_REAL_HOME"),
+                }
+                match &self.orig_xdg_cfg {
+                    Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                    None => std::env::remove_var("XDG_CONFIG_HOME"),
+                }
+                match &self.orig_path {
+                    Some(v) => std::env::set_var("PATH", v),
+                    None => std::env::remove_var("PATH"),
+                }
+            }
+        }
+        let _restore = EnvRestore {
+            orig_home,
+            orig_real_home,
+            orig_xdg_cfg,
+            orig_path,
+        };
+
+        // Simulate exact macOS Nola GUI runtime environment (isolated HOME + XDG + minimal PATH).
+        std::env::remove_var("NOLA_REAL_HOME");
+        std::env::set_var("HOME", &isolated_home);
+        std::env::set_var("XDG_CONFIG_HOME", &isolated_xdg);
+        std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+
+        assert_eq!(
+            home_dir().as_deref(),
+            Some(real_home.as_path()),
+            "home_dir() must recover real user home when HOME points to Nola Runtime/Home"
+        );
+
+        // If real ~/.codex/models_cache.json exists on this host, real Codex models MUST be discovered.
+        if real_home.join(".codex/models_cache.json").is_file() {
+            let codex_catalog = codex_catalog_info();
+            let models = codex_catalog.models.as_array().cloned().unwrap_or_default();
+            assert!(
+                !models.is_empty(),
+                "Codex must discover real models from ~/.codex/models_cache.json even under isolated Runtime/Home"
+            );
+        }
+
+        // If real agy binary exists on this host, binary discovery MUST succeed under minimal PATH + isolated HOME,
+        // and running `agy usage --json` via run_command_with_timeout must reuse real user auth without OAuth paste prompt.
+        if let Some(agy_bin) = resolve_agent_binary(ExternalAgentId::Antigravity.spec()) {
+            let ver = run_command_with_timeout(&agy_bin, &["--version"], Duration::from_secs(5));
+            assert!(
+                ver.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                "real agy --version must succeed under isolated HOME & minimal PATH"
+            );
+            if real_home.join(".gemini/antigravity-cli").is_dir() {
+                let usage_raw = run_command_with_timeout(
+                    &agy_bin,
+                    &["usage", "--json"],
+                    Duration::from_secs(15),
+                );
+                let usage_text = usage_raw.unwrap_or_default();
+                assert!(
+                    usage_text.contains("\"SUCCESS\""),
+                    "real agy usage --json must reuse real auth under isolated Runtime/Home (got: {usage_text})"
+                );
+            }
+        }
     }
 }

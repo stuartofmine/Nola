@@ -158,12 +158,18 @@ for MANIFEST_DIR in "${MANIFEST_DIRS[@]}"; do
 import json
 import os
 from pathlib import Path
+CWS_EXTENSION_ID = "jehlokkgfkkahdepoanebeonapkdbbic"
+origins = []
+for ext_id in (os.environ["NOLA_NATIVE_EXTENSION_ID"], CWS_EXTENSION_ID):
+    origin = f"chrome-extension://{ext_id}/"
+    if ext_id and origin not in origins:
+        origins.append(origin)
 manifest = {
     "name": "com.nola.native_browser",
     "description": "Nola native browser bridge",
     "path": os.environ["NOLA_NATIVE_LAUNCHER_PATH"],
     "type": "stdio",
-    "allowed_origins": [f"chrome-extension://{os.environ['NOLA_NATIVE_EXTENSION_ID']}/"],
+    "allowed_origins": origins,
 }
 Path(os.environ["NOLA_NATIVE_MANIFEST_DIR"], "com.nola.native_browser.json").write_text(
     json.dumps(manifest, indent=2),

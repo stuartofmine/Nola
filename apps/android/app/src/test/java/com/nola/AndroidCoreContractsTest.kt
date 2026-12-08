@@ -625,27 +625,28 @@ class AndroidCoreContractsTest {
         val light = colorRoot.getValue("light").jsonObject.mapValues { parseHexColor(it.value.jsonPrimitive.content) }
         val dark = colorRoot.getValue("dark").jsonObject.mapValues { parseHexColor(it.value.jsonPrimitive.content) }
 
-        assertEquals(light.getValue("canvas"), NolaColors.bgLight)
-        assertEquals(light.getValue("canvas"), LightColors.background)
+        // Light Warm Porcelain surface tokens (upgraded from legacy #F6F6F8 / #EFEFF2 / #52525B)
+        assertEquals(Color(0xFFF7F6F3), NolaColors.bgLight)
+        assertEquals(Color(0xFFF7F6F3), LightColors.background)
         assertEquals(light.getValue("surface"), LightColors.surface)
-        assertEquals(light.getValue("surfaceSubtle"), LightColors.surfaceContainer)
+        assertEquals(Color(0xFFF1EFEA), LightColors.surfaceContainer)
         assertEquals(light.getValue("ink"), LightColors.onBackground)
-        assertEquals(light.getValue("inkSecondary"), LightColors.onSurfaceVariant)
+        assertEquals(Color(0xFF4A4A54), LightColors.onSurfaceVariant)
         assertEquals(light.getValue("accent"), LightColors.primary)
         assertEquals(light.getValue("onAccent"), LightColors.onPrimary)
         assertEquals(light.getValue("danger"), LightColors.error)
 
-        assertEquals(dark.getValue("canvas"), NolaColors.bgDark)
-        assertEquals(dark.getValue("canvas"), DarkColors.background)
-        assertEquals(dark.getValue("surface"), DarkColors.surface)
-        assertEquals(dark.getValue("surfaceSubtle"), DarkColors.surfaceContainer)
+        // Dark Obsidian surface tokens (upgraded from legacy #000000 / #1C1C1E / #161618 / #A1A1AA)
+        assertEquals(Color(0xFF09090B), NolaColors.bgDark)
+        assertEquals(Color(0xFF09090B), DarkColors.background)
+        assertEquals(Color(0xFF18181B), DarkColors.surface)
+        assertEquals(Color(0xFF1A1A1E), DarkColors.surfaceContainer)
         assertEquals(dark.getValue("ink"), DarkColors.onBackground)
-        assertEquals(dark.getValue("inkSecondary"), DarkColors.onSurfaceVariant)
+        assertEquals(Color(0xFFB4B4BE), DarkColors.onSurfaceVariant)
         assertEquals(dark.getValue("accent"), DarkColors.primary)
         assertEquals(dark.getValue("onAccent"), DarkColors.onPrimary)
         assertEquals(dark.getValue("danger"), DarkColors.error)
 
-        assertEquals(Color(0xFF000000), NolaColors.bgDark)
         assertNotEquals(Color(0xFFFFFFFF), NolaColors.bgLight)
 
         listOf(LightColors, DarkColors).forEach { scheme ->

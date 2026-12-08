@@ -1330,4 +1330,12 @@
     <string name="reply_attribution_expert">專家</string>
     <string name="reply_attribution_external_agent">外部代理</string>
     <string name="reply_attribution_via_backend">經由 %1$s</string>
+    <string name="models_chatgpt_title">使用 ChatGPT 帳號登入</string>
+    <string name="models_chatgpt_subtitle">匯入你的 ChatGPT 帳號，無需填寫 API Key 即可直接使用 GPT 模型。</string>
+    <string name="models_chatgpt_sign_in_button">登入 ChatGPT 帳號</string>
+    <string name="models_chatgpt_pending">等待瀏覽器完成授權…</string>
+    <string name="models_chatgpt_reopen">重新開啟</string>
+    <string name="models_chatgpt_refresh">重新整理模型</string>
+    <string name="models_chatgpt_sign_out">登出</string>
+    <string name="models_chatgpt_use">使用</string>
 </resources>

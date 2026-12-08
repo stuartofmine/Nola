@@ -6,6 +6,7 @@ extension MacWorkspaceSection {
     var titleKey: String {
         switch self {
         case .chat: "Conversations"
+        case .models: "mac.window.model_center"
         case .pluginPage: "Runtime plugins"
         case .extensions: "Capability library"
         case .memory: "Memory & Sources"

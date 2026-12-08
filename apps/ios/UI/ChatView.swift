@@ -2351,29 +2351,44 @@ struct ChatView: View {
         let workspace = path.isEmpty ? String(localized: "chat.host_workspace.default_label")
             : (path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
         let model = activeHostModelDisplayName ?? String(localized: "chat.host_workspace.models_section")
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            if horizontalSizeClass == .compact {
-                chatTopBar(showsHistoryToggle: false, presentation: .model)
-                    .accessibilityIdentifier("chat.host.source_switcher")
-            }
-            hostComposerButton(workspace, symbol: "folder", tab: .workspace,
-                               identifier: "chat.host_workspace.pill")
-                .accessibilityValue(path)
-            hostComposerButton(model, symbol: "desktopcomputer", tab: .models,
-                               identifier: "chat.host_model.pill")
-            if !currentHostExecutionBackends.isEmpty {
-                runtimeCapsuleButton
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    hostComposerToolbarItems(workspace: workspace, path: path, model: model)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        hostComposerToolbarItems(workspace: workspace, path: path, model: model)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
         .sheet(isPresented: $showsRuntimePickerSheet) {
             iosRuntimePickerSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+    }
+
+    @ViewBuilder
+    private func hostComposerToolbarItems(workspace: String, path: String, model: String) -> some View {
+        if horizontalSizeClass == .compact {
+            chatTopBar(showsHistoryToggle: false, presentation: .model)
+                .accessibilityIdentifier("chat.host.source_switcher")
+        }
+        hostComposerButton(workspace, symbol: "folder", tab: .workspace,
+                           identifier: "chat.host_workspace.pill")
+            .accessibilityValue(path)
+        hostComposerButton(model, symbol: "desktopcomputer", tab: .models,
+                           identifier: "chat.host_model.pill")
+        if !currentHostExecutionBackends.isEmpty {
+            runtimeCapsuleButton
         }
     }
 
@@ -2422,21 +2437,22 @@ struct ChatView: View {
                 Text(titleParts.joined(separator: " · "))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: 136)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(isExternal ? tone : .primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
             .background(
-                (isExternal ? tone.opacity(0.12) : Color.primary.opacity(0.06)),
+                (isExternal ? tone.opacity(0.13) : DesignTokens.surfaceColor),
                 in: Capsule()
             )
             .overlay(
                 Capsule()
-                    .stroke(isExternal ? tone.opacity(0.28) : Color.clear, lineWidth: 1)
+                    .stroke(isExternal ? tone.opacity(0.32) : DesignTokens.borderColor, lineWidth: 1)
             )
             .frame(minHeight: 44)
             .contentShape(Rectangle())

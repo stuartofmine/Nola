@@ -13,6 +13,7 @@ import UIKit
 
 struct SettingsView: View {
     var ownsNavigationStack = true
+    var rootFooter: AnyView? = nil
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -40,8 +41,16 @@ struct SettingsView: View {
 
     var body: some View {
         Group {
-            if ownsNavigationStack { NavigationStack { content } }
-            else { content }
+            if ownsNavigationStack {
+                NavigationStack {
+                    VStack(spacing: 0) {
+                        content
+                        if let rootFooter { rootFooter }
+                    }
+                }
+            } else {
+                content
+            }
         }
         .task {
             refreshLocalDataSize()
@@ -132,27 +141,42 @@ struct SettingsView: View {
     }
 
     private func categoryLabel(_ category: Category) -> some View {
-        HStack(spacing: 12) {
+        let iconTint = categoryIconTint(category)
+        return HStack(spacing: 12) {
             Group {
                 if category == .privacy {
                     Image(systemName: "lock.shield")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: 16, weight: .semibold))
                 } else {
                     Image(categoryIcon(category)).renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 19, height: 19)
                 }
             }
-            .foregroundStyle(DesignTokens.actionColor)
-            .frame(width: 32, height: 32)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            Text(LocalizedStringKey(category.titleKey)).font(.body).foregroundStyle(.primary)
+            .foregroundStyle(iconTint)
+            .frame(width: 34, height: 34)
+            .background(iconTint.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(iconTint.opacity(colorScheme == .dark ? 0.26 : 0.14), lineWidth: 0.5)
+            )
+            Text(LocalizedStringKey(category.titleKey)).font(.body.weight(.medium)).foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 56)
         .padding(.vertical, 8)
         .padding(.horizontal, 14)
         .contentShape(Rectangle())
+    }
+
+    private func categoryIconTint(_ category: Category) -> Color {
+        switch category {
+        case .general: return Color(red: 0.35, green: 0.42, blue: 0.62)
+        case .providers: return Color(red: 0.06, green: 0.58, blue: 0.53)
+        case .agents: return Color(red: 0.42, green: 0.35, blue: 0.88)
+        case .agent: return Color(red: 0.82, green: 0.48, blue: 0.12)
+        case .privacy: return Color(red: 0.12, green: 0.58, blue: 0.36)
+        }
     }
 
     private func categoryIcon(_ category: Category) -> String {

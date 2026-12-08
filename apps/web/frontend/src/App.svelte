@@ -294,17 +294,17 @@
 
     .mobile-primary-navigation { display: none; }
     @media (max-width: 760px) {
-        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; padding-bottom: calc(116px + env(safe-area-inset-bottom, 0px)); }
         .with-mobile-navigation::after {
             content: '';
             position: fixed;
             left: 0;
             right: 0;
             bottom: 0;
-            height: calc(108px + env(safe-area-inset-bottom, 0px));
+            height: calc(72px + env(safe-area-inset-bottom, 0px));
             z-index: 25;
             pointer-events: none;
-            background: linear-gradient(0deg, var(--canvas) 0%, color-mix(in srgb, var(--canvas) 82%, transparent) 62%, transparent 100%);
+            background: linear-gradient(0deg, var(--canvas) 0%, color-mix(in srgb, var(--canvas) 78%, transparent) 60%, transparent 100%);
         }
         .with-mobile-navigation .management-shell { flex: 1; min-height: 0; }
         .mobile-primary-navigation {

@@ -167,6 +167,30 @@ impl CodexExecutor {
         stdin.rewind()?;
         let result = dir.path().join("answer.json");
         let mut cmd = Command::new("codex");
+        if let Some(real_home) = std::env::var_os("NOLA_REAL_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").and_then(|h| {
+                    let s = h.to_string_lossy();
+                    s.split_once("/Library/Application Support/Nola/")
+                        .map(|(p, _)| std::path::PathBuf::from(p))
+                        .filter(|p| !p.as_os_str().is_empty())
+                })
+            })
+        {
+            cmd.env("HOME", &real_home);
+            for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+                if let Some(val) = std::env::var_os(key) {
+                    if val
+                        .to_string_lossy()
+                        .contains("/Library/Application Support/Nola/")
+                    {
+                        cmd.env_remove(key);
+                    }
+                }
+            }
+        }
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd)?;
         cmd.current_dir(cwd).args([

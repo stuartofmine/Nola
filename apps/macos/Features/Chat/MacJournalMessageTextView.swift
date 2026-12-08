@@ -616,13 +616,20 @@ nonisolated enum MacJournalPartFlow {
             }
         }
     }
+    static func segmentHasTools(_ parts: [MacAssistantJournalPart]) -> Bool {
+        parts.contains { part in
+            if case .tool = part.metadata { return true }
+            return false
+        }
+    }
     static func processDelivery(
         run: MacChatMessage.DeliveryState?,
         segment: AppleMessagePartFlowSegment<MacAssistantJournalPart>,
         in flow: [AppleMessagePartFlowSegment<MacAssistantJournalPart>]
     ) -> MacChatMessage.DeliveryState? {
         guard run == .running else { return run }
-        guard flow.last?.id == segment.id, segmentHasActiveWork(segment.parts) else { return nil }
+        guard flow.last?.id == segment.id else { return nil }
+        guard segmentHasActiveWork(segment.parts) || segmentHasTools(segment.parts) else { return nil }
         return .running
     }
     static func delivery(_ parts: [MacAssistantJournalPart]) -> MacChatMessage.DeliveryState? {
@@ -653,6 +660,12 @@ nonisolated struct MacJournalProcessProjection {
     var toolCount: Int { activities.reduce(0) { total, part in
         if case .tool = part.metadata { return total + 1 }; return total
     } }
+    var hasReasoning: Bool {
+        activities.contains { part in
+            if case .reasoning = part.metadata { return true }
+            return false
+        }
+    }
     var attentionState: String? {
         let states = activities.compactMap { part -> String? in
             switch part.metadata {
@@ -1144,6 +1157,7 @@ struct MacJournalMessageTextView: View {
                             requiresAttention: processDelivery == .running && process.requiresAttention,
                             toolCount: process.toolCount, attentionState: process.attentionState,
                             reasoningOnly: process.toolCount == 0,
+                            hasReasoning: process.hasReasoning,
                             hasLiveReasoning: MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
                             hasTasks: Self.segmentHasTasks(segment.parts),
                             currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil) {
@@ -2037,6 +2051,7 @@ struct MacJournalProcessView<Content: View>: View {
     let toolCount: Int
     let attentionState: String?
     let reasoningOnly: Bool
+    var hasReasoning: Bool = false
     let hasLiveReasoning: Bool
     var hasTasks: Bool = false
     var currentActivityTitle: String? = nil
@@ -2056,16 +2071,20 @@ struct MacJournalProcessView<Content: View>: View {
     private var heading: String {
         if delivery == .running {
             let trimmed = currentActivityTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if trimmed.isEmpty { return String(localized: "Processing") }
+            if trimmed.isEmpty {
+                return (reasoningOnly || hasReasoning) ? String(localized: "Thinking") : String(localized: "Processing")
+            }
             if trimmed.caseInsensitiveCompare("Thinking") == .orderedSame {
                 return String(localized: "Thinking")
             }
             if trimmed.caseInsensitiveCompare("Processing") == .orderedSame {
-                return String(localized: "Processing")
+                return (reasoningOnly || hasReasoning) ? String(localized: "Thinking") : String(localized: "Processing")
             }
             return trimmed
         }
-        return reasoningOnly ? String(localized: "Thinking Process") : String(localized: "Execution process", table: "Chat")
+        return (reasoningOnly || hasReasoning)
+            ? String(localized: "Thinking Process")
+            : String(localized: "Activity")
     }
 
     var body: some View {

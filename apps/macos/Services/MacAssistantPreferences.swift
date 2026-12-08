@@ -29,6 +29,14 @@ nonisolated enum MacProductSettingKeys {
     static let userPreferences = "assistant.user_preferences"
     static let retrievalEnabled = "assistant.retrieval.enabled"
     static let contextLimit = "assistant.context_limit"
+    static let sendShortcut = "assistant.send_shortcut"
+    static let defaultExecutionBackend = "assistant.default_execution_backend"
+    static let defaultPermissionProfile = "assistant.default_permission_profile"
+    static let defaultReasoningEffort = "assistant.default_reasoning_effort"
+    static let defaultResponseStyle = "assistant.default_response_style"
+    static let autoCompactTriggerPercent = "assistant.auto_compact_trigger_percent"
+    static let defaultWorkspacePath = "assistant.default_workspace_path"
+    static let initialSection = "app.initial_section"
     static let hiddenBuiltInSkills = "skill.builtin.hidden"
     static let promptTemplates = "prompt.templates"
     static let defaultPromptTemplate = "prompt.default_template"
@@ -38,6 +46,14 @@ nonisolated enum MacProductSettingKeys {
         userPreferences,
         retrievalEnabled,
         contextLimit,
+        sendShortcut,
+        defaultExecutionBackend,
+        defaultPermissionProfile,
+        defaultReasoningEffort,
+        defaultResponseStyle,
+        autoCompactTriggerPercent,
+        defaultWorkspacePath,
+        initialSection,
         hiddenBuiltInSkills,
         promptTemplates,
         defaultPromptTemplate,
@@ -99,6 +115,80 @@ enum MacAssistantPreferences {
 
     static func setContextLimit(_ limit: Int, in store: MacApplicationPort = MacApplicationPort.shared) {
         set(min(max(limit, 16_384), 2_000_000), for: MacProductSettingKeys.contextLimit, in: store)
+    }
+
+    static var sendShortcut: String {
+        value(for: MacProductSettingKeys.sendShortcut, default: "enter", in: MacApplicationPort.shared)
+    }
+
+    static func setSendShortcut(_ shortcut: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        let normalized = shortcut == "cmd_enter" ? "cmd_enter" : "enter"
+        set(normalized, for: MacProductSettingKeys.sendShortcut, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var defaultExecutionBackend: String {
+        value(for: MacProductSettingKeys.defaultExecutionBackend, default: "nola", in: MacApplicationPort.shared)
+    }
+
+    static func setDefaultExecutionBackend(_ backend: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(backend.isEmpty ? "nola" : backend, for: MacProductSettingKeys.defaultExecutionBackend, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var defaultPermissionProfile: String {
+        value(for: MacProductSettingKeys.defaultPermissionProfile, default: "cautious", in: MacApplicationPort.shared)
+    }
+
+    static func setDefaultPermissionProfile(_ profile: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        let normalized = profile == "allow_all" ? "allow_all" : "cautious"
+        set(normalized, for: MacProductSettingKeys.defaultPermissionProfile, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var defaultReasoningEffort: String {
+        value(for: MacProductSettingKeys.defaultReasoningEffort, default: "automatic", in: MacApplicationPort.shared)
+    }
+
+    static func setDefaultReasoningEffort(_ effort: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(effort.isEmpty ? "automatic" : effort, for: MacProductSettingKeys.defaultReasoningEffort, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var defaultResponseStyle: String {
+        value(for: MacProductSettingKeys.defaultResponseStyle, default: "balanced", in: MacApplicationPort.shared)
+    }
+
+    static func setDefaultResponseStyle(_ style: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        let normalized = ["concise", "balanced", "detailed"].contains(style) ? style : "balanced"
+        set(normalized, for: MacProductSettingKeys.defaultResponseStyle, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var autoCompactTriggerPercent: Int {
+        min(max(value(for: MacProductSettingKeys.autoCompactTriggerPercent, default: 80, in: MacApplicationPort.shared), 60), 95)
+    }
+
+    static func setAutoCompactTriggerPercent(_ percent: Int, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(min(max(percent, 60), 95), for: MacProductSettingKeys.autoCompactTriggerPercent, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var defaultWorkspacePath: String {
+        value(for: MacProductSettingKeys.defaultWorkspacePath, default: "", in: MacApplicationPort.shared)
+    }
+
+    static func setDefaultWorkspacePath(_ path: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(path.trimmingCharacters(in: .whitespacesAndNewlines), for: MacProductSettingKeys.defaultWorkspacePath, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var initialSection: String {
+        value(for: MacProductSettingKeys.initialSection, default: "chat", in: MacApplicationPort.shared)
+    }
+
+    static func setInitialSection(_ section: String, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(section.isEmpty ? "chat" : section, for: MacProductSettingKeys.initialSection, in: store)
     }
 
     nonisolated private static func value<Value: Codable>(

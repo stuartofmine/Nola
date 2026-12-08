@@ -437,20 +437,20 @@ internal fun SettingsContent(
         if (activeDetail == null) {
             NolaRootPageTitle(stringResource(R.string.settings_title))
             MobileSettingsGroup(R.string.settings_group_preferences) {
-                IMSettingsRow(R.drawable.nola_settings, R.string.settings_general) { detailSection = "general" }
+                IMSettingsRow(R.drawable.nola_settings, R.string.settings_general, Color(0xFF596B9E)) { detailSection = "general" }
             }
             MobileSettingsGroup(R.string.settings_group_connections) {
-                IMSettingsRow(R.drawable.nola_models, R.string.models_title, onOpenModels)
+                IMSettingsRow(R.drawable.nola_models, R.string.models_title, Color(0xFF0F9488), onOpenModels)
                 HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
-                IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
+                IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, Color(0xFF6B59E0), onOpenExperts)
                 HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
-                IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, onOpenIntelligence)
+                IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, Color(0xFFD17A1F), onOpenIntelligence)
             }
             MobileSettingsGroup(R.string.settings_group_security) {
-                IMSettingsRow(Icons.Outlined.Shield, R.string.settings_privacy) { detailSection = "privacy" }
+                IMSettingsRow(Icons.Outlined.Shield, R.string.settings_privacy, Color(0xFF1F945C)) { detailSection = "privacy" }
             }
             MobileSettingsGroup(R.string.settings_automation) {
-                IMSettingsRow(R.drawable.nola_calendar, R.string.scheduled_title, onScheduledActions)
+                IMSettingsRow(R.drawable.nola_calendar, R.string.scheduled_title, Color(0xFF2563EB), onScheduledActions)
             }
             return@SettingsPage
         }
@@ -859,21 +859,22 @@ private fun MobileSettingsGroup(label: Int, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun IMSettingsRow(icon: Int, label: Int, onClick: () -> Unit) {
-    IMSettingsRowContainer(label = label, onClick = onClick) {
-        Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+private fun IMSettingsRow(icon: Int, label: Int, tint: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) {
+    IMSettingsRowContainer(label = label, tint = tint, onClick = onClick) {
+        Icon(painterResource(icon), null, Modifier.size(18.dp), tint = tint)
     }
 }
 
 @Composable
-private fun IMSettingsRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Int, onClick: () -> Unit) {
-    IMSettingsRowContainer(label = label, onClick = onClick) {
-        Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+private fun IMSettingsRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Int, tint: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) {
+    IMSettingsRowContainer(label = label, tint = tint, onClick = onClick) {
+        Icon(icon, null, Modifier.size(18.dp), tint = tint)
     }
 }
 
 @Composable
-private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent: @Composable () -> Unit) {
+private fun IMSettingsRowContainer(label: Int, tint: Color, onClick: () -> Unit, iconContent: @Composable () -> Unit) {
+    val isDark = NolaColors.isDark
     Row(
         Modifier
             .fillMaxWidth()
@@ -886,18 +887,19 @@ private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent:
         Box(
             modifier = Modifier
                 .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(NolaColors.rowFill),
+                .clip(RoundedCornerShape(9.dp))
+                .background(tint.copy(alpha = if (isDark) 0.18f else 0.11f))
+                .border(0.5.dp, tint.copy(alpha = if (isDark) 0.28f else 0.15f), RoundedCornerShape(9.dp)),
             contentAlignment = Alignment.Center
         ) {
             iconContent()
         }
-        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
         Icon(
             painterResource(R.drawable.nola_chevron),
             contentDescription = null,
             modifier = Modifier.size(14.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
         )
     }
 }

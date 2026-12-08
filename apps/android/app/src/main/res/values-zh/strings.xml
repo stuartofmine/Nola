@@ -1339,4 +1339,12 @@
     <string name="reply_attribution_expert">专家</string>
     <string name="reply_attribution_external_agent">外部代理</string>
     <string name="reply_attribution_via_backend">经由 %1$s</string>
+    <string name="models_chatgpt_title">使用 ChatGPT 账号登录</string>
+    <string name="models_chatgpt_subtitle">导入你的 ChatGPT 账号，无需填写 API Key 即可直接使用 GPT 模型。</string>
+    <string name="models_chatgpt_sign_in_button">登录 ChatGPT 账号</string>
+    <string name="models_chatgpt_pending">等待浏览器完成授权…</string>
+    <string name="models_chatgpt_reopen">重新打开</string>
+    <string name="models_chatgpt_refresh">刷新模型</string>
+    <string name="models_chatgpt_sign_out">退出登录</string>
+    <string name="models_chatgpt_use">使用</string>
 </resources>

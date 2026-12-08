@@ -46,6 +46,40 @@ pub struct AgyProbeStatus {
     pub error: Option<String>,
 }
 
+fn real_user_home_dir() -> Option<PathBuf> {
+    if let Some(real) = std::env::var_os("NOLA_REAL_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(real));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let s = home.to_string_lossy();
+        if let Some((prefix, _)) = s.split_once("/Library/Application Support/Nola/") {
+            if !prefix.is_empty() {
+                return Some(PathBuf::from(prefix));
+            }
+        }
+        return Some(PathBuf::from(home));
+    }
+    std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+fn apply_real_user_env(cmd: &mut Command) {
+    if let Some(real_home) = real_user_home_dir() {
+        cmd.env("HOME", &real_home);
+        for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+            if let Some(val) = std::env::var_os(key) {
+                if val
+                    .to_string_lossy()
+                    .contains("/Library/Application Support/Nola/")
+                {
+                    cmd.env_remove(key);
+                }
+            }
+        }
+    }
+}
+
 /// Locate the local `agy` CLI binary without shelling out.
 pub fn resolve_agy_binary(endpoint_hint: Option<&str>) -> Option<PathBuf> {
     if let Some(hint) = endpoint_hint.map(str::trim).filter(|s| !s.is_empty()) {
@@ -74,9 +108,9 @@ pub fn resolve_agy_binary(endpoint_hint: Option<&str>) -> Option<PathBuf> {
         }
     }
     let mut fallbacks = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        fallbacks.push(PathBuf::from(&home).join(".local/bin/agy"));
-        fallbacks.push(PathBuf::from(&home).join(".gemini/antigravity-cli/bin/agy"));
+    if let Some(home) = real_user_home_dir() {
+        fallbacks.push(home.join(".local/bin/agy"));
+        fallbacks.push(home.join(".gemini/antigravity-cli/bin/agy"));
     }
     fallbacks.push(PathBuf::from("/opt/homebrew/bin/agy"));
     fallbacks.push(PathBuf::from("/usr/local/bin/agy"));
@@ -92,7 +126,9 @@ struct AcpProcess {
 
 impl AcpProcess {
     fn spawn(binary: &Path) -> Result<Self, LlmError> {
-        let mut child = Command::new(binary)
+        let mut cmd = Command::new(binary);
+        apply_real_user_env(&mut cmd);
+        let mut child = cmd
             .args(["acp", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -860,5 +896,36 @@ mod tests {
             .expect("build_request should succeed");
         assert_eq!(built.url, DEFAULT_AGY_ENDPOINT);
         assert_eq!(built.body["protocol"], "antigravity_acp");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_agy_binary_resolution_under_macos_isolated_runtime_home() {
+        let orig_home = std::env::var_os("HOME");
+        let orig_path = std::env::var_os("PATH");
+        let Some(real_home) = orig_home.as_ref().map(PathBuf::from) else {
+            return;
+        };
+        let isolated = real_home.join("Library/Application Support/Nola/Runtime/Home");
+        std::env::set_var("HOME", &isolated);
+        std::env::set_var("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let resolved_home = real_user_home_dir();
+        let resolved_bin = resolve_agy_binary(None);
+        if let Some(v) = orig_home {
+            std::env::set_var("HOME", v);
+        }
+        if let Some(v) = orig_path {
+            std::env::set_var("PATH", v);
+        }
+        assert_eq!(resolved_home.as_deref(), Some(real_home.as_path()));
+        if real_home.join(".gemini/antigravity-cli/bin/agy").is_file()
+            || real_home.join(".local/bin/agy").is_file()
+            || Path::new("/opt/homebrew/bin/agy").is_file()
+        {
+            assert!(
+                resolved_bin.is_some(),
+                "resolve_agy_binary must find real agy even under isolated Runtime/Home and minimal PATH"
+            );
+        }
     }
 }

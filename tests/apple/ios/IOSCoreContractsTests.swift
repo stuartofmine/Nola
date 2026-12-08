@@ -2561,4 +2561,150 @@ final class IOSCoreContractsTests: XCTestCase {
         XCTAssertNil(try repo.textPreview(ownerConv))
         XCTAssertNil(try repo.textPreview(ownerUnsent))
     }
+
+    func testIOSApplicationCommandEffectReadOnlyAllowlistCoversCanonicalQueries() {
+        let requiredReadOnlyCommands = [
+            "chatgpt_plan_status",
+            "execution_backends_list",
+            "execution_backends_usage",
+            "conversation_runtime_snapshot",
+            "conversation_control_get",
+        ]
+        for command in requiredReadOnlyCommands {
+            XCTAssertTrue(
+                IOSApplicationRuntime.isReadOnlyCommand(type: command, arguments: [:]),
+                "IOSApplicationRuntime.isReadOnlyCommand must allow '\(command)'"
+            )
+        }
+        XCTAssertFalse(
+            IOSApplicationRuntime.isReadOnlyCommand(type: "conversation_control_patch", arguments: [:]),
+            "Mutating command 'conversation_control_patch' must NOT be classified as read-only"
+        )
+        XCTAssertFalse(
+            IOSApplicationRuntime.isReadOnlyCommand(type: "unknown_mutation_command", arguments: [:]),
+            "Unknown commands must default to non-read-only"
+        )
+    }
+
+    func testChatExecutionProcessPolicyLiveHandoffAndHeadingContracts() throws {
+        func decodePart(_ json: String) throws -> IOSConversationProjectionV1.Part {
+            try JSONDecoder().decode(IOSConversationProjectionV1.Part.self, from: Data(json.utf8))
+        }
+
+        let completedReasoning = try decodePart("""
+        {"kind":"reasoning","part_id":"p1:reasoning","revision":2,"state":"completed","title":"Thinking","summary":"Checked tool inputs"}
+        """)
+        let completedTool = try decodePart("""
+        {"kind":"tool","part_id":"p1:tool","revision":2,"tool_call_id":"tc1","capability_id":"web_search","execution_source":{"kind":"model"},"state":"completed","title":"Web Search","origin":{"kind":"builtin"},"input":{},"artifacts":[],"affected_resources":[]}
+        """)
+        let textPart = try decodePart("""
+        {"kind":"text","part_id":"p1:text","revision":3,"markdown":"Final answer","is_final":false}
+        """)
+
+        let activeHandoffSegments = ChatExecutionProcessPolicy.segments([completedReasoning, completedTool])
+        XCTAssertEqual(activeHandoffSegments.count, 1)
+        XCTAssertTrue(
+            ChatExecutionProcessPolicy.isSegmentLive(activeHandoffSegments[0], in: activeHandoffSegments, runActive: true),
+            "Process segment with [completedReasoning, completedTool] must stay live while runActive == true"
+        )
+        XCTAssertFalse(
+            ChatExecutionProcessPolicy.isSegmentLive(activeHandoffSegments[0], in: activeHandoffSegments, runActive: false),
+            "Process segment must stop being live once runActive == false"
+        )
+
+        let followedByTextSegments = ChatExecutionProcessPolicy.segments([completedReasoning, completedTool, textPart])
+        XCTAssertEqual(followedByTextSegments.count, 2)
+        XCTAssertFalse(
+            ChatExecutionProcessPolicy.isSegmentLive(followedByTextSegments[0], in: followedByTextSegments, runActive: true),
+            "Process segment must stop being live once body text follows"
+        )
+
+        let heading = ChatExecutionProcessPolicy.heading(
+            live: true,
+            currentTitle: nil,
+            containsTools: true,
+            hasReasoning: true
+        )
+        XCTAssertEqual(
+            heading,
+            L10n.chatThinkingShort,
+            "Live heading with reasoning and tools (no active title) must return L10n.chatThinkingShort"
+        )
+        XCTAssertNotEqual(heading, "Execution process")
+        XCTAssertNotEqual(heading, "执行过程")
+    }
+
+    func testModelInfoIsChatGPTPlanClassification() {
+        let chatGPTPlanByID = ModelInfo(
+            id: "chatgpt-plan:a1b2c3d4e5f6/gpt-5.4",
+            name: "GPT-5.4",
+            source: "ChatGPT",
+            isLocal: false
+        )
+        XCTAssertTrue(chatGPTPlanByID.isChatGPTPlan)
+
+        let chatGPTPlanByBaseURL = ModelInfo(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            source: "ChatGPT",
+            isLocal: false,
+            baseURL: "chatgpt-plan:a1b2c3d4e5f6"
+        )
+        XCTAssertTrue(chatGPTPlanByBaseURL.isChatGPTPlan)
+
+        let normalCloudAPI = ModelInfo(
+            id: "openai:gpt-5.4",
+            name: "GPT-5.4",
+            source: "OpenAI",
+            isLocal: false,
+            baseURL: "https://api.openai.com/v1"
+        )
+        XCTAssertFalse(normalCloudAPI.isChatGPTPlan)
+
+        let localModel = ModelInfo(
+            id: "qwen3.5-0.8b",
+            name: "Qwen 3.5 0.8B",
+            source: "Local",
+            isLocal: true
+        )
+        XCTAssertFalse(localModel.isChatGPTPlan)
+    }
+
+    func testIOSAll9LocalesContainNonEmptyChatGPTModelStrings() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let requiredLocales = ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"]
+        let requiredKeys = [
+            "model.chatgpt.title",
+            "model.chatgpt.subtitle",
+            "model.chatgpt.sign_in_button",
+            "model.chatgpt.pending",
+            "model.chatgpt.reopen",
+            "model.chatgpt.refresh",
+            "model.chatgpt.sign_out",
+        ]
+
+        for locale in requiredLocales {
+            let stringsURL = repoRoot
+                .appendingPathComponent("apps/ios/\(locale).lproj/Localizable.strings")
+            let rawDict = NSDictionary(contentsOf: stringsURL) as? [String: String]
+            let translations = try XCTUnwrap(
+                rawDict,
+                "Failed to parse apps/ios/\(locale).lproj/Localizable.strings as property list dictionary"
+            )
+            for key in requiredKeys {
+                let value = try XCTUnwrap(
+                    translations[key],
+                    "Missing key '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
+                )
+                XCTAssertFalse(
+                    value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "Empty translation for '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
+                )
+            }
+        }
+    }
 }

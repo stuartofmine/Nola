@@ -187,6 +187,7 @@
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={t($locale, 'chatSession.model')}
+        title={isExternal ? `${activeExternal?.display_name ?? executionBackend} · ${activeModelLabel}` : activeModelLabel}
         {disabled}
         onclick={toggleOpen}
     >
@@ -333,10 +334,10 @@
     .runtime-pill-trigger {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         min-height: 30px;
-        max-width: 300px;
-        padding: 4px 10px;
+        max-width: 196px;
+        padding: 4px 9px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
         background: var(--surface);
@@ -365,7 +366,7 @@
     }
     .runtime-engine-name { font-weight: 600; color: var(--runtime-tone, #0d9488); white-space: nowrap; }
     .runtime-sep { color: var(--muted); }
-    .runtime-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .runtime-model-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .runtime-effort-badge {
         font-size: .7rem;
         padding: 1px 6px;

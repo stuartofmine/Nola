@@ -4,9 +4,19 @@
   "description": "Lets the local Nola Web Agent operate the user's real Chrome tabs through Native Messaging.",
   "version": "0.4.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2lp/yVyfhi4oOt0wYExeceCGL3lLWG7fGzV1lC+XSNHrTr2Z1OzJx02G1UvRVijrtxdZAlVfadZyv7CGFjS3GozmrsArgPxZpnIHwj+kCdwoWYEXUhw8SQFTMQeDiaW6fgDuoEc7GV+jKMsrBPC8P9EwoLrICvgOPAPTVOs6wXFWyoZFIiaxn3+WcqXySyjlKvaApzMEbJfpcLdqEcoOZ4IgtEDvTIxXtLnImAy16pFm61UKlsf5g4ZdzwfYqhditrQyMoSl5QCrvrnDWONzPLsdNl4p3XVPc+FAcxmujQx2/kpdF0Kqe8tz1Rh7Mdszu7NmGR5IfkBtglT79nzYvQIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "action": {
     "default_title": "Connect Nola",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
   "background": {
     "service_worker": "background.js"
