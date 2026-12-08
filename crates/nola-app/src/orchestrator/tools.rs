@@ -9,7 +9,7 @@ use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use serde_json::{json, Value};
 
-use super::{ExternalAgentOrchestrator, MergePolicy, WorkItemSpec, WorkspaceMode};
+use super::{ExternalAgentOrchestrator, MergePolicy, WorkItemSpec, WorkRoleKind, WorkspaceMode};
 
 pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
     registry.register(Arc::new(DispatchExternalWorkTool { store: store.clone() }));
@@ -28,7 +28,7 @@ impl ToolHandler for DispatchExternalWorkTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "dispatch_external_work".into(),
-                description: "Dispatch one or more tasks to external CLI coding agents (codex, claude_code, antigravity, opencode) with optional DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks.".into(),
+                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or external CLI agents (codex, claude_code, antigravity, opencode) with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -36,21 +36,23 @@ impl ToolHandler for DispatchExternalWorkTool {
                         "merge_policy": { "type": "string", "enum": ["cautious", "allow_all"], "description": "cautious (default) leaves verified branches ready_to_merge for review; allow_all auto-merges clean verified branches." },
                         "items": {
                             "type": "array",
-                            "description": "Ordered list of external-agent work items.",
+                            "description": "Ordered list of work items (can mix experts, subagents, Nola built-in models, and external CLI agents in one DAG).",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "id": { "type": "string" },
                                     "title": { "type": "string" },
                                     "prompt": { "type": "string" },
-                                    "backend": { "type": "string", "enum": ["codex", "claude_code", "antigravity", "opencode"] },
+                                    "role": { "type": "string", "enum": ["subagent", "expert"] },
+                                    "expert_id": { "type": "string", "description": "Optional saved ExpertPeer ID; inherits its prompt, backend, isolation mode, and verify_cmd." },
+                                    "backend": { "type": "string", "enum": ["auto", "nola", "codex", "claude_code", "antigravity", "opencode"] },
                                     "model": { "type": "string" },
                                     "workspace_mode": { "type": "string", "enum": ["worktree", "inherit"] },
                                     "owned_paths": { "type": "array", "items": { "type": "string" } },
                                     "depends_on": { "type": "array", "items": { "type": "string" } },
                                     "verify_cmd": { "type": "string" }
                                 },
-                                "required": ["title", "prompt", "backend"]
+                                "required": ["title", "prompt"]
                             }
                         }
                     },
@@ -86,26 +88,29 @@ impl ToolHandler for DispatchExternalWorkTool {
                     None,
                 );
             };
-            let Some(backend) = item.get("backend").and_then(Value::as_str) else {
-                return ToolExecutionResult::err_structured(
-                    "invalid_arguments",
-                    "each work item requires 'backend'",
-                    None,
-                );
-            };
+            let backend = item
+                .get("backend")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
             specs.push(WorkItemSpec {
                 id: item.get("id").and_then(Value::as_str).map(ToString::to_string),
                 title: item
                     .get("title")
                     .and_then(Value::as_str)
-                    .unwrap_or("External task")
+                    .unwrap_or("Orchestrated task")
                     .to_string(),
                 prompt: prompt.to_string(),
                 backend: backend.to_string(),
+                role_kind: WorkRoleKind::parse(item.get("role").and_then(Value::as_str)),
+                expert_id: item
+                    .get("expert_id")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
                 model: item.get("model").and_then(Value::as_str).map(ToString::to_string),
-                workspace_mode: WorkspaceMode::parse(
-                    item.get("workspace_mode").and_then(Value::as_str),
-                ),
+                workspace_mode: item
+                    .get("workspace_mode")
+                    .and_then(Value::as_str)
+                    .map(|m| WorkspaceMode::parse(Some(m))),
                 owned_paths: item
                     .get("owned_paths")
                     .and_then(Value::as_array)

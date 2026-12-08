@@ -17,11 +17,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use nola_engine::BackgroundTaskSummary;
 use nola_store::Store;
-use nola_types::{new_id, now_ms};
+use nola_types::{new_id, now_ms, ExpertPeer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::config::{load_active_config, resolve_model_route, resolve_requested_model_selection};
 use crate::execution_backends::{
     is_external_backend, query_usage, run_external_agent_turn, ExternalAgentStreamEvent,
 };
@@ -108,17 +110,41 @@ pub enum OrchestrationRunStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkRoleKind {
+    #[default]
+    Subagent,
+    Expert,
+}
+
+impl WorkRoleKind {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("expert") => Self::Expert,
+            _ => Self::Subagent,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkItemSpec {
     #[serde(default)]
     pub id: Option<String>,
     pub title: String,
     pub prompt: String,
+    /// `"auto"` (resolve from `expert_id` or default `"nola"`), `"nola"` (built-in engine),
+    /// or external CLI backend (`"codex"` | `"claude_code"` | `"antigravity"` | `"opencode"`).
+    #[serde(default = "default_backend_auto")]
     pub backend: String,
     #[serde(default)]
+    pub role_kind: WorkRoleKind,
+    #[serde(default)]
+    pub expert_id: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default = "default_workspace_mode")]
-    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub workspace_mode: Option<WorkspaceMode>,
     #[serde(default)]
     pub owned_paths: Vec<String>,
     #[serde(default)]
@@ -127,8 +153,8 @@ pub struct WorkItemSpec {
     pub verify_cmd: Option<String>,
 }
 
-fn default_workspace_mode() -> WorkspaceMode {
-    WorkspaceMode::Worktree
+fn default_backend_auto() -> String {
+    "auto".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,6 +178,12 @@ pub struct WorkItem {
     pub title: String,
     pub prompt: String,
     pub backend: String,
+    #[serde(default)]
+    pub role_kind: WorkRoleKind,
+    #[serde(default)]
+    pub expert_id: Option<String>,
+    #[serde(default)]
+    pub expert_name: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     pub workspace_mode: WorkspaceMode,
@@ -517,13 +549,82 @@ impl ExternalAgentOrchestrator {
         let mut items = Vec::with_capacity(specs.len());
         let mut seen_ids = HashSet::new();
         for (idx, spec) in specs.into_iter().enumerate() {
-            let backend = spec.backend.trim().to_ascii_lowercase();
-            if !is_external_backend(Some(&backend)) {
+            let expert_peer: Option<ExpertPeer> = spec
+                .expert_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|eid| store.get_module_record("expert_peer", eid).ok().flatten());
+            if spec
+                .expert_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                && expert_peer.is_none()
+            {
                 return Err(format!(
-                    "unsupported external backend '{}' (expected codex, claude_code, antigravity, or opencode)",
-                    spec.backend
+                    "expert '{}' not found for work item",
+                    spec.expert_id.as_deref().unwrap_or("")
                 ));
             }
+            let raw_backend = spec.backend.trim().to_ascii_lowercase();
+            let backend = if raw_backend.is_empty() || raw_backend == "auto" {
+                expert_peer
+                    .as_ref()
+                    .and_then(|p| p.execution_backend.as_deref())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "nola".to_string())
+            } else {
+                raw_backend
+            };
+            if backend != "nola" && !is_external_backend(Some(&backend)) {
+                return Err(format!(
+                    "unsupported execution backend '{}' (expected nola, codex, claude_code, antigravity, or opencode)",
+                    backend
+                ));
+            }
+            let role_kind = if expert_peer.is_some() {
+                WorkRoleKind::Expert
+            } else {
+                spec.role_kind
+            };
+            let workspace_mode = spec.workspace_mode.unwrap_or_else(|| {
+                expert_peer
+                    .as_ref()
+                    .and_then(|p| p.default_workspace_mode.as_deref())
+                    .map(|m| WorkspaceMode::parse(Some(m)))
+                    .unwrap_or(WorkspaceMode::Worktree)
+            });
+            let verify_cmd = spec
+                .verify_cmd
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    expert_peer
+                        .as_ref()
+                        .and_then(|p| p.default_verify_cmd.clone())
+                        .filter(|s| !s.trim().is_empty())
+                });
+            let model = spec
+                .model
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    expert_peer
+                        .as_ref()
+                        .and_then(|p| p.model_override.clone())
+                        .filter(|s| !s.trim().is_empty())
+                });
+            let prompt = if let Some(ref peer) = expert_peer {
+                if !peer.system_prompt.trim().is_empty() {
+                    format!(
+                        "[Expert Role: {} ({})]\n{}\n\nTask:\n{}",
+                        peer.name, peer.role, peer.system_prompt, spec.prompt
+                    )
+                } else {
+                    spec.prompt
+                }
+            } else {
+                spec.prompt
+            };
             let item_id = spec
                 .id
                 .map(|s| s.trim().to_string())
@@ -536,17 +637,23 @@ impl ExternalAgentOrchestrator {
                 id: item_id,
                 run_id: run_id.clone(),
                 title: if spec.title.trim().is_empty() {
-                    format!("Task {}", idx + 1)
+                    expert_peer
+                        .as_ref()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| format!("Task {}", idx + 1))
                 } else {
                     spec.title.trim().to_string()
                 },
-                prompt: spec.prompt,
+                prompt,
                 backend,
-                model: spec.model.filter(|s| !s.trim().is_empty()),
-                workspace_mode: spec.workspace_mode,
+                role_kind,
+                expert_id: expert_peer.as_ref().map(|p| p.id.clone()),
+                expert_name: expert_peer.as_ref().map(|p| p.name.clone()),
+                model,
+                workspace_mode,
                 owned_paths: spec.owned_paths,
                 depends_on: spec.depends_on,
-                verify_cmd: spec.verify_cmd.filter(|s| !s.trim().is_empty()),
+                verify_cmd,
                 branch: None,
                 worktree_path: None,
                 external_session_id: None,
@@ -668,12 +775,14 @@ impl ExternalAgentOrchestrator {
                 if !deps_ready {
                     continue;
                 }
-                if let Some(quota_reason) = backend_quota_limited(&item.backend) {
-                    item.status = WorkItemStatus::WaitingQuota;
-                    item.error = Some(quota_reason);
-                    item.updated_at_ms = now_ms();
-                    let _ = persist_work_item(&store, &item);
-                    continue;
+                if item.backend != "nola" {
+                    if let Some(quota_reason) = backend_quota_limited(&item.backend) {
+                        item.status = WorkItemStatus::WaitingQuota;
+                        item.error = Some(quota_reason);
+                        item.updated_at_ms = now_ms();
+                        let _ = persist_work_item(&store, &item);
+                        continue;
+                    }
                 }
                 if !self.try_acquire_backend_slot(&item.backend) {
                     continue;
@@ -786,26 +895,37 @@ impl ExternalAgentOrchestrator {
         };
 
         let mut captured_sid: Option<String> = None;
-        let result = run_external_agent_turn(
-            &item.backend,
-            &effective_prompt,
-            &workspace_dir,
-            item.model.as_deref(),
-            item.external_session_id.as_deref(),
-            &cancel,
-            |ev| {
-                if let ExternalAgentStreamEvent::SessionStarted(sid) = ev {
-                    captured_sid = Some(sid);
-                }
-            },
-        );
+        let run_res: Result<String, String> = if item.backend == "nola" {
+            run_nola_native_work_item(
+                &store,
+                &effective_prompt,
+                &workspace_dir,
+                item.model.as_deref(),
+                &cancel,
+            )
+        } else {
+            run_external_agent_turn(
+                &item.backend,
+                &effective_prompt,
+                &workspace_dir,
+                item.model.as_deref(),
+                item.external_session_id.as_deref(),
+                &cancel,
+                |ev| {
+                    if let ExternalAgentStreamEvent::SessionStarted(sid) = ev {
+                        captured_sid = Some(sid);
+                    }
+                },
+            )
+            .map(|r| r.final_text)
+        };
 
-        match result {
-            Ok(res) => {
+        match run_res {
+            Ok(final_text) => {
                 if let Some(sid) = captured_sid {
                     item.external_session_id = Some(sid);
                 }
-                item.output_summary = Some(truncate_utf8(&res.final_text, 4_096));
+                item.output_summary = Some(truncate_utf8(&final_text, 4_096));
                 if let Some(ref vcmd) = item.verify_cmd {
                     item.status = WorkItemStatus::Verifying;
                     item.updated_at_ms = now_ms();
@@ -1190,6 +1310,134 @@ impl ExternalAgentOrchestrator {
         persist_work_item(store, &item)?;
         Ok(item)
     }
+}
+
+/// Execute a `"nola"` built-in engine work item as a leaf worker inside `workspace_dir`
+/// (with no recursive orchestration or interactive UI tools).
+fn run_nola_native_work_item(
+    store: &Store,
+    prompt: &str,
+    workspace_dir: &Path,
+    model_override: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    let mut cfg = load_active_config(store);
+    if let Some(mid) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((conn_id, model_name)) = resolve_requested_model_selection(store, &cfg, mid) {
+            cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
+                connection: conn_id,
+                model: model_name,
+            });
+        }
+    }
+    let route = resolve_model_route(&cfg)?;
+    let client = crate::config::shared_llm_client(180).map_err(|e| e.to_string())?;
+    let llm_req = nola_types::StructuredModelRequest {
+        frozen_system_prefix: vec![nola_types::FrozenSystemBlock {
+            id: "nola_orchestrator_worker".to_string(),
+            text: format!(
+                "You are a focused Nola leaf worker operating in workspace '{}'. Complete the assigned task concisely and accurately.",
+                workspace_dir.display()
+            ),
+        }],
+        prefix_stable_tools: Vec::new(),
+        history: vec![nola_types::HistoryMessage::User {
+            content: prompt.to_string(),
+            media: Vec::new(),
+        }],
+        ephemeral_tail_reminders: Vec::new(),
+        max_output_tokens: 4096,
+        json_schema: None,
+    };
+    let mut final_text = String::new();
+    let resp = client
+        .complete_cancellable(
+            &route,
+            &llm_req,
+            &nola_types::GenerationParams::default(),
+            Some(Arc::clone(cancel)),
+            true,
+            &mut |delta| {
+                if let nola_types::ModelStreamDelta::Text(t) = delta {
+                    final_text.push_str(&t);
+                }
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    if final_text.trim().is_empty() && !resp.content.trim().is_empty() {
+        final_text = resp.content;
+    }
+    Ok(final_text)
+}
+
+/// Project persistent orchestration work items for `conversation_id` into unified
+/// `ConversationSnapshot.background_tasks` entries so all 5 platforms see Subagents,
+/// Experts, and External Agents in one canonical timeline.
+pub fn list_background_task_summaries(
+    store: &Store,
+    conversation_id: &str,
+) -> Vec<BackgroundTaskSummary> {
+    let matching_run_ids: HashSet<String> = store
+        .list_module_records::<OrchestrationRun>(KIND_ORCHESTRATION_RUN)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.conversation_id.as_deref() == Some(conversation_id))
+        .map(|r| r.id)
+        .collect();
+    if matching_run_ids.is_empty() {
+        return Vec::new();
+    }
+    store
+        .list_module_records::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| matching_run_ids.contains(&item.run_id))
+        .map(|item| {
+            let kind = match (item.role_kind, item.backend.as_str()) {
+                (WorkRoleKind::Expert, _) => "expert",
+                (WorkRoleKind::Subagent, "nola") => "subagent",
+                (WorkRoleKind::Subagent, _) => "external_agent",
+            }
+            .to_string();
+            let role = item
+                .expert_name
+                .clone()
+                .unwrap_or_else(|| item.backend.clone());
+            let status = match item.status {
+                WorkItemStatus::Queued | WorkItemStatus::WaitingQuota => "queued",
+                WorkItemStatus::Running | WorkItemStatus::Verifying => "running",
+                WorkItemStatus::ReadyToMerge | WorkItemStatus::Completed | WorkItemStatus::Merged => {
+                    "completed"
+                }
+                WorkItemStatus::Discarded | WorkItemStatus::Cancelled => "cancelled",
+                WorkItemStatus::Failed => "failed",
+            }
+            .to_string();
+            let summary = item
+                .error
+                .clone()
+                .or_else(|| item.output_summary.clone())
+                .map(|s| s.chars().take(240).collect());
+            BackgroundTaskSummary {
+                id: item.id,
+                title: item.title,
+                role,
+                status,
+                kind,
+                summary,
+                active_tool: Some(item.backend),
+                steps: 1,
+                parent_task_id: Some(item.run_id),
+                child_session_id: item.external_session_id,
+                worktree_path: item.worktree_path,
+                branch: item.branch,
+                updated_at_ms: item.updated_at_ms,
+            }
+        })
+        .collect()
 }
 
 /// Helper to summarize active orchestration work items into structured JSON for API/tools.

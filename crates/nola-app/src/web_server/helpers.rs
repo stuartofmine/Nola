@@ -2032,6 +2032,9 @@ pub(super) fn dispatch_selected_experts_parallel(
                 system_prompt,
                 model_override: None,
                 allowed_tools: Vec::new(),
+                execution_backend: None,
+                default_workspace_mode: None,
+                default_verify_cmd: None,
                 updated_at_ms: now,
             };
             suite.upsert_record("expert_peer", &peer.id, &peer).map_err(|e| e.to_string())?;

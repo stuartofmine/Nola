@@ -1,8 +1,19 @@
 > 本文适用于 Nola 2.0.0 及后续兼容版本。[接口与数据兼容策略](../../architecture/总体设计/VERSION_COMPATIBILITY.md)
 
-# 多外部代理编排与工作区调度设计
+# 统一代理架构：专家、Subagent 与多外部代理编排设计
 
-更新：2026-12-08。本文定义 Nola Core 调度多个外部执行代理（`codex`、`claude_code`、`antigravity`、`opencode`）的统一架构、状态机、隔离模型、合并闸门与工具/HTTP 契约。
+更新：2026-12-08。本文定义 Nola Core 对**持久化专家（Expert）**、**临时子代理（Subagent）**与**外部执行代理（`codex` / `claude_code` / `antigravity` / `opencode`）**的二维正交统一架构、状态机、隔离模型、合并闸门、工具/HTTP 契约及跨端 UI 呈现。
+
+## 0. 二维正交模型（身份与引擎解耦）
+
+- **维度 A — 角色与生命周期（Identity / Role）**：
+  1. **专家（Saved Expert / `ExpertPeer`）**：可复用的专业角色定义（名称、职责、系统提示词、Skill、工具子集、`execution_backend`、`default_workspace_mode`、`default_verify_cmd`），支持 `@` 提及与跨会话复用。
+  2. **临时子代理（Ephemeral Subagent）**：主 Agent 临场拆活派生的无名工人，任务结束即归档，不污染用户的专家目录。
+- **维度 B — 执行引擎（Execution Runtime）**：
+  1. **Nola 内置引擎（`nola`）**：使用已配置的 API 模型 / ChatGPT Plan / 本地 `llama.cpp` / `vLLM`，受 `nola-engine` 沙箱与叶子工具边界约束。
+  2. **外部代理引擎（`codex` / `claude_code` / `antigravity` / `opencode`）**：通过各自真实 CLI 进程执行，具备独立配额探针与 `external_session_id` 原地续跑。
+
+**统一底座**：无论角色是专家还是 Subagent，无论引擎是 Nola 内置还是外部 CLI，均由同一个 Core `ExternalAgentOrchestrator`（`crates/nola-app/src/orchestrator/`）以同一套 DAG、路径所有权锁、Git Worktree 隔离、合并闸门执行，并统一投影到 `ConversationSnapshot.background_tasks` 供五端展示。
 
 ## 1. 设计目标与原则
 
