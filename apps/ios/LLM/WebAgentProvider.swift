@@ -970,12 +970,45 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 public let supports_resume: Bool
                 public let supports_cancel: Bool
                 public let supports_permission_bridge: Bool
+
+                private enum CodingKeys: String, CodingKey {
+                    case streams_text, streams_reasoning, streams_tools, supports_resume, supports_cancel, supports_permission_bridge
+                }
+
+                public init(
+                    streams_text: Bool = false,
+                    streams_reasoning: Bool = false,
+                    streams_tools: Bool = false,
+                    supports_resume: Bool = false,
+                    supports_cancel: Bool = false,
+                    supports_permission_bridge: Bool = false
+                ) {
+                    self.streams_text = streams_text
+                    self.streams_reasoning = streams_reasoning
+                    self.streams_tools = streams_tools
+                    self.supports_resume = supports_resume
+                    self.supports_cancel = supports_cancel
+                    self.supports_permission_bridge = supports_permission_bridge
+                }
+
+                public init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    self.streams_text = (try? c.decodeIfPresent(Bool.self, forKey: .streams_text)) ?? false
+                    self.streams_reasoning = (try? c.decodeIfPresent(Bool.self, forKey: .streams_reasoning)) ?? false
+                    self.streams_tools = (try? c.decodeIfPresent(Bool.self, forKey: .streams_tools)) ?? false
+                    self.supports_resume = (try? c.decodeIfPresent(Bool.self, forKey: .supports_resume)) ?? false
+                    self.supports_cancel = (try? c.decodeIfPresent(Bool.self, forKey: .supports_cancel)) ?? false
+                    self.supports_permission_bridge = (try? c.decodeIfPresent(Bool.self, forKey: .supports_permission_bridge)) ?? false
+                }
             }
 
-            public struct Model: Decodable, Equatable {
+            public struct Model: Decodable, Equatable, Identifiable {
                 public let id: String
                 public let display_name: String
                 public let provider_id: String?
+                public let reasoning_efforts: [String]?
+                public let default_reasoning_effort: String?
+                public let context_window: Int?
             }
 
             public var models: [Model]? = nil
@@ -984,6 +1017,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             public let availability: String
             public let executable_path: String?
             public let version: String?
+            public let default_model_id: String?
+            public let default_reasoning_effort: String?
             public let capabilities: Capabilities
 
             public var availabilityState: AvailabilityState {
