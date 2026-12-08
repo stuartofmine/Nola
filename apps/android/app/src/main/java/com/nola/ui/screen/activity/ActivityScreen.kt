@@ -91,22 +91,10 @@ internal fun ActivityScreen(
         viewModel.resume(source, needsResponse, search)
         onPauseOrDispose { }
     }
-    val context = LocalContext.current
     val fallbackTitle = stringResource(R.string.conversation_untitled)
-    var personalItems by remember { mutableStateOf<List<PersonalAttentionItem>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        personalItems = ActivityPersonalAttentionReader.loadUpcoming(context)
-    }
-    val visiblePersonalItems = remember(personalItems, selectedTab, search) {
-        // 日程 / 事项 / 生日 / 节日属于提醒信息，不归入“待我处理”，仅在“全部”视图下展示。
-        if (selectedTab != "all") emptyList()
-        else {
-            val q = search.trim().lowercase()
-            personalItems.filter { item ->
-                q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
-            }
-        }
-    }
+    // Strict allowlist: passive birthday/calendar/holiday feeds remain in Data Sources,
+    // never cluttering the unified Actionable Result Activity view.
+    val visiblePersonalItems = emptyList<PersonalAttentionItem>()
     val attentionEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "attention" } }
     val runningEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "running" } }
     val outcomeEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "outcome" } }
@@ -273,6 +261,7 @@ internal fun ActivityScreen(
                         isDark = isDark,
                         onOpenDetail = { viewModel.open(entry) },
                         onOpenConversation = onOpenConversation,
+                        onExecuteAction = { action -> viewModel.executeCardAction(action, entry) },
                     )
                 }
             }
@@ -301,6 +290,7 @@ internal fun ActivityScreen(
                         isDark = isDark,
                         onOpenDetail = { viewModel.open(entry) },
                         onOpenConversation = onOpenConversation,
+                        onExecuteAction = { action -> viewModel.executeCardAction(action, entry) },
                     )
                 }
             }
@@ -318,6 +308,7 @@ internal fun ActivityScreen(
                         isDark = isDark,
                         onOpenDetail = { viewModel.open(entry) },
                         onOpenConversation = onOpenConversation,
+                        onExecuteAction = { action -> viewModel.executeCardAction(action, entry) },
                     )
                 }
             }
@@ -596,6 +587,7 @@ private fun ActivityGlassCard(
     isDark: Boolean,
     onOpenDetail: () -> Unit,
     onOpenConversation: (String) -> Unit,
+    onExecuteAction: (ActivityAction) -> Unit = {},
 ) {
     val sec = entry.resolvedSection()
     val isFailed = entry.status == "failed" || entry.status == "error"
@@ -674,6 +666,44 @@ private fun ActivityGlassCard(
                 modifier = Modifier.padding(start = 15.dp),
             )
         }
+        if (!entry.backend.isNullOrBlank() || !entry.branch.isNullOrBlank() || (entry.count ?: 1) > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 15.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                entry.backend?.takeIf { it.isNotBlank() }?.let { backend ->
+                    Text(
+                        text = backend,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                entry.count?.takeIf { it > 1 }?.let { cnt ->
+                    Text(
+                        text = "×$cnt",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                entry.branch?.takeIf { it.isNotBlank() }?.let { branch ->
+                    Text(
+                        text = branch,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+        }
         if (sec == "running") {
             LinearProgressIndicator(
                 modifier = Modifier
@@ -685,7 +715,51 @@ private fun ActivityGlassCard(
                 trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
             )
         }
-        if (hasConversation || sec == "attention") {
+        if (entry.actions.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                entry.actions.forEach { action ->
+                    val isPrimary = action.style == "primary"
+                    val isDestructive = action.style == "destructive"
+                    val bgColor = when {
+                        isPrimary -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.10f else 0.06f)
+                    }
+                    val fgColor = when {
+                        isPrimary -> MaterialTheme.colorScheme.onPrimary
+                        isDestructive -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    val label = activityInlineActionLabel(action.id)
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 34.dp)
+                            .clip(CircleShape)
+                            .background(bgColor, CircleShape)
+                            .clickable {
+                                if (action.id == "open_conversation") {
+                                    if (hasConversation) onOpenConversation(entry.conversation_id) else onOpenDetail()
+                                } else {
+                                    onExecuteAction(action)
+                                }
+                            }
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = fgColor,
+                        )
+                    }
+                }
+            }
+        } else if (hasConversation || sec == "attention") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -730,4 +804,28 @@ private fun ActivityGlassCard(
             }
         }
     }
+}
+
+private fun activityInlineActionLabel(actionId: String): String {
+    val tag = java.util.Locale.getDefault().toLanguageTag().lowercase()
+    val idx = when {
+        tag.startsWith("zh-hant") || tag.startsWith("zh-tw") || tag.startsWith("zh-hk") || tag.startsWith("zh-mo") -> 1
+        tag.startsWith("zh") -> 0
+        tag.startsWith("ja") -> 3
+        tag.startsWith("ko") -> 4
+        tag.startsWith("de") -> 5
+        tag.startsWith("es") -> 6
+        tag.startsWith("fr") -> 7
+        tag.startsWith("ru") -> 8
+        else -> 2
+    }
+    val table = when (actionId) {
+        "merge_branch" -> arrayOf("合并分支", "合併分支", "Merge", "マージ", "병합", "Zusammenführen", "Fusionar", "Fusionner", "Слить")
+        "discard_branch" -> arrayOf("丢弃", "捨棄", "Discard", "破棄", "삭제", "Verwerfen", "Descartar", "Abandonner", "Удалить")
+        "mark_read" -> arrayOf("标为已读", "標為已讀", "Mark read", "既読", "읽음", "Gelesen", "Leído", "Lu", "Прочитано")
+        "approve" -> arrayOf("批准", "核准", "Approve", "承認", "승인", "Genehmigen", "Aprobar", "Approuver", "Одобрить")
+        "deny" -> arrayOf("拒绝", "拒絕", "Deny", "拒否", "거부", "Ablehnen", "Rechazar", "Refuser", "Отклонить")
+        else -> arrayOf("打开会话", "開啟對話", "Open", "開く", "열기", "Öffnen", "Abrir", "Ouvrir", "Открыть")
+    }
+    return table[idx]
 }

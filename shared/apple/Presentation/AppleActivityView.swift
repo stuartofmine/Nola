@@ -441,6 +441,7 @@ struct AppleActivityView: View {
     let openSource: (String) -> Void
     let openDetail: ((AppleActivityEntry) -> Void)?
     let canOpenSource: (String) -> Bool
+    let executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)?
     let horizontalInset: CGFloat
     @State private var entries: [AppleActivityEntry] = []
     @State private var personalItems: [ApplePersonalAttentionItem] = []
@@ -489,13 +490,15 @@ struct AppleActivityView: View {
         detail: @escaping @MainActor (AppleActivityEntry) async throws -> AppleActivityDetail?,
         openSource: @escaping (String) -> Void,
         openDetail: ((AppleActivityEntry) -> Void)? = nil,
-        canOpenSource: @escaping (String) -> Bool = { _ in true }
+        canOpenSource: @escaping (String) -> Bool = { _ in true },
+        executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)? = nil
     ) {
         self.load = load
         self.detail = detail
         self.openSource = openSource
         self.openDetail = openDetail
         self.canOpenSource = canOpenSource
+        self.executeAction = executeAction
         self.horizontalInset = horizontalInset
         let mapped: InboxTab = (source == "automation" || source == "agent" || source == "background") ? .background : .all
         self.initialTab = mapped
@@ -689,7 +692,9 @@ struct AppleActivityView: View {
         .background(DesignTokens.backgroundColor)
         #endif
         .task {
-            personalItems = await ApplePersonalAttentionReader.loadUpcoming()
+            // Strict allowlist: passive birthday/calendar/reminder feeds stay in Data Sources,
+            // never cluttering the unified Nola Activity & Actionable Result view.
+            personalItems = []
         }
         .task(id: requestKey) {
             guard loadedRequestKey != requestKey || loadedAt.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
@@ -845,6 +850,33 @@ struct AppleActivityView: View {
                             .multilineTextAlignment(.leading)
                             .padding(.leading, 15)
                     }
+                    if entry.backend != nil || entry.branch != nil || (entry.count ?? 1) > 1 {
+                        HStack(spacing: 6) {
+                            if let backend = entry.backend, !backend.isEmpty {
+                                Text(backend)
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color("AccentColor").opacity(0.12), in: Capsule())
+                                    .foregroundStyle(Color("AccentColor"))
+                            }
+                            if let count = entry.count, count > 1 {
+                                Text("×\(count)")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.08), in: Capsule())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let branch = entry.branch, !branch.isEmpty {
+                                Text(branch)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.leading, 15)
+                    }
                     if sec == "running" {
                         ProgressView()
                             .progressViewStyle(.linear)
@@ -860,7 +892,38 @@ struct AppleActivityView: View {
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if sec == "attention" {
+                if let actions = entry.actions, !actions.isEmpty {
+                    ForEach(actions) { action in
+                        let isPrimary = action.style == "primary"
+                        let isDestructive = action.style == "destructive"
+                        let canRun = action.id == "open_conversation" ? canJump : (executeAction != nil)
+                        if canRun {
+                            Button {
+                                if action.id == "open_conversation" {
+                                    openSource(entry.conversation_id)
+                                } else if let executeAction {
+                                    Task {
+                                        await executeAction(action, entry)
+                                        requestReload(more: false)
+                                    }
+                                }
+                            } label: {
+                                Text(Self.inlineActionLabel(action.id))
+                                    .font(.caption.weight(isPrimary ? .semibold : .medium))
+                                    .foregroundStyle(isPrimary ? Color.white : (isDestructive ? Color("NolaDanger") : .primary))
+                                    .padding(.horizontal, isPrimary ? 14 : 11)
+                                    .padding(.vertical, isPrimary ? 7 : 5.5)
+                                    .background(
+                                        isPrimary
+                                            ? AnyShapeStyle(Color("AccentColor"))
+                                            : AnyShapeStyle(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else if sec == "attention" {
                     Button {
                         if canJump {
                             openSource(entry.conversation_id)
@@ -912,6 +975,45 @@ struct AppleActivityView: View {
             colorScheme: colorScheme
         )
         .accessibilityIdentifier("activity.run.\(entry.run_id)")
+    }
+
+    private static func inlineActionLabel(_ actionID: String) -> String {
+        let lang = (Locale.preferredLanguages.first ?? "en").lowercased()
+        let idx: Int
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") {
+            idx = 1
+        } else if lang.hasPrefix("zh") {
+            idx = 0
+        } else if lang.hasPrefix("ja") {
+            idx = 3
+        } else if lang.hasPrefix("ko") {
+            idx = 4
+        } else if lang.hasPrefix("de") {
+            idx = 5
+        } else if lang.hasPrefix("es") {
+            idx = 6
+        } else if lang.hasPrefix("fr") {
+            idx = 7
+        } else if lang.hasPrefix("ru") {
+            idx = 8
+        } else {
+            idx = 2
+        }
+        let table: [String] = switch actionID {
+        case "merge_branch":
+            ["合并分支", "合併分支", "Merge", "マージ", "병합", "Zusammenführen", "Fusionar", "Fusionner", "Слить"]
+        case "discard_branch":
+            ["丢弃", "捨棄", "Discard", "破棄", "삭제", "Verwerfen", "Descartar", "Abandonner", "Удалить"]
+        case "mark_read":
+            ["标为已读", "標為已讀", "Mark read", "既読", "읽음", "Gelesen", "Leído", "Lu", "Прочитано"]
+        case "approve":
+            ["批准", "核准", "Approve", "承認", "승인", "Genehmigen", "Aprobar", "Approuver", "Одобрить"]
+        case "deny":
+            ["拒绝", "拒絕", "Deny", "拒否", "거부", "Ablehnen", "Rechazar", "Refuser", "Отклонить"]
+        default:
+            ["打开会话", "開啟對話", "Open", "開く", "열기", "Öffnen", "Abrir", "Ouvrir", "Открыть"]
+        }
+        return table[idx]
     }
 
     private var emptyStateCard: some View {
@@ -1050,7 +1152,7 @@ struct AppleActivityView: View {
         Task {
             guard ticket == loadGeneration else { return }
             if !more {
-                personalItems = await Task.detached { await ApplePersonalAttentionReader.loadUpcoming() }.value
+                personalItems = []
             }
             await reload(more: more)
         }
