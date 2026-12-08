@@ -3074,10 +3074,17 @@ export interface V2ExecutionBackendUsageQuota {
     error?: string | null;
 }
 
+export interface V2ExecutionBackendInstallCommand {
+    via: string;
+    command: string;
+}
+
 export interface V2ExecutionBackendUsageItem {
     id: string;
     display_name: string;
     available: boolean;
+    version?: string | null;
+    install_commands?: V2ExecutionBackendInstallCommand[];
     usage_quota?: V2ExecutionBackendUsageQuota | null;
 }
 

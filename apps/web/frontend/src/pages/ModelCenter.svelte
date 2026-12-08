@@ -24,10 +24,18 @@
         type EngineStatus, type LocalEngine, type ModelDownload, type ModelSource
     } from '../lib/modelAcquisition';
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
+    import { copyTextToClipboard } from '../lib/clipboard';
     import { getV2ExecutionBackendsUsage, listV2ModelChoices, type V2ExecutionBackendUsageItem, type V2ModelChoice } from '../lib/v2Chat';
     let confirmation: ConfirmationHandle;
     let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>([]);
     let externalAgentUsageLoading = $state(false);
+    let copiedInstallId = $state<string | null>(null);
+    async function copyInstallCommand(agentId: string, command: string) {
+        if (await copyTextToClipboard(command)) {
+            copiedInstallId = agentId;
+            setTimeout(() => { if (copiedInstallId === agentId) copiedInstallId = null; }, 1600);
+        }
+    }
     let modelChoices = $state<V2ModelChoice[]>([]);
     let defaultModelSaving = $state(false);
     const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
@@ -443,7 +451,12 @@
                         <div class="external-agent-card-head">
                             <span class="agent-monogram" aria-hidden="true">{(item.display_name || item.id).slice(0, 1).toUpperCase()}</span>
                             <div class="external-agent-identity">
-                                <strong>{item.display_name}</strong>
+                                <div class="external-agent-title-row">
+                                    <strong>{item.display_name}</strong>
+                                    {#if item.version}
+                                        <span class="version-pill">v{item.version}</span>
+                                    {/if}
+                                </div>
                                 <span class="muted">{item.usage_quota?.summary ?? (item.available ? 'Local CLI' : '—')}</span>
                             </div>
                             <span class="status-pill" data-running={item.available || undefined}>
@@ -453,6 +466,14 @@
                         {#if typeof item.usage_quota?.remaining_percent === 'number'}
                             <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={item.usage_quota.remaining_percent} aria-valuemin="0" aria-valuemax="100">
                                 <span style:width={`${Math.max(0, Math.min(100, item.usage_quota.remaining_percent))}%`}></span>
+                            </div>
+                        {:else if !item.available && item.install_commands?.length}
+                            {@const primaryInstall = item.install_commands[0]}
+                            <div class="external-agent-install">
+                                <code>{primaryInstall.command}</code>
+                                <button type="button" class="secondary" onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}>
+                                    {t($locale, copiedInstallId === item.id ? 'chat.copied' : 'chat.copy')}
+                                </button>
                             </div>
                         {/if}
                     </article>
@@ -551,8 +572,13 @@
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; }
     .agent-monogram { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: .9375rem; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); flex: none; }
     .external-agent-identity { display: grid; gap: 2px; min-width: 0; flex: 1; }
+    .external-agent-title-row { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
     .external-agent-identity strong { font-size: .9375rem; }
-    .external-agent-identity span { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-identity .version-pill { font-size: .75rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
+    .external-agent-identity > span { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-install { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--border) 35%, transparent); }
+    .external-agent-install code { flex: 1; min-width: 0; font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-install button { flex: none; min-height: 26px; padding: 2px 10px; font-size: .75rem; }
     .external-agent-usage-bar { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
     .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
     @media (max-width: 900px) {
