@@ -297,6 +297,7 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             for rel in [
                 ".local/bin",
+                ".gemini/antigravity-cli/bin",
                 ".claude/local",
                 ".opencode/bin",
                 ".npm-global/bin",

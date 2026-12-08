@@ -14,6 +14,13 @@ pub enum ExternalAgentId {
     OpenCode,
 }
 
+/// Vendor-recommended install command for an external agent CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallCommandSpec {
+    pub via: &'static str,
+    pub command: &'static str,
+}
+
 /// Static metadata describing a supported external CLI execution agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternalAgentSpec {
@@ -26,6 +33,96 @@ pub struct ExternalAgentSpec {
     pub supports_permission_bridge: bool,
     pub supports_cancel: bool,
     pub supports_resume: bool,
+}
+
+impl ExternalAgentSpec {
+    /// Vendor-official install commands for the target OS (`"macos"`, `"linux"`, `"windows"`).
+    pub fn install_commands_for_os(&self, os: &str) -> Vec<InstallCommandSpec> {
+        match (self.id, os) {
+            (ExternalAgentId::Codex, "windows") => vec![InstallCommandSpec {
+                via: "powershell",
+                command: r#"powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex""#,
+            }],
+            (ExternalAgentId::Codex, "macos") => vec![
+                InstallCommandSpec {
+                    via: "script",
+                    command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+                },
+                InstallCommandSpec {
+                    via: "brew",
+                    command: "brew install --cask codex",
+                },
+            ],
+            (ExternalAgentId::Codex, _) => vec![InstallCommandSpec {
+                via: "script",
+                command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            }],
+            (ExternalAgentId::ClaudeCode, "windows") => vec![InstallCommandSpec {
+                via: "powershell",
+                command: "irm https://claude.ai/install.ps1 | iex",
+            }],
+            (ExternalAgentId::ClaudeCode, _) => vec![InstallCommandSpec {
+                via: "script",
+                command: "curl -fsSL https://claude.ai/install.sh | bash",
+            }],
+            (ExternalAgentId::OpenCode, "windows") => Vec::new(),
+            (ExternalAgentId::OpenCode, _) => vec![InstallCommandSpec {
+                via: "script",
+                command: "curl -fsSL https://opencode.ai/v2/install | bash",
+            }],
+            (ExternalAgentId::Antigravity, _) => vec![InstallCommandSpec {
+                via: "url",
+                command: "https://antigravity.google/download",
+            }],
+        }
+    }
+
+    /// Vendor-official install commands for the current host OS.
+    pub fn install_commands(&self) -> Vec<InstallCommandSpec> {
+        self.install_commands_for_os(std::env::consts::OS)
+    }
+}
+
+/// Extract the first `MAJOR.MINOR.PATCH` semver token from CLI `--version` output
+/// (ignoring leading warning lines such as `codex-cli`'s PATH alias notice).
+pub fn extract_semver(raw: &str) -> Option<String> {
+    for token in raw.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')) {
+        let trimmed = token.trim_start_matches(['v', 'V']);
+        let core = trimmed.split('-').next().unwrap_or("");
+        let mut parts = core.split('.');
+        let (Some(maj), Some(min), Some(pat), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if !maj.is_empty()
+            && !min.is_empty()
+            && !pat.is_empty()
+            && maj.bytes().all(|b| b.is_ascii_digit())
+            && min.bytes().all(|b| b.is_ascii_digit())
+            && pat.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(format!("{maj}.{min}.{pat}"));
+        }
+    }
+    None
+}
+
+/// Returns true if `version` is a valid semver >= `min_version`.
+pub fn semver_at_least(version: &str, min_version: &str) -> bool {
+    let parse_triple = |s: &str| -> Option<(u64, u64, u64)> {
+        let clean = extract_semver(s)?;
+        let mut it = clean.split('.');
+        Some((
+            it.next()?.parse().ok()?,
+            it.next()?.parse().ok()?,
+            it.next()?.parse().ok()?,
+        ))
+    };
+    match (parse_triple(version), parse_triple(min_version)) {
+        (Some(v), Some(m)) => v >= m,
+        _ => false,
+    }
 }
 
 /// Authoritative ordered list of all supported external execution agents.
@@ -178,5 +275,35 @@ mod tests {
         assert_eq!(display_execution_backend_name("agy"), "Antigravity");
         assert_eq!(display_execution_backend_name("open_code"), "OpenCode");
         assert_eq!(display_execution_backend_name(""), "Nola");
+    }
+
+    #[test]
+    fn extract_semver_and_compare_handles_real_cli_outputs() {
+        assert_eq!(
+            extract_semver("WARNING: PATH alias exists\ncodex-cli 0.174.0\n"),
+            Some("0.174.0".into())
+        );
+        assert_eq!(extract_semver("1.5.25\n"), Some("1.5.25".into()));
+        assert_eq!(
+            extract_semver("2.1.12 (Claude Code)"),
+            Some("2.1.12".into())
+        );
+        assert_eq!(extract_semver("opencode v1.2.3-beta.1"), Some("1.2.3".into()));
+        assert_eq!(extract_semver("no version here"), None);
+        assert!(semver_at_least("1.5.25", "1.5.22"));
+        assert!(semver_at_least("1.5.22", "1.5.22"));
+        assert!(!semver_at_least("1.5.21", "1.5.22"));
+        assert!(!semver_at_least("unknown", "1.5.22"));
+    }
+
+    #[test]
+    fn install_commands_exist_for_all_supported_agents() {
+        for spec in SUPPORTED_EXTERNAL_AGENTS {
+            assert!(
+                !spec.install_commands_for_os("macos").is_empty(),
+                "expected macos install command for {}",
+                spec.canonical_id
+            );
+        }
     }
 }

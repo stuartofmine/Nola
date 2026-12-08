@@ -22,8 +22,9 @@ pub mod tool;
 pub use budget::*;
 pub use error::{CanonicalError, ErrorCategory, RecoveryAction};
 pub use external_agents::{
-    canonical_execution_backend_id, display_execution_backend_name, is_supported_external_agent,
-    ExternalAgentId, ExternalAgentSpec, SUPPORTED_EXTERNAL_AGENTS,
+    canonical_execution_backend_id, display_execution_backend_name, extract_semver,
+    is_supported_external_agent, semver_at_least, ExternalAgentId, ExternalAgentSpec,
+    InstallCommandSpec, SUPPORTED_EXTERNAL_AGENTS,
 };
 pub use model::*;
 pub use modules::*;

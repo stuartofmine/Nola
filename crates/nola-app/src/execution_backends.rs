@@ -2,15 +2,239 @@
 //! Host execution backend discovery and usage/quota probing for CLI, Web, and native clients.
 use nola_modules::local_models_plugins::find_binary_on_path;
 use nola_types::{
-    is_supported_external_agent, ExternalAgentId, ExternalAgentSpec, SUPPORTED_EXTERNAL_AGENTS,
+    extract_semver, is_supported_external_agent, semver_at_least, ExternalAgentId,
+    ExternalAgentSpec, SUPPORTED_EXTERNAL_AGENTS,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Antigravity `agy usage` makes upstream quota calls; cache for 10 minutes
+/// (matching Magpie's `agyAutoReadEvery`) to avoid excessive polling.
+const AGY_USAGE_CACHE_TTL: Duration = Duration::from_secs(600);
+/// Minimum `agy` CLI version that ships the read-only `agy usage --json` subcommand.
+const AGY_USAGE_CMD_MIN_VERSION: &str = "1.5.22";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct BinaryStamp {
+    canonical_path: PathBuf,
+    size: u64,
+    mtime_nanos: u128,
+}
+
+fn version_cache() -> &'static Mutex<HashMap<BinaryStamp, Option<String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, Option<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn run_command_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout.take() {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr.take() {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break None,
+        }
+    };
+    let out_bytes = stdout_handle.join().unwrap_or_default();
+    let err_bytes = stderr_handle.join().unwrap_or_default();
+    status?;
+    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
+    if combined.trim().is_empty() && !err_bytes.is_empty() {
+        combined = String::from_utf8_lossy(&err_bytes).into_owned();
+    }
+    Some(combined)
+}
+
+/// Stat-stamped per-binary CLI version probe (`(canonical_path, size, mtime_nanos)`).
+/// Avoids repeated subprocess spawns while auto-invalidating on binary upgrades.
+fn probe_binary_version(bin: &Path) -> Option<String> {
+    let real = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+    let meta = std::fs::metadata(&real).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stamp = BinaryStamp {
+        canonical_path: real,
+        size: meta.len(),
+        mtime_nanos,
+    };
+    if let Ok(guard) = version_cache().lock() {
+        if let Some(cached) = guard.get(&stamp) {
+            return cached.clone();
+        }
+    }
+    let probed = run_command_with_timeout(bin, &["--version"], Duration::from_secs(2))
+        .and_then(|out| extract_semver(&out));
+    if let Ok(mut guard) = version_cache().lock() {
+        guard.insert(stamp, probed.clone());
+    }
+    probed
+}
+
+fn agy_app_gateway_enabled() -> bool {
+    let Some(home) = home_dir() else {
+        return true;
+    };
+    let path = home.join(".gemini/config/config.json");
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| v.pointer("/gateway/enabled").and_then(Value::as_bool))
+            .unwrap_or(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn opencode_catalog() -> Value {
+    let Some(home) = home_dir() else {
+        return json!([]);
+    };
+    let path = home.join(".config/opencode/opencode.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return json!([]);
+    };
+    let Ok(cfg) = serde_json::from_str::<Value>(&raw) else {
+        return json!([]);
+    };
+    let mut models = Vec::new();
+    if let Some(providers) = cfg.get("provider").and_then(Value::as_object) {
+        for (prov_id, prov_val) in providers {
+            if let Some(prov_models) = prov_val.get("models").and_then(Value::as_object) {
+                for (model_id, model_val) in prov_models {
+                    let full_id = format!("{prov_id}/{model_id}");
+                    let display = model_val
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(model_id);
+                    models.push(json!({
+                        "id": full_id,
+                        "display_name": display,
+                        "is_default": false,
+                        "supports_reasoning": false,
+                        "context_window": model_val.pointer("/limit/context").and_then(Value::as_u64)
+                    }));
+                }
+            }
+        }
+    }
+    json!(models)
+}
+
+fn parse_agy_usage_json(v: &Value) -> Value {
+    let groups = v
+        .pointer("/command/data/groups")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut buckets_out = Vec::new();
+    let mut min_remaining: Option<u64> = None;
+    let mut summary_parts = Vec::new();
+    let mut reset_at: Option<String> = None;
+
+    for group in &groups {
+        let group_name = group["name"].as_str().unwrap_or("Models");
+        let short_group = group_name.split_whitespace().next().unwrap_or(group_name);
+        let Some(buckets) = group["buckets"].as_array() else {
+            continue;
+        };
+        let mut group_parts = Vec::new();
+        for b in buckets {
+            let Some(frac) = b["remaining_fraction"].as_f64() else {
+                continue;
+            };
+            let rem = (frac.clamp(0.0, 1.0) * 100.0).round() as u64;
+            let win = b["window"].as_str().unwrap_or("");
+            let rt = b["reset_time"]
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.starts_with("1970-01-01"))
+                .map(ToString::to_string);
+            if min_remaining.is_none_or(|cur| rem < cur) {
+                min_remaining = Some(rem);
+                reset_at = rt.clone();
+            }
+            if !win.is_empty() {
+                group_parts.push(format!("{rem}% ({win})"));
+            }
+            buckets_out.push(json!({
+                "id": b["id"].as_str().unwrap_or(""),
+                "group": group_name,
+                "window": win,
+                "remaining_percent": rem,
+                "reset_time": rt
+            }));
+        }
+        if !group_parts.is_empty() && summary_parts.len() < 2 {
+            summary_parts.push(format!("{short_group}: {}", group_parts.join(" · ")));
+        }
+    }
+
+    if let Some(rem) = min_remaining {
+        let used = 100u64.saturating_sub(rem);
+        json!({
+            "available": true,
+            "source": "agy_usage_cli",
+            "used_percent": used,
+            "remaining_percent": rem,
+            "reset_at": reset_at,
+            "summary": summary_parts.join(" | "),
+            "buckets": buckets_out,
+            "queried_at_ms": now_ms()
+        })
+    } else {
+        json!({
+            "available": true,
+            "source": "antigravity_local",
+            "summary": "Local CLI",
+            "queried_at_ms": now_ms()
+        })
+    }
+}
 
 fn resolve_agent_binary(spec: &ExternalAgentSpec) -> Option<PathBuf> {
     spec.binary_env_override
@@ -327,13 +551,24 @@ fn query_claude_usage() -> Value {
     })
 }
 
-fn query_antigravity_usage(available: bool) -> Value {
-    if !available {
+fn query_antigravity_usage(bin: Option<&Path>, version: Option<&str>) -> Value {
+    let Some(bin_path) = bin else {
         return json!({
             "available": false,
             "source": "antigravity_local",
             "queried_at_ms": now_ms()
         });
+    };
+    let can_run_usage = version.is_some_and(|v| semver_at_least(v, AGY_USAGE_CMD_MIN_VERSION))
+        && !agy_app_gateway_enabled();
+    if can_run_usage {
+        if let Some(raw) =
+            run_command_with_timeout(bin_path, &["usage", "--json"], Duration::from_secs(6))
+        {
+            if let Ok(parsed) = serde_json::from_str::<Value>(raw.trim()) {
+                return parse_agy_usage_json(&parsed);
+            }
+        }
     }
     json!({
         "available": true,
@@ -359,21 +594,32 @@ fn query_opencode_usage(available: bool) -> Value {
     })
 }
 
-fn cached_usage(agent: ExternalAgentId, available: bool, force_refresh: bool) -> Value {
+fn cached_usage(
+    agent: ExternalAgentId,
+    bin: Option<&Path>,
+    version: Option<&str>,
+    force_refresh: bool,
+) -> Value {
     let id = agent.as_str();
+    let ttl = if agent == ExternalAgentId::Antigravity {
+        AGY_USAGE_CACHE_TTL
+    } else {
+        USAGE_CACHE_TTL
+    };
     if !force_refresh {
         if let Ok(guard) = usage_cache().lock() {
             if let Some((ts, val)) = guard.get(id) {
-                if ts.elapsed() < USAGE_CACHE_TTL {
+                if ts.elapsed() < ttl {
                     return val.clone();
                 }
             }
         }
     }
+    let available = bin.is_some();
     let fresh = match agent {
         ExternalAgentId::Codex => query_codex_usage(),
         ExternalAgentId::ClaudeCode => query_claude_usage(),
-        ExternalAgentId::Antigravity => query_antigravity_usage(available),
+        ExternalAgentId::Antigravity => query_antigravity_usage(bin, version),
         ExternalAgentId::OpenCode => query_opencode_usage(available),
     };
     if let Ok(mut guard) = usage_cache().lock() {
@@ -387,23 +633,35 @@ pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<
     if backend_id.is_some() && filter_agent.is_none() {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    for spec in SUPPORTED_EXTERNAL_AGENTS {
-        if let Some(target) = filter_agent {
-            if spec.id != target {
-                continue;
-            }
-        }
-        let available = resolve_agent_binary(spec).is_some();
-        let usage = cached_usage(spec.id, available, force_refresh);
-        out.push(json!({
-            "id": spec.canonical_id,
-            "display_name": spec.display_name,
-            "available": available,
-            "usage_quota": usage
-        }));
-    }
-    out
+    let targets: Vec<&ExternalAgentSpec> = SUPPORTED_EXTERNAL_AGENTS
+        .iter()
+        .filter(|spec| filter_agent.is_none_or(|target| spec.id == target))
+        .collect();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|spec| {
+                s.spawn(move || {
+                    let bin = resolve_agent_binary(spec);
+                    let available = bin.is_some();
+                    let version = bin.as_deref().and_then(probe_binary_version);
+                    let usage = cached_usage(spec.id, bin.as_deref(), version.as_deref(), force_refresh);
+                    json!({
+                        "id": spec.canonical_id,
+                        "display_name": spec.display_name,
+                        "available": available,
+                        "version": version,
+                        "install_commands": spec.install_commands(),
+                        "usage_quota": usage
+                    })
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    })
 }
 
 pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
@@ -426,38 +684,55 @@ pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> 
             "streams_tools": true, "supports_resume": true, "supports_cancel": true
         }
     })];
-    for spec in SUPPORTED_EXTERNAL_AGENTS {
-        let available = resolve_agent_binary(spec).is_some();
-        let diagnostic = if available {
-            Value::Null
-        } else {
-            json!(format!("{} binary not found on PATH", spec.binary_name))
-        };
-        let models = if available && spec.id == ExternalAgentId::Codex {
-            codex_catalog()
-        } else {
-            json!([])
-        };
-        let mut entry = json!({
-            "id": spec.canonical_id,
-            "display_name": spec.display_name,
-            "availability": if available { "available" } else { "unavailable" },
-            "available": available,
-            "version": Value::Null,
-            "diagnostic": diagnostic,
-            "models": models,
-            "default_model_id": Value::Null,
-            "capabilities": {
-                "supports_permission_bridge": spec.supports_permission_bridge,
-                "supports_cancel": spec.supports_cancel,
-                "supports_resume": spec.supports_resume
-            }
-        });
-        if include_usage {
-            entry["usage_quota"] = cached_usage(spec.id, available, false);
-        }
-        backends.push(entry);
-    }
+    let external_entries: Vec<Value> = std::thread::scope(|s| {
+        let handles: Vec<_> = SUPPORTED_EXTERNAL_AGENTS
+            .iter()
+            .map(|spec| {
+                s.spawn(move || {
+                    let bin = resolve_agent_binary(spec);
+                    let available = bin.is_some();
+                    let version = bin.as_deref().and_then(probe_binary_version);
+                    let diagnostic = if available {
+                        Value::Null
+                    } else {
+                        json!(format!("{} binary not found on PATH", spec.binary_name))
+                    };
+                    let models = if available {
+                        match spec.id {
+                            ExternalAgentId::Codex => codex_catalog(),
+                            ExternalAgentId::OpenCode => opencode_catalog(),
+                            ExternalAgentId::ClaudeCode | ExternalAgentId::Antigravity => json!([]),
+                        }
+                    } else {
+                        json!([])
+                    };
+                    let mut entry = json!({
+                        "id": spec.canonical_id,
+                        "display_name": spec.display_name,
+                        "availability": if available { "available" } else { "unavailable" },
+                        "available": available,
+                        "version": version,
+                        "diagnostic": diagnostic,
+                        "install_commands": spec.install_commands(),
+                        "models": models,
+                        "default_model_id": Value::Null,
+                        "capabilities": {
+                            "supports_permission_bridge": spec.supports_permission_bridge,
+                            "supports_cancel": spec.supports_cancel,
+                            "supports_resume": spec.supports_resume
+                        }
+                    });
+                    if include_usage {
+                        entry["usage_quota"] =
+                            cached_usage(spec.id, bin.as_deref(), version.as_deref(), false);
+                    }
+                    entry
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    backends.extend(external_entries);
     backends
 }
 
@@ -937,5 +1212,55 @@ mod tests {
         }
         assert!(!is_external_backend(Some("nola")));
         assert!(!is_external_backend(Some("nonexistent_agent")));
+    }
+
+    #[test]
+    fn parse_agy_usage_json_extracts_tightest_remaining_and_buckets() {
+        let sample = json!({
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.6048,
+                                    "reset_time": "2026-12-12T21:51:29Z"
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.8102,
+                                    "reset_time": "2026-12-08T07:34:50Z"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1.0,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let parsed = parse_agy_usage_json(&sample);
+        assert_eq!(parsed["available"], true);
+        assert_eq!(parsed["source"], "agy_usage_cli");
+        assert_eq!(parsed["remaining_percent"], 60);
+        assert_eq!(parsed["used_percent"], 40);
+        assert_eq!(parsed["reset_at"], "2026-12-12T21:51:29Z");
+        assert!(parsed["summary"].as_str().unwrap().contains("60% (weekly)"));
+        assert!(parsed["summary"].as_str().unwrap().contains("81% (5h)"));
     }
 }
