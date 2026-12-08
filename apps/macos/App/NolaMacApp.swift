@@ -519,15 +519,6 @@ struct NolaMacApp: App {
         }
         .defaultSize(MacWindowMetrics.primaryDefault)
 
-        Window("mac.window.iphone_health", id: "health-summary") {
-            MacApplicationStartupGate { MacHealthSummaryView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
         Window("mac.window.notifications", id: "notification-center") {
             MacApplicationStartupGate { MacNotificationCenterView() }
                 .frame(
@@ -536,15 +527,6 @@ struct NolaMacApp: App {
                 )
         }
         .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.medication_lookup", id: "medication-search") {
-            MacApplicationStartupGate { MacMedicationSearchView() }
-                .frame(
-                    minWidth: MacWindowMetrics.utilityMinimum.width,
-                    minHeight: MacWindowMetrics.utilityMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.utilityDefault)
 
         Window("mac.window.model_test", id: "model-test") {
             MacApplicationStartupGate { MacModelTestView() }
@@ -731,9 +713,6 @@ private struct NolaMacCommands: Commands {
 
             Button("mac.window.model_test") { openWindow(id: "model-test") }
             Button("mac.window.data_management") { openWindow(id: "data-management") }
-            Divider()
-            Button("mac.window.iphone_health") { openWindow(id: "health-summary") }
-            Button("mac.window.medication_lookup") { openWindow(id: "medication-search") }
         }
 
     }
