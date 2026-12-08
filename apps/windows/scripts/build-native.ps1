@@ -68,6 +68,22 @@ if (-not $ResolvedLlamaCommit.StartsWith($LlamaCommitPrefix, [System.StringCompa
 Write-Host "Verified llama.cpp $LlamaVersion at $ResolvedLlamaCommit"
 
 if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource)) {
+    function Get-Sha256Hex {
+        param([Parameter(Mandatory = $true)][string]$Path)
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::OpenRead($Path)
+            try {
+                $hashBytes = $sha256.ComputeHash($stream)
+                return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToUpperInvariant()
+            } finally {
+                $stream.Dispose()
+            }
+        } finally {
+            $sha256.Dispose()
+        }
+    }
+
     # Ship both the pinned upstream server and matching CUDA redistributables.
     $cache = Join-Path $WindowsRoot ".cache\llama-$LlamaVersion-windows-x64-cuda"
     $runtime = Join-Path $cache "runtime"
@@ -75,16 +91,18 @@ if ($Backend -eq "cuda" -and [string]::IsNullOrWhiteSpace($ConfiguredLlamaSource
     $base = $LlamaRepository -replace '\.git$', ''
     foreach ($archive in $NativeLock.llamaCpp.windowsX64Cuda.archives) {
         $zip = Join-Path $cache $archive.name
+        $expectedSha = $archive.sha256.ToUpperInvariant()
         if (!(Test-Path -LiteralPath $zip) -or
-            (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $archive.sha256) {
+            (Get-Sha256Hex -Path $zip) -ne $expectedSha) {
             $partial = "$zip.part"
             Invoke-Checked curl.exe --proto "=https" --fail --location --retry 3 --connect-timeout 20 --max-time 600 --output $partial "$base/releases/download/$LlamaVersion/$($archive.name)"
-            if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $archive.sha256) {
-                throw "Upstream CUDA archive SHA-256 mismatch: $($archive.name)"
+            $actualSha = Get-Sha256Hex -Path $partial
+            if ($actualSha -ne $expectedSha) {
+                throw "Upstream CUDA archive SHA-256 mismatch: $($archive.name) (expected $expectedSha, got $actualSha)"
             }
             Move-Item -LiteralPath $partial -Destination $zip -Force
         }
-        Expand-Archive -LiteralPath $zip -DestinationPath $runtime -Force
+        Invoke-Checked tar.exe -xf $zip -C $runtime
     }
     $LlamaServer = Get-Item -LiteralPath (Join-Path $runtime "llama-server.exe")
     foreach ($library in @("ggml-cuda.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")) {
