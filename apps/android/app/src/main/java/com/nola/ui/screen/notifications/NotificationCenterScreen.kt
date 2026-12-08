@@ -1,511 +1,248 @@
 package com.nola.ui.screen.notifications
 
-import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Event
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
-import com.nola.data.local.db.entity.NotificationEntity
-import com.nola.ui.components.NolaColors
-import com.nola.ui.components.NolaEmptyState
-import com.nola.ui.components.NolaMotion
-import com.nola.ui.components.NolaSpacing
-import com.nola.ui.components.NolaTopAppBar
-import com.nola.ui.components.nolaDisclosureEnter
-import com.nola.ui.components.nolaDisclosureExit
-import com.nola.ui.components.nolaTween
-import com.nola.ui.components.rememberReduceMotionEnabled
-import java.util.Locale
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationCenterScreen(
-    onBack: (() -> Unit)? = null,
-    viewModel: NotificationCenterViewModel = hiltViewModel()
+    onBack: () -> Unit = {},
+    viewModel: NotificationCenterViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val reduceMotion = rememberReduceMotionEnabled()
-    var selectedNotificationId by rememberSaveable { mutableStateOf<String?>(null) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var unreadOnly by rememberSaveable { mutableStateOf(false) }
-    val focus = LocalFocusManager.current
-    val normalizedQuery = query.trim()
-    val visibleNotifications = state.notifications.filter { notification ->
-        (!unreadOnly || !notification.isRead) && (
-            normalizedQuery.isEmpty()
-                || notification.title.contains(normalizedQuery, ignoreCase = true)
-                || notification.body.orEmpty().contains(normalizedQuery, ignoreCase = true)
-                || notification.source.contains(normalizedQuery, ignoreCase = true)
-        )
-    }
-    val selectedNotification = selectedNotificationId?.let { id -> state.notifications.firstOrNull { it.id == id } }
-
-    androidx.compose.runtime.LaunchedEffect(selectedNotificationId, state.notifications, state.isLoading) {
-        if (!state.isLoading && selectedNotificationId != null && selectedNotification == null) {
-            selectedNotificationId = null
-        }
-    }
-
-    BackHandler(enabled = selectedNotification != null) {
-        selectedNotificationId = null
-    }
-
-    if (selectedNotificationId != null && selectedNotification != null) {
-        NotificationDetailScreen(
-            notification = selectedNotification,
-            onBack = { selectedNotificationId = null }
-        )
-        return
-    }
+    BackHandler(onBack = onBack)
+    val uiState by viewModel.uiState.collectAsState()
+    val prefs = uiState.prefs
+    val loc = rememberNotifLocaleStrings()
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0),
         topBar = {
-            NolaTopAppBar(
-                title = stringResource(R.string.notifications_title),
-                onBack = onBack
-            ) {
-                IconButton(onClick = { viewModel.loadNotifications() }, enabled = !state.isLoading) {
-                    if (state.isLoading) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh))
+            TopAppBar(
+                title = { Text(stringResource(R.string.notifications_title)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
-                }
-                if (state.unreadCount > 0) {
-                    IconButton(onClick = viewModel::markAllRead, enabled = !state.isMarkingAllRead) {
-                        if (state.isMarkingAllRead) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Filled.DoneAll, stringResource(R.string.notifications_mark_all_read))
-                        }
-                    }
-                }
-            }
-        }
+                },
+            )
+        },
     ) { padding ->
-        Box(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentAlignment = Alignment.TopCenter
-        ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 760.dp)
                 .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.notifications.isNotEmpty()) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                    shape = RoundedCornerShape(999.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedBorderColor = NolaColors.glassBorder,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    trailingIcon = {
-                        AnimatedVisibility(
-                            visible = query.isNotEmpty(),
-                            enter = fadeIn(nolaTween(NolaMotion.fast, reduceMotion)),
-                            exit = fadeOut(nolaTween(NolaMotion.fast, reduceMotion))
-                        ) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search))
-                            }
-                        }
-                    },
-                    placeholder = { Text(stringResource(R.string.notifications_search_hint)) }
-                )
-
+            if (uiState.isLoading) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = NolaSpacing.lg),
-                    horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)
-                ) {
-                    FilterChip(
-                        selected = !unreadOnly,
-                        onClick = { unreadOnly = false },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = com.nola.ui.components.nolaChoiceChipColors(),
-                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = !unreadOnly),
-                        label = {
-                            Text("${stringResource(R.string.notifications_filter_all_v2)} (${state.notifications.size})")
-                        }
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) { CircularProgressIndicator() }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(loc.policyTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                    Text(loc.policyHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    PolicySwitchRow(
+                        title = loc.criticalTitle,
+                        subtitle = loc.criticalSub,
+                        checked = prefs.tiers.critical,
+                        enabled = !uiState.isSaving,
+                        onCheckedChange = { checked ->
+                            viewModel.patchPreferences(buildJsonObject {
+                                put("tiers", buildJsonObject { put("critical", checked) })
+                            })
+                        },
                     )
-                    FilterChip(
-                        selected = unreadOnly,
-                        onClick = { unreadOnly = true },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = com.nola.ui.components.nolaChoiceChipColors(),
-                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = unreadOnly),
-                        label = {
-                            Text("${stringResource(R.string.notifications_filter_unread_v2)} (${state.unreadCount})")
-                        }
+                    HorizontalDivider()
+                    PolicySwitchRow(
+                        title = loc.actionableTitle,
+                        subtitle = loc.actionableSub,
+                        checked = prefs.tiers.actionable,
+                        enabled = !uiState.isSaving,
+                        onCheckedChange = { checked ->
+                            viewModel.patchPreferences(buildJsonObject {
+                                put("tiers", buildJsonObject { put("actionable", checked) })
+                            })
+                        },
+                    )
+                    HorizontalDivider()
+                    PolicySwitchRow(
+                        title = loc.digestTitle,
+                        subtitle = loc.digestSub,
+                        checked = prefs.tiers.digest,
+                        enabled = !uiState.isSaving,
+                        onCheckedChange = { checked ->
+                            viewModel.patchPreferences(buildJsonObject {
+                                put("tiers", buildJsonObject { put("digest", checked) })
+                            })
+                        },
                     )
                 }
             }
 
-            AnimatedVisibility(
-                visible = (state.hasSyncWarning || state.hasLoadError) && state.notifications.isNotEmpty(),
-                enter = nolaDisclosureEnter(reduceMotion),
-                exit = nolaDisclosureExit(reduceMotion)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, NolaColors.glassBorder),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    PolicySwitchRow(
+                        title = loc.quietHoursTitle,
+                        subtitle = "${"%02d".format(prefs.quiet_hours.start_hour)}:00 – ${"%02d".format(prefs.quiet_hours.end_hour)}:00 · ${loc.quietHoursSub}",
+                        checked = prefs.quiet_hours.enabled,
+                        enabled = !uiState.isSaving,
+                        onCheckedChange = { checked ->
+                            viewModel.patchPreferences(buildJsonObject {
+                                put("quiet_hours", buildJsonObject { put("enabled", checked) })
+                            })
+                        },
+                    )
+                    HorizontalDivider()
                     Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-                        Text(
-                            stringResource(
-                                if (state.hasLoadError) R.string.notifications_load_failed_message
-                                else R.string.notifications_sync_warning
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = viewModel::loadNotifications,
-                            enabled = !state.isLoading,
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = !state.isLoading),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        ) {
-                            Text(stringResource(R.string.notifications_retry))
-                        }
+                        Text(loc.cooldownLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${prefs.cooldown_secs}s", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(loc.rateLimitLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${prefs.max_alerts_per_minute} / min", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            when {
-                state.isLoading && state.notifications.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-                (state.hasLoadError || state.hasSyncWarning) && state.notifications.isEmpty() -> NolaEmptyState(
-                    icon = Icons.Filled.ErrorOutline,
-                    title = stringResource(R.string.notifications_load_failed),
-                    message = if (state.hasLoadError) stringResource(R.string.notifications_load_failed_message) else null,
-                    action = {
-                        Button(
-                            onClick = viewModel::loadNotifications,
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                            modifier = Modifier.heightIn(min = 44.dp),
-                        ) { Text(stringResource(R.string.notifications_retry)) }
-                    }
-                )
-                visibleNotifications.isEmpty() -> NolaEmptyState(
-                    icon = if (normalizedQuery.isNotEmpty()) Icons.Filled.Search else Icons.Filled.Notifications,
-                    title = stringResource(when {
-                        normalizedQuery.isNotEmpty() -> R.string.notifications_empty_search_title
-                        unreadOnly -> R.string.notifications_empty_unread_title
-                        else -> R.string.notifications_no_notifications
-                    }),
-                    message = stringResource(when {
-                        normalizedQuery.isNotEmpty() -> R.string.notifications_empty_search_message
-                        unreadOnly -> R.string.notifications_empty_unread_message
-                        else -> R.string.notifications_empty_message
-                    }),
-                    action = if (normalizedQuery.isNotEmpty() || unreadOnly) {
-                        {
-                            Button(
-                                onClick = {
-                                    if (normalizedQuery.isNotEmpty()) query = "" else unreadOnly = false
-                                    focus.clearFocus()
-                                },
-                                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                                border = com.nola.ui.components.nolaPrimaryButtonBorder(),
-                                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                                modifier = Modifier.heightIn(min = 44.dp),
-                            ) {
-                                Text(stringResource(if (normalizedQuery.isNotEmpty()) R.string.notifications_clear_search else R.string.notifications_filter_all_v2))
-                            }
-                        }
-                    } else null,
-                )
-                else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().imePadding(),
-                    contentPadding = PaddingValues(NolaSpacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm)
-                ) {
-                    items(visibleNotifications, key = { it.id }) { notification ->
-                        NotificationCard(
-                            title = notification.title,
-                            body = notification.body,
-                            sourceKey = notification.source,
-                            source = notificationSourceLabel(notification.source),
-                            isRead = notification.isRead,
-                            createdAt = notification.createdAt,
-                            onClick = {
-                                selectedNotificationId = notification.id
-                                viewModel.markRead(notification.id)
-                            }
-                        )
-                    }
-                }
-            }
-        }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
-fun NotificationCard(
+private fun PolicySwitchRow(
     title: String,
-    body: String?,
-    sourceKey: String,
-    source: String,
-    isRead: Boolean,
-    createdAt: Long,
-    onClick: () -> Unit
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
 ) {
-    val unreadLabel = stringResource(R.string.notifications_filter_unread_v2)
-    val relativeTime = remember(createdAt) {
-        DateUtils.getRelativeTimeSpanString(
-            createdAt,
-            System.currentTimeMillis(),
-            DateUtils.MINUTE_IN_MILLIS,
-            DateUtils.FORMAT_ABBREV_RELATIVE
-        ).toString()
-    }
-    val reduceMotion = rememberReduceMotionEnabled()
-    val sourceTint = notificationSourceTint(sourceKey)
-    val containerColor by animateColorAsState(
-        targetValue = if (isRead) {
-            MaterialTheme.colorScheme.surface
-        } else {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-        },
-        animationSpec = nolaTween(NolaMotion.base, reduceMotion),
-        label = "notification-read-state"
-    )
-
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        color = containerColor,
-        tonalElevation = 0.dp,
-        border = BorderStroke(1.dp, NolaColors.glassBorder),
-        shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = NolaSpacing.md, vertical = 14.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(sourceTint.copy(alpha = 0.12f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = notificationSourceIcon(sourceKey),
-                    contentDescription = null,
-                    tint = sourceTint,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    AnimatedVisibility(
-                        visible = !isRead,
-                        enter = fadeIn(nolaTween(NolaMotion.base, reduceMotion)) + scaleIn(
-                            initialScale = 0.90f,
-                            animationSpec = nolaTween(NolaMotion.base, reduceMotion)
-                        ),
-                        exit = fadeOut(nolaTween(NolaMotion.fast, reduceMotion)) + scaleOut(
-                            targetScale = 0.90f,
-                            animationSpec = nolaTween(NolaMotion.fast, reduceMotion)
-                        )
-                    ) {
-                        Row {
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                    .semantics { contentDescription = unreadLabel }
-                            )
-                        }
-                    }
-                }
-                if (!body.isNullOrBlank()) {
-                    Text(
-                        body,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        source,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = sourceTint,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        relativeTime,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.76f)
-                    )
-                }
-            }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 
-internal fun notificationSourceIcon(source: String): ImageVector = when (source.lowercase(Locale.ROOT)) {
-    "calendar" -> Icons.Filled.Event
-    "reminder" -> Icons.Filled.CheckCircle
-    "url", "web" -> Icons.Filled.Language
-    "health" -> Icons.Filled.Favorite
-    "contact" -> Icons.Filled.Person
-    else -> Icons.Filled.Notifications
-}
+private data class NotifPolicyStrings(
+    val policyTitle: String,
+    val policyHint: String,
+    val criticalTitle: String,
+    val criticalSub: String,
+    val actionableTitle: String,
+    val actionableSub: String,
+    val digestTitle: String,
+    val digestSub: String,
+    val quietHoursTitle: String,
+    val quietHoursSub: String,
+    val cooldownLabel: String,
+    val rateLimitLabel: String,
+)
 
-@Composable
-internal fun notificationSourceTint(source: String): Color = when (source.lowercase(Locale.ROOT)) {
-    "calendar" -> MaterialTheme.colorScheme.tertiary
-    "reminder" -> MaterialTheme.colorScheme.primary
-    "url", "web" -> MaterialTheme.colorScheme.secondary
-    "health" -> MaterialTheme.colorScheme.error
-    "contact" -> MaterialTheme.colorScheme.primary
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-@Composable
-private fun notificationSourceLabel(source: String): String = when (source.trim().lowercase(Locale.ROOT)) {
-    "calendar" -> stringResource(R.string.notifications_source_calendar)
-    "reminder" -> stringResource(R.string.notifications_source_reminder)
-    "url", "web" -> stringResource(R.string.notifications_source_web)
-    "health" -> stringResource(R.string.notifications_source_health)
-    "contact" -> stringResource(R.string.notifications_source_contact)
-    "agent", "assistant" -> stringResource(R.string.activity_agent)
-    "automation", "scheduled", "plan" -> stringResource(R.string.activity_plan)
-    "chat", "conversation" -> stringResource(R.string.tab_chat)
-    "system", "" -> stringResource(R.string.notifications_source_system)
-    else -> source
+private fun rememberNotifLocaleStrings(): NotifPolicyStrings {
+    val tag = java.util.Locale.getDefault().toLanguageTag().lowercase()
+    val idx = when {
+        tag.startsWith("zh-hant") || tag.startsWith("zh-tw") || tag.startsWith("zh-hk") || tag.startsWith("zh-mo") -> 1
+        tag.startsWith("zh") -> 0
+        tag.startsWith("ja") -> 3
+        tag.startsWith("ko") -> 4
+        tag.startsWith("de") -> 5
+        tag.startsWith("es") -> 6
+        tag.startsWith("fr") -> 7
+        tag.startsWith("ru") -> 8
+        else -> 2
+    }
+    fun pick(vararg vals: String) = vals[idx]
+    return NotifPolicyStrings(
+        policyTitle = pick("严格白名单（Core 统一控频）", "嚴格白名單（Core 統一控頻）", "Strict allowlist (Core anti-spam)", "厳格な許可リスト（Core 制御）", "엄격한 허용 목록(Core 제어)", "Strikte Zulassungsliste (Core)", "Lista estricta (Core)", "Liste stricte (Core)", "Строгий белый список (Core)"),
+        policyHint = pick(
+            "仅针对代理审批、分支合并、任务失败与显式自动化生效；健康统计、步数、节日与系统日历永不推送。",
+            "僅針對代理核准、分支合併、任務失敗與明確自動化生效；健康統計、步數、節日與系統行事曆永不推送。",
+            "Applies only to approvals, merge-ready branches, failures, and explicit automations; health stats and holiday calendars are never pushed.",
+            "承認待ち・マージ可能ブランチ・失敗・明示的オートメーションのみ対象。健康データや祝日は通知しません。",
+            "승인, 병합 대기 브랜치, 실패 및 명시적 자동화에만 적용되며 건강 통계와 공휴일은 알림을 보내지 않습니다.",
+            "Gilt nur für Freigaben, fertige Branches, Fehler und Automationen; Gesundheitsdaten und Feiertage werden nie gesendet.",
+            "Solo aplica a aprobaciones, ramas listas, errores y automatizaciones; salud y festivos nunca se notifican.",
+            "Uniquement pour approbations, branches prêtes, échecs et automatisations ; santé et jours fériés ne sont jamais poussés.",
+            "Только для подтверждений, готовых веток, сбоев и автоматизаций; здоровье и праздники никогда не отправляются."
+        ),
+        criticalTitle = pick("紧急（审批、提问、阻塞）", "緊急（核准、提問、阻塞）", "Critical (approvals, questions, blocked)", "緊急（承認・質問・ブロック）", "긴급(승인, 질문, 차단)", "Dringend (Freigaben, Fragen)", "Crítico (aprobaciones, preguntas)", "Critique (approbations, questions)", "Критические (подтверждения, вопросы)"),
+        criticalSub = pick("非当前聚焦会话时弹窗并响铃", "非目前聚焦對話時彈窗並響鈴", "Alerts with sound when away from conversation", "非表示の会話では音付きで通知", "다른 화면일 때 소리와 함께 알림", "Ton-Hinweis bei inaktivem Gespräch", "Aviso con sonido fuera del chat", "Alerte sonore hors conversation", "Звуковое уведомление вне диалога"),
+        actionableTitle = pick("可操作（分支待合并、失败）", "可操作（分支待合併、失敗）", "Actionable (merge-ready branches, failures)", "要確認（マージ待ち・失敗）", "작업 가능(병합 대기, 실패)", "Handlung (Branches bereit, Fehler)", "Accionable (ramas listas, fallos)", "Actionnable (branches prêtes, échecs)", "Требуют действий (ветки, сбои)"),
+        actionableSub = pick("静音横幅，按任务原地覆盖合并", "靜音橫幅，按任務原地覆蓋合併", "Silent banner collapsed per task", "サイレント通知・タスク単位で統合", "무음 배너·작업별 병합", "Stiller Hinweis, pro Aufgabe gebündelt", "Banner silencioso agrupado", "Bannière silencieuse regroupée", "Беззвучный баннер с группировкой"),
+        digestTitle = pick("常规摘要（长任务 / 自动化）", "一般摘要（長任務／自動化）", "Digest (long tasks & automations)", "要約（長時間タスク・自動化）", "요약(장시간 작업·자동화)", "Zusammenfassung (lange Aufgaben)", "Resumen (tareas largas)", "Résumé (tâches longues)", "Сводка (долгие задачи)"),
+        digestSub = pick("默认仅写入活动结果视图，不弹窗", "預設僅寫入活動結果視圖，不彈窗", "Activity feed only by default, no alert", "既定はアクティビティ表示のみ", "기본값은 활동 피드 전용", "Standardmäßig nur im Aktivitätsfeed", "Solo en actividad por defecto", "Flux d’activité uniquement par défaut", "По умолчанию только в ленте активности"),
+        quietHoursTitle = pick("静默时段", "靜默時段", "Quiet hours", "おやすみ時間", "방해 금지 시간", "Ruhezeiten", "Horas de silencio", "Heures calmes", "Тихие часы"),
+        quietHoursSub = pick("仅保留紧急静音横幅", "僅保留緊急靜音橫幅", "Silent critical banners only", "緊急のみサイレント表示", "긴급 알림만 무음 배너", "Nur stille dringende Hinweise", "Solo avisos críticos silenciosos", "Bannières critiques silencieuses uniquement", "Только беззвучные критические"),
+        cooldownLabel = pick("同会话冷却", "同對話冷卻", "Per-conversation cooldown", "会話ごとのクールダウン", "대화별 쿨다운", "Abklingzeit pro Gespräch", "Enfriamiento por conversación", "Délai par conversation", "Пауза на диалог"),
+        rateLimitLabel = pick("全局速率上限", "全域速率上限", "Global rate limit", "全体の上限", "전역 속도 제한", "Globales Limit", "Límite global", "Limite globale", "Общий лимит"),
+    )
 }

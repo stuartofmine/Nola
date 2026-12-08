@@ -1030,7 +1030,26 @@ struct IOSConversationActivityView: View {
             if UUID(uuidString: source) != nil {
                 NotificationCenter.default.post(name: .nolaOpenChatTab, object: source)
             }
-        }, canOpenSource: { UUID(uuidString: $0) != nil })
+        }, canOpenSource: { UUID(uuidString: $0) != nil }, executeAction: { action, entry in
+            let command: AgentCoreJSONValue?
+            switch action.id {
+            case "merge_branch":
+                let wid = action.target_id ?? entry.work_id ?? ""
+                command = wid.isEmpty ? nil : .object(["type": .string("orchestration_merge"), "work_id": .string(wid)])
+            case "discard_branch":
+                let wid = action.target_id ?? entry.work_id ?? ""
+                command = wid.isEmpty ? nil : .object(["type": .string("orchestration_discard"), "work_id": .string(wid)])
+            case "mark_read":
+                let nid = action.target_id ?? entry.notification_id ?? ""
+                command = nid.isEmpty ? nil : .object(["type": .string("notifications_mark_read"), "id": .string(nid)])
+            default:
+                command = nil
+            }
+            guard let command else { return }
+            await Task.detached {
+                _ = try? runtime.executeAgentCommand(command)
+            }.value
+        })
         }
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .navigationTitle(isRootTab ? "" : String(localized: "information.activity"))
@@ -1038,21 +1057,6 @@ struct IOSConversationActivityView: View {
         .toolbar {
             if isRootTab && horizontalSizeClass == .compact {
                 IOSWorkspaceToolbarHeading(title: String(localized: "information.activity"), identifier: "activity.heading")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    NotificationCenterView(ownsNavigationStack: false)
-                        .environmentObject(container)
-                } label: {
-                    Image(systemName: "bell")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.notificationsTitle)
-                .accessibilityIdentifier("activity.notifications")
             }
         }
         .toolbarBackground(.hidden, for: .navigationBar)

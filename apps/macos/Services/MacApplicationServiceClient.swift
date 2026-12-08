@@ -406,7 +406,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             let operation = (command["command"] as? [String: Any])?["type"] as? String
             isProjectionQuery = ["list", "get", "get_many", "usage_stats", "recall", "search"].contains(operation ?? "")
         case "projection_cursor_wait", "projection_event_suffix", "projection_snapshot",
-             "conversation_runtime_snapshot", "conversation_control_get", "execution_backends_usage", "notifications_list", "notifications_preferences_get", "get_conversation_system_sources", "get_conversation_access",
+             "conversation_runtime_snapshot", "conversation_control_get", "execution_backends_usage", "notifications_list", "notifications_preferences_get", "orchestration_list", "orchestration_diff", "get_conversation_system_sources", "get_conversation_access",
              "sessions_list", "events_after", "module_list", "memory_search", "get_product_setting", "get_sync_cursor", "pending_sync_changes", "load_checkpoint",
              "command_receipt", "health", "resolve_model_reasoning", "resolve_remote_model_profile",
              "query_automation_occurrences", "observe_automation_execution", "list_pending_automation_executions",

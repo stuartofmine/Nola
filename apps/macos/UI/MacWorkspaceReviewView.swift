@@ -63,6 +63,27 @@ struct MacWorkspaceReviewView: View {
     @State private var showsNewWorktreeSheet = false
     @State private var newWorktreeBranch = ""
     @State private var worktreeCreationError: String?
+    @State private var orchestrationRuns: [MacOrchestrationRun] = []
+    @State private var orchestrationBusyID: String?
+
+    private struct MacOrchestrationWorkItem: Decodable, Identifiable, Hashable {
+        let id: String
+        let title: String
+        let backend: String
+        let status: String
+        let branch: String?
+    }
+
+    private struct MacOrchestrationRun: Decodable, Identifiable, Hashable {
+        let id: String
+        let title: String
+        let status: String
+        let work_items: [MacOrchestrationWorkItem]
+    }
+
+    private struct MacOrchestrationListPayload: Decodable {
+        let runs: [MacOrchestrationRun]
+    }
 
     private enum GitOperation: Equatable { case commit, push, undo, redo, createWorktree }
 
@@ -102,6 +123,46 @@ struct MacWorkspaceReviewView: View {
                     .background(MacDesignColor.panel)
 
                     List(selection: $selectedChangeID) {
+                        if !orchestrationRuns.isEmpty {
+                            Section(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs")) {
+                                ForEach(orchestrationRuns) { run in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text(run.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                            Spacer()
+                                            Text(run.status).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                                        }
+                                        ForEach(run.work_items) { item in
+                                            HStack(spacing: 6) {
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(item.title).font(.system(size: 11.5)).lineLimit(1)
+                                                    Text("\(item.backend) · \(item.branch ?? item.status)")
+                                                        .font(.system(size: 10).monospaced())
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer()
+                                                if item.status == "ready_to_merge" {
+                                                    Button(macWorkspaceReviewText("mac.workspace.merge", "Merge")) {
+                                                        Task { await runOrchestrationCommand("orchestration_merge", key: "work_id", value: item.id) }
+                                                    }
+                                                    .buttonStyle(.borderedProminent)
+                                                    .controlSize(.mini)
+                                                    .disabled(orchestrationBusyID != nil)
+                                                    Button(macWorkspaceReviewText("mac.workspace.discard", "Discard")) {
+                                                        Task { await runOrchestrationCommand("orchestration_discard", key: "work_id", value: item.id) }
+                                                    }
+                                                    .buttonStyle(.bordered)
+                                                    .controlSize(.mini)
+                                                    .disabled(orchestrationBusyID != nil)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                        }
                         ForEach(MacGitChange.Group.allCases, id: \.rawValue) { group in
                             let changes = snapshot.changes.filter { $0.group == group }
                             if !changes.isEmpty {
@@ -196,7 +257,10 @@ struct MacWorkspaceReviewView: View {
                 .accessibilityLabel(macWorkspaceReviewText("mac.workspace.refresh", "Refresh Changes"))
             }
         }
-        .task(id: activePath) { await loadSnapshot() }
+        .task(id: activePath) {
+            await loadSnapshot()
+            await loadOrchestrationRuns()
+        }
         .onChange(of: selectedChangeID) { _, _ in
             Task { await loadDiff(force: false) }
         }
@@ -234,7 +298,33 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func refresh() {
-        Task { await loadSnapshot() }
+        Task {
+            await loadSnapshot()
+            await loadOrchestrationRuns()
+        }
+    }
+
+    private func loadOrchestrationRuns() async {
+        let loaded: [MacOrchestrationRun] = await Task.detached {
+            guard let data = try? JSONSerialization.data(withJSONObject: ["type": "orchestration_list"]),
+                  let raw = try? MacApplicationServiceClient.shared.execute(commandData: data),
+                  let decoded = try? JSONDecoder().decode(MacOrchestrationListPayload.self, from: raw) else {
+                return []
+            }
+            return decoded.runs
+        }.value
+        orchestrationRuns = loaded
+    }
+
+    private func runOrchestrationCommand(_ type: String, key: String, value: String) async {
+        orchestrationBusyID = value
+        defer { orchestrationBusyID = nil }
+        await Task.detached {
+            guard let data = try? JSONSerialization.data(withJSONObject: ["type": type, key: value]) else { return }
+            _ = try? MacApplicationServiceClient.shared.execute(commandData: data)
+        }.value
+        await loadSnapshot()
+        await loadOrchestrationRuns()
     }
 
     private func loadSnapshot() async {

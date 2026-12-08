@@ -44,9 +44,13 @@ internal fun mergeExpertEditorDefaults(
     allowedTools: List<String>? = null,
     changeSubagentCallable: Boolean = false,
     subagentCallable: Boolean? = null,
+    changeWorkspaceMode: Boolean = false,
+    workspaceMode: String? = null,
+    changeVerifyCmd: Boolean = false,
+    verifyCmd: String? = null,
 ): JsonObject {
     if (!changeExecutor && !changeModel && !changeTemplate && reasoningEffort == null && resetModelParameters == null &&
-        !changeSystemPrompt && !changeAllowedTools && !changeSubagentCallable) return original
+        !changeSystemPrompt && !changeAllowedTools && !changeSubagentCallable && !changeWorkspaceMode && !changeVerifyCmd) return original
     val fields = original.toMutableMap()
     if (changeExecutor) {
         if (executor == null) fields.remove("expertExecutor") else fields["expertExecutor"] = executor
@@ -84,6 +88,16 @@ internal fun mergeExpertEditorDefaults(
     }
     if (changeSubagentCallable && subagentCallable != null) {
         fields["subagentCallable"] = JsonPrimitive(subagentCallable)
+    }
+    if (changeWorkspaceMode) {
+        val mode = workspaceMode?.trim().orEmpty()
+        if (mode == "worktree" || mode == "inherit") fields["defaultWorkspaceMode"] = JsonPrimitive(mode)
+        else fields.remove("defaultWorkspaceMode")
+    }
+    if (changeVerifyCmd) {
+        val cmd = verifyCmd?.trim().orEmpty()
+        if (cmd.isEmpty()) fields.remove("defaultVerifyCmd")
+        else fields["defaultVerifyCmd"] = JsonPrimitive(cmd)
     }
     return JsonObject(fields)
 }
