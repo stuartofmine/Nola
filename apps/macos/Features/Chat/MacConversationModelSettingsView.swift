@@ -206,14 +206,6 @@ struct MacConversationModelSettingsView: View {
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView {
               Form {
-                MacSelectionDropdownBar(
-                    title: String(localized: "Prompt"),
-                    identifier: "mac-model-prompt-template",
-                    selection: $promptTemplateID,
-                    options: promptTemplateOptions
-                )
-                Button(String(localized: "Open Prompt Library")) { openWindow(id: "prompt-library") }
-
                 if model.executionHost != .remote {
                     MacSelectionDropdownBar(
                         title: String(localized: "API protocol"),

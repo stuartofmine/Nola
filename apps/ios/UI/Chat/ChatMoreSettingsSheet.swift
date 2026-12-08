@@ -260,18 +260,6 @@ struct ChatMoreSettingsSheet: View {
 
     private var modelParametersSection: some View {
         Section {
-            Picker(NSLocalizedString("chat.context.prompt.picker", value: "Current template", comment: "Current prompt template"), selection: Binding(
-                get: { selectedPromptTemplateID },
-                set: { value in
-                    do { try onSelectPromptTemplate(value) }
-                    catch { errorMessage = error.localizedDescription }
-                }
-            )) {
-                Text(L10n.promptTemplatesCurrent).tag(UUID?.none)
-                ForEach(promptTemplates) { template in Text(template.name).tag(Optional(template.id)) }
-            }
-            .accessibilityIdentifier("chat-model-prompt-template")
-
             if let selectedModel {
                 if !selectedModel.isLocal && !selectedModel.isWebBackend {
                     NavigationLink {

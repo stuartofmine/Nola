@@ -494,17 +494,6 @@ struct IOSAgentRoomsView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showingTemplateLibrary, onDismiss: {
-                perform { try container.promptTemplates?.reloadFromPersistence() }
-            }) {
-                NavigationStack {
-                    PromptTemplatesView()
-                        .toolbar { ToolbarItem(placement: .cancellationAction) {
-                            Button(L10n.done) { showingTemplateLibrary = false }
-                                .accessibilityIdentifier("experts.templates.done")
-                        } }
-                }.environmentObject(container)
-            }
             .onChange(of: configuration.modelID) { _, _ in
                 refreshReasoningEfforts()
             }
@@ -811,14 +800,7 @@ struct IOSAgentRoomsView: View {
 
     @ViewBuilder
     private var templateControl: some View {
-        if let service = container.promptTemplates {
-            IOSExpertTemplatePicker(service: service, roles: roles, selection: templateSelection)
-        } else {
-            Picker("experts.template", selection: templateSelection) {
-                Text("experts.conversationTemplate").tag("")
-                ForEach(roles) { role in Text(role.localizedName(locale: locale)).tag(role.id) }
-            }.accessibilityIdentifier("experts.template")
-        }
+        EmptyView()
     }
 
     private var templateSelection: Binding<String> {

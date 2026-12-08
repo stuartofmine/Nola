@@ -79,7 +79,6 @@
     let expertTools = $state<string[]>([]);
     let expertSubagentCallable = $state(true);
     let searchQuery = $state('');
-    let selectedTemplateId = $state('');
 
     function formatExecutionBackend(backend?: string): string {
         if (!backend) return '';
@@ -90,7 +89,6 @@
         return JSON.stringify([
             editingExpertId,
             expertEffort,
-            selectedTemplateId,
             expertName,
             expertRole,
             expertDescription,
@@ -181,7 +179,6 @@
         editingExpertId = null;
         editingExpert = undefined;
         expertEffort = '';
-        selectedTemplateId = '';
         expertName = '';
         expertRole = 'specialist';
         expertDescription = '';
@@ -201,7 +198,6 @@
         editingExpertId = exp.id;
         editingExpert = exp;
         expertEffort = typeof exp.defaults?.expertReasoningEffort === 'string' ? exp.defaults.expertReasoningEffort : '';
-        selectedTemplateId = typeof exp.defaults?.selectedPromptTemplateID === 'string' ? exp.defaults.selectedPromptTemplateID : '';
         expertName = exp.name;
         expertRole = exp.role || 'specialist';
         expertDescription = exp.description || '';
@@ -216,7 +212,6 @@
     }
 
     function applyTemplate(templateId: string, replaceIdentity = false) {
-        selectedTemplateId = templateId;
         const tpl = roleTemplates.find(item => item.id === templateId);
         if (!tpl) return;
         if (replaceIdentity || !expertName.trim()) expertName = tpl.name;
@@ -232,15 +227,6 @@
         applyTemplate(templateId, true);
     }
 
-    async function handleTemplateSelectChange(nextTemplateId: string) {
-        const previousTemplateId = selectedTemplateId;
-        if (formDirty && !(await confirmDiscardForm())) {
-            selectedTemplateId = previousTemplateId;
-            return;
-        }
-        applyTemplate(nextTemplateId);
-    }
-
     async function saveExpert() {
         if (!expertName.trim() || saving) return;
         saving = true;
@@ -252,8 +238,7 @@
             const defaults = { ...editingExpert?.defaults };
             if (expertEffort) defaults.expertReasoningEffort = expertEffort;
             else delete defaults.expertReasoningEffort;
-            if (selectedTemplateId) defaults.selectedPromptTemplateID = selectedTemplateId;
-            else delete defaults.selectedPromptTemplateID;
+            delete defaults.selectedPromptTemplateID;
             const dir = await upsertV2Expert({
                 id,
                 defaults,
@@ -360,7 +345,7 @@
     {#if error}<p class="mgr-error" role="alert">{error}</p>{/if}
 
     {#if roleTemplates.length}
-            <div class="starter-rail" aria-label={t($locale, 'rooms.promptTemplate')}>
+            <div class="starter-rail" aria-label={t($locale, 'rooms.experts')}>
                 {#each roleTemplates as tpl (tpl.id)}
                     <button
                         type="button"
@@ -463,17 +448,6 @@
                         <small>{expertDescription.trim() || (expertRole || 'specialist')}</small>
                     </div>
                 </div>
-                {#if roleTemplates.length}
-                    <label class="field">
-                        <span>{t($locale, 'rooms.promptTemplate')}</span>
-                        <select value={selectedTemplateId} disabled={saving} onchange={e => void handleTemplateSelectChange(e.currentTarget.value)}>
-                            <option value="">{t($locale, 'rooms.defaultPromptTemplate')}</option>
-                            {#each roleTemplates as tpl (tpl.id)}
-                                <option value={tpl.id}>{tpl.name}</option>
-                            {/each}
-                        </select>
-                    </label>
-                {/if}
                 <label class="field">
                     <span>{t($locale, 'rooms.agentName')}</span>
                     <input type="text" bind:value={expertName} required maxlength="80" disabled={saving} />
