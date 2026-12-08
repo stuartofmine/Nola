@@ -9,14 +9,7 @@ struct MacExecutionBackendOption: Identifiable, Hashable {
     let displayName: String
 
     static func fallback(id: String) -> Self {
-        switch id {
-        case "codex": return Self(id: id, displayName: "Codex")
-        case "claude_code", "claude": return Self(id: id, displayName: "Claude Code")
-        case "antigravity": return Self(id: id, displayName: "Antigravity")
-        case "opencode": return Self(id: id, displayName: "OpenCode")
-        case "nola": return Self(id: id, displayName: "Nola")
-        default: return Self(id: id, displayName: id)
-        }
+        Self(id: id, displayName: AppleReplyAttribution.displayBackendName(id))
     }
 }
 

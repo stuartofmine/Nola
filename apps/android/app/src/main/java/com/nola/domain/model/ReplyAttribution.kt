@@ -52,9 +52,9 @@ data class ReplyAttribution(
             return when (trimmed.lowercase()) {
                 KIND_NOLA -> null
                 "codex" -> "Codex"
-                "antigravity" -> "Antigravity"
-                "claude_code" -> "Claude Code"
-                "opencode" -> "OpenCode"
+                "antigravity", "agy" -> "Antigravity"
+                "claude_code", "claude-code", "claude" -> "Claude Code"
+                "opencode", "open_code", "open-code" -> "OpenCode"
                 else -> trimmed
             }
         }

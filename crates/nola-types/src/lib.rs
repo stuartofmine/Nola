@@ -13,6 +13,7 @@
 pub mod budget;
 pub mod conversation_access;
 pub mod error;
+pub mod external_agents;
 pub mod model;
 pub mod modules;
 pub mod policy;
@@ -20,6 +21,10 @@ pub mod tool;
 
 pub use budget::*;
 pub use error::{CanonicalError, ErrorCategory, RecoveryAction};
+pub use external_agents::{
+    canonical_execution_backend_id, display_execution_backend_name, is_supported_external_agent,
+    ExternalAgentId, ExternalAgentSpec, SUPPORTED_EXTERNAL_AGENTS,
+};
 pub use model::*;
 pub use modules::*;
 pub use policy::*;
@@ -70,14 +75,7 @@ pub struct ReplyAttribution {
 impl ReplyAttribution {
     /// Canonical human-readable display name for an execution backend ID.
     pub fn display_backend_name(backend_id: &str) -> String {
-        match backend_id.trim().to_ascii_lowercase().as_str() {
-            "codex" => "Codex".into(),
-            "antigravity" | "agy" => "Antigravity".into(),
-            "claude_code" | "claude" => "Claude Code".into(),
-            "opencode" => "OpenCode".into(),
-            "nola" | "" => "Nola".into(),
-            other => other.to_string(),
-        }
+        display_execution_backend_name(backend_id)
     }
 
     /// Build a canonical `ReplyAttribution` from optional expert, execution backend, and model metadata.
@@ -98,7 +96,11 @@ impl ReplyAttribution {
         let raw_backend = backend_id
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"));
-        let b_id = raw_backend.map(|s| s.to_ascii_lowercase());
+        let b_id = raw_backend.map(|s| {
+            ExternalAgentId::parse(s)
+                .map(|id| id.as_str().to_string())
+                .unwrap_or_else(|| s.to_ascii_lowercase())
+        });
         let b_name = raw_backend.map(Self::display_backend_name);
         let m_id = model_id
             .map(str::trim)
