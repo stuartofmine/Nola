@@ -4303,8 +4303,8 @@
         gap: 8px;
         padding: 12px 14px 10px;
         border: 1px solid var(--glass-rim);
-        border-top-color: var(--glass-specular-top);
-        border-bottom-color: var(--glass-specular-bottom);
+        border-top-color: var(--glass-border-top);
+        border-bottom-color: var(--glass-border-bottom);
         border-radius: 22px;
         background:
             linear-gradient(180deg, color-mix(in srgb, var(--glass-specular-top) 22%, transparent) 0%, transparent 42%),
@@ -4324,7 +4324,6 @@
     }
     .composer-box:focus-within {
         border-color: var(--composer-focus-border);
-        border-top-color: var(--glass-specular-top);
         box-shadow: var(--composer-focus-shadow);
     }
     #chat-composer {

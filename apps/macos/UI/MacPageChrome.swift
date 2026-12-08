@@ -677,17 +677,15 @@ private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
 
     private func legacyGlassBody(_ content: Content) -> some View {
         let rimGradient = LinearGradient(
-            colors: [
-                colorScheme == .dark ? Color.white.opacity(0.30) : Color.white.opacity(0.92),
-                colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05),
-                colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.11)
-            ],
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(0.11), Color.white.opacity(0.11)]
+                : [Color.white.opacity(0.92), Color.black.opacity(0.05), Color.black.opacity(0.11)],
             startPoint: .top,
             endPoint: .bottom
         )
         let innerSpecular = LinearGradient(
             colors: [
-                colorScheme == .dark ? Color.white.opacity(strong ? 0.14 : 0.08) : Color.white.opacity(strong ? 0.72 : 0.50),
+                colorScheme == .dark ? Color.clear : Color.white.opacity(strong ? 0.72 : 0.50),
                 Color.clear
             ],
             startPoint: .top,

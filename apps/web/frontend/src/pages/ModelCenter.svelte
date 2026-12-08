@@ -451,8 +451,8 @@
         row-gap: 6px;
         padding: 16px 20px;
         border: 1px solid var(--glass-rim);
-        border-top-color: var(--glass-specular-top);
-        border-bottom-color: var(--glass-specular-bottom);
+        border-top-color: var(--glass-border-top);
+        border-bottom-color: var(--glass-border-bottom);
         border-radius: var(--radius-card);
         background: var(--surface);
         box-shadow: var(--glass-inset-highlight);
