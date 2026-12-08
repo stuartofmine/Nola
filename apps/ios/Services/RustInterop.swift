@@ -307,6 +307,12 @@ public struct RustInterop {
         rulesState.lock.unlock()
 
         return processedEvents.compactMap { event in
+            // Strict allowlist policy: passive data sources (health/steps, calendar holidays/festivals,
+            // reminders) remain readable as Data Sources in chat context, never OS notification alerts.
+            let rawSource = event.source.rawValue.lowercased()
+            if rawSource == "health" || rawSource == "calendar" || rawSource == "calendars" || rawSource == "reminder" || rawSource == "reminders" {
+                return nil
+            }
             guard event.priority >= config.priorityThreshold else { return nil }
 
             let key = event.dedupeKey.isEmpty

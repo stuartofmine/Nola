@@ -21,6 +21,7 @@ pub mod goal_worker;
 pub mod goals_sops;
 pub mod local_models_plugins;
 pub mod memory;
+pub mod notifications;
 pub mod rooms_peers;
 pub mod scheduler;
 pub mod skills;
@@ -53,6 +54,15 @@ pub use memory::{
     load_memory_metadata, save_memory_v2, search_memory_v2, ConversationRecallTool, MemoryKind,
     MemoryMetadata, MemoryOwner, MemoryProvenance, MemoryRecordV2, MemoryScope,
     MemorySearchFilter, MemorySensitivity, MemoryWorker,
+};
+pub use notifications::{
+    clear_notifications, delete_notification, dispatch_notification, dispatch_notification_at,
+    is_blocked_passive_source, list_notifications, load_client_focus,
+    load_notification_preferences, mark_notifications_read, normalize_locale,
+    patch_notification_preferences, render_notification, report_client_focus,
+    save_notification_preferences, ClientFocusState, NotificationCandidate,
+    NotificationDispatchDecision, NotificationKind, NotificationPreferences, NotificationRecord,
+    NotificationTier, QuietHoursConfig, RenderedNotification, TierPreferences,
 };
 pub use rooms_peers::{
     attach_conversation, built_in_role_templates, deactivate_participant,

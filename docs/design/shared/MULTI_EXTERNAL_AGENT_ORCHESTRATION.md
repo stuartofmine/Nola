@@ -6,6 +6,10 @@
 
 ## 0. 二维正交模型（身份与引擎解耦）
 
+![统一 Agent 配置与多代理编排桌面端原型](figures/agent-orchestration-desktop-prototype.png)
+
+![统一 Agent 配置与多代理编排移动端原型](figures/agent-orchestration-mobile-prototype.png)
+
 - **维度 A — 角色与生命周期（Identity / Role）**：
   1. **专家（Saved Expert / `ExpertPeer`）**：可复用的专业角色定义（名称、职责、系统提示词、Skill、工具子集、`execution_backend`、`default_workspace_mode`、`default_verify_cmd`），支持 `@` 提及与跨会话复用。
   2. **临时子代理（Ephemeral Subagent）**：主 Agent 临场拆活派生的无名工人，任务结束即归档，不污染用户的专家目录。

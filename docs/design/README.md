@@ -10,12 +10,14 @@
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
 
 
-更新：2026-12-07。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
+更新：2026-12-08。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
 
 ## 原型图总览（`docs/design/shared/figures/`）
 
 | 主题 | 桌面端原型 | 移动端原型 | 对应规范 |
 | --- | --- | --- | --- |
+| **统一 Agent（专家 × 执行引擎）与多代理编排** | [agent-orchestration-desktop-prototype.png](shared/figures/agent-orchestration-desktop-prototype.png) | [agent-orchestration-mobile-prototype.png](shared/figures/agent-orchestration-mobile-prototype.png) | [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md) |
+| **通知系统重设计（Core 收口 / 9 语言 / 防骚扰）** | [notification-redesign-desktop-prototype.png](shared/figures/notification-redesign-desktop-prototype.png) | — | [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md) |
 | **回复归属与外部代理用量（浅色）** | [reply-attribution-desktop-prototype.png](shared/figures/reply-attribution-desktop-prototype.png) | [reply-attribution-mobile-prototype.png](shared/figures/reply-attribution-mobile-prototype.png) | [回复归属与外部代理设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md) |
 | **Liquid Glass 深色桌面界面** | [liquid-glass-dark-desktop-prototype.png](shared/figures/liquid-glass-dark-desktop-prototype.png) | — | [视觉系统与组件规范](shared/DESIGN_SYSTEM.md) |
 | **活动中心（Activity Center）** | [activity-desktop-prototype.jpg](shared/figures/activity-desktop-prototype.jpg) | [activity-mobile-prototype.jpg](shared/figures/activity-mobile-prototype.jpg) | [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md) |
@@ -29,7 +31,8 @@
 
 1. [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md)：输入区、模型原生档位、IME 保护、流式保底、活动中心与移动手势。
 2. [回复归属区分、外部代理隔离与用量余额设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)：`Nola ● 外部代理名` 无引用竖条排版、专家左侧竖条、真实 CLI 执行隔离与用量/余额面板。
-3. [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md)：Rust Core DAG 调度器、Git Worktree 隔离、路径所有权校验、配额门控、合并闸门与 Coordinator 工具契约。
+3. [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md)：二维正交统一 Agent 架构、Rust Core DAG 调度器、Git Worktree 隔离、路径所有权校验、配额门控、合并闸门与 Coordinator 工具契约。
+4. [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md)：Rust Core 统一通知引擎、9 语言本地化渲染、4 级重要性分级与 5 重防骚扰策略。
 4. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
 4. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、三区扁平滚动、草稿与观察生命周期。
 5. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。

@@ -2863,8 +2863,94 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crypto_tok,
             );
         }
+        (Method::Get, "/api/notifications") => {
+            let req_locale = parse_query_str(query, "locale").or_else(|| {
+                req.headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Accept-Language"))
+                    .map(|h| h.value.as_str().to_string())
+            });
+            let unread_only = parse_query_str(query, "unread_only")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let tier_filter = parse_query_str(query, "tier").and_then(|t| match t.as_str() {
+                "critical" => Some(nola_modules::NotificationTier::Critical),
+                "actionable" => Some(nola_modules::NotificationTier::Actionable),
+                "digest" => Some(nola_modules::NotificationTier::Digest),
+                _ => None,
+            });
+            let limit = parse_query_str(query, "limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(50);
+            let (items, unread_count) = nola_modules::list_notifications(
+                &store,
+                req_locale.as_deref(),
+                unread_only,
+                tier_filter,
+                limit,
+            )
+            .unwrap_or_default();
+            let preferences = nola_modules::load_notification_preferences(&store);
+            reply_ok(
+                req,
+                &json!({
+                    "ok": true,
+                    "locale": nola_modules::normalize_locale(req_locale.as_deref()),
+                    "unread_count": unread_count,
+                    "items": items,
+                    "preferences": preferences
+                }),
+                crypto_tok,
+            );
+        }
+        (Method::Post, "/api/notifications/read") => {
+            let id = body.str_non_empty(&["id", "notification_id"]);
+            let conv_id = body.str_non_empty(&["conversation_id", "conversationId"]);
+            let all = body.bool_any(&["all"]).unwrap_or(false);
+            let updated =
+                nola_modules::mark_notifications_read(&store, id, conv_id, all).unwrap_or(0);
+            reply_ok(req, &json!({"ok": true, "updated": updated}), crypto_tok);
+        }
+        (Method::Post, "/api/notifications/clear") => {
+            let deleted = nola_modules::clear_notifications(&store).unwrap_or(0);
+            reply_ok(req, &json!({"ok": true, "deleted": deleted}), crypto_tok);
+        }
+        (Method::Delete, p)
+            if p.starts_with("/api/notifications/")
+                && !p.trim_start_matches("/api/notifications/").contains('/') =>
+        {
+            let id = percent_decode_path(p.trim_start_matches("/api/notifications/"));
+            let deleted = nola_modules::delete_notification(&store, &id).unwrap_or(false);
+            reply_ok(req, &json!({"ok": true, "deleted": deleted, "id": id}), crypto_tok);
+        }
+        (Method::Get, "/api/notifications/preferences") => {
+            let preferences = nola_modules::load_notification_preferences(&store);
+            reply_ok(req, &json!({"ok": true, "preferences": preferences}), crypto_tok);
+        }
+        (Method::Patch, "/api/notifications/preferences") => {
+            match nola_modules::patch_notification_preferences(&store, &body) {
+                Ok(preferences) => {
+                    reply_ok(req, &json!({"ok": true, "preferences": preferences}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, "/api/notifications/focus") => {
+            let app_focused = body.bool_any(&["app_focused", "appFocused"]).unwrap_or(true);
+            let active_conversation_id = body
+                .str_non_empty(&["active_conversation_id", "activeConversationId", "conversation_id"])
+                .map(ToString::to_string);
+            let state = nola_modules::report_client_focus(&store, app_focused, active_conversation_id)
+                .unwrap_or_default();
+            reply_ok(req, &json!({"ok": true, "focus": state}), crypto_tok);
+        }
         (Method::Get, "/api/orchestration/runs") => {
-            let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(&store);
+            let conv_filter = parse_query_str(query, "conversation_id");
+            let mut runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(&store);
+            if let Some(cid) = conv_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                runs.retain(|r| r.get("conversation_id").and_then(Value::as_str) == Some(cid));
+            }
             reply_ok(req, &json!({"ok": true, "runs": runs}), crypto_tok);
         }
         (Method::Post, "/api/orchestration/runs") => {
@@ -7059,7 +7145,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "source_store_epoch": source_store_epoch,
                     "rooms": rooms,
                     "experts": experts,
-                    "roleTemplates": role_templates
+                    "roleTemplates": role_templates,
+                    "executionBackends": crate::execution_backends::execution_backend_catalog()
                 }),
                 crypto_tok,
             );
@@ -7115,6 +7202,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             "rooms": rooms,
                             "experts": experts,
                             "roleTemplates": role_templates,
+                            "executionBackends": crate::execution_backends::execution_backend_catalog(),
                             "item": mutated_item,
                             "requestType": cmd.val_any(&["type", "action", "operation"])
                                 .cloned()
