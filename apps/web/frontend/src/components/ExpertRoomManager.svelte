@@ -69,12 +69,28 @@
     let expertRole = $state('specialist');
     let expertDescription = $state('');
     let expertModel = $state('');
+    let expertExecutionBackend = $state('');
+    let expertWorkspaceMode = $state<'' | 'inherit' | 'worktree'>('');
+    let expertVerifyCmd = $state('');
     const effortOptions = $derived((expertModel ? models.find(model => model.id === expertModel) : models.find(model => model.selected))?.efforts ?? []);
     let expertPrompt = $state('');
     let expertTools = $state<string[]>([]);
     let expertSubagentCallable = $state(true);
     let searchQuery = $state('');
     let selectedTemplateId = $state('');
+
+    const EXECUTION_BACKEND_LABELS: Record<string, string> = {
+        nola: 'Nola',
+        codex: 'Codex CLI',
+        claude_code: 'Claude Code',
+        antigravity: 'Antigravity',
+        opencode: 'OpenCode',
+    };
+
+    function formatExecutionBackend(backend?: string): string {
+        if (!backend) return '';
+        return EXECUTION_BACKEND_LABELS[backend] ?? backend;
+    }
 
     function expertFormSnapshot() {
         return JSON.stringify([
@@ -85,6 +101,9 @@
             expertRole,
             expertDescription,
             expertModel,
+            expertExecutionBackend,
+            expertWorkspaceMode,
+            expertVerifyCmd,
             expertPrompt,
             expertTools,
             expertSubagentCallable,
@@ -172,6 +191,9 @@
         expertRole = 'specialist';
         expertDescription = '';
         expertModel = '';
+        expertExecutionBackend = '';
+        expertWorkspaceMode = '';
+        expertVerifyCmd = '';
         expertPrompt = '';
         expertTools = [];
         expertSubagentCallable = true;
@@ -189,6 +211,9 @@
         expertRole = exp.role || 'specialist';
         expertDescription = exp.description || '';
         expertModel = exp.modelOverride || '';
+        expertExecutionBackend = exp.executionBackend || '';
+        expertWorkspaceMode = exp.defaultWorkspaceMode || '';
+        expertVerifyCmd = exp.defaultVerifyCmd || '';
         expertPrompt = exp.systemPrompt || '';
         expertTools = [...(exp.allowedTools ?? [])];
         expertSubagentCallable = exp.subagentCallable !== false;
@@ -243,6 +268,9 @@
                 description: expertDescription,
                 systemPrompt: expertPrompt,
                 modelOverride: expertModel.trim() ? expertModel.trim() : null,
+                executionBackend: expertExecutionBackend.trim() ? expertExecutionBackend.trim() : null,
+                defaultWorkspaceMode: expertWorkspaceMode || null,
+                defaultVerifyCmd: expertVerifyCmd.trim() ? expertVerifyCmd.trim() : null,
                 allowedTools: expertTools,
                 subagentCallable: expertSubagentCallable,
                 ...(editingExpert?.color ? { color: editingExpert.color } : {}),
@@ -392,6 +420,12 @@
                                     {:else if exp.subagentCallable !== false}
                                         <span class="attached-pill">{t($locale, 'rooms.subagentBadge')}</span>
                                     {/if}
+                                    {#if exp.executionBackend && exp.executionBackend !== 'nola'}
+                                        <span class="attached-pill">{formatExecutionBackend(exp.executionBackend)}</span>
+                                    {/if}
+                                    {#if exp.defaultWorkspaceMode === 'worktree'}
+                                        <span class="member-chip">{t($locale, 'rooms.workspaceModeWorktree')}</span>
+                                    {/if}
                                     {#if exp.allowedTools?.length}
                                         {#each exp.allowedTools as toolId (toolId)}
                                             <span class="member-chip" title={toolId}>{localizedToolName($locale, toolId)}</span>
@@ -474,6 +508,33 @@
                         </select>
                     </label>
                 {/if}
+                <label class="field">
+                    <span>{t($locale, 'rooms.executionBackend')}</span>
+                    <select bind:value={expertExecutionBackend} disabled={saving}>
+                        <option value="">{t($locale, 'rooms.executionBackendNola')}</option>
+                        <option value="codex">Codex CLI</option>
+                        <option value="claude_code">Claude Code</option>
+                        <option value="antigravity">Antigravity</option>
+                        <option value="opencode">OpenCode</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>{t($locale, 'rooms.workspaceMode')}</span>
+                    <select bind:value={expertWorkspaceMode} disabled={saving}>
+                        <option value="">{t($locale, 'rooms.workspaceModeInherit')}</option>
+                        <option value="worktree">{t($locale, 'rooms.workspaceModeWorktree')}</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>{t($locale, 'rooms.verifyCmd')}</span>
+                    <input
+                        type="text"
+                        bind:value={expertVerifyCmd}
+                        placeholder={t($locale, 'rooms.verifyCmdPlaceholder')}
+                        maxlength="240"
+                        disabled={saving}
+                    />
+                </label>
                 <label class="field">
                     <span>{t($locale, 'rooms.rolePrompt')}</span>
                     <textarea rows="5" bind:value={expertPrompt} disabled={saving}></textarea>

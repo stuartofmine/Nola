@@ -237,6 +237,10 @@ pub fn load_conversation_background_tasks(
             updated_at_ms,
         });
     }
+    tasks.extend(crate::orchestrator::list_background_task_summaries(
+        store,
+        conversation_id,
+    ));
     tasks.sort_by(|a, b| {
         let a_running = a.status == "running";
         let b_running = b.status == "running";

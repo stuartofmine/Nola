@@ -74,6 +74,19 @@ impl ModulesSuite {
                     }
                 }
             }
+            for (snake_key, camel_key) in [
+                ("execution_backend", "executionBackend"),
+                ("default_workspace_mode", "defaultWorkspaceMode"),
+                ("default_verify_cmd", "defaultVerifyCmd"),
+            ] {
+                if let Some(value) = field(snake_key).or_else(|| field(camel_key)) {
+                    if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        object.insert(snake_key.into(), json!(text));
+                    } else {
+                        object.remove(snake_key);
+                    }
+                }
+            }
 
             let old_defaults = object.remove("defaults").unwrap_or_else(|| json!({}));
             let incoming = field("defaults").and_then(Value::as_object);
@@ -978,6 +991,9 @@ mod tests {
                 system_prompt: String::new(),
                 model_override: None,
                 allowed_tools: vec![],
+                execution_backend: None,
+                default_workspace_mode: None,
+                default_verify_cmd: None,
                 updated_at_ms: 0,
             },
             ExpertPeer {
@@ -987,6 +1003,9 @@ mod tests {
                 system_prompt: String::new(),
                 model_override: None,
                 allowed_tools: vec![],
+                execution_backend: None,
+                default_workspace_mode: None,
+                default_verify_cmd: None,
                 updated_at_ms: 0,
             },
         ];
@@ -1021,6 +1040,9 @@ mod tests {
                         system_prompt: format!("Act as {name}"),
                         model_override: None,
                         allowed_tools: vec![],
+                        execution_backend: None,
+                        default_workspace_mode: None,
+                        default_verify_cmd: None,
                         updated_at_ms: now_ms(),
                     },
                 )

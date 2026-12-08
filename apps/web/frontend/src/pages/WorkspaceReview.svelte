@@ -4,7 +4,19 @@
     import { parseInitializationSession } from '../lib/chatInitialization';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import { parseWorkspaceReview, type WorkspaceReview } from '../lib/workspaceReview';
-    import { listV2WorkspaceCheckpoints, redoV2Workspace, undoV2Workspace, type V2WorkspaceCheckpoint } from '../lib/v2Chat';
+    import {
+        cancelOrchestrationRun,
+        discardOrchestrationWork,
+        fetchOrchestrationRuns,
+        fetchOrchestrationWorkDiff,
+        listV2WorkspaceCheckpoints,
+        mergeOrchestrationWork,
+        redoV2Workspace,
+        undoV2Workspace,
+        type OrchestrationRun,
+        type OrchestrationWorkDiff,
+        type V2WorkspaceCheckpoint,
+    } from '../lib/v2Chat';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
     import { locale, t } from '../lib/i18n';
     let {conversationId, hostId, onopen}: {conversationId?: string; hostId?: string; onopen?: () => void} = $props();
@@ -12,6 +24,11 @@
     const selected = $derived(conversationId ?? location.read().searchParams.get('conversation') ?? '');
     let review = $state<WorkspaceReview | null>(null), loading = $state(false), failed = $state(false);
     let checkpoints = $state<V2WorkspaceCheckpoint[]>([]);
+    let orchestrationRuns = $state<OrchestrationRun[]>([]);
+    let orchestrationBusyId = $state('');
+    let orchestrationError = $state('');
+    let orchestrationNotice = $state('');
+    let workDiffs = $state<Record<string, OrchestrationWorkDiff | 'loading'>>({});
     let checkpointBusy = $state(false), checkpointNotice = $state(''), checkpointError = $state('');
     let mounted = $state(false);
     let request: AbortController | null = null;
@@ -20,17 +37,20 @@
         request?.abort(); const controller = new AbortController(); request = controller;
         const id = selected, host = hostId, epoch = ++sequence;
         const current = () => mounted && !controller.signal.aborted && epoch === sequence && id === selected && host === hostId;
-        review = null; loading = true; failed = false; checkpointNotice = ''; checkpointError = '';
+        review = null; loading = true; failed = false; checkpointNotice = ''; checkpointError = ''; orchestrationError = ''; orchestrationNotice = '';
         try {
-            if (!id) { checkpoints = []; loading = false; return; }
+            if (!id) { checkpoints = []; orchestrationRuns = []; loading = false; return; }
             const ownerHost = host || parseInitializationSession(await api('/api/web/session', {signal: controller.signal})).hostId;
-            const [reviewResult, cpResult] = await Promise.allSettled([
+            const [reviewResult, cpResult, orchResult] = await Promise.allSettled([
                 api(`/api/chat/conversations/${encodeURIComponent(id)}/workspace-review`, {signal: controller.signal}),
                 listV2WorkspaceCheckpoints(id, controller.signal),
+                fetchOrchestrationRuns(id, controller.signal),
             ]);
             if (!current()) return;
             if (cpResult.status === 'fulfilled') checkpoints = cpResult.value;
             else checkpoints = [];
+            if (orchResult.status === 'fulfilled') orchestrationRuns = orchResult.value;
+            else orchestrationRuns = [];
             if (reviewResult.status === 'fulfilled') review = parseWorkspaceReview(reviewResult.value, ownerHost, id);
             else failed = true;
         } catch { if (current()) failed = true; }
@@ -54,6 +74,56 @@
             if (mounted && id === selected) checkpointError = errorMessage(cause);
         } finally {
             if (mounted) checkpointBusy = false;
+        }
+    }
+    async function toggleWorkDiff(workId: string) {
+        if (workDiffs[workId]) {
+            const next = { ...workDiffs };
+            delete next[workId];
+            workDiffs = next;
+            return;
+        }
+        workDiffs = { ...workDiffs, [workId]: 'loading' };
+        try {
+            const diff = await fetchOrchestrationWorkDiff(workId);
+            if (!mounted) return;
+            workDiffs = { ...workDiffs, [workId]: diff };
+        } catch (cause) {
+            if (!mounted) return;
+            workDiffs = { ...workDiffs, [workId]: { ok: false, work_id: workId, error: errorMessage(cause) } };
+        }
+    }
+    async function runOrchestrationAction(kind: 'merge' | 'discard' | 'cancel', targetId: string) {
+        if (orchestrationBusyId) return;
+        orchestrationBusyId = targetId;
+        orchestrationError = '';
+        orchestrationNotice = '';
+        try {
+            const res =
+                kind === 'merge'
+                    ? await mergeOrchestrationWork(targetId)
+                    : kind === 'discard'
+                      ? await discardOrchestrationWork(targetId)
+                      : await cancelOrchestrationRun(targetId);
+            if (!mounted) return;
+            if (res.ok === false) {
+                orchestrationError = res.error || t($locale, 'chatInspector.reviewUnavailable');
+            } else {
+                const notice = t(
+                    $locale,
+                    kind === 'merge'
+                        ? 'chatInspector.orchestrationMerged'
+                        : kind === 'discard'
+                          ? 'chatInspector.orchestrationDiscarded'
+                          : 'chatInspector.orchestrationCancelled',
+                );
+                await load();
+                if (mounted) orchestrationNotice = notice;
+            }
+        } catch (cause) {
+            if (mounted) orchestrationError = errorMessage(cause);
+        } finally {
+            if (mounted) orchestrationBusyId = '';
         }
     }
     onMount(() => { mounted = true; return () => { mounted = false; ++sequence; request?.abort(); }; });
@@ -152,6 +222,89 @@
     <div class="worktrees-card">
         <WorkspaceWorktreesPanel onchanged={() => void load()} />
     </div>
+    {#if orchestrationRuns.length}
+        <section class="orchestration-card" aria-label={t($locale, 'chatInspector.orchestrationTitle')}>
+            <div class="checkpoints-head">
+                <div class="checkpoints-title">
+                    <h3>{t($locale, 'chatInspector.orchestrationTitle')}</h3>
+                    <span class="badge">{orchestrationRuns.length}</span>
+                </div>
+            </div>
+            {#if orchestrationNotice}<p role="status" class="muted">{orchestrationNotice}</p>{/if}
+            {#if orchestrationError}<p role="alert" class="error">{orchestrationError}</p>{/if}
+            {#each orchestrationRuns as run (run.id)}
+                <div class="orch-run">
+                    <div class="orch-run-head">
+                        <div class="orch-run-title">
+                            <strong>{run.title}</strong>
+                            <span class="badge">{run.status}</span>
+                        </div>
+                        {#if run.status === 'running' || run.status === 'queued'}
+                            <button
+                                type="button"
+                                disabled={!!orchestrationBusyId}
+                                onclick={() => void runOrchestrationAction('cancel', run.id)}
+                            >
+                                {t($locale, 'chatInspector.orchestrationCancel')}
+                            </button>
+                        {/if}
+                    </div>
+                    <ul class="orch-items">
+                        {#each run.work_items as item (item.id)}
+                            {@const diffEntry = workDiffs[item.id]}
+                            <li class="orch-item">
+                                <div class="orch-item-row">
+                                    <div class="orch-item-meta">
+                                        <span class="orch-item-title">{item.title}</span>
+                                        <span class="badge">{item.role === 'expert' ? (item.expert_name || t($locale, 'chatInspector.orchestrationExpert')) : t($locale, 'chatInspector.orchestrationSubagent')}</span>
+                                        <span class="badge">{item.backend}</span>
+                                        <span class="badge">{item.status}</span>
+                                        {#if item.branch}<code class="orch-branch">{item.branch}</code>{/if}
+                                    </div>
+                                    <div class="actions">
+                                        {#if item.branch}
+                                            <button type="button" onclick={() => void toggleWorkDiff(item.id)}>
+                                                {diffEntry ? t($locale, 'chatInspector.orchestrationHideDiff') : t($locale, 'chatInspector.orchestrationDiff')}
+                                            </button>
+                                        {/if}
+                                        {#if item.status === 'ready_to_merge'}
+                                            <button
+                                                type="button"
+                                                disabled={!!orchestrationBusyId}
+                                                onclick={() => void runOrchestrationAction('merge', item.id)}
+                                            >
+                                                {t($locale, 'chatInspector.orchestrationMerge')}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={!!orchestrationBusyId}
+                                                onclick={() => void runOrchestrationAction('discard', item.id)}
+                                            >
+                                                {t($locale, 'chatInspector.orchestrationDiscard')}
+                                            </button>
+                                        {/if}
+                                    </div>
+                                </div>
+                                {#if item.error}<p role="alert" class="error">{item.error}</p>{/if}
+                                {#if diffEntry === 'loading'}
+                                    <p role="status" class="muted">{t($locale, 'chatPage.loading')}</p>
+                                {:else if diffEntry}
+                                    {#if diffEntry.error}
+                                        <p role="alert" class="error">{diffEntry.error}</p>
+                                    {:else if diffEntry.diff}
+                                        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
+                                        <pre tabindex="0" role="region" aria-label={item.title}>{diffEntry.diff}</pre>
+                                    {:else}
+                                        <p class="muted">{t($locale, 'chatInspector.noChanges')}</p>
+                                    {/if}
+                                {/if}
+                            </li>
+                        {/each}
+                    </ul>
+                </div>
+            {/each}
+        </section>
+    {/if}
 {/snippet}
 <section class="workspace-review" class:embedded-review={!!onopen} aria-label={t($locale, 'chatInspector.review')}>
     {#if onopen}
@@ -191,4 +344,15 @@
     .checkpoint-label { flex: 1 1 auto; }
     .checkpoint-summary { font-size: .75rem; color: var(--muted); }
     .worktrees-card { margin-top: 16px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .orchestration-card { margin-top: 16px; display: grid; gap: 12px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .orch-run { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .orch-run:first-of-type { border-top: none; padding-top: 0; }
+    .orch-run-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .orch-run-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .orch-items { display: grid; gap: 6px; }
+    .orch-item { display: grid; gap: 8px; align-items: stretch; }
+    .orch-item-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+    .orch-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+    .orch-item-title { font-weight: 500; }
+    .orch-branch { font-size: .75rem; color: var(--muted); }
 </style>
