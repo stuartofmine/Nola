@@ -231,11 +231,19 @@ export interface V2RoleTemplate {
     suggestedTools?: string[];
 }
 
+export interface V2ExecutionBackendOption {
+    id: string;
+    displayName: string;
+    kind: 'builtin' | 'external_cli';
+    installed: boolean;
+}
+
 export interface V2AgentRoomsDirectory {
     hostId: string;
     rooms: V2AgentRoom[];
     experts: V2Expert[];
     roleTemplates: V2RoleTemplate[];
+    executionBackends?: V2ExecutionBackendOption[];
 }
 
 export interface V2ExpertReply {
@@ -1693,7 +1701,21 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
             };
         })
         .filter(t => t.id);
-    return { hostId, rooms, experts, roleTemplates };
+    const rawBackends = Array.isArray(res.executionBackends)
+        ? res.executionBackends
+        : Array.isArray(res.execution_backends)
+          ? res.execution_backends
+          : [];
+    const executionBackends: V2ExecutionBackendOption[] = rawBackends
+        .filter((b): b is Record<string, unknown> => !!b && typeof b === 'object')
+        .map(b => ({
+            id: String(b.id ?? ''),
+            displayName: String(b.display_name ?? b.displayName ?? b.id ?? ''),
+            kind: (b.kind === 'builtin' ? 'builtin' : 'external_cli') as 'builtin' | 'external_cli',
+            installed: b.installed !== false,
+        }))
+        .filter(b => b.id);
+    return { hostId, rooms, experts, roleTemplates, executionBackends };
 }
 
 export async function upsertV2Expert(
