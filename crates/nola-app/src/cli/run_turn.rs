@@ -723,6 +723,7 @@ pub(super) fn execute_agent_turn(
     } else {
         let mut r = ToolRegistry::with_builtin_tools();
         suite.register_tools(&mut r);
+        crate::orchestrator::tools::register_orchestration_tools(&mut r, store.clone());
         r
     };
 
