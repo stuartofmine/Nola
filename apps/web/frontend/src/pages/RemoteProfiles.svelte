@@ -54,6 +54,7 @@
     let credentialGenerations = $state<Record<string, number>>({});
     let pendingCredentials = $state<Record<string, string>>({});
     let expandedEndpoints = $state<Record<string, boolean>>({});
+    let endpointQuery = $state('');
     let discoveryNotice = $state('');
     let discoveryError = $state('');
     let dialog: HTMLDialogElement;
@@ -68,6 +69,15 @@
         draftCatalog = copyRemoteCatalog(incoming);
     });
     const groups = $derived(groupedProfiles(draftCatalog));
+    const filteredGroups = $derived.by(() => {
+        const q = endpointQuery.trim().toLowerCase();
+        if (!q) return groups;
+        return groups.filter(group =>
+            (group.endpoint.name || '').toLowerCase().includes(q)
+            || (group.endpoint.baseURL || '').toLowerCase().includes(q)
+            || group.models.some(m => (m.displayName || m.modelName || '').toLowerCase().includes(q)),
+        );
+    });
     const primaryModelId = $derived(primaryChatModelId(draftCatalog));
     const editableGroups = $derived(groups.filter(group => group.models.some(model => model.provider === 'openai-compatible')));
     const thinkingOptions = $derived(reasoningOptions(thinking, editing?.endpoint.wireProtocol ?? '', Number(draft.maxOutputTokens ?? 16384)));
@@ -284,17 +294,33 @@
 </div>
 {/if}
 {#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}<div class="empty-catalog-card"><p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p></div>{/if}
-{#if draftCatalog.length}<p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>{/if}
+{#if draftCatalog.length}
+<div class="endpoints-filter-row">
+    <p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>
+    <input type="search" class="endpoint-search" bind:value={endpointQuery} placeholder={t($locale, 'connections.search')} aria-label={t($locale, 'connections.search')} />
+</div>
+{/if}
 <div class="groups">
-    {#each groups as group (group.endpoint.id)}
+    {#each filteredGroups as group (group.endpoint.id)}
         {@const credentialsBlocked = catalogDirty || !savedCatalog.some(model => model.endpoint.id === group.endpoint.id)}
+        {@const enabledCount = group.models.filter(m => m.enabled).length}
         <details
-            class="endpoint-card"
-            open={groups.length === 1 || Boolean(expandedEndpoints[group.endpoint.id])}
+            class="endpoint-card mac-endpoint-card"
+            open={filteredGroups.length === 1 || Boolean(expandedEndpoints[group.endpoint.id])}
             ontoggle={e => {
                 expandedEndpoints = { ...expandedEndpoints, [group.endpoint.id]: e.currentTarget.open };
             }}
-        ><summary class="endpoint-summary"><strong>{group.endpoint.name || group.endpoint.baseURL}</strong><span class="muted">{group.models.length} · {protocolTitle(group.endpoint.wireProtocol)}</span></summary>
+        ><summary class="endpoint-summary mac-endpoint-summary">
+            <span class="endpoint-monogram" aria-hidden="true">{(group.endpoint.name || group.endpoint.baseURL || 'A').slice(0, 1).toUpperCase()}</span>
+            <span class="endpoint-summary-copy">
+                <strong>{group.endpoint.name || group.endpoint.baseURL}</strong>
+                {#if group.endpoint.baseURL}<small class="muted">{group.endpoint.baseURL}</small>{/if}
+            </span>
+            <span class="endpoint-summary-meta">
+                <span class="endpoint-pill">{protocolTitle(group.endpoint.wireProtocol)}</span>
+                <span class="endpoint-pill" class:active={group.endpoint.enabled && enabledCount > 0}>{enabledCount}/{group.models.length}</span>
+            </span>
+        </summary>
             <header class="row between endpoint-head">
                 <div class="identity"><h2>{group.endpoint.name || group.endpoint.baseURL}</h2><p class="muted endpoint" title={group.endpoint.baseURL}>{group.endpoint.baseURL}</p><p class="muted">{protocolTitle(group.endpoint.wireProtocol || 'chat_completions')}</p></div>
                 {#if group.models.some(model => model.provider === 'openai-compatible')}
@@ -587,5 +613,19 @@
     .efforts input { width:auto }
     .execution-capabilities { display:grid;gap:0; }
     .execution-capabilities label { justify-content:space-between;flex-direction:row-reverse;min-height:48px;padding:12px 0;border-bottom:1px solid var(--border); }
+    .endpoints-filter-row { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px }
+    .endpoints-filter-row .routing-policy { margin:0 }
+    .endpoint-search { width:min(280px, 100%);min-height:38px;border-radius:999px;padding:6px 14px }
+    .groups { display:grid;gap:12px }
+    .mac-endpoint-card { border:1px solid var(--glass-rim);border-radius:var(--radius-card);background:var(--surface);padding:4px 18px;transition:border-color .15s ease }
+    .mac-endpoint-card[open] { padding-bottom:16px }
+    .mac-endpoint-summary { display:flex;align-items:center;gap:14px;padding:12px 0;min-height:60px }
+    .endpoint-monogram { width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-weight:700;font-size:.9375rem;background:color-mix(in srgb, var(--accent) 12%, transparent);color:var(--accent);flex:none }
+    .endpoint-summary-copy { display:grid;gap:2px;min-width:0;flex:1 }
+    .endpoint-summary-copy strong { font-size:.9375rem }
+    .endpoint-summary-copy small { font-size:.75rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
+    .endpoint-summary-meta { display:inline-flex;align-items:center;gap:6px;flex:none }
+    .endpoint-pill { padding:2px 9px;border-radius:999px;border:1px solid var(--glass-rim);background:var(--canvas);color:var(--muted);font-size:11.5px;font-weight:500;white-space:nowrap }
+    .endpoint-pill.active { border-color:color-mix(in srgb, var(--accent) 35%, transparent);background:color-mix(in srgb, var(--accent) 10%, transparent);color:var(--accent);font-weight:600 }
     @media (max-width:760px) { dialog { padding:20px 16px; } .endpoint-summary { align-items:start; } .endpoint-summary > span { flex:0 1 110px;text-align:end; } }
 </style>

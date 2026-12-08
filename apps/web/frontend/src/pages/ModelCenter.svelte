@@ -24,10 +24,30 @@
         type EngineStatus, type LocalEngine, type ModelDownload, type ModelSource
     } from '../lib/modelAcquisition';
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
-    import { getV2ExecutionBackendsUsage, type V2ExecutionBackendUsageItem } from '../lib/v2Chat';
+    import { getV2ExecutionBackendsUsage, listV2ModelChoices, type V2ExecutionBackendUsageItem, type V2ModelChoice } from '../lib/v2Chat';
     let confirmation: ConfirmationHandle;
     let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>([]);
     let externalAgentUsageLoading = $state(false);
+    let modelChoices = $state<V2ModelChoice[]>([]);
+    let defaultModelSaving = $state(false);
+    const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
+    async function loadModelChoices() {
+        try {
+            modelChoices = await listV2ModelChoices();
+        } catch { /* Non-fatal when offline. */ }
+    }
+    async function selectDefaultChatModel(modelId: string) {
+        if (!modelId || defaultModelSaving) return;
+        defaultModelSaving = true;
+        try {
+            await api('/api/chat/default-model', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }).catch(async () => {
+                await api('/api/v2/models/select', { method: 'POST', body: JSON.stringify({ model_id: modelId }) });
+            });
+            await loadModelChoices();
+            window.dispatchEvent(new CustomEvent('nola:models-updated'));
+        } catch { /* Keep current selection on failure. */ }
+        finally { defaultModelSaving = false; }
+    }
     async function loadExternalAgentUsage(force = false) {
         if (externalAgentUsageLoading) return;
         externalAgentUsageLoading = true;
@@ -44,13 +64,19 @@
     type Model = { id: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: { status: string; downloadedBytes: number; totalBytes: number; error?: string } };
     type Catalog = { acquisition?: ModelDownload | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
     const initialParameters = untrack(() => pageLocation.read().searchParams);
-    let tab = $state<'local' | 'api'>(initialParameters.get('tab') === 'local' ||
-        (!initialParameters.has('tab') && initialParameters.has('configure')) ? 'local' : 'api');
+    let tab = $state<'local' | 'api' | 'external'>(
+        initialParameters.get('tab') === 'local' || (!initialParameters.has('tab') && initialParameters.has('configure'))
+            ? 'local'
+            : initialParameters.get('tab') === 'external'
+              ? 'external'
+              : 'api',
+    );
     let localPageOpened = $state(false);
     let apiPageOpened = $state(false);
     $effect(() => {
         if (tab === 'local') localPageOpened = true;
-        else apiPageOpened = true;
+        else if (tab === 'api') apiPageOpened = true;
+        else if (tab === 'external' && !externalAgentUsage.length) void loadExternalAgentUsage(false);
     });
     let engine = $state<LocalEngine>('llama.cpp');
     let source = $state<ModelSource>(defaultModelSource());
@@ -149,17 +175,17 @@
         void refresh();
     }
     function resume() { if (!disposed && pageLocation.active() && !document.hidden && tab === 'local' && !busy) void refresh(); }
-    function selectTab(value: 'local' | 'api') {
+    function selectTab(value: 'local' | 'api' | 'external') {
         if (value === tab) return;
         linkedModelId = '';
         tab = value;
-        if (value === 'local') requestedEndpointName = '';
+        if (value !== 'api') requestedEndpointName = '';
         const url = pageLocation.read();
         url.searchParams.set('tab', value);
         url.searchParams.delete('configure');
         pageLocation.replace(url);
         clearTimeout(timer);
-        if (tab === 'api' && !busy) catalogReads.cancel();
+        if (tab !== 'local' && !busy) catalogReads.cancel();
         else resume();
     }
     function visibilityChanged() {
@@ -183,7 +209,13 @@
             if (!disposed && (runtime.backend || runtime.architecture))
                 desktopRuntime = friendlyRuntimeLabel(runtime.backend || '', runtime.architecture || '', $locale);
         }).catch(() => {});
-        return () => { disposed = true; clearTimeout(timer); catalogReads.cancel(); };
+        void loadModelChoices();
+        const onModelsUpdated = () => { void loadModelChoices(); };
+        window.addEventListener('nola:models-updated', onModelsUpdated);
+        return () => {
+            window.removeEventListener('nola:models-updated', onModelsUpdated);
+            disposed = true; clearTimeout(timer); catalogReads.cancel();
+        };
     });
     async function changeModel(model: Model, change: () => Promise<void>) {
         if (busy || disposed) return;
@@ -276,16 +308,53 @@
 <svelte:document onvisibilitychange={visibilityChanged} />
 <ConfirmationDialog bind:this={confirmation} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, 'models.title')} — Nola</title>{/if}</svelte:head>
-<header class="page-header models-header"><div><h1>{t($locale, 'models.title')}</h1><p class="muted">{t($locale, 'models.subtitle')}</p></div><a class="button" href="/model-test">{t($locale, 'modelTest.title')}…</a></header>
+<header class="page-header models-header">
+    <div>
+        <h1>{t($locale, 'models.title')}</h1>
+        <p class="muted">{t($locale, 'models.subtitle')}</p>
+    </div>
+    <div class="models-header-actions">
+        {#if modelChoices.length}
+            <label class="default-model-picker">
+                <span class="muted">{t($locale, 'settings.providers.selected')}</span>
+                <select
+                    value={activeDefaultModel?.id ?? ''}
+                    disabled={defaultModelSaving}
+                    onchange={e => void selectDefaultChatModel(e.currentTarget.value)}
+                >
+                    {#each modelChoices as choice (choice.id)}
+                        <option value={choice.id}>{choice.displayName}</option>
+                    {/each}
+                </select>
+            </label>
+        {/if}
+        <a class="button" href="/model-test">{t($locale, 'modelTest.title')}…</a>
+    </div>
+</header>
 <div class="content models-content">
     <div class="models-toolbar">
         <div class="tabs" role="tablist" aria-label={t($locale, 'models.type')}>
-            {#each ['api', 'local'] as value}
-                <button type="button" id="tab-{value}" role="tab" aria-controls="panel-{value}" aria-selected={tab === value} tabindex={tab === value ? 0 : -1} onclick={() => selectTab(value as 'local' | 'api')} onkeydown={tabKey}>{t($locale, value === 'local' ? 'models.local' : 'models.api')}</button>
+            {#each ['api', 'local', 'external'] as value}
+                <button
+                    type="button"
+                    id="tab-{value}"
+                    role="tab"
+                    aria-controls="panel-{value}"
+                    aria-selected={tab === value}
+                    tabindex={tab === value ? 0 : -1}
+                    onclick={() => selectTab(value as 'local' | 'api' | 'external')}
+                    onkeydown={tabKey}
+                >
+                    {t($locale, value === 'local' ? 'models.local' : value === 'external' ? 'chatInspector.attributionExternalAgent' : 'models.api')}
+                </button>
             {/each}
         </div>
         {#if tab === 'api'}
             <button type="button" class="primary" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
+        {:else if tab === 'external'}
+            <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
+                {t($locale, 'models.reload')}
+            </button>
         {/if}
     </div>
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
@@ -362,32 +431,34 @@
     <div id="panel-api" role="tabpanel" aria-labelledby="tab-api" hidden={tab !== 'api'}>
         {#if apiPageOpened}
             <ApiModels bind:requestedEndpointName openProfileId={tab === 'api' ? linkedModelId : ''} />
-            <section class="card external-agents-usage-card" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
-                <div class="section-heading">
-                    <h2>{t($locale, 'chatInspector.attributionExternalAgent')}</h2>
-                    <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
-                        {t($locale, 'models.reload')}
-                    </button>
-                </div>
-                {#if externalAgentUsage.length > 0}
-                    <div class="external-agents-usage-grid">
-                        {#each externalAgentUsage as item (item.id)}
-                            <div class="external-agent-usage-row">
-                                <div class="external-agent-usage-head">
-                                    <strong>{item.display_name}</strong>
-                                    <span class="muted">{item.usage_quota?.summary ?? (item.available ? 'Local CLI' : '—')}</span>
-                                </div>
-                                {#if typeof item.usage_quota?.remaining_percent === 'number'}
-                                    <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={item.usage_quota.remaining_percent} aria-valuemin="0" aria-valuemax="100">
-                                        <span style:width={`${Math.max(0, Math.min(100, item.usage_quota.remaining_percent))}%`}></span>
-                                    </div>
-                                {/if}
-                            </div>
-                        {/each}
-                    </div>
-                {/if}
-            </section>
         {/if}
+    </div>
+    <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
+        <section class="external-agents-grid" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
+            {#if externalAgentUsageLoading && !externalAgentUsage.length}
+                <p class="muted" role="status">{t($locale, 'models.loading')}</p>
+            {:else}
+                {#each externalAgentUsage as item (item.id)}
+                    <article class="external-agent-card">
+                        <div class="external-agent-card-head">
+                            <span class="agent-monogram" aria-hidden="true">{(item.display_name || item.id).slice(0, 1).toUpperCase()}</span>
+                            <div class="external-agent-identity">
+                                <strong>{item.display_name}</strong>
+                                <span class="muted">{item.usage_quota?.summary ?? (item.available ? 'Local CLI' : '—')}</span>
+                            </div>
+                            <span class="status-pill" data-running={item.available || undefined}>
+                                {t($locale, item.available ? 'rooms.roomActive' : 'rooms.inactive')}
+                            </span>
+                        </div>
+                        {#if typeof item.usage_quota?.remaining_percent === 'number'}
+                            <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={item.usage_quota.remaining_percent} aria-valuemin="0" aria-valuemax="100">
+                                <span style:width={`${Math.max(0, Math.min(100, item.usage_quota.remaining_percent))}%`}></span>
+                            </div>
+                        {/if}
+                    </article>
+                {/each}
+            {/if}
+        </section>
     </div>
 </div>
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
@@ -471,11 +542,18 @@
     dialog { max-width: 720px; padding: 32px; }
     dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
-    .external-agents-usage-card { margin-top: 20px; display: grid; gap: 12px; }
-    .external-agents-usage-grid { display: grid; gap: 10px; }
-    .external-agent-usage-row { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--surface) 72%, transparent); border: 1px solid var(--border); }
-    .external-agent-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-    .external-agent-usage-bar { height: 5px; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+    .models-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .default-model-picker { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
+    .default-model-picker span { white-space: nowrap; }
+    .default-model-picker select { border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
+    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+    .external-agent-card { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .external-agent-card-head { display: flex; align-items: center; gap: 12px; }
+    .agent-monogram { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: .9375rem; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); flex: none; }
+    .external-agent-identity { display: grid; gap: 2px; min-width: 0; flex: 1; }
+    .external-agent-identity strong { font-size: .9375rem; }
+    .external-agent-identity span { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-usage-bar { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
     .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
