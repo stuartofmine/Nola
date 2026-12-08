@@ -888,10 +888,9 @@ private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
 
     private func legacyGlassBody(_ content: Content) -> some View {
         let rimGradient = LinearGradient(
-            colors: [
-                colorScheme == .dark ? Color.white.opacity(0.26) : Color.white.opacity(0.88),
-                colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.08)
-            ],
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(0.11), Color.white.opacity(0.11)]
+                : [Color.white.opacity(0.88), Color.black.opacity(0.08)],
             startPoint: .top,
             endPoint: .bottom
         )
