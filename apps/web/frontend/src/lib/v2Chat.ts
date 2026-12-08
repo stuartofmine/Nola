@@ -3057,6 +3057,14 @@ export function extractPendingInteractionsFromSnapshot(
     return { permissions, questions };
 }
 
+export interface V2ExecutionBackendUsageBucket {
+    id: string;
+    group: string;
+    window: string;
+    remaining_percent: number;
+    reset_time?: string | null;
+}
+
 export interface V2ExecutionBackendUsageQuota {
     available: boolean;
     source?: string;
@@ -3071,6 +3079,7 @@ export interface V2ExecutionBackendUsageQuota {
     unlimited?: boolean;
     credits_balance?: string | null;
     summary?: string | null;
+    buckets?: V2ExecutionBackendUsageBucket[];
     error?: string | null;
 }
 

@@ -30,6 +30,30 @@
     let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>([]);
     let externalAgentUsageLoading = $state(false);
     let copiedInstallId = $state<string | null>(null);
+    let expandedExternalAgentIds = $state<Record<string, boolean>>({});
+    function toggleExternalAgentModels(agentId: string) {
+        expandedExternalAgentIds = {
+            ...expandedExternalAgentIds,
+            [agentId]: !expandedExternalAgentIds[agentId],
+        };
+    }
+    function externalAgentTone(id: string): string {
+        if (id === 'codex') return '#0d9488';
+        if (id === 'claude_code') return '#c96442';
+        if (id === 'antigravity') return '#4f46e5';
+        if (id === 'opencode') return '#6366f1';
+        return '#0d9488';
+    }
+    function quotaFillTone(remaining: number, fallback: string): string {
+        if (remaining <= 15) return '#dc2626';
+        if (remaining <= 35) return '#d97706';
+        return fallback;
+    }
+    function formatContextK(tokens?: number | null): string {
+        if (!tokens || tokens <= 0) return '';
+        if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
+        return `${Math.round(tokens / 1000)}k`;
+    }
     async function copyInstallCommand(agentId: string, command: string) {
         if (await copyTextToClipboard(command)) {
             copiedInstallId = agentId;
@@ -444,10 +468,31 @@
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
         <section class="external-agents-grid" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
             {#if externalAgentUsageLoading && !externalAgentUsage.length}
-                <p class="muted" role="status">{t($locale, 'models.loading')}</p>
+                {#each [0, 1, 2, 3] as idx (idx)}
+                    <article class="external-agent-card skeleton-card" style:--stagger={idx} aria-hidden="true">
+                        <div class="external-agent-card-head">
+                            <span class="agent-monogram skeleton-block"></span>
+                            <div class="external-agent-identity">
+                                <span class="skeleton-line wide"></span>
+                                <span class="skeleton-line narrow"></span>
+                            </div>
+                        </div>
+                        <div class="skeleton-bar"></div>
+                    </article>
+                {/each}
             {:else}
-                {#each externalAgentUsage as item (item.id)}
-                    <article class="external-agent-card">
+                {#each externalAgentUsage as item, idx (item.id)}
+                    {@const tone = externalAgentTone(item.id)}
+                    {@const activeModel = item.models?.find(m => m.id === item.default_model_id) ?? item.models?.find(m => m.is_default)}
+                    {@const efforts = activeModel?.reasoning_efforts ?? item.models?.[0]?.reasoning_efforts ?? []}
+                    {@const activeEffort = item.default_reasoning_effort || activeModel?.default_reasoning_effort || ''}
+                    {@const isExpanded = !!expandedExternalAgentIds[item.id]}
+                    <article
+                        class="external-agent-card"
+                        data-available={item.available || undefined}
+                        style:--agent-tone={tone}
+                        style:--stagger={idx}
+                    >
                         <div class="external-agent-card-head">
                             <span class="agent-monogram" aria-hidden="true">{(item.display_name || item.id).slice(0, 1).toUpperCase()}</span>
                             <div class="external-agent-identity">
@@ -459,36 +504,98 @@
                                 </div>
                                 <span class="muted">{item.usage_quota?.summary ?? (item.available ? 'Local CLI' : '—')}</span>
                             </div>
-                            <span class="status-pill" data-running={item.available || undefined}>
+                            <span class="status-pill agent-status-pill" data-running={item.available || undefined}>
+                                {#if item.available}<span class="live-dot" aria-hidden="true"></span>{/if}
                                 {t($locale, item.available ? 'rooms.roomActive' : 'rooms.inactive')}
                             </span>
                         </div>
+
                         {#if typeof item.usage_quota?.remaining_percent === 'number'}
-                            <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={item.usage_quota.remaining_percent} aria-valuemin="0" aria-valuemax="100">
-                                <span style:width={`${Math.max(0, Math.min(100, item.usage_quota.remaining_percent))}%`}></span>
+                            {@const rem = Math.max(0, Math.min(100, item.usage_quota.remaining_percent))}
+                            <div class="external-quota-block">
+                                <div class="external-quota-header">
+                                    <span class="quota-percent tabular">{rem}%</span>
+                                    {#if item.usage_quota.buckets?.length}
+                                        <div class="quota-buckets">
+                                            {#each item.usage_quota.buckets.slice(0, 4) as bucket (bucket.id)}
+                                                <span class="bucket-pill tabular">{bucket.window} · {bucket.remaining_percent}%</span>
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                </div>
+                                <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={rem} aria-valuemin="0" aria-valuemax="100">
+                                    <span
+                                        style:width={`${rem}%`}
+                                        style:--quota-fill={quotaFillTone(rem, tone)}
+                                    ></span>
+                                </div>
                             </div>
                         {:else if !item.available && item.install_commands?.length}
                             {@const primaryInstall = item.install_commands[0]}
                             <div class="external-agent-install">
                                 <code>{primaryInstall.command}</code>
-                                <button type="button" class="secondary" onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}>
+                                <button
+                                    type="button"
+                                    class="secondary copy-pill"
+                                    data-copied={copiedInstallId === item.id || undefined}
+                                    onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}
+                                >
                                     {t($locale, copiedInstallId === item.id ? 'chat.copied' : 'chat.copy')}
                                 </button>
                             </div>
                         {/if}
-                        {#if item.available && (item.default_model_id || item.default_reasoning_effort || (item.models && item.models.length > 0))}
-                            {@const activeModel = item.models?.find(m => m.id === item.default_model_id)}
-                            <div class="external-agent-meta-pills">
-                                {#if activeModel?.display_name || item.default_model_id}
-                                    <span class="meta-pill">{activeModel?.display_name || item.default_model_id}</span>
-                                {/if}
-                                {#if item.default_reasoning_effort || activeModel?.default_reasoning_effort}
-                                    <span class="meta-pill">{item.default_reasoning_effort || activeModel?.default_reasoning_effort}</span>
-                                {/if}
+
+                        {#if item.available && (activeModel || item.default_model_id || efforts.length > 0 || (item.models && item.models.length > 0))}
+                            <div class="external-agent-footer">
+                                <div class="external-agent-meta-pills">
+                                    {#if activeModel?.display_name || item.default_model_id}
+                                        <span class="meta-pill primary-meta">{activeModel?.display_name || item.default_model_id}</span>
+                                    {/if}
+                                    {#if efforts.length > 0}
+                                        <div class="effort-strip" aria-label={t($locale, 'remote.execution.reasoning')}>
+                                            {#each efforts as level (level)}
+                                                <span
+                                                    class="effort-chip"
+                                                    data-active={activeEffort && level.toLowerCase() === activeEffort.toLowerCase() ? true : undefined}
+                                                >{level}</span>
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                </div>
                                 {#if item.models && item.models.length > 0}
-                                    <span class="meta-pill">{t($locale, 'models.title')} · {item.models.length}</span>
+                                    <button
+                                        type="button"
+                                        class="models-toggle-btn"
+                                        aria-expanded={isExpanded}
+                                        onclick={() => toggleExternalAgentModels(item.id)}
+                                    >
+                                        <span>{t($locale, 'models.title')} · {item.models.length}</span>
+                                        <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true">›</span>
+                                    </button>
                                 {/if}
                             </div>
+
+                            {#if item.models && item.models.length > 0}
+                                <div class="external-models-drawer" data-open={isExpanded || undefined}>
+                                    <div class="external-models-drawer-inner">
+                                        <ul class="external-models-list">
+                                            {#each item.models as modelItem (modelItem.id)}
+                                                <li data-default={modelItem.is_default || modelItem.id === item.default_model_id || undefined}>
+                                                    <div class="external-model-main">
+                                                        <strong>{modelItem.display_name}</strong>
+                                                        {#if formatContextK(modelItem.context_window)}
+                                                            <span class="ctx-pill tabular">{formatContextK(modelItem.context_window)}</span>
+                                                        {/if}
+                                                    </div>
+                                                    {#if modelItem.reasoning_efforts?.length}
+                                                        <span class="model-efforts-summary">{modelItem.reasoning_efforts.join(' · ')}</span>
+                                                    {/if}
+                                                </li>
+                                            {/each}
+                                        </ul>
+                                    </div>
+                                </div>
+                            {/if}
                         {/if}
                     </article>
                 {/each}
@@ -581,22 +688,261 @@
     .default-model-picker { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
     .default-model-picker span { white-space: nowrap; }
     .default-model-picker select { border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
-    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
-    .external-agent-card { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+    .external-agent-card {
+        display: grid;
+        gap: 14px;
+        padding: 18px 20px;
+        border: 1px solid var(--glass-rim);
+        border-top-color: var(--glass-border-top);
+        border-radius: var(--radius-card);
+        background:
+            radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%),
+            var(--surface);
+        box-shadow: var(--glass-inset-highlight);
+        animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation-delay: calc(var(--stagger, 0) * 45ms);
+        transition:
+            transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+            border-color 220ms ease,
+            box-shadow 220ms ease;
+    }
+    .external-agent-card:hover {
+        transform: translateY(-2px);
+        border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, var(--glass-rim));
+        box-shadow: var(--glass-inset-highlight), 0 10px 26px -16px color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent);
+    }
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; }
-    .agent-monogram { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; font-size: .9375rem; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); flex: none; }
-    .external-agent-identity { display: grid; gap: 2px; min-width: 0; flex: 1; }
+    .agent-monogram {
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 1rem;
+        background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent);
+        color: var(--agent-tone, #0d9488);
+        border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent);
+        flex: none;
+        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .external-agent-card:hover .agent-monogram { transform: scale(1.04); }
+    .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
     .external-agent-title-row { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-    .external-agent-identity strong { font-size: .9375rem; }
-    .external-agent-identity .version-pill { font-size: .75rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
+    .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; }
+    .external-agent-identity .version-pill {
+        font-size: .72rem;
+        font-family: var(--font-mono, ui-monospace, monospace);
+        color: var(--muted);
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--border) 45%, transparent);
+    }
     .external-agent-identity > span { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .external-agent-install { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--border) 35%, transparent); }
-    .external-agent-install code { flex: 1; min-width: 0; font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .external-agent-install button { flex: none; min-height: 26px; padding: 2px 10px; font-size: .75rem; }
-    .external-agent-usage-bar { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
-    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
-    .external-agent-meta-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-    .external-agent-meta-pills .meta-pill { font-size: .75rem; color: var(--muted); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
+    .agent-status-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+    .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: currentColor;
+        animation: livePulse 2.4s ease-in-out infinite;
+    }
+    .external-quota-block { display: grid; gap: 7px; }
+    .external-quota-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .quota-percent { font-size: .8125rem; font-weight: 600; color: var(--text); }
+    .quota-buckets { display: flex; flex-wrap: wrap; gap: 4px; }
+    .bucket-pill {
+        font-size: .7rem;
+        padding: 1px 7px;
+        border-radius: 999px;
+        color: var(--muted);
+        background: color-mix(in srgb, var(--border) 38%, transparent);
+    }
+    .external-agent-usage-bar {
+        height: 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--border) 65%, transparent);
+        overflow: hidden;
+    }
+    .external-agent-usage-bar > span {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(
+            90deg,
+            var(--quota-fill, var(--agent-tone, #0d9488)),
+            color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)
+        );
+        transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .external-agent-install {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 10px;
+        border-radius: 10px;
+        border: 1px dashed var(--border);
+        background: color-mix(in srgb, var(--border) 28%, transparent);
+    }
+    .external-agent-install code {
+        flex: 1;
+        min-width: 0;
+        font-size: .75rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .copy-pill {
+        flex: none;
+        min-height: 26px;
+        padding: 2px 10px;
+        font-size: .75rem;
+        transition: background-color 180ms ease, color 180ms ease, transform 140ms ease;
+    }
+    .copy-pill[data-copied] {
+        background: color-mix(in srgb, #0d9488 15%, transparent);
+        color: #0d9488;
+        border-color: color-mix(in srgb, #0d9488 35%, transparent);
+    }
+    .external-agent-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding-top: 8px;
+        border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+    }
+    .external-agent-meta-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+    .external-agent-meta-pills .meta-pill {
+        font-size: .75rem;
+        color: var(--muted);
+        padding: 2px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--glass-rim);
+        background: color-mix(in srgb, var(--border) 25%, transparent);
+    }
+    .external-agent-meta-pills .primary-meta {
+        color: var(--text);
+        font-weight: 500;
+        border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim));
+        background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent);
+    }
+    .effort-strip {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 2px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--border) 32%, transparent);
+    }
+    .effort-chip {
+        font-size: .6875rem;
+        padding: 1px 6px;
+        border-radius: 999px;
+        color: var(--muted);
+        transition: background-color 180ms ease, color 180ms ease;
+    }
+    .effort-chip[data-active] {
+        background: var(--surface);
+        color: var(--agent-tone, #0d9488);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .models-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 10px;
+        min-height: 26px;
+        font-size: .75rem;
+        color: var(--muted);
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background-color 180ms ease, color 180ms ease;
+    }
+    .models-toggle-btn:hover {
+        background: color-mix(in srgb, var(--border) 40%, transparent);
+        color: var(--text);
+    }
+    .toggle-chevron {
+        display: inline-block;
+        font-size: .95rem;
+        line-height: 1;
+        transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .toggle-chevron[data-open] { transform: rotate(90deg); }
+    .external-models-drawer {
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transition:
+            grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 220ms ease;
+    }
+    .external-models-drawer[data-open] {
+        grid-template-rows: 1fr;
+        opacity: 1;
+    }
+    .external-models-drawer-inner { overflow: hidden; }
+    .external-models-list {
+        list-style: none;
+        margin: 0;
+        padding: 6px 0 0;
+        display: grid;
+        gap: 6px;
+        max-height: 230px;
+        overflow-y: auto;
+    }
+    .external-models-list li {
+        display: grid;
+        gap: 2px;
+        padding: 7px 10px;
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--border) 22%, transparent);
+        border: 1px solid transparent;
+    }
+    .external-models-list li[data-default] {
+        border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, transparent);
+        background: color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent);
+    }
+    .external-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .external-model-main strong { font-size: .8125rem; font-weight: 500; }
+    .ctx-pill {
+        font-size: .7rem;
+        font-family: var(--font-mono, ui-monospace, monospace);
+        color: var(--muted);
+    }
+    .model-efforts-summary { font-size: .72rem; color: var(--muted); }
+    .skeleton-card { pointer-events: none; }
+    .skeleton-block, .skeleton-line, .skeleton-bar {
+        background: linear-gradient(90deg, color-mix(in srgb, var(--border) 40%, transparent) 25%, color-mix(in srgb, var(--border) 70%, transparent) 50%, color-mix(in srgb, var(--border) 40%, transparent) 75%);
+        background-size: 200% 100%;
+        animation: shimmer 1.4s ease-in-out infinite;
+    }
+    .skeleton-line { display: block; height: 12px; border-radius: 6px; }
+    .skeleton-line.wide { width: 120px; }
+    .skeleton-line.narrow { width: 180px; height: 10px; margin-top: 4px; }
+    .skeleton-bar { height: 7px; border-radius: 999px; width: 100%; }
+    @keyframes agentCardEnter {
+        from { opacity: 0; transform: translateY(8px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes livePulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.82); }
+    }
+    @keyframes shimmer {
+        from { background-position: 200% 0; }
+        to { background-position: -200% 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .external-agent-card, .live-dot, .skeleton-block, .skeleton-line, .skeleton-bar { animation: none; }
+        .external-agent-card, .agent-monogram, .external-agent-usage-bar > span, .external-models-drawer, .toggle-chevron { transition: none; }
+    }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }
