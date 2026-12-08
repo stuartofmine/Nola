@@ -1910,6 +1910,161 @@ internal fun ChatScreen(
                 topToolbar = {
                     val efforts = remember(state.currentModel) { state.currentModel?.let(viewModel::reasoningEfforts).orEmpty() }
                     val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
+                    var showRuntimeSheet by remember { mutableStateOf(false) }
+                    var selectedExternalModelId by remember(state.currentExecutionBackend) { mutableStateOf("") }
+                    val activeBackend = remember(state.executionBackends, state.currentExecutionBackend) {
+                        state.executionBackends.firstOrNull { it.id == state.currentExecutionBackend }
+                    }
+                    val isExternalRuntime = state.currentExecutionBackend != "nola"
+                    val runtimeAccent = when (state.currentExecutionBackend) {
+                        "codex" -> Color(0xFF0D9488)
+                        "claude_code" -> Color(0xFFC96442)
+                        "antigravity" -> Color(0xFF4F46E5)
+                        "opencode" -> Color(0xFF6366F1)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    if (showRuntimeSheet && state.executionBackends.isNotEmpty()) {
+                        ModalBottomSheet(
+                            onDismissRequest = { showRuntimeSheet = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                                    .navigationBarsPadding(),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Text(
+                                    text = activeBackend?.displayName ?: "Nola",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    state.executionBackends.forEach { backend ->
+                                        val selected = backend.id == state.currentExecutionBackend
+                                        val enabled = backend.availabilityState == com.nola.data.remote.dto.ExecutionBackendAvailability.Available
+                                        val chipTone = when (backend.id) {
+                                            "codex" -> Color(0xFF0D9488)
+                                            "claude_code" -> Color(0xFFC96442)
+                                            "antigravity" -> Color(0xFF4F46E5)
+                                            "opencode" -> Color(0xFF6366F1)
+                                            else -> MaterialTheme.colorScheme.primary
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                if (enabled) {
+                                                    viewModel.selectExecutionBackend(backend.id)
+                                                    selectedExternalModelId = ""
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (selected) chipTone.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                            border = BorderStroke(1.dp, if (selected) chipTone.copy(alpha = 0.45f) else Color.Transparent),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (enabled) chipTone else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                                )
+                                                Text(
+                                                    text = backend.displayName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                                )
+                                                backend.version?.takeIf { it.isNotBlank() && backend.id != "nola" }?.let { ver ->
+                                                    Text(
+                                                        text = "v$ver",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                val backendModels = activeBackend?.models.orEmpty()
+                                if (isExternalRuntime && backendModels.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        backendModels.take(10).forEach { m ->
+                                            val isSelected = selectedExternalModelId == m.id ||
+                                                (selectedExternalModelId.isEmpty() && m.id == activeBackend?.defaultModelId)
+                                            Surface(
+                                                onClick = { selectedExternalModelId = m.id },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (isSelected) runtimeAccent.copy(alpha = 0.10f)
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = m.displayName,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    m.contextWindow?.takeIf { it > 0 }?.let { ctx ->
+                                                        Text(
+                                                            text = "${ctx / 1000}k",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    val modelEfforts = backendModels.firstOrNull {
+                                        it.id == selectedExternalModelId || it.id == activeBackend?.defaultModelId
+                                    }?.reasoningEfforts ?: backendModels.firstOrNull()?.reasoningEfforts.orEmpty()
+                                    if (modelEfforts.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            modelEfforts.forEach { level ->
+                                                val isDefault = level.equals(
+                                                    activeBackend?.defaultReasoningEffort,
+                                                    ignoreCase = true,
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = if (isDefault) runtimeAccent.copy(alpha = 0.14f)
+                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                ) {
+                                                    Text(
+                                                        text = level,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = if (isDefault) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1917,6 +2072,54 @@ internal fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (isWebHostModel && state.executionBackends.isNotEmpty()) {
+                            val activeModelLabel = if (isExternalRuntime) {
+                                activeBackend?.models?.firstOrNull { it.id == selectedExternalModelId }?.displayName
+                                    ?: activeBackend?.models?.firstOrNull { it.id == activeBackend.defaultModelId }?.displayName
+                                    ?: activeBackend?.defaultModelId
+                            } else null
+                            val pillLabel = listOfNotNull(
+                                activeBackend?.displayName ?: "Nola",
+                                activeModelLabel,
+                            ).joinToString(" · ")
+                            Surface(
+                                onClick = { showRuntimeSheet = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isExternalRuntime) runtimeAccent.copy(alpha = 0.12f) else NolaColors.glassFill,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isExternalRuntime) runtimeAccent.copy(alpha = 0.35f) else NolaColors.glassBorder,
+                                ),
+                                modifier = Modifier.testTag("chat.composer.runtime.pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+                                    )
+                                    Text(
+                                        text = pillLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 170.dp),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
                         if (isWebHostModel) {
                             // Workspace pill (vector folder icon, zero raw emoji)
                             val wsFallback = stringResource(

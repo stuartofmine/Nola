@@ -67,6 +67,7 @@
         getV2ConversationConfiguration,
         getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot,
+        getV2ExecutionBackendsUsage,
         hasConfiguredChatModel,
         listV2Conversations,
         listV2ModelChoices,
@@ -96,6 +97,7 @@
         type V2ConversationRuntimeSnapshot,
         type V2Expert,
         type V2Message,
+        type V2ExecutionBackendUsageItem,
         type V2ModelChoice,
         type V2PermissionProfile,
         type V2PermissionPrompt,
@@ -120,6 +122,7 @@
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ChatEmptyState from '../components/chat/ChatEmptyState.svelte';
     import ChatMessageItem from '../components/chat/ChatMessageItem.svelte';
+    import RuntimePickerPopover from '../components/chat/RuntimePickerPopover.svelte';
     import ChatPermissionCard from '../components/chat/ChatPermissionCard.svelte';
     import ChatQuestionCard from '../components/chat/ChatQuestionCard.svelte';
     import ChatPlanBanner from '../components/chat/ChatPlanBanner.svelte';
@@ -246,10 +249,13 @@
     // Smart scroll anchor
     let isPinnedToBottom = $state(true);
 
-    // Model, 3-tier permission profile, and reasoning effort
+    // Model, external agent runtime, 3-tier permission profile, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
     let modelChoicesLoaded = $state(false);
     let selectedModelId = $state('');
+    let externalBackends = $state<V2ExecutionBackendUsageItem[]>([]);
+    let selectedExecutionBackend = $state<string>('nola');
+    let selectedExternalModelId = $state('');
     let defaultPermissionProfile = $state<V2PermissionProfile>('workspace_auto');
     let newChatPermissionTouched = $state(false);
     let permissionProfile = $state<V2PermissionProfile>('workspace_auto');
@@ -924,6 +930,9 @@
     }
 
     async function refreshModelChoices() {
+        void getV2ExecutionBackendsUsage()
+            .then(list => { externalBackends = list; })
+            .catch(() => {});
         try {
             const list = await listV2ModelChoices();
             modelChoices = list;
@@ -2244,8 +2253,10 @@
                     },
                     controller.signal,
                     {
-                        modelId: selectedModelId || undefined,
-                        modelSource: selectedModelId ? resolveModelSource(selectedModelId) : undefined,
+                        modelId: selectedExecutionBackend === 'nola' ? (selectedModelId || undefined) : undefined,
+                        modelSource: selectedExecutionBackend === 'nola' && selectedModelId ? resolveModelSource(selectedModelId) : undefined,
+                        executionBackend: selectedExecutionBackend !== 'nola' ? selectedExecutionBackend : undefined,
+                        executionModel: selectedExecutionBackend !== 'nola' && selectedExternalModelId ? selectedExternalModelId : undefined,
                         permissionProfile,
                         reasoningEffort: reasoningEffort === 'automatic' ? undefined : reasoningEffort,
                         replacement: options.replacement,
@@ -3462,55 +3473,38 @@
                                                 <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
                                             {/if}
                                         </button>
-                                        {#if modelChoices.length}
+                                        <RuntimePickerPopover
+                                            executionBackend={selectedExecutionBackend}
+                                            externalModelId={selectedExternalModelId}
+                                            selectedNolaModelId={selectedModelId}
+                                            {reasoningEffort}
+                                            nolaModels={modelChoices}
+                                            {externalBackends}
+                                            disabled={streaming || loading}
+                                            onSelectExecutionBackend={backendId => {
+                                                selectedExecutionBackend = backendId;
+                                                selectedExternalModelId = '';
+                                            }}
+                                            onSelectNolaModel={modelId => void handleModelChange(modelId)}
+                                            onSelectExternalModel={modelId => {
+                                                selectedExternalModelId = modelId;
+                                            }}
+                                            onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
+                                            onConfigureModels={() => openManagementTab('/models')}
+                                        />
+                                        {#if selectedExecutionBackend === 'nola'}
                                             <select
                                                 class="toolbar-select"
-                                                aria-label={t($locale, 'chatSession.model')}
-                                                value={selectedModelId}
-                                                disabled={streaming || loading}
-                                                onchange={e => void handleModelChange(e.currentTarget.value)}
+                                                aria-label={t($locale, 'chatSession.permission')}
+                                                value={permissionProfile}
+                                                disabled={permissionSaving || loading}
+                                                onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}
                                             >
-                                                <option value="">{t($locale, 'chatSession.autoModel')}</option>
-                                                {#if selectedModelId && !modelChoices.some(m => m.id === selectedModelId)}
-                                                    <option value={selectedModelId} disabled>{selectedModelId}</option>
-                                                {/if}
-                                                {#each modelChoices as choice (choice.id)}
-                                                    <option value={choice.id}>{choice.displayName}</option>
-                                                {/each}
+                                                <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
+                                                <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
+                                                <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
                                             </select>
-                                        {:else if modelChoicesLoaded}
-                                            <button
-                                                type="button"
-                                                class="toolbar-btn configure-model-btn"
-                                                onclick={() => openManagementTab('/models')}
-                                            >
-                                                {t($locale, 'chatSession.configureModel')}
-                                            </button>
                                         {/if}
-                                        <select
-                                            class="toolbar-select"
-                                            aria-label={t($locale, 'chatSession.permission')}
-                                            value={permissionProfile}
-                                            disabled={permissionSaving || loading}
-                                            onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}
-                                        >
-                                            <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
-                                            <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
-                                            <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
-                                        </select>
-                                        <select
-                                            class="toolbar-select"
-                                            aria-label={t($locale, 'chatSession.reasoning')}
-                                            value={reasoningEffort}
-                                            disabled={streaming || loading}
-                                            onchange={e => void handleReasoningEffortChange(e.currentTarget.value as V2ReasoningEffort)}
-                                        >
-                                            <option value="automatic">{t($locale, 'chatSession.automatic')}</option>
-                                            <option value="none">{t($locale, 'chatSession.none')}</option>
-                                            <option value="low">{t($locale, 'chatSession.low')}</option>
-                                            <option value="medium">{t($locale, 'chatSession.medium')}</option>
-                                            <option value="high">{t($locale, 'chatSession.high')}</option>
-                                        </select>
                                     </div>
                                     </div>
                                     <div class="composer-actions">

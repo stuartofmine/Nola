@@ -102,6 +102,9 @@ data class ExecutionBackendModelDto(
     val id: String,
     @SerialName("display_name") val displayName: String,
     @SerialName("provider_id") val providerId: String? = null,
+    @SerialName("reasoning_efforts") val reasoningEfforts: List<String> = emptyList(),
+    @SerialName("default_reasoning_effort") val defaultReasoningEffort: String? = null,
+    @SerialName("context_window") val contextWindow: Long? = null,
 )
 
 @Serializable
@@ -111,6 +114,8 @@ data class ExecutionBackendDto(
     val availability: String = "available",
     @SerialName("executable_path") val executablePath: String? = null,
     val version: String? = null,
+    @SerialName("default_model_id") val defaultModelId: String? = null,
+    @SerialName("default_reasoning_effort") val defaultReasoningEffort: String? = null,
     val capabilities: ExecutionBackendCapabilitiesDto = ExecutionBackendCapabilitiesDto(),
     val models: List<ExecutionBackendModelDto> = emptyList(),
 ) {

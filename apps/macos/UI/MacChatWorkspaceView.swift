@@ -2083,11 +2083,15 @@ struct MacChatWorkspaceView: View {
         let baseTitle: String
         if usesNolaModelBackend {
             baseTitle = model.activeModelName
-        } else if let selectedExternal = model.selectedExternalModel(in: activeExecutionBackendDescriptor)?.displayName,
-                  !selectedExternal.isEmpty {
-            baseTitle = "\(selectedExecutionBackendDisplayName) · \(selectedExternal)"
         } else {
-            baseTitle = selectedExecutionBackendDisplayName
+            let extEffort = model.effectiveModelParameters.reasoningPreference
+                .flatMap { $0.isEmpty || $0 == "automatic" ? nil : $0.capitalized }
+            let parts = [
+                selectedExecutionBackendDisplayName,
+                model.selectedExternalModel(in: activeExecutionBackendDescriptor)?.displayName,
+                extEffort
+            ].compactMap { $0 }.filter { !$0.isEmpty }
+            baseTitle = parts.joined(separator: " · ")
         }
         guard model.executionHost == .remote else { return baseTitle }
         return "\(hostSelectorTitle) · \(baseTitle)"
