@@ -1106,6 +1106,7 @@ pub(super) fn handle_sse_chat_turn(
         // headers flush immediately without stalling on slow/unreachable MCP servers.
         let mut registry = ToolRegistry::with_builtin_tools();
         suite.register_tools(&mut registry);
+        crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
         let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
         for srv in effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default() {
             if cancel.load(Ordering::SeqCst) {

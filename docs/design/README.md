@@ -29,7 +29,8 @@
 
 1. [对话与工具交互](shared/CONVERSATION_UI_DESIGN.md)：输入区、模型原生档位、IME 保护、流式保底、活动中心与移动手势。
 2. [回复归属区分、外部代理隔离与用量余额设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)：`Nola ● 外部代理名` 无引用竖条排版、专家左侧竖条、真实 CLI 执行隔离与用量/余额面板。
-3. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
+3. [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md)：Rust Core DAG 调度器、Git Worktree 隔离、路径所有权校验、配额门控、合并闸门与 Coordinator 工具契约。
+4. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
 4. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、三区扁平滚动、草稿与观察生命周期。
 5. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。
 6. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。

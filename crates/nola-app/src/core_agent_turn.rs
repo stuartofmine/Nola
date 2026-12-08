@@ -825,6 +825,7 @@ fn run_agent_turn_worker(
 
     let mut reg = ToolRegistry::with_builtin_tools();
     suite.register_tools(&mut reg);
+    crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
 
     let planning_state = Arc::new(PlanningState::default());
     register_planning_tools(store.clone(), &planning_state, &mut reg);

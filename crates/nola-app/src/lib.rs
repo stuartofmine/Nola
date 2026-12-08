@@ -13,6 +13,7 @@ pub mod lan_discovery;
 pub mod model_catalog;
 pub mod model_control;
 pub(crate) mod model_import;
+pub mod orchestrator;
 pub mod remote_host_client;
 pub mod runtime_state;
 #[cfg(test)]
