@@ -10,16 +10,16 @@ Nola combines conversations, model connections, local workspaces, tool execution
 
 The CLI can expose its local Host through an authenticated HTTP service for the Web client and remote clients.
 
-### External Agents, Models & Official Account Integrations
+### External Agents, Models & Account Sign-in
 
-- **Core-Converged External Agents**: Rust Core owns the single authoritative registry for **Codex**, **Claude Code**, **Antigravity (`agy`)**, and **OpenCode** — including parallel discovery, stat-stamped CLI version caching, live quota probing (Codex, Claude, read-only `agy usage --json`), dynamic model & reasoning-effort discovery, verified CLI flag pass-through, and per-OS install commands.
-- **Unified Composer Runtime Picker**: Switch between Nola and installed external agents, select models, and tune reasoning effort (`low` through `max`/`ultra`) from a single compact runtime pill — a spring popover on Web/macOS and a bottom sheet on iOS/Android.
-- **Official Protocol Compliance**: **Sign in with ChatGPT** uses OpenAI's official OAuth 2.0 + PKCE (`chatgpt.tokens.use.direct` → `api.openai.com/v1`) local-only subscription route; **Antigravity** uses the official `agy acp` protocol and unmodified `agy` CLI.
+- **External Agents**: Use **Codex**, **Claude Code**, **Antigravity**, and **OpenCode** installed on your desktop directly inside Nola, with automatic discovery, live quota status, model & reasoning-effort selection, and install hints.
+- **Unified Runtime Picker**: Switch between Nola and external agents, choose models, and adjust reasoning effort from a single compact control in the chat composer across desktop and mobile.
+- **Official Account Sign-in**: Supports **Sign in with ChatGPT** (local-only subscription usage) and **Antigravity** via their official protocols, alongside standard API keys and local models.
 
 ### Experts, Orchestration & Notifications
 
-- **Experts & Mixed DAG Orchestration**: Native and Web expert settings provide seven starting roles (code writing, code review, testing, personal assistance, visual art, presentations, and academic writing) with independent models, reasoning effort, tools, and optional external execution backends (`codex`, `claude_code`, `antigravity`, `opencode`) plus git worktree isolation and merge/discard review. Use `@` in graphical composers to invoke experts. See [expert interaction design](docs/design/shared/MULTI_AGENT_NAVIGATION.md) and [expert configuration and mentions](docs/design/shared/EXPERT_MENTIONS.md).
-- **Signal-First Notification & Activity Center**: Core owns a strict allowlist notification engine (blocking passive health/holiday/calendar noise, 4-tier priority, 5-stage anti-spam, 9-language rendering) fused with orchestration runs into a unified data + inline actions view across desktop and mobile. See [notification system redesign](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md).
+- **Experts & Multi-Agent Workflows**: Seven built-in starting roles (code writing, code review, testing, personal assistance, visual art, presentations, and academic writing) with independent models, tools, and optional external executors, plus isolated worktree review and merge. Use `@` in chat composers to mention experts. See [expert interaction design](docs/design/shared/MULTI_AGENT_NAVIGATION.md) and [expert configuration and mentions](docs/design/shared/EXPERT_MENTIONS.md).
+- **Focused Notifications & Activity**: Actionable notifications and multi-agent results in one view across desktop and mobile, filtering out passive noise such as health stats or holidays. See [notification system redesign](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md).
 
 ## Downloads
 

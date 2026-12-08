@@ -10,16 +10,16 @@ Nola 将对话、模型连接、本地工作区、工具执行、记忆、多代
 
 CLI 可以通过带认证的本地 HTTP 服务，为 Web 和远程客户端提供 Host 能力。
 
-### 外部代理、模型配置与官方账号接入
+### 外部代理、模型与账号接入
 
-- **外部代理统一收敛到 Core**：Rust Core 维护唯一的外部代理权威注册表，统一支持 **Codex**、**Claude Code**、**Antigravity（`agy`）** 与 **OpenCode**，提供并行发现、基于文件指纹的 CLI 版本缓存、真实配额探测（Codex、Claude 与只读 `agy usage --json`）、动态模型与思考强度发现、实测 CLI 参数透传以及按操作系统区分的官方安装命令。
-- **全端统一输入栏运行时胶囊**：在输入栏通过 1 枚紧凑胶囊一键切换执行引擎（Nola 或外部代理）、模型与思考强度（支持 `low` 至 `max`/`ultra`），桌面端（Web / macOS）采用弹簧浮层，移动端（iOS / Android）采用半屏 Bottom Sheet；`/models` 同步提供外部代理卡片、配额进度条与可展开模型列表。
-- **官方合规协议**：**Sign in with ChatGPT** 采用 OpenAI 官方 OAuth 2.0 + PKCE（`chatgpt.tokens.use.direct` → `api.openai.com/v1`）本机专属订阅通道；**Antigravity** 通过官方 `agy acp` 协议与未修改的官方 `agy` CLI 运行。
+- **外部代理集成**：直接在 Nola 中使用本机安装的 **Codex**、**Claude Code**、**Antigravity** 与 **OpenCode**，支持自动发现、配额查看、模型与思考强度选择以及安装引导。
+- **统一输入栏切换**：桌面端与移动端均可在输入框通过单个紧凑控件切换执行引擎（Nola 或外部代理）、模型与思考强度。
+- **官方账号登录**：支持 **Sign in with ChatGPT**（本机专属订阅额度）与 **Antigravity** 官方接入方式，同时支持常规 API 密钥与本地模型。
 
-### 专家、编排与通知中心
+### 专家、多代理协作与通知
 
-- **专家与混合 DAG 编排**：提供代码编写、代码审查、测试、私人秘书、画师、PPT 制作和论文写作七个起始角色，支持独立绑定模型、思考强度、工具包以及外部执行引擎（Codex / Claude Code / Antigravity / OpenCode），并支持 git worktree 隔离与合并/丢弃审阅；在图形输入框使用 `@` 即可调用。详见[专家交互设计](docs/design/shared/MULTI_AGENT_NAVIGATION.md)与[专家配置与提及](docs/design/shared/EXPERT_MENTIONS.md)。
-- **低噪音通知与统一活动视图**：Rust Core 统一管理严格白名单通知引擎（拦截健康统计/节日/日历等被动噪音，4 级优先级、5 阶段防骚扰、9 语言实时渲染），并与多代理编排结果融合为桌面端与移动端统一的数据 + 内联操作视图。详见[通知系统重设计](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md)。
+- **专家与多代理协作**：内置代码编写、代码审查、测试、私人秘书、画师、PPT 制作与论文写作七个起始角色，支持独立配置模型、工具与外部代理，并在隔离工作区审阅与合并结果；在输入框用 `@` 即可调用。详见[专家交互设计](docs/design/shared/MULTI_AGENT_NAVIGATION.md)与[专家配置与提及](docs/design/shared/EXPERT_MENTIONS.md)。
+- **低噪音通知与活动中心**：桌面端与移动端统一呈现需要处理的通知与多代理任务结果，默认过滤健康统计、节日等被动打扰。详见[通知系统重设计](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md)。
 
 ## 下载
 
