@@ -6,13 +6,20 @@ A local-first personal AI assistant for macOS, iOS, Android, Windows, the Web an
 
 ## What it does
 
-Nola combines conversations, model connections, local workspaces, tool execution, memory and long-running tasks. Clients use a shared Rust runtime; each platform owns its interface, permissions and lifecycle. Model inference uses the connections configured by the user. Supported local model runtimes are managed separately by each client.
+Nola combines conversations, model connections, local workspaces, tool execution, memory, multi-agent orchestration, and a noise-free notification/activity center. Clients share one authoritative Rust Core; each platform owns its native interface, permissions, and lifecycle. Model inference uses the connections configured by the user, and all 9 supported languages (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`, `de`, `es`, `fr`, `ru`) are localized end-to-end.
 
 The CLI can expose its local Host through an authenticated HTTP service for the Web client and remote clients.
 
-Native and Web expert settings provide seven starting roles: code writing, code review, testing, personal assistance, visual art, presentations and academic writing. Each includes instructions, a suggested tool pack and associated Skills. Experts have their own model-declared reasoning effort; use `@` in graphical conversation composers to select an expert. Existing conversations retain their joined configuration until an explicit update. A single main agent interacts with the user and delegates to experts through the shared subagent Task runtime. Experts keep their own model, tools and persistent child history and do not recursively delegate. See the [expert interaction design](docs/design/shared/MULTI_AGENT_NAVIGATION.md).
+### External Agents, Models & Official Account Integrations
 
-Experts can also run through an installed Antigravity, Codex, Claude Code or OpenCode on the connected desktop Host. Bind the implementation and review roles to their preferred executors, then mention both in a conversation. The main agent can send the implementation commit to a second agent for review and verification. Model choices come from the Host, including the native Antigravity reasoning variants. [Expert configuration and mentions](docs/design/shared/EXPERT_MENTIONS.md)
+- **Core-Converged External Agents**: Rust Core owns the single authoritative registry for **Codex**, **Claude Code**, **Antigravity (`agy`)**, and **OpenCode** — including parallel discovery, stat-stamped CLI version caching, live quota probing (Codex, Claude, read-only `agy usage --json`), dynamic model & reasoning-effort discovery, verified CLI flag pass-through, and per-OS install commands.
+- **Unified Composer Runtime Picker**: Switch between Nola and installed external agents, select models, and tune reasoning effort (`low` through `max`/`ultra`) from a single compact runtime pill — a spring popover on Web/macOS and a bottom sheet on iOS/Android.
+- **Official Protocol Compliance**: **Sign in with ChatGPT** uses OpenAI's official OAuth 2.0 + PKCE (`chatgpt.tokens.use.direct` → `api.openai.com/v1`) local-only subscription route; **Antigravity** uses the official `agy acp` protocol and unmodified `agy` CLI.
+
+### Experts, Orchestration & Notifications
+
+- **Experts & Mixed DAG Orchestration**: Native and Web expert settings provide seven starting roles (code writing, code review, testing, personal assistance, visual art, presentations, and academic writing) with independent models, reasoning effort, tools, and optional external execution backends (`codex`, `claude_code`, `antigravity`, `opencode`) plus git worktree isolation and merge/discard review. Use `@` in graphical composers to invoke experts. See [expert interaction design](docs/design/shared/MULTI_AGENT_NAVIGATION.md) and [expert configuration and mentions](docs/design/shared/EXPERT_MENTIONS.md).
+- **Signal-First Notification & Activity Center**: Core owns a strict allowlist notification engine (blocking passive health/holiday/calendar noise, 4-tier priority, 5-stage anti-spam, 9-language rendering) fused with orchestration runs into a unified data + inline actions view across desktop and mobile. See [notification system redesign](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md).
 
 ## Downloads
 
@@ -81,7 +88,7 @@ npm --prefix apps/web/frontend test
 (cd apps/android && ./gradlew test)
 ```
 
-Apple test runners use isolated Test outputs. macOS Debug builds must retain their configured signing identity. Android instrumentation tests require a running emulator or explicitly selected device. Contract tests do not constitute real-model or cross-platform installation acceptance; consult the validation record（本地工作记录，不随仓库分发） for results and known gaps.
+Apple test runners use isolated Test outputs. macOS Debug builds must retain their configured signing identity. Android instrumentation tests require a running emulator or explicitly selected device. Contract tests do not constitute real-model or cross-platform installation acceptance; consult the validation record (local working notes, not distributed with the repository) for results and known gaps.
 
 ## Design and validation
 

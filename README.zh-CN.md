@@ -6,13 +6,20 @@
 
 ## 功能
 
-Nola 将对话、模型连接、本地工作区、工具执行、记忆和长任务放在同一个应用中。各端使用共享 Rust 运行时，分别负责界面、系统权限和生命周期。模型请求使用用户配置的连接；各端支持的本地模型运行时独立管理。
+Nola 将对话、模型连接、本地工作区、工具执行、记忆、多代理编排与低噪音通知/活动中心整合在同一个应用中。各端共享单一权威 Rust Core，并各自拥有原生界面、系统权限与生命周期；全端完整支持 9 种语言（简体中文、繁体中文、英文、日文、韩文、德文、西班牙文、法文、俄文）。
 
 CLI 可以通过带认证的本地 HTTP 服务，为 Web 和远程客户端提供 Host 能力。
 
-原生与 Web 专家设置提供代码编写、代码审查、测试、私人秘书、画师、PPT 制作和论文写作七个起始角色，包含提示词、推荐工具包及关联 Skill。专家可独立选择模型声明的推理档位；在图形客户端输入框用 `@` 选择专家。已有会话保留加入时配置，明确确认更新后才切换。主 Agent 统一与用户交互并调度专家；专家复用 subagent 的 Task 执行链路，保留独立模型、工具和持久子会话历史，不递归调用其他专家。详见[专家交互设计](docs/design/shared/MULTI_AGENT_NAVIGATION.md)。
+### 外部代理、模型配置与官方账号接入
 
-专家可以使用桌面宿主机上安装的 Antigravity、Codex、Claude Code 或 OpenCode。例如，把「代码实现」绑定到 Antigravity，把「代码审查」绑定到 Codex，再在同一条消息中提及两位专家。主 Agent 可以让审查者检查实现者交回的提交，并在该版本运行测试。模型选项来自宿主机，包含 Antigravity 提供的推理档位。[专家配置与提及](docs/design/shared/EXPERT_MENTIONS.md)
+- **外部代理统一收敛到 Core**：Rust Core 维护唯一的外部代理权威注册表，统一支持 **Codex**、**Claude Code**、**Antigravity（`agy`）** 与 **OpenCode**，提供并行发现、基于文件指纹的 CLI 版本缓存、真实配额探测（Codex、Claude 与只读 `agy usage --json`）、动态模型与思考强度发现、实测 CLI 参数透传以及按操作系统区分的官方安装命令。
+- **全端统一输入栏运行时胶囊**：在输入栏通过 1 枚紧凑胶囊一键切换执行引擎（Nola 或外部代理）、模型与思考强度（支持 `low` 至 `max`/`ultra`），桌面端（Web / macOS）采用弹簧浮层，移动端（iOS / Android）采用半屏 Bottom Sheet；`/models` 同步提供外部代理卡片、配额进度条与可展开模型列表。
+- **官方合规协议**：**Sign in with ChatGPT** 采用 OpenAI 官方 OAuth 2.0 + PKCE（`chatgpt.tokens.use.direct` → `api.openai.com/v1`）本机专属订阅通道；**Antigravity** 通过官方 `agy acp` 协议与未修改的官方 `agy` CLI 运行。
+
+### 专家、编排与通知中心
+
+- **专家与混合 DAG 编排**：提供代码编写、代码审查、测试、私人秘书、画师、PPT 制作和论文写作七个起始角色，支持独立绑定模型、思考强度、工具包以及外部执行引擎（Codex / Claude Code / Antigravity / OpenCode），并支持 git worktree 隔离与合并/丢弃审阅；在图形输入框使用 `@` 即可调用。详见[专家交互设计](docs/design/shared/MULTI_AGENT_NAVIGATION.md)与[专家配置与提及](docs/design/shared/EXPERT_MENTIONS.md)。
+- **低噪音通知与统一活动视图**：Rust Core 统一管理严格白名单通知引擎（拦截健康统计/节日/日历等被动噪音，4 级优先级、5 阶段防骚扰、9 语言实时渲染），并与多代理编排结果融合为桌面端与移动端统一的数据 + 内联操作视图。详见[通知系统重设计](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md)。
 
 ## 下载
 
