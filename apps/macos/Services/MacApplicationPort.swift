@@ -4598,6 +4598,9 @@ nonisolated final class MacApplicationPort:
         struct Command: Encodable { let type = "list_activity"; let input: AppleActivityQuery }
         return try execute(Command(input: query))
     }
+    func executeRawCommand(_ data: Data) throws -> Data {
+        try serviceClient.execute(commandData: data)
+    }
     func activityDetail(_ entry: AppleActivityEntry) throws -> AppleActivityDetail? {
         struct Command: Encodable {
             let type = "load_activity_detail"

@@ -48,7 +48,7 @@ struct MacActivityCenterView: View {
                     }
                     guard let payload, let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
                     await Task.detached {
-                        _ = try? MacApplicationServiceClient.shared.execute(commandData: data)
+                        _ = try? client.executeRawCommand(data)
                     }.value
                 })
             }
