@@ -431,11 +431,24 @@ pub fn run_web_server(
     } else if let Some(assets) = assets_override {
         (assets.clone(), assets)
     } else {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let exe_ui = exe_dir.as_ref().map(|d| d.join("web/app/static/ui"));
+        let exe_st = exe_dir.as_ref().map(|d| d.join("web/app/static"));
+        let cwd_ui = suite.workspace_root.join("web/app/static/ui");
+        let cwd_st = suite.workspace_root.join("web/app/static");
         let built_ui = suite.workspace_root.join("apps/web/app/static/ui");
         let dist_ui = suite.workspace_root.join("apps/web/frontend/dist");
-        let ui = if built_ui.is_dir() { built_ui } else { dist_ui };
-        let st = suite.workspace_root.join("apps/web/app/static");
-        (ui, st)
+        if built_ui.is_dir() {
+            (built_ui, suite.workspace_root.join("apps/web/app/static"))
+        } else if exe_ui.as_ref().is_some_and(|p| p.is_dir()) {
+            (exe_ui.unwrap(), exe_st.unwrap())
+        } else if cwd_ui.is_dir() {
+            (cwd_ui, cwd_st)
+        } else {
+            (dist_ui, suite.workspace_root.join("apps/web/app/static"))
+        }
     };
 
     let addr = format!("{host}:{port}");

@@ -71,10 +71,20 @@ echo "PUBLIC_COMMIT=$PUBLIC_COMMIT"
 
 echo "==> 4. Signing & notarizing macOS arm64 CLI..."
 CLI_TAR="$PACKAGES/Nola-cli-macos-aarch64-$VERSION.tar.gz"
-if [[ -f "$CLI_TAR" ]]; then
+if [[ -f "$CLI_TAR" && "$REPLACE" != "1" ]]; then
     echo "Skipping macOS CLI (already notarized & packaged: $CLI_TAR)"
 else
+mkdir -p "$RELEASE_DIR/staging/macos-cli"
 CLI_BIN="$RELEASE_DIR/staging/macos-cli/nola"
+if [[ ! -f "$CLI_BIN" || "$REPLACE" == "1" ]]; then
+    BUILT_CLI="$REPO_ROOT/target/aarch64-apple-darwin/release/nola"
+    if [[ ! -f "$BUILT_CLI" ]]; then
+        cargo build --locked --release --target aarch64-apple-darwin --manifest-path "$REPO_ROOT/Cargo.toml" -p nola-app --bin nola --lib
+    fi
+    cp -f "$BUILT_CLI" "$CLI_BIN"
+    chmod 755 "$CLI_BIN"
+fi
+rm -f "$CLI_TAR" "$RELEASE_DIR/staging/cli-notary.zip"
 codesign --force --identifier com.nola.cli --sign "$APP_IDENTITY" --options runtime --timestamp "$CLI_BIN"
 ditto -c -k "$CLI_BIN" "$RELEASE_DIR/staging/cli-notary.zip"
 xcrun notarytool submit "$RELEASE_DIR/staging/cli-notary.zip" --keychain-profile "$NOTARY_PROFILE" --wait
@@ -153,28 +163,38 @@ export NOLA_INSTALLER_IDENTITY="$INSTALLER_IDENTITY"
 "$REPO_ROOT/scripts/releases/notarize_pkg.sh" "$UNSIGNED_PKG" "$MAC_PKG"
 
 echo "==> 6. Aligning & signing Android APK..."
-ANDROID_KEYSTORE_PATH="${ANDROID_KEYSTORE_PATH:-$HOME/.config/nola-release/android/nola-release.p12}"
-if [[ ! -f "$ANDROID_KEYSTORE_PATH" ]]; then
-    echo "ERROR: Android keystore not found at $ANDROID_KEYSTORE_PATH" >&2
+BUILD_TOOLS="$(ls -d "$HOME/Library/Android/sdk/build-tools/"* | sort -V | tail -n 1)"
+UNSIGNED_APK="$RELEASE_DIR/staging/android/app-release-unsigned.apk"
+SIGNED_APK="$PACKAGES/Nola-android-$VERSION.apk"
+if [[ -f "$UNSIGNED_APK" ]]; then
+    ANDROID_KEYSTORE_PATH="${ANDROID_KEYSTORE_PATH:-$HOME/.config/nola-release/android/nola-release.p12}"
+    if [[ ! -f "$ANDROID_KEYSTORE_PATH" ]]; then
+        echo "ERROR: Android keystore not found at $ANDROID_KEYSTORE_PATH" >&2
+        exit 1
+    fi
+    if [[ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]]; then
+        ANDROID_KEYSTORE_PASSWORD="$(security find-generic-password -s "Nola Android Release" -a "nola-release" -w)"
+        export ANDROID_KEYSTORE_PASSWORD
+    fi
+    ALIGNED_APK="$RELEASE_DIR/staging/android/app-aligned.apk"
+    rm -f "$ALIGNED_APK" "$SIGNED_APK"
+    "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+    SIGN_ARGS=(sign --ks "$ANDROID_KEYSTORE_PATH" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out "$SIGNED_APK")
+    if [[ "$ANDROID_KEYSTORE_PATH" == *.p12 || "$ANDROID_KEYSTORE_PATH" == *.pfx ]]; then
+        SIGN_ARGS+=(--ks-type PKCS12)
+    fi
+    if [[ -n "${ANDROID_KEY_ALIAS:-}" ]]; then
+        SIGN_ARGS+=(--ks-key-alias "$ANDROID_KEY_ALIAS")
+    fi
+    "$BUILD_TOOLS/apksigner" "${SIGN_ARGS[@]}" "$ALIGNED_APK"
+    "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+elif [[ -f "$SIGNED_APK" ]]; then
+    echo "Reusing already-signed Android APK: $SIGNED_APK"
+    "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+else
+    echo "ERROR: Neither $UNSIGNED_APK nor $SIGNED_APK exists." >&2
     exit 1
 fi
-if [[ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]]; then
-    ANDROID_KEYSTORE_PASSWORD="$(security find-generic-password -s "Nola Android Release" -a "nola-release" -w)"
-    export ANDROID_KEYSTORE_PASSWORD
-fi
-BUILD_TOOLS="$(ls -d "$HOME/Library/Android/sdk/build-tools/"* | sort -V | tail -n 1)"
-ALIGNED_APK="$RELEASE_DIR/staging/android/app-aligned.apk"
-rm -f "$ALIGNED_APK" "$PACKAGES/Nola-android-$VERSION.apk"
-"$BUILD_TOOLS/zipalign" -p -f 4 "$RELEASE_DIR/staging/android/app-release-unsigned.apk" "$ALIGNED_APK"
-SIGN_ARGS=(sign --ks "$ANDROID_KEYSTORE_PATH" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out "$PACKAGES/Nola-android-$VERSION.apk")
-if [[ "$ANDROID_KEYSTORE_PATH" == *.p12 || "$ANDROID_KEYSTORE_PATH" == *.pfx ]]; then
-    SIGN_ARGS+=(--ks-type PKCS12)
-fi
-if [[ -n "${ANDROID_KEY_ALIAS:-}" ]]; then
-    SIGN_ARGS+=(--ks-key-alias "$ANDROID_KEY_ALIAS")
-fi
-"$BUILD_TOOLS/apksigner" "${SIGN_ARGS[@]}" "$ALIGNED_APK"
-"$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$PACKAGES/Nola-android-$VERSION.apk"
 
 echo "==> 7. Publishing GitHub Release v$VERSION (triggers windows-release.yml automatically)..."
 python3 "$REPO_ROOT/scripts/releases/publish_release.py" publish --packages "$PACKAGES" --public-commit "$PUBLIC_COMMIT"

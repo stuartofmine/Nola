@@ -380,7 +380,7 @@
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
     .conversation-list { display: grid; gap: 3px; }
     .conversation-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 999px; background: transparent; padding: 8px 40px 8px 14px; min-height: 40px; text-align: left; overflow-wrap: anywhere; }
+    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; padding: 7px 36px 7px 11px; min-height: 36px; text-align: left; overflow-wrap: anywhere; font-size: 13.5px; }
     .conversation:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
     .conversation[aria-current], .conversation[aria-current]:hover { background: var(--accent-subtle); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 600; }
     .conversation[aria-current] .conversation-heading > span { font-weight: 600; }
@@ -397,15 +397,15 @@
     .page-list .conversation { padding: 16px 0; gap: 6px; border-radius: 0; min-height: 80px; align-content: start; }
     .page-list .conversation-heading > span { font-size: 17px; line-height: 24px; font-weight: 550; }
     .page-list .conversation :global(.row-details) { padding-right: 44px; }
-    .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 4px; flex-wrap: nowrap; gap: 6px; }
+    .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
     .sidebar-list .list-heading h2 { font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
     .sidebar-list .conversation-search { padding-left: 10px; gap: 6px; }
     .sidebar-list .conversation-search > svg { width: 15px; height: 15px; }
-    .sidebar-list .conversation-search input { min-height: 36px; font-size: 12px; }
-    .sidebar-list .refresh-list { min-height: 32px; width: 32px; min-width: 32px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); }
+    .sidebar-list .conversation-search input { min-height: 34px; font-size: 12.5px; }
+    .sidebar-list .refresh-list { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--muted); }
     .sidebar-list .refresh-list:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
-    .sidebar-list .new-conversation.icon-only { display: grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; color: var(--muted); }
+    .sidebar-list .new-conversation.icon-only { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; color: var(--muted); }
     .sidebar-list .new-conversation.icon-only:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .sidebar-list .new-conversation svg { width: 15px; height: 15px; }
     .sidebar-list .row-actions > summary { top: 4px; right: 4px; width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }

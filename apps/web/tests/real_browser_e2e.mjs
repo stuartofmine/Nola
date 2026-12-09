@@ -361,6 +361,243 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         const activeConversationId = firstConv.conversationId;
         assert.ok(activeConversationId, 'Expected a live conversationId after creating a conversation');
 
+        // =========================================================================
+        // 1b. Desktop Chat UI Geometry & Interactive Popover Invariants:
+        //     - Continuous 52px header hairline alignment (.sidebar-top vs .topbar)
+        //     - Single-highlight sidebar invariant & matching 10px corner radius
+        //     - Circular icon button centering (+, refresh, composer +, send) & column alignment
+        //     - Hidden branch button on empty conversation & balanced empty state
+        //     - Interactive popover viewport containment (Runtime picker in Light & Dark,
+        //       @Expert picker, and / Slash command picker)
+        // =========================================================================
+        const chatGeometry = await cdp.evalJson(`(() => {
+            const sidebarTop = document.querySelector('.sidebar-top');
+            const topbar = document.querySelector('.workspace-topbar');
+            const chatNav = document.querySelector('nav.primary-quick-nav a[href="/chat"]');
+            const activeConv = document.querySelector('#chat-sidebar-panel button.conversation[aria-current="true"]');
+            const newBtn = document.querySelector('#chat-sidebar-panel button.new-conversation');
+            const refreshBtn = document.querySelector('#chat-sidebar-panel button.refresh-list');
+            const plusBtn = document.querySelector('.composer-plus-btn');
+            const sendBtn = document.querySelector('.composer-send-btn');
+            const branchBtn = document.querySelector('.branch-btn');
+            const transcript = document.querySelector('.transcript');
+            const emptyState = document.querySelector('.transcript .empty-state');
+
+            function measureIconCenter(el) {
+                if (!el) return null;
+                const br = el.getBoundingClientRect();
+                const svg = el.querySelector('svg');
+                if (!svg || br.width <= 0 || br.height <= 0) return { width: br.width, height: br.height, dx: 999, dy: 999 };
+                const sr = svg.getBoundingClientRect();
+                return {
+                    width: br.width,
+                    height: br.height,
+                    right: br.right,
+                    dx: Math.abs((sr.left + sr.width / 2) - (br.left + br.width / 2)),
+                    dy: Math.abs((sr.top + sr.height / 2) - (br.top + br.height / 2)),
+                };
+            }
+
+            const trRect = transcript ? transcript.getBoundingClientRect() : null;
+            const esRect = emptyState ? emptyState.getBoundingClientRect() : null;
+            return {
+                scrollWidth: document.documentElement.scrollWidth,
+                innerWidth: window.innerWidth,
+                sidebarTopBottom: sidebarTop ? sidebarTop.getBoundingClientRect().bottom : -1,
+                topbarBottom: topbar ? topbar.getBoundingClientRect().bottom : -99,
+                chatNavAriaCurrent: chatNav ? chatNav.getAttribute('aria-current') : null,
+                hasActiveConv: !!activeConv,
+                activeConvRadius: activeConv ? parseFloat(getComputedStyle(activeConv).borderRadius) : -1,
+                hasBranchBtn: !!branchBtn,
+                newBtn: measureIconCenter(newBtn),
+                refreshBtn: measureIconCenter(refreshBtn),
+                plusBtn: measureIconCenter(plusBtn),
+                sendBtn: measureIconCenter(sendBtn),
+                emptyTopGap: trRect && esRect ? esRect.top - trRect.top : -1,
+                transcriptHeight: trRect ? trRect.height : 0,
+                emptyHeight: esRect ? esRect.height : 0,
+            };
+        })()`);
+
+        assert.ok(
+            chatGeometry.scrollWidth <= chatGeometry.innerWidth + 1,
+            `Desktop /chat has horizontal overflow (scrollWidth=${chatGeometry.scrollWidth}, innerWidth=${chatGeometry.innerWidth})`,
+        );
+        assert.ok(
+            Math.abs(chatGeometry.sidebarTopBottom - chatGeometry.topbarBottom) <= 1.5,
+            `Sidebar header hairline (${chatGeometry.sidebarTopBottom}) must align with main topbar hairline (${chatGeometry.topbarBottom})`,
+        );
+        assert.equal(chatGeometry.hasActiveConv, true, 'Active conversation must be marked aria-current="true"');
+        assert.notEqual(
+            chatGeometry.chatNavAriaCurrent,
+            'page',
+            'Primary nav "Chat" link must NOT stay highlighted (aria-current="page") when a conversation row is selected',
+        );
+        assert.ok(
+            chatGeometry.activeConvRadius > 0 && chatGeometry.activeConvRadius <= 14,
+            `Active conversation row should use subtle rounded corners (<=14px), got ${chatGeometry.activeConvRadius}px`,
+        );
+        assert.equal(
+            chatGeometry.hasBranchBtn,
+            false,
+            'Empty conversation must hide the disabled Branch button (.branch-btn)',
+        );
+        for (const [label, m] of [
+            ['sidebar new-conversation (+)', chatGeometry.newBtn],
+            ['sidebar refresh-list (↻)', chatGeometry.refreshBtn],
+            ['composer attach (+)', chatGeometry.plusBtn],
+            ['composer send (↑)', chatGeometry.sendBtn],
+        ]) {
+            assert.ok(m && m.width > 0 && m.height > 0, `Expected visible icon button: ${label}`);
+            assert.ok(
+                m.dx <= 2 && m.dy <= 2,
+                `Icon SVG inside ${label} must be optically centered (dx=${m.dx.toFixed(2)}, dy=${m.dy.toFixed(2)})`,
+            );
+        }
+        assert.ok(
+            Math.abs(chatGeometry.newBtn.right - chatGeometry.refreshBtn.right) <= 2,
+            `Sidebar + button right (${chatGeometry.newBtn.right}) and refresh button right (${chatGeometry.refreshBtn.right}) must align vertically`,
+        );
+        if (chatGeometry.transcriptHeight > chatGeometry.emptyHeight + 100) {
+            assert.ok(
+                chatGeometry.emptyTopGap >= 20,
+                `Empty state should be vertically balanced inside .transcript, not pinned to top (topGap=${chatGeometry.emptyTopGap})`,
+            );
+        }
+
+        // Helper: verify an opened popover is completely inside the current viewport.
+        async function assertPopoverInViewport(selector, label, expectPortaledToBody = false) {
+            const rect = await cdp.waitFor(
+                `(() => {
+                    const el = document.querySelector(${JSON.stringify(selector)});
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return {
+                        left: r.left,
+                        right: r.right,
+                        top: r.top,
+                        bottom: r.bottom,
+                        width: r.width,
+                        height: r.height,
+                        vw: window.innerWidth,
+                        vh: window.innerHeight,
+                        parentTag: el.parentElement ? el.parentElement.tagName : '',
+                    };
+                })()`,
+                (v) => v && v.width > 80 && v.height > 30,
+                5000,
+            );
+            assert.ok(
+                rect.left >= 0 && rect.right <= rect.vw + 0.5 && rect.top >= 0 && rect.bottom <= rect.vh + 0.5,
+                `${label} (${selector}) clipped outside viewport: rect=${JSON.stringify(rect)}`,
+            );
+            if (expectPortaledToBody) {
+                assert.equal(
+                    rect.parentTag,
+                    'BODY',
+                    `${label} must portal to document.body to escape backdrop-filter containing blocks`,
+                );
+            }
+            return rect;
+        }
+
+        // Interactive Popover 1: RuntimePickerPopover in Light mode and Dark mode.
+        for (const mode of ['light', 'dark']) {
+            if (mode === 'dark') {
+                await cdp.evalJson(`(() => {
+                    const btn = document.querySelector('.sidebar-top .sidebar-toggle-btn:last-of-type');
+                    if (btn) btn.click();
+                    return document.documentElement.dataset.appearance || '';
+                })()`);
+                await cdp.waitFor(
+                    `document.documentElement.dataset.appearance === 'dark'`,
+                    (v) => v === true,
+                    3000,
+                );
+            }
+            const clickedRuntime = await cdp.evalJson(`(() => {
+                const trigger = document.querySelector('.runtime-pill-trigger');
+                if (trigger) trigger.click();
+                return !!trigger;
+            })()`);
+            assert.equal(clickedRuntime, true, `Runtime picker trigger must exist (${mode} mode)`);
+            await assertPopoverInViewport('.runtime-popover', `RuntimePickerPopover (${mode} mode)`, true);
+            await cdp.evalJson(`(() => {
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                return true;
+            })()`);
+            await cdp.waitFor(`!document.querySelector('.runtime-popover')`, (v) => v === true, 3000);
+        }
+        // Restore light mode for subsequent checks.
+        await cdp.evalJson(`(() => {
+            const btn = document.querySelector('.sidebar-top .sidebar-toggle-btn:last-of-type');
+            if (btn && document.documentElement.dataset.appearance === 'dark') btn.click();
+            return document.documentElement.dataset.appearance || '';
+        })()`);
+
+        // Interactive Popover 2: @Expert picker popup.
+        const clickedExpert = await cdp.evalJson(`(() => {
+            const btn = document.querySelector('.composer-context-pill:not(.workspace-pill-btn)');
+            if (btn) btn.click();
+            return !!btn;
+        })()`);
+        assert.equal(clickedExpert, true, '@Expert pill button must exist above composer');
+        await assertPopoverInViewport('.expert-popup', 'ChatExpertPicker');
+        await cdp.evalJson(`(() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            return true;
+        })()`);
+        await cdp.waitFor(`!document.querySelector('.expert-popup')`, (v) => v === true, 3000);
+
+        // Interactive Popover 3: Slash command picker popup triggered by typing "/".
+        await cdp.evalJson(`(() => {
+            const ta = document.querySelector('#chat-composer');
+            ta.focus();
+            ta.value = '';
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        })()`);
+        await cdp.send('Input.insertText', { text: '/' });
+        await assertPopoverInViewport('.slash-picker-popup', 'SlashCommandPicker');
+        await cdp.evalJson(`(() => {
+            const ta = document.querySelector('#chat-composer');
+            ta.value = '';
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        })()`);
+        await cdp.waitFor(`!document.querySelector('.slash-picker-popup')`, (v) => v === true, 3000);
+
+        // Composer bottom toolbar pill height parity (Runtime picker vs Permission mode select).
+        const toolbarPillParity = await cdp.evalJson(`(() => {
+            const runtimeBtn = document.querySelector('.runtime-pill-trigger');
+            const modeSelect = document.querySelector('.composer-toolbar .toolbar-select');
+            if (!runtimeBtn || !modeSelect) return null;
+            return {
+                runtimeHeight: runtimeBtn.getBoundingClientRect().height,
+                modeHeight: modeSelect.getBoundingClientRect().height,
+            };
+        })()`);
+        assert.ok(toolbarPillParity, 'Composer must render both .runtime-pill-trigger and .toolbar-select');
+        assert.ok(
+            Math.abs(toolbarPillParity.runtimeHeight - toolbarPillParity.modeHeight) <= 3,
+            `Runtime pill (${toolbarPillParity.runtimeHeight}px) and permission mode pill (${toolbarPillParity.modeHeight}px) must match height`,
+        );
+
+        // Interactive Modal 4: Workspace Picker modal opens inside viewport and closes cleanly.
+        const clickedWorkspace = await cdp.evalJson(`(() => {
+            const btn = document.querySelector('.workspace-pill-btn');
+            if (btn) btn.click();
+            return !!btn;
+        })()`);
+        assert.equal(clickedWorkspace, true, 'Workspace context pill button must exist above composer');
+        await assertPopoverInViewport('.workspace-picker-modal', 'WorkspacePickerModal');
+        await cdp.evalJson(`(() => {
+            const closeBtn = document.querySelector('.workspace-picker-header .picker-action-btn');
+            if (closeBtn) closeBtn.click();
+            return !!closeBtn;
+        })()`);
+        await cdp.waitFor(`!document.querySelector('.workspace-picker-modal')`, (v) => v === true, 3000);
+
         // Type a conversation-scoped draft into Conversation 1.
         const convDraftSample = '会话级草稿持久化 conv-draft-e2e-2026';
         await cdp.evalJson(`(() => {
@@ -644,6 +881,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                         h1,
                         alertErr,
                         textLen: document.body.innerText.trim().length,
+                        scrollWidth: document.documentElement.scrollWidth,
+                        innerWidth: window.innerWidth,
                     };
                 })()`,
                 (v) => v && v.h1.length > 0 && v.textLen > 20,
@@ -651,6 +890,10 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             );
             assert.ok(pageState.h1.length > 0, `${route} must render a non-empty <h1> heading`);
             assert.equal(pageState.alertErr, '', `${route} must not render an error alert (got "${pageState.alertErr}")`);
+            assert.ok(
+                pageState.scrollWidth <= pageState.innerWidth + 1,
+                `Desktop ${route} has horizontal overflow (scrollWidth=${pageState.scrollWidth}, innerWidth=${pageState.innerWidth})`,
+            );
         }
 
         // =========================================================================
@@ -1026,6 +1269,19 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             mobileChat.scrollWidth <= mobileChat.innerWidth + 2,
             `Mobile Chat has horizontal overflow (scrollWidth=${mobileChat.scrollWidth}, innerWidth=${mobileChat.innerWidth})`,
         );
+
+        // Mobile RuntimePickerPopover must also stay fully inside the 390x844 viewport.
+        const clickedMobileRuntime = await cdp.evalJson(`(() => {
+            const trigger = document.querySelector('.runtime-pill-trigger');
+            if (trigger) trigger.click();
+            return !!trigger;
+        })()`);
+        assert.equal(clickedMobileRuntime, true, 'Mobile Chat must render .runtime-pill-trigger');
+        await assertPopoverInViewport('.runtime-popover', 'Mobile RuntimePickerPopover (390x844)', true);
+        await cdp.evalJson(`(() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            return true;
+        })()`);
 
         // =========================================================================
         // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session
