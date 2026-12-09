@@ -3032,6 +3032,7 @@
         <WorkspacePrimaryQuickNav
             selectedPath={selectedContentTab?.kind === 'page' ? selectedContentTab.path : ''}
             compact={!sidebarOpen}
+            hasActiveConversation={Boolean(active)}
             onchat={() => handleSelectContentTab(conversationTabKey)}
             onopen={openManagementTab}
         />
@@ -3152,22 +3153,24 @@
                                 <PrototypeIcon name="review" size={14} />
                                 <span class="topbar-btn-label">{t($locale, 'chatInspector.review')}</span>
                             </button>
-                            <button
-                                type="button"
-                                class="topbar-pill topbar-icon-pill branch-btn"
-                                title={t($locale, 'chatInspector.branch')}
-                                aria-label={t($locale, 'chatInspector.branch')}
-                                disabled={streaming || branching || !messages.length}
-                                onclick={() => { moreActions?.close(true); void branchActiveConversation(); }}
-                            >
-                                <svg class="topbar-svg-icon" aria-hidden="true" viewBox="0 0 16 16">
-                                    <circle cx="4.5" cy="3.5" r="1.75" />
-                                    <circle cx="4.5" cy="12.5" r="1.75" />
-                                    <circle cx="11.5" cy="5.5" r="1.75" />
-                                    <path d="M4.5 5.25v5.5M11.5 7.25c0 2.5-2.5 3.5-7 3.5" />
-                                </svg>
-                                <span class="topbar-btn-label">{t($locale, 'chatInspector.branch')}</span>
-                            </button>
+                            {#if messages.length > 0}
+                                <button
+                                    type="button"
+                                    class="topbar-pill topbar-icon-pill branch-btn"
+                                    title={t($locale, 'chatInspector.branch')}
+                                    aria-label={t($locale, 'chatInspector.branch')}
+                                    disabled={streaming || branching}
+                                    onclick={() => { moreActions?.close(true); void branchActiveConversation(); }}
+                                >
+                                    <svg class="topbar-svg-icon" aria-hidden="true" viewBox="0 0 16 16">
+                                        <circle cx="4.5" cy="3.5" r="1.75" />
+                                        <circle cx="4.5" cy="12.5" r="1.75" />
+                                        <circle cx="11.5" cy="5.5" r="1.75" />
+                                        <path d="M4.5 5.25v5.5M11.5 7.25c0 2.5-2.5 3.5-7 3.5" />
+                                    </svg>
+                                    <span class="topbar-btn-label">{t($locale, 'chatInspector.branch')}</span>
+                                </button>
+                            {/if}
                         {/if}
                         {#if hostOnline && !isUnauthorizedError}
                             <button
@@ -3822,7 +3825,7 @@
         overflow: visible;
         border-right: 1px solid var(--hairline);
         background: var(--canvas);
-        padding: 12px 10px;
+        padding: 0 10px 12px;
         gap: 10px;
     }
     .chat-shell.sidebar-collapsed .chat-sidebar {
@@ -3834,8 +3837,12 @@
         align-items: center;
         justify-content: space-between;
         gap: 6px;
-        min-height: 36px;
-        padding-left: 8px;
+        height: 52px;
+        min-height: 52px;
+        margin: 0 -10px;
+        padding: 0 10px 0 18px;
+        border-bottom: 1px solid var(--hairline);
+        flex: none;
     }
     .sidebar-brand {
         border: 0;
@@ -3899,10 +3906,10 @@
         align-items: center;
         gap: 8px;
         width: 100%;
-        min-height: 38px;
-        padding: 6px 14px;
+        min-height: 36px;
+        padding: 6px 11px;
         border: 1px solid transparent;
-        border-radius: 999px;
+        border-radius: 10px;
         background: transparent;
         box-shadow: none;
         color: var(--content);
@@ -4238,8 +4245,10 @@
     .transcript {
         flex: 1;
         min-height: 0;
+        display: flex;
+        flex-direction: column;
         overflow-y: auto;
-        padding: 24px 20px 48px;
+        padding: 24px 20px 32px;
     }
     .scroll-anchor-bar {
         position: absolute;

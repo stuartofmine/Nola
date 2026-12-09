@@ -5,11 +5,13 @@
     let {
         selectedPath = '',
         compact = false,
+        hasActiveConversation = false,
         onchat,
         onopen,
     }: {
         selectedPath?: string;
         compact?: boolean;
+        hasActiveConversation?: boolean;
         onchat: () => void;
         onopen: (path: string) => void;
     } = $props();
@@ -23,7 +25,7 @@
         }
     });
 
-    const isChatActive = $derived(!pathname);
+    const isChatActive = $derived(!pathname && !hasActiveConversation);
     const isModelsActive = $derived(pathname === '/models' || pathname.startsWith('/models/'));
     const isCapabilitiesActive = $derived(pathname === '/capabilities' || pathname === '/experts');
     const isAutomationsActive = $derived(pathname === '/automations' || pathname === '/scheduled-actions');

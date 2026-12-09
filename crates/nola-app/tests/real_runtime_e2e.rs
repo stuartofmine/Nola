@@ -1367,3 +1367,258 @@ fn real_all_subsystems_full_api_lifecycle_e2e() {
 
     drop(child);
 }
+
+/// Real-scenario E2E for the packaged CLI distribution layout (`<bundle>/nola` +
+/// `<bundle>/web/app/static/ui/index.html`) invoked as `./nola web` WITHOUT `--web-root`.
+/// Prevents the v0.0.5 regression where `GET /` returned `404 Not Found`.
+#[test]
+fn real_packaged_cli_nola_web_without_web_root_flag_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bundle_dir = tmp.path().join("nola-bundle");
+    let ui_dir = bundle_dir.join("web/app/static/ui");
+    std::fs::create_dir_all(&ui_dir).expect("create packaged ui dir");
+
+    let marker = "<!doctype html><html><body>Nola Packaged CLI Web UI E2E</body></html>";
+    std::fs::write(ui_dir.join("index.html"), marker).expect("write packaged index.html");
+
+    let bundled_bin = bundle_dir.join(if cfg!(windows) { "nola.exe" } else { "nola" });
+    std::fs::copy(env!("CARGO_BIN_EXE_nola"), &bundled_bin).expect("copy nola binary into bundle");
+
+    let db_path = tmp.path().join("packaged-web.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let child = ChildGuard(
+        Command::new(&bundled_bin)
+            .args(["web", "--host", "127.0.0.1", "--port", &port.to_string()])
+            .current_dir(&ws_dir)
+            .env("NOLA_DB_PATH", &db_path)
+            .env("NOLA_PROJECT_ROOT", &ws_dir)
+            .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+            .env_remove("NOLA_WEB_ROOT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn bundled nola web without --web-root"),
+    );
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("http client");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut healthy = false;
+    while Instant::now() < deadline {
+        if let Ok(resp) = client.get(format!("{base_url}/api/health")).send() {
+            if resp.status().is_success() {
+                healthy = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(healthy, "bundled nola web failed to become healthy on {base_url}");
+
+    for path in ["/", "/chat"] {
+        let resp = client
+            .get(format!("{base_url}{path}"))
+            .send()
+            .expect("GET packaged web route");
+        assert_eq!(
+            resp.status().as_u16(),
+            200,
+            "packaged `./nola web` without --web-root must serve HTTP 200 on {path}"
+        );
+        let body = resp.text().expect("read response body");
+        assert!(
+            body.contains("Nola Packaged CLI Web UI E2E"),
+            "expected packaged index.html content on {path}, got: {body}"
+        );
+    }
+
+    drop(child);
+}
+
+/// Real-scenario E2E for CLI TUI `--resume`: when a newer 0-message "New Conversation"
+/// shell exists in the same workspace (e.g. created by opening Web UI), `nola --resume`
+/// MUST skip the empty shell and resume the latest non-empty conversation with its history.
+#[test]
+fn real_cli_tui_resume_prefers_non_empty_session_over_empty_shell_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("tui-resume-e2e.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws_str = ws_dir.to_string_lossy().to_string();
+
+    let store = nola_store::Store::open(&db_path).expect("open v2 store");
+
+    // 1. Create an older session WITH real conversation history.
+    let real_sid = "11111111-2222-3333-4444-555555555555";
+    store
+        .upsert_session(&nola_types::Session {
+            id: real_sid.to_string(),
+            title: "Real History Session".to_string(),
+            workspace_root: ws_str.clone(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_001_000,
+            updated_at_ms: 1_700_000_001_000,
+        })
+        .expect("create real session");
+    store
+        .set_kv(
+            &format!("session_state:{real_sid}"),
+            &json!({
+                "history": [
+                    { "role": "user", "content": "Remember secret token ALPHA-99", "media": [] },
+                    { "role": "assistant", "content": "Got it, secret token ALPHA-99 noted.", "reasoning": null, "tool_calls": [] }
+                ]
+            }),
+        )
+        .expect("persist session_state history");
+
+    // 2. Create a newer EMPTY "New Conversation" shell in the exact same workspace.
+    let empty_sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    store
+        .upsert_session(&nola_types::Session {
+            id: empty_sid.to_string(),
+            title: "New Conversation".to_string(),
+            workspace_root: ws_str.clone(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_009_000,
+            updated_at_ms: 1_700_000_009_000,
+        })
+        .expect("create empty shell session");
+    drop(store);
+
+    // 3. Run the real compiled `nola tui --resume` binary in non-interactive pipe mode.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["tui", "--resume", "--lang", "zh-Hans"])
+        .current_dir(&ws_dir)
+        .env("NOLA_DB_PATH", &db_path)
+        .env("NOLA_PROJECT_ROOT", &ws_dir)
+        .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn nola tui --resume");
+
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(stdin, "/status").expect("write /status");
+        writeln!(stdin, "/quit").expect("write /quit");
+    }
+
+    let output = child.wait_with_output().expect("wait nola --resume");
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("11111111"),
+        "nola --resume must select non-empty session 11111111 instead of empty shell aaaaaaaa; output:\n{combined}"
+    );
+    assert!(
+        !combined.contains("aaaaaaaa"),
+        "nola --resume must NOT resume the 0-message empty shell aaaaaaaa; output:\n{combined}"
+    );
+    assert!(
+        combined.contains("ALPHA-99") || combined.contains("已加载最近消息"),
+        "nola --resume must reconstruct and display persisted history; output:\n{combined}"
+    );
+}
+
+/// Real-scenario E2E verifying the streamlined CLI entry point:
+/// - Direct prompts via positional args (`nola hweb`, `nola "hello"`), `--prompt`, or piped stdin
+///   MUST be rejected (never silently firing an LLM call or creating a session).
+/// - Removed top-level shortcut subcommands (`mcp`, `skills`, `goal`, `room`, `wiki`, `resume`)
+///   MUST be rejected as unknown commands.
+/// - `nola --help` MUST stay minimal and must NOT advertise `[prompt]` or removed shortcuts.
+#[test]
+fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("cli-guardrails.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. Verify streamlined `nola --help` output.
+    let help_out = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .arg("--help")
+        .env("NOLA_DB_PATH", &db_path)
+        .output()
+        .expect("run nola --help");
+    assert!(help_out.status.success());
+    let help_text = String::from_utf8_lossy(&help_out.stdout);
+    assert!(help_text.contains("nola web") && help_text.contains("nola config"));
+    for forbidden in ["[prompt]", "nola mcp", "nola skills", "nola goal", "nola room", "nola wiki", "nola resume"] {
+        assert!(
+            !help_text.contains(forbidden),
+            "streamlined nola --help must not advertise '{forbidden}'; got:\n{help_text}"
+        );
+    }
+
+    // 2. Direct positional prompts & removed shortcuts must fail cleanly.
+    for args in [
+        vec!["hweb"],
+        vec!["你好"],
+        vec!["--prompt", "hello"],
+        vec!["mcp", "list"],
+        vec!["skills", "list"],
+        vec!["goal", "list"],
+        vec!["room", "list"],
+        vec!["wiki"],
+        vec!["resume"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(&args)
+            .current_dir(&ws_dir)
+            .env("NOLA_DB_PATH", &db_path)
+            .stdin(Stdio::null())
+            .output()
+            .expect("spawn nola");
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for disallowed CLI args {args:?}; stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 3. Piped stdin without TTY must NOT send a prompt.
+    let mut piped = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .current_dir(&ws_dir)
+        .env("NOLA_DB_PATH", &db_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn piped nola");
+    {
+        use std::io::Write;
+        writeln!(piped.stdin.take().unwrap(), "do not send this prompt").unwrap();
+    }
+    let piped_out = piped.wait_with_output().expect("wait piped nola");
+    assert!(
+        !piped_out.status.success(),
+        "piped stdin to `nola` must be rejected rather than firing an LLM turn"
+    );
+
+    // 4. Verify zero sessions were created by any of the rejected invocations.
+    if db_path.exists() {
+        let store = nola_store::Store::open(&db_path).expect("open store");
+        let sessions = store.list_sessions(50).expect("list sessions");
+        assert!(
+            sessions.is_empty(),
+            "rejected CLI prompts must not create sessions, found: {sessions:?}"
+        );
+    }
+}

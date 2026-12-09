@@ -2109,6 +2109,7 @@ struct TuiApp {
     network_allowed: bool,
     workspace_trusted: bool,
     session_id: String,
+    session_title: Option<String>,
     active_turn_session_id: Arc<Mutex<String>>,
     first_turn: bool,
     cancel: Arc<AtomicBool>,
@@ -2909,6 +2910,7 @@ impl TuiApp {
         self.clear_transcript();
         self.load_composer_draft(&sess.id);
         self.session_id = sess.id.clone();
+        self.session_title = Some(sess.title.clone()).filter(|t| !t.trim().is_empty());
         self.ctx.session_id = self.session_id.clone();
         self.first_turn = false;
         self.session_grants.lock().unwrap().clear();
@@ -2978,9 +2980,18 @@ impl TuiApp {
             match self.store.list_root_sessions(30) {
                 Ok(list) if !list.is_empty() => {
                     if self.interactive {
-                        let items: Vec<PickerItem> = list
+                        let with_counts: Vec<(Session, usize)> = list
                             .into_iter()
                             .map(|s| {
+                                let count = session_message_count(&self.store, &s.id);
+                                (s, count)
+                            })
+                            .collect();
+                        let has_non_empty = with_counts.iter().any(|(_, c)| *c > 0);
+                        let items: Vec<PickerItem> = with_counts
+                            .into_iter()
+                            .filter(|(s, c)| !has_non_empty || *c > 0 || s.id == self.session_id)
+                            .map(|(s, count)| {
                                 let is_current = s.id == self.session_id;
                                 let short_id: String = s.id.chars().take(8).collect();
                                 let model = s.model_id.as_deref().unwrap_or("-");
@@ -2989,10 +3000,13 @@ impl TuiApp {
                                     .and_then(|n| n.to_str())
                                     .unwrap_or(&s.workspace_root);
                                 let title = truncate_to_width(&s.title.replace('\n', " "), 44);
+                                let msgs_unit = self.locale.pick([
+                                    "msgs", "条消息", "則訊息", "件", "개", "Nachr.", "msjs", "msgs", "сообщ.",
+                                ]);
                                 PickerItem {
                                     value: s.id,
                                     label: format!("{short_id}  {title}"),
-                                    detail: format!("{model} · {ws_name}"),
+                                    detail: format!("{count} {msgs_unit} · {model} · {ws_name}"),
                                     is_current,
                                 }
                             })
@@ -3183,6 +3197,17 @@ impl TuiApp {
             format!("you [{}]", attached_labels.join(", "))
         };
         self.push_entry(TranscriptKind::User, user_header, raw_prompt.clone());
+        if self
+            .session_title
+            .as_deref()
+            .map(|t| t.trim().is_empty() || t == "New Conversation" || t == "新对话")
+            .unwrap_or(true)
+        {
+            let first_line = raw_prompt.lines().next().unwrap_or("").trim();
+            if !first_line.is_empty() {
+                self.session_title = Some(truncate_with_ellipsis(first_line, 48));
+            }
+        }
 
         self.cancel.store(false, Ordering::SeqCst);
         if let Ok(mut sid) = self.active_turn_session_id.lock() {
@@ -3776,6 +3801,7 @@ impl TuiApp {
                 self.switch_session_draft(&next);
                 self.composer.clear();
                 self.session_id = next;
+                self.session_title = None;
                 self.ctx.session_id = self.session_id.clone();
                 self.first_turn = true;
                 self.permission_profile = self.default_permission;
@@ -6746,6 +6772,7 @@ impl TuiApp {
 
     fn render_transcript_lines(&mut self, width: usize) -> Vec<String> {
         if self.transcript.is_empty()
+            && !self.running
             && self.streaming_reasoning.is_empty()
             && self.streaming_text.is_empty()
             && self.active_tools.is_empty()
@@ -6782,9 +6809,23 @@ impl TuiApp {
 
         if !self.streaming_reasoning.is_empty() {
             let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+            let elapsed = self
+                .turn_started_at
+                .map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32()))
+                .unwrap_or_default();
             lines.push(format!(
-                "\x1b[2m  {spinner} {}\x1b[0m",
-                self.locale.t("Thinking...", "思考中...")
+                "  \x1b[38;5;110m{spinner}\x1b[0m \x1b[2m{}{elapsed}\x1b[0m",
+                self.locale.pick([
+                    "Thinking...",
+                    "思考中...",
+                    "思考中...",
+                    "思考中...",
+                    "생각 중...",
+                    "Denkt nach...",
+                    "Pensando...",
+                    "Réflexion...",
+                    "Думает...",
+                ])
             ));
             let mut wrapped = Vec::new();
             for l in self.streaming_reasoning.lines() {
@@ -6799,6 +6840,26 @@ impl TuiApp {
                 let tail_start = wrapped.len().saturating_sub(5);
                 lines.extend(wrapped.into_iter().skip(tail_start));
             }
+        } else if self.running && self.active_tools.is_empty() && self.streaming_text.is_empty() {
+            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+            let elapsed = self
+                .turn_started_at
+                .map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32()))
+                .unwrap_or_default();
+            lines.push(format!(
+                "  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;248m{}{elapsed}\x1b[0m",
+                self.locale.pick([
+                    "Thinking...",
+                    "思考中...",
+                    "思考中...",
+                    "思考中...",
+                    "생각 중...",
+                    "Denkt nach...",
+                    "Pensando...",
+                    "Réflexion...",
+                    "Думает...",
+                ])
+            ));
         }
         for call in &self.active_tools {
             let name = &call.name;
@@ -6982,36 +7043,90 @@ impl TuiApp {
         let _ = write!(out, "\x1b[?2026h");
         out.queue(Hide)?;
 
-        // Row 0: Quiet minimalist header bar (zero visual noise)
+        // Row 0: Rich, adaptive header bar (brand + workspace/branch + session + model/mode + live phase)
         if header_height >= 1 {
             out.queue(MoveTo(0, 0))?;
             out.queue(Clear(ClearType::CurrentLine))?;
+            let short_sid: String = self.session_id.chars().take(8).collect();
+            let session_badge = if let Some(ref title) = self.session_title {
+                let clean = truncate_to_width(&title.replace('\n', " "), 24);
+                format!(" · #{short_sid} {clean}")
+            } else {
+                format!(" · #{short_sid}")
+            };
             let left_header = format!(
-            "  \x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;242m{ws_name}{branch_badge}{plan_badge}{expert_badge}\x1b[0m"
-        );
+                "  \x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;242m{session_badge}{plan_badge}{expert_badge}\x1b[0m"
+            );
             let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+            let phase_label = if !self.active_tools.is_empty() {
+                self.locale.pick([
+                    "Running tools",
+                    "工具执行中",
+                    "工具執行中",
+                    "ツール実行中",
+                    "도구 실행 중",
+                    "Tools laufen",
+                    "Ejecutando",
+                    "Outils actifs",
+                    "Инструменты",
+                ])
+            } else if !self.streaming_text.is_empty() {
+                self.locale.pick([
+                    "Responding",
+                    "输出中",
+                    "輸出中",
+                    "応答中",
+                    "응답 중",
+                    "Antwortet",
+                    "Respondiendo",
+                    "Réponse",
+                    "Отвечает",
+                ])
+            } else {
+                self.locale.pick([
+                    "Thinking",
+                    "思考中",
+                    "思考中",
+                    "思考中",
+                    "생각 중",
+                    "Denkt nach",
+                    "Pensando",
+                    "Réflexion",
+                    "Думает",
+                ])
+            };
+            let ready_label = self.locale.pick([
+                "Ready", "就绪", "就緒", "準備完了", "준비됨", "Bereit", "Listo", "Prêt", "Готово",
+            ]);
+            let meta_prefix = if cols >= 96 {
+                let perm_label = self.locale.permission_label(self.permission_profile);
+                let model_short = truncate_to_width(&route.model, 24);
+                format!("\x1b[38;5;244m{model_short} · {perm_label}\x1b[0m \x1b[38;5;238m│\x1b[0m ")
+            } else {
+                String::new()
+            };
             let right_header = if self.running && active_subagents > 0 {
                 let elapsed = self
                     .turn_started_at
                     .map(|t| format!("{:.1}s", t.elapsed().as_secs_f32()))
                     .unwrap_or_default();
                 format!(
-                "\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{elapsed} · {active_subagents} {}\x1b[0m  ",
-                self.locale.t("agents", "子任务")
-            )
+                    "{meta_prefix}\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;250m{phase_label}\x1b[0m \x1b[38;5;244m{elapsed} · {active_subagents} {}\x1b[0m  ",
+                    self.locale.t("agents", "子任务")
+                )
             } else if self.running {
                 let elapsed = self
                     .turn_started_at
                     .map(|t| format!("{:.1}s", t.elapsed().as_secs_f32()))
-                    .unwrap_or_else(|| "run".to_string());
-                format!("\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;244m{elapsed}\x1b[0m  ")
+                    .unwrap_or_default();
+                format!("{meta_prefix}\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;250m{phase_label}\x1b[0m \x1b[38;5;244m{elapsed}\x1b[0m  ")
             } else if active_subagents > 0 {
                 format!(
-                "\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m  ",
-                self.locale.t("agents", "子任务")
-            )
+                    "{meta_prefix}\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m  ",
+                    self.locale.t("agents", "子任务")
+                )
             } else {
-                "\x1b[38;5;78m●\x1b[0m  ".to_string()
+                format!("{meta_prefix}\x1b[38;5;78m●\x1b[0m \x1b[38;5;244m{ready_label}\x1b[0m  ")
             };
             let rw = str_display_width(&right_header);
             let clipped_left = truncate_to_width(&left_header, cols.saturating_sub(rw + 1));
@@ -7289,7 +7404,7 @@ impl TuiApp {
         } else {
             format!("  {}", left_parts.join(" · "))
         };
-        let ctx_pct = self
+        let (ctx_pct, ctx_has_tokens) = self
             .last_usage
             .as_ref()
             .map(|u| {
@@ -7303,9 +7418,9 @@ impl TuiApp {
                     u.input_tokens
                 };
                 let win = route.context_window.max(1);
-                ((used as f64 / win as f64) * 100.0).min(100.0)
+                (((used as f64 / win as f64) * 100.0).min(100.0), used > 0)
             })
-            .unwrap_or(0.0);
+            .unwrap_or((0.0, false));
         let ctx_sgr = if ctx_pct >= 85.0 {
             "\x1b[38;5;203m"
         } else if ctx_pct >= 65.0 {
@@ -7319,7 +7434,12 @@ impl TuiApp {
             route.protocol,
             self.locale,
         );
-        let ctx_plain = format!("{:.0}% {}  ", ctx_pct, self.locale.t("ctx", "上下文"));
+        let ctx_pct_label = if ctx_has_tokens && ctx_pct < 1.0 {
+            "<1%".to_string()
+        } else {
+            format!("{ctx_pct:.0}%")
+        };
+        let ctx_plain = format!("{ctx_pct_label} {}  ", self.locale.t("ctx", "上下文"));
         let right_status_plain = format!("{cache_plain} · {ctx_plain}");
         let rsw = str_display_width(&right_status_plain);
         if rsw >= cols {
@@ -8491,6 +8611,10 @@ pub fn run_tui(
         network_allowed,
         workspace_trusted,
         session_id: session_id.clone(),
+        session_title: resumed_session
+            .as_ref()
+            .map(|s| s.title.clone())
+            .filter(|t| !t.trim().is_empty()),
         active_turn_session_id,
         first_turn,
         cancel,
@@ -9969,8 +10093,35 @@ pub(crate) fn detect_git_root_for_resume(workspace: &Path) -> Option<PathBuf> {
     detect_git_root(workspace)
 }
 
+/// Count persisted user/assistant/tool messages in a session so `--resume` and `/resume`
+/// can prefer real non-empty conversations over 0-message "New Conversation" shells.
+pub(crate) fn session_message_count(store: &Store, sid: &str) -> usize {
+    if let Ok(Some(val)) = store.get_kv(&format!("session_state:{sid}")) {
+        if let Some(arr) = val.get("history").and_then(Value::as_array) {
+            if !arr.is_empty() {
+                return arr.len();
+            }
+        }
+    }
+    store
+        .read_event_range(sid, 1, 200)
+        .map(|events| {
+            events
+                .iter()
+                .filter(|ev| {
+                    matches!(
+                        ev.kind.as_str(),
+                        "chat_user" | "user_message" | "chat_assistant" | "turn_completed"
+                    )
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// Strictly select the most recent session belonging to `workspace` (exact canonical match)
-/// or strictly inside the current `git_root` (`sp_canon.starts_with(rc)`).
+/// or strictly inside the current `git_root` (`sp_canon.starts_with(rc)`), strongly preferring
+/// sessions that actually contain conversation history over empty 0-message shells.
 /// Never matches ancestor directories (such as `$HOME`) and never silently falls back
 /// to an unrelated project's session.
 pub(crate) fn pick_best_resume_session(
@@ -9985,31 +10136,51 @@ pub(crate) fn pick_best_resume_session(
     let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let root_canon = git_root.map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
 
-    // 1. Prefer the latest session matching the exact canonical workspace.
-    if let Some(exact) = list.iter().find(|s| {
+    let matches_exact = |s: &&Session| -> bool {
         if s.workspace_root.trim().is_empty() {
             return false;
         }
         let sp = PathBuf::from(&s.workspace_root);
         let sp_canon = fs::canonicalize(&sp).unwrap_or(sp);
         sp_canon == ws_canon
-    }) {
+    };
+
+    let matches_repo = |s: &&Session| -> bool {
+        let Some(rc) = root_canon.as_ref() else {
+            return false;
+        };
+        if s.workspace_root.trim().is_empty() {
+            return false;
+        }
+        let sp = PathBuf::from(&s.workspace_root);
+        let sp_canon = fs::canonicalize(&sp).unwrap_or(sp);
+        sp_canon.starts_with(rc)
+    };
+
+    // 1. Prefer the latest NON-EMPTY session matching the exact canonical workspace.
+    if let Some(exact_non_empty) = list
+        .iter()
+        .find(|s| matches_exact(s) && session_message_count(store, &s.id) > 0)
+    {
+        return Some(exact_non_empty.clone());
+    }
+
+    // 2. Next prefer the latest NON-EMPTY session strictly within the current git repository root.
+    if let Some(repo_non_empty) = list
+        .iter()
+        .find(|s| matches_repo(s) && session_message_count(store, &s.id) > 0)
+    {
+        return Some(repo_non_empty.clone());
+    }
+
+    // 3. Fallback: latest session matching exact workspace (even if empty).
+    if let Some(exact) = list.iter().find(matches_exact) {
         return Some(exact.clone());
     }
 
-    // 2. Otherwise match the latest session strictly within the current git repository root
-    //    (NEVER matching ancestor paths like `$HOME` via `rc.starts_with(&sp_canon)`!).
-    if let Some(rc) = root_canon.as_ref() {
-        if let Some(in_repo) = list.iter().find(|s| {
-            if s.workspace_root.trim().is_empty() {
-                return false;
-            }
-            let sp = PathBuf::from(&s.workspace_root);
-            let sp_canon = fs::canonicalize(&sp).unwrap_or(sp);
-            sp_canon.starts_with(rc)
-        }) {
-            return Some(in_repo.clone());
-        }
+    // 4. Fallback: latest session strictly within current git repo root (even if empty).
+    if let Some(in_repo) = list.iter().find(matches_repo) {
+        return Some(in_repo.clone());
     }
 
     None
