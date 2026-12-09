@@ -508,6 +508,7 @@ struct ParsedTurnRequest {
     enable_approval_callback: bool,
     enable_user_input_callback: bool,
     network_allowed: bool,
+    enable_local_dev_tools: bool,
     json_schema: Option<Value>,
 }
 
@@ -627,12 +628,19 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let mobile_safe_builtins = obj.bool_any(&["mobile_safe_builtins"])
         .unwrap_or(false);
 
-    let control_state =
-        crate::runtime_state::load_conversation_control_state(store, &conversation_id);
-    let profile_str = obj.str_any(&["permission_profile"])
-        .unwrap_or(&control_state.permission_profile);
-    let permission_profile =
-        PermissionProfile::parse_strict(profile_str).unwrap_or(PermissionProfile::WorkspaceAuto);
+    let cfg = crate::config::load_active_config(store);
+    let explicit_permission_override = obj
+        .str_any(&["permission_profile", "permissionProfile"])
+        .and_then(|s| PermissionProfile::parse_strict(s).ok());
+    let explicit_auto_recall = obj.bool_any(&["auto_recall_memory"]);
+    let turn_policy = crate::turn_context::resolve_turn_policy(
+        store,
+        &cfg,
+        Some(&conversation_id),
+        explicit_auto_recall,
+        explicit_permission_override,
+    );
+    let permission_profile = turn_policy.effective_permission_profile;
 
     let max_steps = obj.u64_any(&["max_steps"])
         .map(|n| n as usize)
@@ -641,8 +649,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let timeout_secs = obj.u64_any(&["timeout_secs"])
         .unwrap_or(180)
         .clamp(10, 900);
-    let auto_recall_memory = obj.bool_any(&["auto_recall_memory"])
-        .unwrap_or(true);
+    let auto_recall_memory = turn_policy.auto_recall_memory;
     let publish_live_journal = obj.bool_any(&["publish_live_journal"])
         .unwrap_or(true);
     let persist_user_message = obj.bool_any(&["persist_user_message"])
@@ -651,8 +658,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .unwrap_or(true);
     let enable_user_input_callback = obj.bool_any(&["enable_user_input_callback"])
         .unwrap_or(true);
-    let network_allowed = obj.bool_any(&["network_allowed"])
-        .unwrap_or(true);
+    let req_network_allowed = obj.bool_any(&["network_allowed"]).unwrap_or(true);
+    let network_allowed = turn_policy.network_allowed && req_network_allowed;
+    let enable_local_dev_tools = turn_policy.enable_local_dev_tools;
     let json_schema = obj.get("json_schema").cloned().filter(|v| !v.is_null());
 
     Ok(ParsedTurnRequest {
@@ -680,6 +688,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         enable_approval_callback,
         enable_user_input_callback,
         network_allowed,
+        enable_local_dev_tools,
         json_schema,
     })
 }
@@ -792,7 +801,15 @@ fn parse_route_config(
         reasoning_effort: obj.str_non_empty(&["reasoning_effort"])
             .map(ToString::to_string),
         prompt_cache_key: obj.str_non_empty(&["prompt_cache_key"])
-            .map(ToString::to_string),
+            .map(ToString::to_string)
+            .or_else(|| {
+                let conn = obj.str_non_empty(&["connection_id"]).unwrap_or(if is_local_host {
+                    "local_host"
+                } else {
+                    "core"
+                });
+                Some(format!("nola-v2-{conn}"))
+            }),
         capabilities,
     };
 
@@ -912,6 +929,8 @@ fn run_agent_turn_worker(
         req.network_allowed,
     );
     policy.network_allowed = req.network_allowed;
+    crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
+    crate::turn_context::apply_local_dev_tools_policy(&mut policy, req.enable_local_dev_tools);
 
     let run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()),

@@ -94,6 +94,7 @@
         updateV2ConversationPlan,
         type V2AgentRoom,
         type V2Attachment,
+        type V2ContextBreakdown,
         type V2ConversationPlan,
         type V2ConversationRuntimeSnapshot,
         type V2Expert,
@@ -180,6 +181,7 @@
     let active = $state<ChatConversation | null>(null);
     let messages = $state<V2Message[]>([]);
     let sessionUsage = $state<V2TokenUsage>(emptyV2TokenUsage());
+    let sessionContextBreakdown = $state<V2ContextBreakdown | null>(null);
     let draft = $state('');
     const conversationDrafts = new Map<string, ConversationDraftState>();
     let attachments = $state<V2Attachment[]>([]);
@@ -807,11 +809,15 @@
         if (!transcriptEl) return;
         const top = transcriptEl.scrollTop;
         const distanceFromBottom = transcriptEl.scrollHeight - top - transcriptEl.clientHeight;
-        if (top < lastScrollTop - 1) {
+        if (pendingForceScroll) {
+            lastScrollTop = top;
+            return;
+        }
+        if (distanceFromBottom <= 8) {
+            isPinnedToBottom = true;
+        } else if (top < lastScrollTop - 1) {
             isPinnedToBottom = false;
             cancelPendingScroll();
-        } else if (distanceFromBottom <= 8 && top >= lastScrollTop) {
-            isPinnedToBottom = true;
         }
         lastScrollTop = top;
     }
@@ -842,8 +848,14 @@
         if (force) {
             isPinnedToBottom = true;
             pendingForceScroll = true;
+            await tick();
+            if (scrollRafId) {
+                cancelAnimationFrame(scrollRafId);
+                scrollRafId = 0;
+            }
+        } else if (scrollRafId) {
+            return;
         }
-        if (scrollRafId) return;
         scrollRafId = requestAnimationFrame(() => {
             scrollRafId = 0;
             const shouldScroll = pendingForceScroll || isPinnedToBottom;
@@ -1200,6 +1212,19 @@
             onCompacted: summary => {
                 if (serial !== generation) return;
                 if (summary) setStatusNotice(summary);
+                const now = Date.now();
+                updateMessage(m => ({
+                    ...m,
+                    toolCalls: mergeV2ToolCall(m.toolCalls ?? [], {
+                        callId: `compacted-${now}-${(m.toolCalls?.length ?? 0)}`,
+                        name: 'context.compacted',
+                        status: 'completed',
+                        summary: summary || t($locale, 'chatPage.compactionRecord'),
+                        startedAtMs: now,
+                        finishedAtMs: now,
+                    }),
+                }));
+                if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
             onExpertReply: reply => {
                 if (serial !== generation) return;
@@ -1324,7 +1349,16 @@
                             if (serial !== generation) return;
                             liveStream.flushDeltas();
                             if (outcome) liveStream.updateMessage(m => ({ ...m, outcome }));
-                            if (turnUsage) sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
+                            if (turnUsage) {
+                                sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
+                                if (runtimeSnapshot) {
+                                    runtimeSnapshot = {
+                                        ...runtimeSnapshot,
+                                        conversation_cache_usage: sessionUsage,
+                                        cache_hit_rate: sessionUsage.input_tokens > 0 ? sessionUsage.cache_hit_rate : null,
+                                    };
+                                }
+                            }
                             streaming = false;
                             cancelling = false;
                         },
@@ -1636,6 +1670,7 @@
         messages = [];
         reasoningOpenByMessage = {};
         sessionUsage = emptyV2TokenUsage();
+        sessionContextBreakdown = null;
         error = '';
         lastFailedPrompt = null;
         setStatusNotice('');
@@ -1687,6 +1722,7 @@
         isPinnedToBottom = true;
         lastScrollTop = 0;
         sessionUsage = emptyV2TokenUsage();
+        sessionContextBreakdown = null;
         selectedModelId = conv.selectedModelId ?? '';
         newChatPermissionTouched = false;
         if (!preserveTab) {
@@ -1712,6 +1748,9 @@
             if (loaded.status === 'fulfilled') {
                 messages = loaded.value.messages;
                 sessionUsage = loaded.value.usage;
+                if (loaded.value.contextBreakdown) {
+                    sessionContextBreakdown = loaded.value.contextBreakdown;
+                }
             } else {
                 error = errorMessage(loaded.reason);
             }
@@ -1929,6 +1968,9 @@
         if (serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
         sessionUsage = canonical.usage;
+        if (canonical.contextBreakdown) {
+            sessionContextBreakdown = canonical.contextBreakdown;
+        }
         if (plan) {
             conversationPlan = plan;
         }
@@ -2059,7 +2101,9 @@
                     const res = await compactV2Conversation(convId);
                     if (serial !== generation || active?.conversationId !== convId) return;
                     setStatusNotice(res.summary || t($locale, 'chatPage.compactionRecord'));
-                    if (!preserveDraft) {
+                    isPinnedToBottom = true;
+            pendingForceScroll = true;
+            if (!preserveDraft) {
                         draft = '';
                         conversationDrafts.set(convId, { text: '', attachments: [], experts: [] });
                         persistDraftToRuntime(convId, '', true);
@@ -2095,7 +2139,9 @@
                         reasoningEffort,
                     });
                     if (serial !== generation) return;
-                    if (!preserveDraft) {
+                    isPinnedToBottom = true;
+            pendingForceScroll = true;
+            if (!preserveDraft) {
                         draft = '';
                         attachments = [];
                         selectedExperts = [];
@@ -2141,6 +2187,8 @@
             let streamErrored = false;
             let sawTerminalEvent = false;
             let acceptedByHost = false;
+            isPinnedToBottom = true;
+            pendingForceScroll = true;
             if (!preserveDraft) {
                 draft = '';
                 if (draftKeyBeforeSend === NEW_DRAFT_KEY) {
@@ -2230,6 +2278,13 @@
                             }
                             if (turnUsage) {
                                 sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
+                                if (runtimeSnapshot) {
+                                    runtimeSnapshot = {
+                                        ...runtimeSnapshot,
+                                        conversation_cache_usage: sessionUsage,
+                                        cache_hit_rate: sessionUsage.input_tokens > 0 ? sessionUsage.cache_hit_rate : null,
+                                    };
+                                }
                             }
                             streaming = false;
                         },
@@ -2335,6 +2390,9 @@
                                 }
                             }
                             sessionUsage = canonical.usage;
+        if (canonical.contextBreakdown) {
+            sessionContextBreakdown = canonical.contextBreakdown;
+        }
                         }
                     } catch {
                         if (serial === generation && streamErrored && !hasAssistantOutput) {
@@ -2400,6 +2458,9 @@
                             }
                             canonicalReloaded = true;
                             sessionUsage = canonical.usage;
+        if (canonical.contextBreakdown) {
+            sessionContextBreakdown = canonical.contextBreakdown;
+        }
                             if (canonical.messages.length > preSendMessageCount) {
                                 applyCanonicalMessages(
                                     mergeCanonicalWithPartialAssistant(
@@ -2996,6 +3057,7 @@
                                 messages = [];
                                 reasoningOpenByMessage = {};
                                 sessionUsage = emptyV2TokenUsage();
+        sessionContextBreakdown = null;
                                 conversationWorkspacePath = '';
                                 permissionProfile = defaultPermissionProfile;
                                 newChatPermissionTouched = false;
@@ -3225,6 +3287,7 @@
                                         activeError={msgIndex === messages.length - 1 ? error : ''}
                                         isLast={msgIndex === messages.length - 1}
                                         streaming={isStreamingMsg}
+                                        liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null}
                                         sending={sending || streaming}
                                         copied={Boolean(copiedMessageIds[msg.id])}
                                         confirmingEdit={confirmEditIndex === msgIndex}
@@ -3559,6 +3622,8 @@
                             conversationId={active?.conversationId ?? null}
                             {messages}
                             usage={sessionUsage}
+                            {runtimeSnapshot}
+                            contextBreakdown={sessionContextBreakdown}
                             {streaming}
                             width={inspectorOverlay ? undefined : panelLayout.inspector}
                             overlay={inspectorOverlay}

@@ -617,6 +617,7 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var messages: [ChatMessage] = []
+    @State private var scrollToBottomTrigger: Int = 0
     @State private var taskResultDestination: AppleTaskChildDestination?
     @State private var conversationLoadRecovery = ChatConversationLoadRecovery()
     @State private var composerDrafts = ConversationComposerDraftStore(repository: FileConversationDraftRepository.application())
@@ -2230,7 +2231,8 @@ struct ChatView: View {
                     composerDrafts.current.text = existing.isEmpty ? blockquote : blockquote + existing
                     composerFocused = true
                 },
-                scrollToMessageID: $searchScrollTargetMessageID
+                scrollToMessageID: $searchScrollTargetMessageID,
+                scrollToBottomTrigger: scrollToBottomTrigger
             )
             .environment(\.submittingHostPermissionRequestID, submittingHostPermissionRequestID)
             .environmentObject(container)
@@ -3645,6 +3647,7 @@ struct ChatView: View {
 
         messages.append(ChatMessage(id: assistantMessageId, role: .assistant, content: "", includeInContext: true))
         submittedTurns[conversationId] = messages.filter { $0.id == userMessageId || $0.id == assistantMessageId }
+        scrollToBottomTrigger &+= 1
         container.logger.log(.debug, "ChatView", "Submission presentation staged", metadata: [
             "conversationId": conversationId.uuidString,
             "visibleCount": String(messages.count),

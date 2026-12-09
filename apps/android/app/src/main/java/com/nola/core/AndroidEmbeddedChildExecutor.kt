@@ -1,5 +1,6 @@
 package com.nola.core
 
+import com.nola.util.DiagnosticLog as Log
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.util.concurrent.ConcurrentHashMap
@@ -111,7 +112,7 @@ internal object AndroidEmbeddedChildExecutor {
                                     // mailbox delivery. Stop this transport instead of heartbeating forever.
                                     fatalOperation.compareAndSet(null,error)
                                 }
-                                android.util.Log.e("NolaChildHost",
+                                Log.e("NolaChildHost",
                                     "Child effect failed without a fabricated ACK: $taskId/$effect replyUnconfirmed=${replyUnconfirmed.get()} stopRequested=${effect in requestedStops}",error)
                             }
                         }
@@ -127,7 +128,7 @@ internal object AndroidEmbeddedChildExecutor {
                     }
                     }
                 } catch(error:Exception) {
-                    android.util.Log.e("NolaChildHost","Child transport stopped without a fabricated terminal: $taskId",error)
+                    Log.e("NolaChildHost","Child transport stopped without a fabricated terminal",error)
                 } finally {
                     if(handle!=0L){AgentCoreNative.nativeChildPumpClose(handle);AgentCoreNative.nativeChildPumpFree(handle)}
                     val completingJob = checkNotNull(currentCoroutineContext()[Job])

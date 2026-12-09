@@ -27,6 +27,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -35,16 +36,6 @@ import javax.inject.Inject
 data class SettingsUiState(
     val isLoading: Boolean = true,
     val loadFailed: Boolean = false,
-    val backendLinked: Boolean = false,
-    val responseStyle: String = "casual",
-    val agentModeEnabled: Boolean = false,
-    val autoCompactPercent: Int = 80,
-    val apiEndpoint: String = "",
-    val apiModel: String = "",
-    val webHostUrl: String = "",
-    val webHostConfigured: Boolean = false,
-    val webHostIdentity: String = "",
-    val webHostCertificateSha256: String = "",
     val clientUuid: String = "",
     val localDataSizeBytes: Long? = null,
     val isExportingData: Boolean = false,
@@ -78,30 +69,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, loadFailed = false) }
             runCatching {
-                val apiModel = memoryProfileDataStore.agentLlmModel.first()
-                val apiEndpoint = memoryProfileDataStore.agentLlmEndpoint.first()
-                val webHostUrl = prefs.webHostBaseUrl.first()
-                val webHostToken = prefs.webHostToken.first()
-                val webHostIdentity = prefs.webHostIdentity.first()
-                val webHostCertificateSha256 = prefs.webHostCertificateSha256.first()
-                val backendLinked = prefs.backendAccessToken.first().isNotBlank()
-                val responseStyle = memoryProfileDataStore.responseStyle.first()
-                val agentModeEnabled = prefs.isAgentModeEnabled.first()
-                val autoCompactPercent = memoryProfileDataStore.autoCompactTriggerPercent.first()
                 val clientUuid = prefs.getOrCreateClientUuid()
                 val dataSize = withContext(Dispatchers.IO) { localDataSizeBytes() }
                 SettingsUiState(
                     isLoading = false,
-                    backendLinked = backendLinked,
-                    responseStyle = responseStyle,
-                    agentModeEnabled = agentModeEnabled,
-                    autoCompactPercent = autoCompactPercent,
-                    apiEndpoint = if (apiModel != "web-host") apiEndpoint else "",
-                    apiModel = if (apiModel != "web-host") apiModel else "",
-                    webHostUrl = webHostUrl,
-                    webHostConfigured = webHostUrl.isNotBlank() && webHostToken.isNotBlank(),
-                    webHostIdentity = webHostIdentity,
-                    webHostCertificateSha256 = webHostCertificateSha256,
                     clientUuid = clientUuid,
                     localDataSizeBytes = dataSize
                 )
@@ -205,6 +176,32 @@ class SettingsViewModel @Inject constructor(
         // Android stops the process and clears all private stores together,
         // including the live Core database, credentials and WorkManager state.
         return context.getSystemService(ActivityManager::class.java).clearApplicationUserData()
+    }
+
+    suspend fun loadSecurityPolicy(): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = runtime.executeQuery(buildJsonObject { put("type", "security_policy_get") })
+            AndroidSecurityPolicyCodec.decode(response)
+                ?: AndroidSecurityPolicyState.localFallback(prefs.agentPermissionMode.first().wireValue)
+        }.recoverCatching {
+            AndroidSecurityPolicyState.localFallback(prefs.agentPermissionMode.first().wireValue)
+        }
+    }
+
+    suspend fun patchSecurityPolicy(patch: JsonObject): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = runtime.execute(AndroidSecurityPolicyCodec.patchCommand(patch))
+            AndroidSecurityPolicyCodec.decode(response)
+                ?: error("Invalid security policy response")
+        }
+    }
+
+    suspend fun revokeSecurityPolicyRule(ruleId: String?): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = runtime.execute(AndroidSecurityPolicyCodec.revokeRuleCommand(ruleId))
+            AndroidSecurityPolicyCodec.decode(response)
+                ?: error("Invalid security policy response")
+        }
     }
 
     private fun addTextEntry(zip: ZipOutputStream, entryName: String, content: String) {

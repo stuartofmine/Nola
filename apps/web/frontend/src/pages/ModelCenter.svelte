@@ -327,11 +327,17 @@
         } catch (cause) { if (!disposed) editorError = cause instanceof ModelValidationError ? cause.issue : errorMessage(cause); }
         finally { if (!disposed) busy = ''; }
     }
+    const modelTabs = ['api', 'local', 'external'] as const;
     function tabKey(event: KeyboardEvent) {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
-        selectTab(event.key === 'Home' ? 'api' : event.key === 'End' ? 'local' : tab === 'local' ? 'api' : 'local');
-        pageElements.element(`tab-${tab}`)?.focus();
+        const index = modelTabs.indexOf(tab);
+        const next = event.key === 'Home' ? 0
+            : event.key === 'End' ? modelTabs.length - 1
+            : event.key === 'ArrowRight' ? (index + 1) % modelTabs.length
+            : (index + modelTabs.length - 1) % modelTabs.length;
+        selectTab(modelTabs[next]);
+        pageElements.element(`tab-${modelTabs[next]}`)?.focus();
     }
     const beforeUnload = workspaceBeforeUnload(() => Boolean(editing && JSON.stringify(draft) !== JSON.stringify(editing.parameters)));
 </script>
@@ -366,7 +372,7 @@
 <div class="content models-content">
     <div class="models-toolbar">
         <div class="tabs" role="tablist" aria-label={t($locale, 'models.type')}>
-            {#each ['api', 'local', 'external'] as value}
+            {#each modelTabs as value}
                 <button
                     type="button"
                     id="tab-{value}"

@@ -190,9 +190,6 @@ fun ChatMoreSettingsScreen(
     pairedHostIdentity: String,
     autoCompactTriggerPercent: Int,
     responseStyleOverride: String?,
-    sessionMemory: String,
-    longTermMemory: String,
-    userPreferences: String,
     uploadedSkills: List<UploadedContent> = emptyList(),
     draftParameters: ModelParameters,
     reasoningEfforts: List<String> = emptyList(),
@@ -205,14 +202,9 @@ fun ChatMoreSettingsScreen(
     onForgetHostPairing: () -> Unit,
     onAutoCompactPercentChange: (Int) -> Unit,
     onResponseStyleChange: suspend (String?) -> Unit,
-    onSessionMemoryChange: (String) -> Unit,
-    onLongTermMemoryChange: (String) -> Unit,
-    onUserPreferencesChange: (String) -> Unit,
-    onSkillToggle: (UploadedContent, Boolean) -> Unit,
     onSaveParameters: suspend (ModelParameters) -> Unit,
     onSaveGenerationOverride: suspend (ConversationGenerationOverride) -> Unit,
     onReloadParameters: () -> Boolean,
-    onSaveMemoryProfile: suspend () -> Unit,
     onOpenContextSettings: () -> Unit,
     onOpenSkillLibrary: () -> Unit,
     onDismissGuardStateChange: (saving: Boolean, dirty: Boolean) -> Unit = { _, _ -> },
@@ -235,41 +227,29 @@ fun ChatMoreSettingsScreen(
     }
     val currentModelId by rememberUpdatedState(selectedModel?.selectionId)
     var localResponseStyle by rememberSaveable(responseStyleOverride) { mutableStateOf(responseStyleOverride) }
+    var responseStyleSaving by remember { mutableStateOf(false) }
     var localAgentMode by rememberSaveable(agentModeEnabled) { mutableStateOf(agentModeEnabled) }
     var localPermissionMode by rememberSaveable(permissionMode) { mutableStateOf(permissionMode) }
     var permissionSaving by remember { mutableStateOf(false) }
     var localHybridDeviceTools by rememberSaveable(hybridDeviceToolsEnabled) { mutableStateOf(hybridDeviceToolsEnabled) }
     var localHybridCapabilities by remember(hybridDeviceCapabilities) { mutableStateOf(hybridDeviceCapabilities) }
     var localAutoCompactPercent by rememberSaveable(autoCompactTriggerPercent) { mutableIntStateOf(autoCompactTriggerPercent) }
-    var localSessionMemory by rememberSaveable(sessionMemory) { mutableStateOf(sessionMemory) }
-    var localLongTermMemory by rememberSaveable(longTermMemory) { mutableStateOf(longTermMemory) }
-    var localUserPreferences by rememberSaveable(userPreferences) { mutableStateOf(userPreferences) }
 
-    var isSaving by remember { mutableStateOf(false) }
     var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var showForgetPairingConfirmation by rememberSaveable { mutableStateOf(false) }
     var showPersonalIntelligence by rememberSaveable { mutableStateOf(false) }
-    val hasUnsavedChanges = localResponseStyle != responseStyleOverride ||
-        localAgentMode != agentModeEnabled ||
-        localHybridDeviceTools != hybridDeviceToolsEnabled ||
-        localAutoCompactPercent != autoCompactTriggerPercent ||
-        localSessionMemory != sessionMemory ||
-        localLongTermMemory != longTermMemory ||
-        localUserPreferences != userPreferences
-    val effectiveDirty = hasUnsavedChanges || (showModelParameters && parameterDirty)
+    val effectiveDirty = showModelParameters && parameterDirty
+    val anySaving = responseStyleSaving || parameterSaving || conversationLimitsSaving || permissionSaving
     val requestLeave: (() -> Unit) -> Unit = { action ->
-        if (!isSaving && !parameterSaving && !conversationLimitsSaving && !permissionSaving) {
+        if (!anySaving) {
             if (effectiveDirty) pendingDiscardAction = action else action()
         }
     }
     val requestBack = { requestLeave(onBack) }
-    LaunchedEffect(isSaving, parameterSaving, conversationLimitsSaving, permissionSaving, effectiveDirty) {
-        onDismissGuardStateChange(
-            isSaving || parameterSaving || conversationLimitsSaving || permissionSaving,
-            effectiveDirty
-        )
+    LaunchedEffect(anySaving, effectiveDirty) {
+        onDismissGuardStateChange(anySaving, effectiveDirty)
     }
     DisposableEffect(Unit) {
         onDispose { onDismissGuardStateChange(false, false) }
@@ -450,50 +430,7 @@ fun ChatMoreSettingsScreen(
                 title = stringResource(R.string.chat_more_settings_title),
                 subtitle = selectedModel?.name ?: noModelSelected,
                 onBack = requestBack
-            ) {
-                    IconButton(
-                        modifier = Modifier.testTag("chat-settings-save"),
-                        enabled = !isSaving && !parameterSaving && !permissionSaving,
-                        onClick = {
-                            scope.launch {
-                                isSaving = true
-                                errorMessage = null
-                                statusMessage = null
-
-                                try {
-
-                                // Notify parent of changes
-                                onResponseStyleChange(localResponseStyle)
-                                onAutoCompactPercentChange(localAutoCompactPercent)
-                                onSessionMemoryChange(localSessionMemory)
-                                onLongTermMemoryChange(localLongTermMemory)
-                                onUserPreferencesChange(localUserPreferences)
-                                onAgentModeChange(localAgentMode)
-                                onHybridDeviceToolsChange(localHybridDeviceTools)
-
-                                // Save memory profile
-                                    onSaveMemoryProfile()
-                                    statusMessage = settingsSaved
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (e: Exception) {
-                                    errorMessage = e.message ?: saveFailed
-                                } finally {
-                                    isSaving = false
-                                }
-                            }
-                        }
-                    ) {
-                        if (isSaving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(Icons.Filled.Check, stringResource(R.string.common_save))
-                        }
-                    }
-            }
+            ) { }
         }
     ) { padding ->
         Box(
@@ -594,8 +531,28 @@ fun ChatMoreSettingsScreen(
             NolaSectionTitle(title = stringResource(R.string.chat_model_output))
             NolaCard {
                 // Natural-width choices wrap as whole controls at compact widths.
+                val commitResponseStyle: (String?) -> Unit = { next ->
+                    if (!responseStyleSaving && next != localResponseStyle) {
+                        val previous = localResponseStyle
+                        localResponseStyle = next
+                        responseStyleSaving = true
+                        scope.launch {
+                            try {
+                                onResponseStyleChange(next)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                localResponseStyle = previous
+                                throw cancelled
+                            } catch (error: Exception) {
+                                localResponseStyle = previous
+                                errorMessage = error.localizedMessage ?: saveFailed
+                            } finally {
+                                responseStyleSaving = false
+                            }
+                        }
+                    }
+                }
                 Text(stringResource(R.string.settings_response_style), style = MaterialTheme.typography.labelMedium)
-                TextButton(onClick = { localResponseStyle = null }, enabled = localResponseStyle != null) {
+                TextButton(onClick = { commitResponseStyle(null) }, enabled = localResponseStyle != null && !responseStyleSaving) {
                     Text(stringResource(R.string.chat_use_model_default))
                 }
                 Spacer(Modifier.height(NolaSpacing.sm))
@@ -608,7 +565,8 @@ fun ChatMoreSettingsScreen(
                         val isSelected = localResponseStyle == style
                         FilterChip(
                             selected = isSelected,
-                            onClick = { localResponseStyle = style },
+                            enabled = !responseStyleSaving,
+                            onClick = { commitResponseStyle(style) },
                             shape = RoundedCornerShape(999.dp),
                             colors = com.nola.ui.components.nolaChoiceChipColors(),
                             border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
@@ -623,7 +581,7 @@ fun ChatMoreSettingsScreen(
                 TextButton(
                     modifier = Modifier.testTag("chat-conversation-generation-limits"),
                     enabled = conversationId != null && selectedModel != null &&
-                        ConversationGenerationOverride.modelKeyOrNull(selectedModel) != null && !isSaving,
+                        ConversationGenerationOverride.modelKeyOrNull(selectedModel) != null && !anySaving,
                     onClick = { conversationLimitsError = null; showConversationLimits = true },
                 ) { Text(stringResource(R.string.chat_conversation_limits_title)) }
                 Text(
@@ -636,7 +594,7 @@ fun ChatMoreSettingsScreen(
 
                 TextButton(
                     modifier = Modifier.testTag("chat-model-defaults"),
-                    enabled = selectedModel != null && !isSaving && !parameterSaving,
+                    enabled = selectedModel != null && !anySaving,
                     onClick = {
                         if (onReloadParameters()) {
                             parameterError = null
@@ -661,6 +619,7 @@ fun ChatMoreSettingsScreen(
             NolaCard {
                 ToggleRow(stringResource(R.string.settings_agent_mode), localAgentMode) {
                     localAgentMode = it
+                    onAgentModeChange(it)
                 }
 
                 Spacer(Modifier.height(NolaSpacing.md))
@@ -692,6 +651,7 @@ fun ChatMoreSettingsScreen(
                     NolaDivider()
                     ToggleRow(stringResource(R.string.chat_hybrid_device_tools), localHybridDeviceTools) {
                         localHybridDeviceTools = it
+                        onHybridDeviceToolsChange(it)
                     }
                     Text(
                         text = stringResource(R.string.chat_hybrid_device_tools_hint),
@@ -758,12 +718,16 @@ fun ChatMoreSettingsScreen(
                     decrementEnabled = localAutoCompactPercent > 50,
                     onIncrement = {
                         if (localAutoCompactPercent < 95) {
-                            localAutoCompactPercent = (localAutoCompactPercent + 5).coerceAtMost(95)
+                            val next = (localAutoCompactPercent + 5).coerceAtMost(95)
+                            localAutoCompactPercent = next
+                            onAutoCompactPercentChange(next)
                         }
                     },
                     onDecrement = {
                         if (localAutoCompactPercent > 50) {
-                            localAutoCompactPercent = (localAutoCompactPercent - 5).coerceAtLeast(50)
+                            val next = (localAutoCompactPercent - 5).coerceAtLeast(50)
+                            localAutoCompactPercent = next
+                            onAutoCompactPercentChange(next)
                         }
                     }
                 )

@@ -2,6 +2,7 @@
 // File Overview:
 // - Purpose: Defines the app-scoped filesystem and subprocess environment used by Nola for Mac.
 
+import Darwin
 import Foundation
 
 nonisolated struct MacAppEnvironment: Sendable {
@@ -133,6 +134,21 @@ nonisolated struct MacAppEnvironment: Sendable {
             environment[key] = value
         }
         return environment
+    }
+
+    static var realUserHomeDirectory: URL {
+        if let realHome = ProcessInfo.processInfo.environment["NOLA_REAL_HOME"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !realHome.isEmpty {
+            return URL(fileURLWithPath: realHome, isDirectory: true)
+        }
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            let path = String(cString: dir)
+            if !path.isEmpty {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
     }
 
     static func buildLaunchAgentPath(

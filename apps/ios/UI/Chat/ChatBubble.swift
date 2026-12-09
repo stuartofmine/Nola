@@ -988,6 +988,13 @@ struct ChatBubble: View {
                             return true
                         }
                     })
+                    let hasStartedText = !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || message.canonicalParts.contains { part in
+                            if case .text(let text) = part {
+                                return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                            return false
+                        }
                     ForEach(segments) { segment in
                         if segment.kind == .process {
                             let segmentIsLive = ChatExecutionProcessPolicy.isSegmentLive(
@@ -996,6 +1003,7 @@ struct ChatBubble: View {
                             ChatCanonicalExecutionProcess(parts: segment.parts,
                                 events: message.hostToolEvents, activities: message.traceActivities,
                                 isLive: segmentIsLive,
+                                hasStartedText: hasStartedText,
                                 expanded: processExpansion(segment.parts, live: segmentIsLive),
                                 toolExpanded: { toolExpansion($0, technical: false) },
                                 technicalExpanded: { toolExpansion($0, technical: true) },

@@ -21,7 +21,7 @@ import com.nola.data.local.submitUiInteraction
 import com.nola.agent.context.ChatContextPreparationRequest
 import com.nola.agent.context.ChatContextPreparer
 import android.content.Context
-import android.util.Log
+import com.nola.util.DiagnosticLog as Log
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -1318,12 +1318,7 @@ class ChatViewModel @Inject constructor(
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) {
-            if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-                val detail = com.nola.util.redactHostToolText(error.message.orEmpty())
-                    .replace(Regex("https?://[^\\s]+"), "[endpoint]").take(600)
-                val origin = error.stackTrace.firstOrNull { it.className.startsWith("com.nola.") }
-                android.util.Log.w("NolaExpertDispatch", "${error.javaClass.simpleName} at $origin: $detail")
-            }
+            Log.w("NolaExpertDispatch", "Expert dispatch failed", error)
             val freshPrepared = current.contextConversationId?.let { withContext(Dispatchers.IO) { applicationRuntime.loadPreparedEditedResend(it) } }
             if (current.state != "executing" && freshPrepared == null) runCatching {
                 current = withContext(Dispatchers.IO) { agentRooms.fail(current, if (current.state == "accepted") "routing_failed" else "execution_unavailable") }
@@ -2051,7 +2046,7 @@ class ChatViewModel @Inject constructor(
                             }) != JsonNull) { }
                         } catch (failure: Exception) {
                             if (failure is kotlinx.coroutines.CancellationException) throw failure
-                            android.util.Log.w("ChatViewModel", "Task notice delivery remains pending; inspection is still read-only")
+                            Log.w("ChatViewModel", "Task notice delivery remains pending; inspection is still read-only")
                         }
                         // Delivery failure cannot hide already committed Core facts.
                         // New conversations do not yet have a Run checkpoint.
@@ -3103,6 +3098,27 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch { prefs.setAgentModeEnabled(enabled) }
     }
 
+    fun setPlanMode(enabled: Boolean) {
+        val convId = _uiState.value.conversationId
+        _uiState.update { it.copy(planMode = enabled) }
+        viewModelScope.launch {
+            syncConversationControlState(
+                convId,
+                com.nola.data.local.ConversationControlPatch(planMode = enabled),
+            )
+        }
+    }
+
+    private suspend fun syncConversationControlState(
+        conversationId: String?,
+        patch: com.nola.data.local.ConversationControlPatch,
+    ) {
+        val id = conversationId?.takeIf { it.isNotBlank() } ?: return
+        withContext(Dispatchers.IO) {
+            runCatching { applicationRuntime.patchConversationControlState(id, patch) }
+        }
+    }
+
     suspend fun savePermissionMode(mode: com.nola.core.AndroidAgentPermissionMode) {
         val session = executionSession
         if (runRegistry.current == null && !session.runtime.hasActiveGeneration()) session.state.value = displayedState.value
@@ -3234,6 +3250,10 @@ class ChatViewModel @Inject constructor(
                 val committed = checkNotNull(conversationRepo.getConversation(conversationId))
                 check(committed.permissionMode == mode.wireValue) { "Permission save was not confirmed" }
                 committedRevision = committed.configurationRevision
+                syncConversationControlState(
+                    conversationId,
+                    com.nola.data.local.ConversationControlPatch(permissionProfile = mode.wireValue),
+                )
             } else {
                 prefs.setAgentPermissionMode(mode)
                 defaultPermissionMode = mode
@@ -3414,8 +3434,17 @@ class ChatViewModel @Inject constructor(
                     error = if (committed != null && committed.selectedModelInfo == null) "Selected model is unavailable" else null
                 )
             }
-            if (requestedConversationId == null) composerDrafts.savePendingConfiguration(requestedDraftOwner,
-                ConversationDraftRepository.Configuration(model, params, hostBinding = binding))
+            if (requestedConversationId == null) {
+                composerDrafts.savePendingConfiguration(
+                    requestedDraftOwner,
+                    ConversationDraftRepository.Configuration(model, params, hostBinding = binding),
+                )
+            } else {
+                syncConversationControlState(
+                    requestedConversationId,
+                    com.nola.data.local.ConversationControlPatch(modelOverride = model.selectionId),
+                )
+            }
             if (hostConfiguration != null && current()) {
                 webAgentProvider.config = hostConfiguration
                 refreshHostAgentSettings(requestedConversationId, generation)
@@ -3529,8 +3558,21 @@ class ChatViewModel @Inject constructor(
                 error = null,
             )
         }
-        if (owner.first == null && draftOwner != null) composerDrafts.savePendingConfiguration(draftOwner,
-            ConversationDraftRepository.Configuration(owner.second, params, hostBinding = _uiState.value.executionHostBinding))
+        if (owner.first == null && draftOwner != null) {
+            composerDrafts.savePendingConfiguration(
+                draftOwner,
+                ConversationDraftRepository.Configuration(owner.second, params, hostBinding = _uiState.value.executionHostBinding),
+            )
+        } else if (owner.first != null) {
+            val effectiveEffort = params.reasoningPreference?.takeUnless { it == "automatic" }
+                ?: params.reasoningTier
+            val effortPatch = if (effectiveEffort.isNullOrBlank()) {
+                com.nola.data.local.ConversationControlPatch(clearReasoningEffort = true)
+            } else {
+                com.nola.data.local.ConversationControlPatch(reasoningEffort = effectiveEffort)
+            }
+            syncConversationControlState(owner.first, effortPatch)
+        }
     }
 
     suspend fun saveGenerationOverride(value: com.nola.domain.model.ConversationGenerationOverride) {
@@ -4215,6 +4257,14 @@ class ChatViewModel @Inject constructor(
                         configuration = cfg,
                     )
                 }
+                syncConversationControlState(
+                    convId,
+                    if (normalized == null) {
+                        com.nola.data.local.ConversationControlPatch(clearModelOverride = true)
+                    } else {
+                        com.nola.data.local.ConversationControlPatch(modelOverride = normalized)
+                    },
+                )
                 _uiState.update {
                     it.copy(
                         activeHostModelOverride = normalized,
@@ -4957,9 +5007,9 @@ class ChatViewModel @Inject constructor(
     ): Boolean {
         if (text.isBlank() && attachments.isEmpty()) return false
         val state = capturedExpertModel?.let { _uiState.value.copy(currentModel = it.model, currentParameters = it.parameters) } ?: _uiState.value
-        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+        if (Log.effectiveLevel() == com.nola.util.DiagnosticLevel.DEBUG) {
             val existing = runRegistry.find(composerDrafts.ownerKey(state.conversationId))
-            Log.d("NolaAgentProtocol", "ui_send_received conversation=${state.conversationId} processing=${state.processingState} " +
+            Log.d("NolaAgentProtocol", "ui_send_received processing=${state.processingState} " +
                 "preparing_picker=${preparingExpertPicker.value} permission_saving=${state.permissionSaving} permission_failed=${state.permissionSaveFailed} " +
                 "child_owner=${state.taskChildOwner != null} model_present=${state.currentModel != null} " +
                 "job_outstanding=${existing?.runtime?.hasOutstandingGeneration()} sealed=${existing?.hasCommittedTerminalSeal} " +
@@ -7158,7 +7208,7 @@ class ChatViewModel @Inject constructor(
 
     private suspend fun finalizeResponse(convId: String, currentOwner: () -> Boolean = { _uiState.value.conversationId == convId }) {
         if (!currentOwner()) return
-        Log.d("NolaAgentProtocol", "ui_finalize_begin conversation=$convId")
+        Log.d("NolaAgentProtocol", "ui_finalize_begin")
         val toolEvents = _uiState.value.toolEvents
         val responseId = checkNotNull(_uiState.value.activeResponseId) {
             "Canonical assistant completion has no active message identity"
@@ -7177,7 +7227,7 @@ class ChatViewModel @Inject constructor(
             }
             Log.d(
                 "NolaAgentProtocol",
-                "ui_finalize_idle conversation=$convId response=${assistantMsg.id} characters=${response.length}",
+                "ui_finalize_idle characters=${response.length}",
             )
             executionScope.launch {
                 delay(2_500)
@@ -7569,12 +7619,20 @@ class ChatViewModel @Inject constructor(
                 mcpServers = if (useWebHost) state.hostMcpServers else state.mcpServers,
             )
         )
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val previous = current.contextUsageDetail
+            current.copy(
                 contextUsage = (result.usage.usagePercent / 100f).coerceIn(0f, 1f),
                 contextTokens = result.usage.totalTokens,
                 contextMaxTokens = result.usage.maxTokens,
-                contextUsageDetail = result.usage,
+                contextUsageDetail = result.usage.copy(
+                    cachedInputTokens = result.usage.cachedInputTokens ?: previous?.cachedInputTokens,
+                    cacheWriteInputTokens = result.usage.cacheWriteInputTokens ?: previous?.cacheWriteInputTokens,
+                    promptCacheStatus = result.usage.promptCacheStatus ?: previous?.promptCacheStatus,
+                    cacheHitRateBps = result.usage.cacheHitRateBps ?: previous?.cacheHitRateBps,
+                    cacheReportedRequests = result.usage.cacheReportedRequests ?: previous?.cacheReportedRequests,
+                    cacheUnreportedRequests = result.usage.cacheUnreportedRequests ?: previous?.cacheUnreportedRequests,
+                ),
             )
         }
         return result.prepared
@@ -7614,7 +7672,7 @@ class ChatViewModel @Inject constructor(
         runCatching { loadConversation(last.id) }
             .onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
-                Log.w("ChatViewModel", "loadLastConversation failed to load ${last.id}", it)
+                Log.w("ChatViewModel", "loadLastConversation failed", it)
             }
     }
 

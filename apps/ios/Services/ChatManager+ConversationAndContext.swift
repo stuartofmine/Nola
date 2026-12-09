@@ -418,6 +418,7 @@ extension ChatManager {
         return breakdown.replacingTokenTotals(
                 usedTokens: exact.usedTokens,
                 limitTokens: exact.limitTokens,
+                cacheInputTokens: exact.cacheInputTokens,
                 cachedInputTokens: exact.cachedInputTokens,
                 cacheWriteInputTokens: exact.cacheWriteInputTokens,
                 promptCacheStatus: exact.promptCacheStatus,

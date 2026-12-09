@@ -23,8 +23,10 @@
         subscribeV2ConversationTasks,
         undoV2Workspace,
         updateV2ConversationPlan,
+        type V2ContextBreakdown,
         type V2ConversationGoal,
         type V2ConversationPlan,
+        type V2ConversationRuntimeSnapshot,
         type V2DataSourceItem,
         type V2Message,
         type V2SubagentTask,
@@ -32,6 +34,15 @@
         type V2WorkspaceCheckpoint,
         type V2WorkspaceDiffSnapshot,
     } from '../lib/v2Chat';
+    import {
+        buildDonutModel,
+        classifyCacheHitRate,
+        CONTEXT_SEGMENT_COLORS,
+        formatCompactTokens,
+        resolveCacheHitRate,
+        resolveContextBreakdown,
+        type ContextSegmentKey,
+    } from '../lib/contextBreakdown';
     import InspectorArtifactsPanel from './InspectorArtifactsPanel.svelte';
     import InspectorBrowserPdfPanel from './InspectorBrowserPdfPanel.svelte';
     import InspectorRecallPanel from './InspectorRecallPanel.svelte';
@@ -45,6 +56,16 @@
         type InspectorRegion,
         type LegacyInspectorTab,
     } from '../lib/inspectorTabs';
+    import {
+        CONVERSATION_CAPABILITY_GROUPS,
+        fetchConversationAccess,
+        isCapabilityAllowed,
+        isConversationAccessOverridden,
+        isNotFoundApiError,
+        patchConversationAccess,
+        type ConversationAccessSnapshot,
+        type ConversationCapabilityGroup,
+    } from '../lib/securityPolicy';
 
     let {
         conversationId,
@@ -55,6 +76,8 @@
         overlay = false,
         initialTab = 'tasks',
         plan = null,
+        runtimeSnapshot = null,
+        contextBreakdown = null,
         previewItem = null,
         onclearpreview,
         onclose,
@@ -70,6 +93,8 @@
         overlay?: boolean;
         initialTab?: LegacyInspectorTab;
         plan?: V2ConversationPlan | null;
+        runtimeSnapshot?: V2ConversationRuntimeSnapshot | null;
+        contextBreakdown?: V2ContextBreakdown | null;
         previewItem?: InspectorPreviewItem | null;
         onclearpreview?: () => void;
         onclose: () => void;
@@ -83,6 +108,7 @@
     let recallSectionOpen = $state(false);
     let dataSourcesSectionOpen = $state(true);
     let knowledgeSectionOpen = $state(false);
+    let accessSectionOpen = $state(false);
     $effect(() => {
         if (!initialTab) return;
         activeTab = normalizeInspectorTab(initialTab);
@@ -96,6 +122,42 @@
     let previewCopied = $state(false);
     let previewImageDims = $state<{ width: number; height: number } | null>(null);
     const activePreview = $derived(previewItem ?? localPreview);
+
+    const usingSnapshotUsage = $derived.by(() => {
+        const snapUsage = runtimeSnapshot?.conversation_cache_usage;
+        return Boolean(snapUsage && snapUsage.input_tokens > usage.input_tokens);
+    });
+    const effectiveCacheUsage = $derived(
+        usingSnapshotUsage && runtimeSnapshot?.conversation_cache_usage
+            ? runtimeSnapshot.conversation_cache_usage
+            : usage,
+    );
+    const effectiveCacheHitRate = $derived(
+        resolveCacheHitRate(
+            effectiveCacheUsage,
+            usingSnapshotUsage ? runtimeSnapshot?.cache_hit_rate : undefined,
+        ),
+    );
+    const cacheHitTier = $derived(
+        classifyCacheHitRate(effectiveCacheHitRate, effectiveCacheUsage.input_tokens),
+    );
+    const resolvedBreakdown = $derived(
+        resolveContextBreakdown(
+            runtimeSnapshot?.context_breakdown ??
+                runtimeSnapshot?.live_turn?.context_breakdown ??
+                contextBreakdown,
+            effectiveCacheUsage,
+            messages,
+        ),
+    );
+    const donutModel = $derived(buildDonutModel(resolvedBreakdown, 40));
+    const legendItems = $derived<Array<{ key: ContextSegmentKey; labelKey: string; tokens: number; color: string }>>([
+        { key: 'system', labelKey: 'chatInspector.contextSegmentSystem', tokens: donutModel.breakdown.system_tokens, color: CONTEXT_SEGMENT_COLORS.system },
+        { key: 'tools', labelKey: 'chatInspector.contextSegmentTools', tokens: donutModel.breakdown.tools_tokens, color: CONTEXT_SEGMENT_COLORS.tools },
+        { key: 'memory', labelKey: 'chatInspector.contextSegmentMemory', tokens: donutModel.breakdown.memory_tokens, color: CONTEXT_SEGMENT_COLORS.memory },
+        { key: 'history', labelKey: 'chatInspector.contextSegmentHistory', tokens: donutModel.breakdown.history_tokens, color: CONTEXT_SEGMENT_COLORS.history },
+        { key: 'remaining', labelKey: 'chatInspector.contextSegmentRemaining', tokens: donutModel.breakdown.remaining_tokens, color: CONTEXT_SEGMENT_COLORS.remaining },
+    ]);
 
     function localizeTaskStatus(status: string, currentLocale: Locale): string {
         switch (status.toLowerCase()) {
@@ -268,6 +330,13 @@
     let compactNotice = $state('');
     let compactError = $state('');
 
+    // Session Access Overrides (per-conversation capability toggles)
+    let conversationAccess = $state<ConversationAccessSnapshot | null>(null);
+    let accessLoading = $state(false);
+    let accessSaving = $state(false);
+    let accessError = $state('');
+    const accessOverridden = $derived(isConversationAccessOverridden(conversationAccess));
+
     // Tab 4: Data Sources + Index Now
     let dataSources = $state<V2DataSourceItem[]>([]);
     let dataSourcesLoading = $state(false);
@@ -304,6 +373,8 @@
         dataSourcesSave: 0,
         knowledgeLoad: 0,
         knowledgeSave: 0,
+        accessLoad: 0,
+        accessSave: 0,
     };
 
     function resetConversationTransientState() {
@@ -322,6 +393,8 @@
         actionTokens.dataSourcesSave++;
         actionTokens.knowledgeLoad++;
         actionTokens.knowledgeSave++;
+        actionTokens.accessLoad++;
+        actionTokens.accessSave++;
         goalLoading = false;
         planBusy = false;
         goalSaving = false;
@@ -333,6 +406,10 @@
         dataSourcesSaving = false;
         knowledgeLoading = false;
         knowledgeSaving = false;
+        accessLoading = false;
+        accessSaving = false;
+        conversationAccess = null;
+        accessError = '';
         goal = null;
         goalTitleDraft = '';
         goalDescDraft = '';
@@ -854,6 +931,74 @@
         }
     }
 
+    async function loadConversationAccess(convId: string, signal: AbortSignal) {
+        const token = ++actionTokens.accessLoad;
+        accessLoading = true;
+        accessError = '';
+        try {
+            const snap = await fetchConversationAccess(convId, { signal });
+            if (!disposed && !signal.aborted && conversationId === convId && actionTokens.accessLoad === token) {
+                conversationAccess = snap;
+            }
+        } catch (cause) {
+            if (disposed || signal.aborted || isAbortError(cause) || conversationId !== convId) return;
+            if (isNotFoundApiError(cause)) {
+                conversationAccess = {
+                    conversation_id: convId,
+                    blocked: [],
+                    blocked_tools: [],
+                    blocked_context_kinds: [],
+                    is_overridden: false,
+                };
+            } else {
+                accessError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed && actionTokens.accessLoad === token) accessLoading = false;
+        }
+    }
+
+    async function handleToggleCapabilityAccess(group: ConversationCapabilityGroup) {
+        if (!conversationId || accessSaving) return;
+        const convId = conversationId;
+        const token = ++actionTokens.accessSave;
+        const currentlyAllowed = isCapabilityAllowed(conversationAccess, group);
+        accessSaving = true;
+        accessError = '';
+        try {
+            const next = await patchConversationAccess(convId, { group, allowed: !currentlyAllowed });
+            if (!disposed && conversationId === convId && actionTokens.accessSave === token) {
+                conversationAccess = next;
+            }
+        } catch (cause) {
+            if (!disposed && conversationId === convId) {
+                accessError = errorMessage(cause) || t($locale, 'conversationAccess.saveError');
+            }
+        } finally {
+            if (!disposed && actionTokens.accessSave === token) accessSaving = false;
+        }
+    }
+
+    async function handleResetConversationAccess() {
+        if (!conversationId || accessSaving || !accessOverridden) return;
+        const convId = conversationId;
+        const token = ++actionTokens.accessSave;
+        accessSaving = true;
+        accessError = '';
+        try {
+            const next = await patchConversationAccess(convId, { blocked: [] });
+            if (!disposed && conversationId === convId && actionTokens.accessSave === token) {
+                conversationAccess = next;
+            }
+        } catch (cause) {
+            if (!disposed && conversationId === convId) {
+                accessError = errorMessage(cause) || t($locale, 'conversationAccess.saveError');
+            }
+        } finally {
+            if (!disposed && actionTokens.accessSave === token) accessSaving = false;
+        }
+    }
+
     function refreshCurrentTab() {
         if (!conversationId) return;
         refreshToken++;
@@ -864,6 +1009,7 @@
         } else if (activeTab === 'artifacts') {
             void loadDiffAndCheckpoints(conversationId, signal);
         } else if (activeTab === 'context') {
+            void loadConversationAccess(conversationId, signal);
             void loadDataSources(conversationId, signal);
             void loadKnowledge(conversationId, signal);
         }
@@ -898,6 +1044,8 @@
             wikiDraft = '';
             compactNotice = '';
             compactError = '';
+            conversationAccess = null;
+            accessError = '';
             return;
         }
         const signal = nextTabSignal();
@@ -910,6 +1058,7 @@
             if (tab === 'artifacts') {
                 void loadDiffAndCheckpoints(convId, signal);
             } else if (tab === 'context') {
+                void loadConversationAccess(convId, signal);
                 void loadDataSources(convId, signal);
                 void loadKnowledge(convId, signal);
             }
@@ -1605,24 +1754,98 @@
         {:else if activeTab === 'context'}
             <InspectorBrowserPdfPanel section="browser" {conversationId} {messages} {refreshToken} />
 
-            <section class="inspector-section">
-                <h3>{t($locale, 'chatInspector.tabContext')}</h3>
-                <div class="metrics-grid">
+            <section class="inspector-section context-overview-section">
+                <div class="section-row">
+                    <h3>{t($locale, 'chatInspector.contextStructure')}</h3>
+                    {#if resolvedBreakdown.estimated}
+                        <span class="context-est-pill">{t($locale, 'chatInspector.contextEstimated')}</span>
+                    {/if}
+                </div>
+
+                <div class="context-visual-card">
+                    <div class="context-visual-row">
+                        <div
+                            class="context-donut-wrap"
+                            role="img"
+                            aria-label={t($locale, 'chatInspector.contextUsageAria', {
+                                percent: String(Math.round(donutModel.usedPercent)),
+                                used: formatCompactTokens(donutModel.usedTokens),
+                                window: formatCompactTokens(donutModel.windowTokens),
+                            })}
+                        >
+                            <svg class="context-donut-svg" viewBox="0 0 104 104" width="104" height="104" aria-hidden="true">
+                                <circle
+                                    class="context-donut-track"
+                                    cx="52"
+                                    cy="52"
+                                    r="40"
+                                    fill="none"
+                                    stroke-width="11"
+                                />
+                                {#each donutModel.segments as seg (seg.key)}
+                                    {#if seg.key !== 'remaining'}
+                                        <circle
+                                            class="context-donut-seg"
+                                            cx="52"
+                                            cy="52"
+                                            r="40"
+                                            fill="none"
+                                            stroke={seg.color}
+                                            stroke-width="11"
+                                            stroke-dasharray={`${seg.dashLength.toFixed(2)} ${donutModel.circumference.toFixed(2)}`}
+                                            stroke-dashoffset={seg.dashOffset.toFixed(2)}
+                                            transform="rotate(-90 52 52)"
+                                        />
+                                    {/if}
+                                {/each}
+                            </svg>
+                            <div class="context-donut-center">
+                                <strong class="context-donut-pct">{Math.round(donutModel.usedPercent)}%</strong>
+                                <span class="context-donut-ratio">
+                                    {formatCompactTokens(donutModel.usedTokens)} / {formatCompactTokens(donutModel.windowTokens)}
+                                </span>
+                            </div>
+                        </div>
+
+                        <div class="cache-hit-card" data-tier={cacheHitTier}>
+                            <div class="cache-hit-head">
+                                <span class="cache-hit-dot" aria-hidden="true"></span>
+                                <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
+                            </div>
+                            {#if effectiveCacheHitRate !== null}
+                                <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
+                                <span class="cache-hit-sub">
+                                    {t($locale, 'chatInspector.cacheHitRatio', {
+                                        read: formatCompactTokens(effectiveCacheUsage.cache_read_tokens),
+                                        input: formatCompactTokens(effectiveCacheUsage.input_tokens),
+                                    })}
+                                </span>
+                            {:else}
+                                <strong class="cache-hit-value">--</strong>
+                                <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
+                            {/if}
+                        </div>
+                    </div>
+
+                    <ul class="context-legend" aria-label={t($locale, 'chatInspector.contextStructure')}>
+                        {#each legendItems as item (item.key)}
+                            <li class="context-legend-item">
+                                <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
+                                <span class="context-legend-name">{t($locale, item.labelKey)}</span>
+                                <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
+                            </li>
+                        {/each}
+                    </ul>
+                </div>
+
+                <div class="metrics-grid compact-counters">
                     <div class="metric-card">
                         <span class="metric-label">{t($locale, 'chatInspector.inputTokens')}</span>
-                        <strong class="metric-value">{usage.input_tokens.toLocaleString()}</strong>
+                        <strong class="metric-value">{effectiveCacheUsage.input_tokens.toLocaleString()}</strong>
                     </div>
                     <div class="metric-card">
                         <span class="metric-label">{t($locale, 'chatInspector.outputTokens')}</span>
-                        <strong class="metric-value">{usage.output_tokens.toLocaleString()}</strong>
-                    </div>
-                    <div class="metric-card">
-                        <span class="metric-label">{t($locale, 'chatInspector.cacheReadTokens')}</span>
-                        <strong class="metric-value">{usage.cache_read_tokens.toLocaleString()}</strong>
-                    </div>
-                    <div class="metric-card">
-                        <span class="metric-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
-                        <strong class="metric-value">{usage.cache_hit_rate.toFixed(1)}%</strong>
+                        <strong class="metric-value">{effectiveCacheUsage.output_tokens.toLocaleString()}</strong>
                     </div>
                 </div>
                 <div class="metric-card full-row">
@@ -1646,6 +1869,55 @@
                     <p class="inspector-error" role="alert">{compactError}</p>
                 {/if}
             </section>
+
+            <!-- Session Access Overrides (per-conversation capability pills) -->
+            <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'conversationAccess.title')}</span>
+                    <span class="status-pill" class:access-pill-overridden={accessOverridden}>
+                        {t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}
+                    </span>
+                </summary>
+                <div class="inspector-collapsible-body">
+                    <section class="inspector-section session-access-card" aria-busy={accessLoading || accessSaving}>
+                        <div class="section-row">
+                            <p class="inspector-muted">{t($locale, 'conversationAccess.hint')}</p>
+                            {#if accessOverridden}
+                                <button
+                                    type="button"
+                                    class="compact-btn access-reset-btn"
+                                    disabled={accessSaving || accessLoading}
+                                    onclick={handleResetConversationAccess}
+                                >
+                                    {t($locale, 'conversationAccess.reset')}
+                                </button>
+                            {/if}
+                        </div>
+                        <div class="session-access-pills" role="group" aria-label={t($locale, 'conversationAccess.title')}>
+                            {#each CONVERSATION_CAPABILITY_GROUPS as group (group)}
+                                {@const allowed = isCapabilityAllowed(conversationAccess, group)}
+                                {@const groupLabel = t($locale, `conversationAccess.group.${group}`)}
+                                {@const statusLabel = t($locale, allowed ? 'conversationAccess.statusAllowed' : 'conversationAccess.statusBlocked')}
+                                <button
+                                    type="button"
+                                    class="access-cap-pill"
+                                    class:blocked={!allowed}
+                                    aria-pressed={allowed}
+                                    aria-label={t($locale, 'conversationAccess.pillAria', { capability: groupLabel, status: statusLabel })}
+                                    disabled={accessSaving || accessLoading}
+                                    onclick={() => handleToggleCapabilityAccess(group)}
+                                >
+                                    <span class="access-cap-dot" aria-hidden="true"></span>
+                                    <span>{groupLabel}</span>
+                                </button>
+                            {/each}
+                        </div>
+                        {#if accessError}
+                            <p class="inspector-error" role="alert">{accessError}</p>
+                        {/if}
+                    </section>
+                </div>
+            </details>
 
             <!-- Data Sources Toggles -->
             <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
@@ -2324,6 +2596,177 @@
         background: var(--surface);
         font-size: 12px;
     }
+    .context-est-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--hairline);
+        background: var(--surface-subtle);
+        color: var(--muted);
+        font-size: 10.5px;
+        font-weight: 500;
+    }
+    .context-visual-card {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 14px;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
+    }
+    .context-visual-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+    .context-donut-wrap {
+        position: relative;
+        width: 104px;
+        height: 104px;
+        flex: none;
+        display: grid;
+        place-items: center;
+    }
+    .context-donut-svg {
+        display: block;
+        width: 104px;
+        height: 104px;
+    }
+    .context-donut-track {
+        stroke: color-mix(in srgb, var(--border) 65%, transparent);
+    }
+    .context-donut-seg {
+        transition: stroke-dasharray 240ms ease, stroke-dashoffset 240ms ease;
+    }
+    .context-donut-center {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        pointer-events: none;
+        padding: 0 10px;
+    }
+    .context-donut-pct {
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1.15;
+        font-variant-numeric: tabular-nums;
+        color: var(--content);
+    }
+    .context-donut-ratio {
+        font-size: 10px;
+        line-height: 1.25;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        margin-top: 2px;
+    }
+    .cache-hit-card {
+        flex: 1 1 120px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 11px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--hairline);
+        background: var(--surface-subtle);
+    }
+    .cache-hit-card[data-tier='high'] {
+        border-color: color-mix(in srgb, var(--success) 34%, var(--hairline));
+        background: color-mix(in srgb, var(--success) 9%, var(--surface-subtle));
+    }
+    .cache-hit-card[data-tier='medium'] {
+        border-color: color-mix(in srgb, var(--warning) 36%, var(--hairline));
+        background: color-mix(in srgb, var(--warning) 9%, var(--surface-subtle));
+    }
+    .cache-hit-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .cache-hit-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+        background: var(--muted);
+    }
+    .cache-hit-card[data-tier='high'] .cache-hit-dot {
+        background: var(--success);
+    }
+    .cache-hit-card[data-tier='medium'] .cache-hit-dot {
+        background: var(--warning);
+    }
+    .cache-hit-label {
+        font-size: 11px;
+        font-weight: 550;
+        color: var(--muted);
+    }
+    .cache-hit-value {
+        font-size: 20px;
+        font-weight: 700;
+        line-height: 1.15;
+        font-variant-numeric: tabular-nums;
+        color: var(--content);
+    }
+    .cache-hit-card[data-tier='high'] .cache-hit-value {
+        color: var(--success);
+    }
+    .cache-hit-card[data-tier='medium'] .cache-hit-value {
+        color: var(--warning);
+    }
+    .cache-hit-card[data-tier='none'] .cache-hit-value {
+        color: var(--muted);
+    }
+    .cache-hit-sub {
+        font-size: 11px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .context-legend {
+        list-style: none;
+        margin: 0;
+        padding: 10px 0 0;
+        border-top: 1px solid var(--hairline);
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px 12px;
+    }
+    .context-legend-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        font-size: 11.5px;
+    }
+    .context-legend-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: none;
+    }
+    .context-legend-name {
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .context-legend-val {
+        margin-inline-start: auto;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        color: var(--content);
+        flex: none;
+    }
     .metrics-grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2715,5 +3158,56 @@
         .inspector-tab {
             min-height: 34px;
         }
+    }
+    .session-access-card {
+        display: grid;
+        gap: 10px;
+    }
+    .access-pill-overridden {
+        background: rgba(245, 158, 11, 0.16);
+        color: #b45309;
+    }
+    :global([data-theme='dark']) .access-pill-overridden {
+        color: #fcd34d;
+    }
+    .access-reset-btn {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+    .session-access-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .access-cap-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--hairline);
+        background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
+        color: var(--content);
+        font-size: 12px;
+        font-weight: 500;
+        min-height: 28px;
+        box-shadow: none;
+        transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .access-cap-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #22c55e;
+        flex-shrink: 0;
+    }
+    .access-cap-pill.blocked {
+        border-color: rgba(239, 68, 68, 0.35);
+        background: rgba(239, 68, 68, 0.08);
+        color: var(--muted);
+        text-decoration: line-through;
+    }
+    .access-cap-pill.blocked .access-cap-dot {
+        background: #ef4444;
     }
 </style>

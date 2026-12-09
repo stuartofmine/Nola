@@ -13,6 +13,25 @@ import XCTest
 @testable import Nola
 
 final class IOSCoreContractsTests: XCTestCase {
+    func testDiagnosticLoggingRestoresPersistentLevelAfterDebugExpiresOrRestarts() throws {
+        let suite = "NolaDiagnosticPolicy-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var uptime: TimeInterval = 10
+        let policy = IOSDiagnosticLogPolicy(defaults: defaults, now: { uptime })
+        XCTAssertEqual(policy.effectiveLevel(), .warn)
+        policy.select(.info)
+        policy.select(.debug)
+        uptime += IOSDiagnosticLogPolicy.debugDuration - 1
+        XCTAssertEqual(policy.effectiveLevel(), .debug)
+        XCTAssertEqual(IOSDiagnosticLogPolicy(defaults: defaults).effectiveLevel(), .info)
+        uptime += 1
+        XCTAssertEqual(policy.effectiveLevel(), .info)
+        policy.select(.debug)
+        policy.select(.error)
+        XCTAssertEqual(policy.effectiveLevel(), .error)
+    }
+
     func testFormActionCommitsValuesAndQueuesOneOwnedMessage() throws {
         let database = try makeTempDirectory("form-action").appendingPathComponent("state.db")
         let runtime = try IOSApplicationRuntime(databaseURL: database)
@@ -2704,6 +2723,501 @@ final class IOSCoreContractsTests: XCTestCase {
                     value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     "Empty translation for '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
                 )
+            }
+        }
+    }
+
+    func testIOSPermissionReasonLocalizerTranslatesCanonicalReasonsToZhHansWithoutLeakingEnglish() throws {
+        let zhHansPath = try XCTUnwrap(
+            Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"),
+            "zh-Hans.lproj must be bundled in Nola.app"
+        )
+        let zhHansBundle = try XCTUnwrap(Bundle(path: zhHansPath))
+
+        let cases: [(raw: String, fallbackTool: String, expectedFragment: String)] = [
+            ("computer control requires approval", "computer", "桌面控制"),
+            ("workspace_auto profile requires approval for desktop control via computer", "computer", "桌面控制"),
+            ("workspace_auto profile requires approval for delete_file", "delete_file", "删除文件"),
+            ("cautious profile requires approval to overwrite existing file via write_file", "write_file", "覆盖现有文件"),
+            ("cautious profile requires approval for bash", "bash", "谨慎模式"),
+            ("approval required for edit_file", "edit_file", "谨慎模式"),
+            ("workspace_auto profile requires approval for write_file outside workspace", "write_file", "工作区之外"),
+            ("workspace_auto profile requires approval for mutating mcp tool github.create_issue", "github.create_issue", "MCP"),
+            ("workspace_auto profile requires approval for network tool web_fetch", "web_fetch", "访问网络"),
+            ("workspace_auto profile requires approval for destructive git action 'git reset --hard'", "bash", "破坏性 Git"),
+            ("workspace_auto profile requires approval for pty_exec", "pty_exec", "谨慎模式"),
+            ("dangerous shell command (rm -rf /) requires approval", "bash", "高风险终端命令"),
+            ("modifying protected workspace metadata '.git/config' requires approval", "edit_file", "受保护的工作区元数据"),
+        ]
+
+        for entry in cases {
+            let localized = IOSPermissionReasonLocalizer.localized(
+                entry.raw,
+                fallbackTool: entry.fallbackTool,
+                bundle: zhHansBundle
+            )
+            XCTAssertTrue(
+                localized.contains(entry.expectedFragment),
+                "Expected '\(entry.expectedFragment)' in localized zh-Hans reason '\(localized)' for raw '\(entry.raw)'"
+            )
+            XCTAssertFalse(
+                localized.lowercased().contains("cautious profile"),
+                "Raw English 'cautious profile' leaked into zh-Hans output: '\(localized)'"
+            )
+            XCTAssertFalse(
+                localized.lowercased().contains("workspace_auto profile"),
+                "Raw English 'workspace_auto profile' leaked into zh-Hans output: '\(localized)'"
+            )
+            XCTAssertFalse(
+                localized.lowercased().contains("requires approval"),
+                "Raw English 'requires approval' leaked into zh-Hans output: '\(localized)'"
+            )
+        }
+    }
+
+    func testIOSAll9LocalesContainPermissionsAndDataAndPolicyReasonStrings() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let requiredLocales = ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"]
+        let requiredKeys = [
+            "chat.permission.high_risk",
+            "chat.permission.copy",
+            "chat.permission.copied",
+            "policy.reason.cautious_overwrite",
+            "policy.reason.cautious_tool",
+            "policy.reason.computer_control",
+            "policy.reason.dangerous_shell",
+            "policy.reason.delete_file",
+            "policy.reason.destructive_git",
+            "policy.reason.mutating_mcp",
+            "policy.reason.network_tool",
+            "policy.reason.outside_workspace",
+            "policy.reason.protected_metadata",
+            "settings.navigation.permissionsAndData",
+            "settings.permissions.tab.data_boundary",
+            "settings.permissions.tab.tool_permissions",
+            "settings.permissions.tab.saved_rules",
+            "settings.permissions.tier.local_trusted",
+            "settings.permissions.tier.controlled_cloud",
+            "settings.permissions.tier.strict_isolated",
+            "settings.permissions.pii.auto",
+            "settings.permissions.pii.always",
+            "settings.permissions.pii.never",
+            "settings.permissions.profile.cautious",
+            "settings.permissions.profile.workspace_auto",
+            "settings.permissions.profile.allow_all",
+            "settings.permissions.decision.allow",
+            "settings.permissions.decision.ask",
+            "settings.permissions.decision.deny",
+            "settings.permissions.domain.files",
+            "settings.permissions.domain.shell",
+            "settings.permissions.domain.network",
+            "settings.permissions.domain.mcp",
+            "settings.permissions.domain.browser_desktop",
+            "settings.permissions.domain.external_agents",
+            "settings.permissions.section.trust_tiers",
+            "settings.permissions.section.privacy_memory",
+            "settings.permissions.section.data_sources",
+            "settings.permissions.section.default_profile",
+            "settings.permissions.section.domain_matrix",
+            "settings.permissions.section.saved_rules",
+            "settings.permissions.section.bash_prefixes",
+            "settings.permissions.revoke",
+            "settings.permissions.clear_all",
+            "settings.permissions.add",
+            "settings.permissions.remove",
+        ]
+
+        for locale in requiredLocales {
+            let stringsURL = repoRoot
+                .appendingPathComponent("apps/ios/\(locale).lproj/Localizable.strings")
+            let rawDict = NSDictionary(contentsOf: stringsURL) as? [String: String]
+            let translations = try XCTUnwrap(
+                rawDict,
+                "Failed to parse apps/ios/\(locale).lproj/Localizable.strings as property list dictionary"
+            )
+            for key in requiredKeys {
+                let value = try XCTUnwrap(
+                    translations[key],
+                    "Missing key '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
+                )
+                XCTAssertFalse(
+                    value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "Empty translation for '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
+                )
+            }
+            if locale == "zh-Hans" {
+                XCTAssertEqual(translations["chat.permission.high_risk"], "高风险")
+                XCTAssertEqual(translations["settings.navigation.permissionsAndData"], "权限与数据")
+            }
+        }
+    }
+
+    func testIOSSecurityPolicyStateDecodesCanonicalSnapshot() throws {
+        let json: [String: Any] = [
+            "schema_version": 1,
+            "data_boundary": [
+                "pii_redaction_mode": "always",
+                "auto_recall_memory_default": false,
+                "retrieval_default": ["mode": "off"],
+                "connection_trust_tiers": [
+                    "external:codex": "strict_isolated",
+                    "local:mlx": "local_trusted",
+                ],
+                "connections": [
+                    [
+                        "id": "external:codex",
+                        "display_name": "Codex",
+                        "endpoint": "",
+                        "is_local_or_lan": false,
+                        "trust_tier": "strict_isolated",
+                        "pii_redacted": true,
+                    ],
+                ],
+                "data_sources": [
+                    [
+                        "id": "ds-notes",
+                        "name": "Notes",
+                        "kind": "local_file",
+                        "privacy": "allow-cloud-context",
+                        "default_enabled": true,
+                    ],
+                ],
+            ],
+            "tool_policy": [
+                "default_permission_profile": "cautious",
+                "enable_local_dev_tools": false,
+                "domain_policies": [
+                    "files": "ask",
+                    "shell": "deny",
+                    "network": "allow",
+                    "mcp": "ask",
+                    "browser_desktop": "deny",
+                    "external_agents": "ask",
+                ],
+            ],
+            "saved_rules": [
+                "permission_rules": [
+                    [
+                        "id": "rule:abc123",
+                        "action": "allow",
+                        "tool_pattern": "bash",
+                        "resource_pattern": "git status*",
+                        "enabled": true,
+                        "source": "user",
+                    ],
+                ],
+                "bash_prefixes": ["git status", "cargo test"],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let state = try XCTUnwrap(IOSSecurityPolicyState.decode(from: data))
+        XCTAssertFalse(state.usingLocalFallback)
+        XCTAssertEqual(state.piiRedactionMode, .always)
+        XCTAssertFalse(state.memoryAutoRecall)
+        XCTAssertFalse(state.retrievalEnabled)
+        XCTAssertEqual(state.defaultPermissionProfile, .cautious)
+        XCTAssertFalse(state.localDevToolsEnabled)
+        XCTAssertEqual(state.domainDecisions[.shell], .deny)
+        XCTAssertEqual(state.domainDecisions[.network], .allow)
+        XCTAssertEqual(state.domainDecisions[.browserDesktop], .deny)
+        XCTAssertEqual(state.connectionTrustTiers.first?.trustTier, .strictIsolated)
+        XCTAssertEqual(state.dataSourceDisclosures.first?.allowCloudContext, true)
+        XCTAssertEqual(state.savedRules.count, 1)
+        XCTAssertEqual(state.savedRules.first?.id, "rule:abc123")
+        XCTAssertEqual(state.bashPrefixes, ["git status", "cargo test"])
+    }
+
+    // MARK: - Wave 2 Desktop-Parity UX Contracts
+
+    func testIOSExecutionStageClassificationAndZhHansLocalization() throws {
+        // Concrete tool names / capability IDs only — never user prompt text.
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "read_file"), .reading)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "list_dir"), .reading)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "host.ripgrep"), .searching)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "glob"), .searching)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "grep_search"), .searching)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "git_status"), .git)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "git_diff"), .git)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "edit_file"), .editing)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "write_file"), .editing)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "apply_patch"), .editing)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "bash"), .command)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "run_command"), .command)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "web_search"), .web)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "web_fetch"), .web)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "browser_navigate"), .web)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "memory_search"), .memory)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "recall_memory"), .memory)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "invoke_subagent"), .delegating)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "delegate_task"), .delegating)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "context.compacted"), .compacting)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "compact"), .compacting)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "compact_context"), .compacting)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "plan_update"), .analyzing)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "analyze_code"), .analyzing)
+        XCTAssertEqual(IOSExecutionStage.classify(toolName: "unknown_custom_mcp_tool"), .working)
+
+        // Verify real zh-Hans localized output from apps/ios/zh-Hans.lproj
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let zhHansBundleURL = repoRoot.appendingPathComponent("apps/ios/zh-Hans.lproj")
+        let zhHansBundle = try XCTUnwrap(Bundle(url: zhHansBundleURL))
+
+        XCTAssertEqual(IOSExecutionStage.reading.activeNarrative(bundle: zhHansBundle), "正在读取文件…")
+        XCTAssertEqual(IOSExecutionStage.searching.activeNarrative(bundle: zhHansBundle), "正在搜索代码…")
+        XCTAssertEqual(IOSExecutionStage.git.activeNarrative(bundle: zhHansBundle), "正在检查 Git 状态…")
+        XCTAssertEqual(IOSExecutionStage.editing.activeNarrative(bundle: zhHansBundle), "正在修改文件…")
+        XCTAssertEqual(IOSExecutionStage.command.activeNarrative(bundle: zhHansBundle), "正在运行命令验证…")
+        XCTAssertEqual(IOSExecutionStage.compacting.activeNarrative(bundle: zhHansBundle), "正在压缩上下文…")
+        XCTAssertEqual(IOSExecutionStage.analyzing.activeNarrative(bundle: zhHansBundle), "正在分析结果并规划下一步…")
+        XCTAssertEqual(IOSExecutionStage.reading.groupHeader(bundle: zhHansBundle), "读取文件")
+        XCTAssertEqual(IOSExecutionStage.searching.groupHeader(bundle: zhHansBundle), "搜索代码")
+        XCTAssertEqual(IOSExecutionStage.compacting.groupHeader(bundle: zhHansBundle), "上下文压缩")
+        XCTAssertEqual(IOSExecutionStage.stepCountLabel(16, bundle: zhHansBundle), "16 步")
+
+        // Completed summary with 2 concrete stages
+        let completedStages: [IOSExecutionStage] = Array(repeating: .reading, count: 12) + Array(repeating: .editing, count: 4)
+        XCTAssertEqual(
+            IOSExecutionStage.collapsedNarrative(
+                stages: completedStages,
+                activeStage: nil,
+                isLive: false,
+                hasReasoning: true,
+                bundle: zhHansBundle
+            ),
+            "读取 12 处 · 修改 4 处"
+        )
+
+        // Completed summary with >3 stages MUST always preserve .compacting
+        let stagesWithCompaction: [IOSExecutionStage] = [.reading, .searching, .editing, .command, .compacting]
+        let compactionSummary = IOSExecutionStage.collapsedNarrative(
+            stages: stagesWithCompaction,
+            activeStage: nil,
+            isLive: false,
+            hasReasoning: true,
+            bundle: zhHansBundle
+        )
+        XCTAssertTrue(compactionSummary.contains("压缩 1 次"), "Expected .compacting to be preserved in completed summary, got: \(compactionSummary)")
+
+        // Live active tool stage
+        XCTAssertEqual(
+            IOSExecutionStage.collapsedNarrative(
+                stages: [.reading, .command],
+                activeStage: .command,
+                isLive: true,
+                hasReasoning: true,
+                bundle: zhHansBundle
+            ),
+            "正在运行命令验证…"
+        )
+
+        // Inter-tool gap (no active tool, completed tools > 0): stay anchored on most recent concrete tool stage
+        XCTAssertEqual(
+            IOSExecutionStage.collapsedNarrative(
+                stages: [.reading, .editing],
+                activeStage: nil,
+                isLive: true,
+                hasReasoning: true,
+                hasStartedText: false,
+                bundle: zhHansBundle
+            ),
+            "正在修改文件…"
+        )
+
+        // Once text starts streaming after tools, transition to "Drafting reply…"
+        XCTAssertEqual(
+            IOSExecutionStage.collapsedNarrative(
+                stages: [.reading, .editing],
+                activeStage: nil,
+                isLive: true,
+                hasReasoning: true,
+                hasStartedText: true,
+                bundle: zhHansBundle
+            ),
+            "正在撰写回复…"
+        )
+    }
+
+    func testIOSContextRingModelAndCacheHitRateTiers() {
+        var detailed = ConversationContextUsage(
+            estimatedTokenLimit: 256_000,
+            totalTokens: 43_000,
+            percentage: 17,
+            activeMessageTokens: 25_000,
+            sessionMemoryTokens: 3_000,
+            longTermMemoryTokens: 2_000,
+            userPreferencesTokens: 2_000,
+            mcpServersTokens: 4_000,
+            uploadedSkillsTokens: 2_000,
+            uploadedDocumentsTokens: 3_000,
+            supplementalTokens: 2_000,
+            activeMessageCount: 12,
+            archivedMessageCount: 0,
+            sessionMemory: "",
+            longTermMemory: "",
+            userPreferences: "",
+            mcpServers: [],
+            uploadedSkills: [],
+            uploadedDocuments: [],
+            lastCompactedAt: nil,
+            suggestionDetails: [],
+            suggestions: [],
+            coreAction: "none",
+            coreArchiveMessageIDs: []
+        )
+        detailed.hasCommittedTokenTotals = true
+        detailed.cacheHitRateBps = 7200
+        detailed.cachedInputTokens = 30_960
+
+        let ring = IOSContextRingModel.build(from: detailed)
+        XCTAssertEqual(ring.percentage, 17)
+        XCTAssertEqual(IOSContextRingModel.compactTokens(ring.totalTokens), "43k")
+        XCTAssertEqual(IOSContextRingModel.compactTokens(ring.tokenLimit), "256k")
+        XCTAssertEqual(ring.segments.map(\.tokens).reduce(0, +), 43_000)
+
+        let highCache = IOSPromptCacheRatePresentation.build(from: detailed)
+        XCTAssertEqual(highCache.tier, .high)
+        XCTAssertEqual(highCache.formattedRate, "72%")
+
+        detailed.cacheHitRateBps = 4000
+        XCTAssertEqual(IOSPromptCacheRatePresentation.build(from: detailed).tier, .medium)
+
+        detailed.cacheHitRateBps = 1200
+        XCTAssertEqual(IOSPromptCacheRatePresentation.build(from: detailed).tier, .low)
+
+        // Fallback breakdown when hasEstimatedBreakdown is false
+        var fallback = ConversationContextUsage.withoutBreakdown().replacingTokenTotals(
+            usedTokens: 20_000,
+            limitTokens: 100_000,
+            hasCommittedTokenTotals: true
+        )
+        let fallbackRing = IOSContextRingModel.build(from: fallback)
+        XCTAssertEqual(fallbackRing.segments.map(\.tokens).reduce(0, +), 20_000)
+        XCTAssertTrue(fallbackRing.segments.allSatisfy { $0.tokens > 0 })
+
+        fallback.cacheHitRateBps = nil
+        fallback.cachedInputTokens = nil
+        let emptyCache = IOSPromptCacheRatePresentation.build(from: fallback)
+        XCTAssertEqual(emptyCache.tier, .empty)
+        XCTAssertEqual(emptyCache.formattedRate, "—")
+
+        // Unreported cache usage (reported_requests == 0) must keep hitRate == nil, NOT 0.0%
+        var unreported = detailed
+        unreported.cacheHitRateBps = 0
+        unreported.cachedInputTokens = 0
+        unreported.cacheReportedRequests = 0
+        unreported.cacheUnreportedRequests = 2
+        let unreportedCache = IOSPromptCacheRatePresentation.build(from: unreported)
+        XCTAssertNil(unreportedCache.hitRatePercent)
+        XCTAssertEqual(unreportedCache.tier, .empty)
+        XCTAssertEqual(unreportedCache.formattedRate, "—")
+
+        // read == 0 && input == 0 must also keep hitRate == nil
+        var zeroTotals = ConversationContextUsage.withoutBreakdown()
+        zeroTotals.cacheHitRateBps = 0
+        zeroTotals.cachedInputTokens = 0
+        zeroTotals.cacheInputTokens = 0
+        let zeroCache = IOSPromptCacheRatePresentation.build(from: zeroTotals)
+        XCTAssertNil(zeroCache.hitRatePercent)
+        XCTAssertEqual(zeroCache.tier, .empty)
+        XCTAssertEqual(zeroCache.formattedRate, "—")
+
+        // Fallback Double(read) / Double(input) when cacheHitRateBps is nil and input > 0
+        var ratioFallback = detailed
+        ratioFallback.cacheHitRateBps = nil
+        ratioFallback.cacheInputTokens = 20_000
+        ratioFallback.cachedInputTokens = 15_000
+        ratioFallback.cacheReportedRequests = 1
+        let computedCache = IOSPromptCacheRatePresentation.build(from: ratioFallback)
+        XCTAssertEqual(computedCache.tier, .high)
+        XCTAssertEqual(computedCache.formattedRate, "75%")
+    }
+
+    func testIOSWave2NineLocaleKeyCoverage() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let requiredLocales = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru"]
+        let requiredKeys = [
+            "chat.context.ring.segment.system",
+            "chat.context.ring.segment.tools",
+            "chat.context.ring.segment.memory",
+            "chat.context.ring.segment.history",
+            "chat.context.cache.card_title",
+            "chat.context.cache.hit_ratio_format",
+            "chat.context.cache.no_data",
+            "chat.execution.steps_count",
+            "chat.execution.stage.analyzing.completed",
+            "chat.execution.stage.reading.active",
+            "chat.execution.stage.searching.active",
+            "chat.execution.stage.editing.active",
+            "chat.execution.stage.git.active",
+            "chat.execution.stage.command.active",
+            "chat.execution.stage.web.active",
+            "chat.execution.stage.memory.active",
+            "chat.execution.stage.delegating.active",
+            "chat.execution.stage.compacting.active",
+            "chat.execution.stage.analyzing.active",
+            "chat.execution.stage.working.active",
+            "chat.execution.stage.drafting.active",
+            "chat.execution.stage.reading.group",
+            "chat.execution.stage.searching.group",
+            "chat.execution.stage.editing.group",
+            "chat.execution.stage.git.group",
+            "chat.execution.stage.command.group",
+            "chat.execution.stage.web.group",
+            "chat.execution.stage.memory.group",
+            "chat.execution.stage.delegating.group",
+            "chat.execution.stage.compacting.group",
+            "chat.execution.stage.analyzing.group",
+            "chat.execution.stage.working.group",
+            "chat.execution.stage.reading.completed_count",
+            "chat.execution.stage.searching.completed_count",
+            "chat.execution.stage.editing.completed_count",
+            "chat.execution.stage.git.completed_count",
+            "chat.execution.stage.command.completed_count",
+            "chat.execution.stage.web.completed_count",
+            "chat.execution.stage.memory.completed_count",
+            "chat.execution.stage.delegating.completed_count",
+            "chat.execution.stage.compacting.completed_count",
+            "chat.execution.stage.analyzing.completed_count",
+            "chat.execution.stage.working.completed_count",
+            "chat.more_settings.permissions_and_data.hint",
+            "chat.more_settings.global.header",
+            "chat.more_settings.global.footer",
+        ]
+
+        for locale in requiredLocales {
+            let stringsURL = repoRoot.appendingPathComponent("apps/ios/\(locale).lproj/Localizable.strings")
+            let translations = try XCTUnwrap(
+                NSDictionary(contentsOf: stringsURL) as? [String: String],
+                "Failed to parse apps/ios/\(locale).lproj/Localizable.strings"
+            )
+            for key in requiredKeys {
+                let value = try XCTUnwrap(
+                    translations[key],
+                    "Missing Wave 2 key '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
+                )
+                XCTAssertFalse(
+                    value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "Empty Wave 2 translation for '\(key)' in apps/ios/\(locale).lproj/Localizable.strings"
+                )
+            }
+            if locale == "zh-Hans" {
+                XCTAssertEqual(translations["chat.context.cache.card_title"], "提示词缓存命中率")
+                XCTAssertEqual(translations["chat.execution.stage.reading.active"], "正在读取文件…")
+                XCTAssertEqual(translations["chat.execution.stage.searching.active"], "正在搜索代码…")
+                XCTAssertEqual(translations["chat.execution.stage.compacting.active"], "正在压缩上下文…")
+                XCTAssertEqual(translations["chat.execution.stage.drafting.active"], "正在撰写回复…")
             }
         }
     }

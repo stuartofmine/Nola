@@ -791,6 +791,7 @@ nonisolated public struct ConversationContextUsage {
     public let suggestions: [String]
     public let coreAction: String
     public let coreArchiveMessageIDs: [UUID]
+    public var cacheInputTokens: Int? = nil
     public var cachedInputTokens: Int? = nil
     public var cacheWriteInputTokens: Int? = nil
     public var promptCacheStatus: String? = nil
@@ -819,6 +820,7 @@ nonisolated public struct ConversationContextUsage {
     public func replacingTokenTotals(
         usedTokens: Int,
         limitTokens: Int,
+        cacheInputTokens: Int? = nil,
         cachedInputTokens: Int? = nil,
         cacheWriteInputTokens: Int? = nil,
         promptCacheStatus: String? = nil,
@@ -859,6 +861,7 @@ nonisolated public struct ConversationContextUsage {
             coreAction: coreAction,
             coreArchiveMessageIDs: coreArchiveMessageIDs
         )
+        result.cacheInputTokens = cacheInputTokens
         result.cachedInputTokens = cachedInputTokens
         result.cacheWriteInputTokens = cacheWriteInputTokens
         result.promptCacheStatus = promptCacheStatus

@@ -115,6 +115,14 @@ impl ProviderWireAdapter for SiwcResponsesAdapter {
         let mut headers = bearer_headers(&route.api_key);
         if url.contains("chatgpt.com/backend-api/codex") {
             headers.insert("originator".into(), "codex_cli_rs".into());
+            if let Some(cache_key) = route
+                .prompt_cache_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                headers.insert("session_id".into(), cache_key.to_string());
+            }
         }
         Ok(BuiltHttpRequest {
             url,

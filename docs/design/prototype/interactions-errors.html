@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Nola · 权限审批与错误提示设计原型</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  :root {
+    --card-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05);
+    --warn-bg: rgba(180, 105, 14, 0.10);
+    --warn-fg: #9a5708;
+    --warn-border: rgba(180, 105, 14, 0.24);
+    --danger-bg: rgba(184, 37, 37, 0.09);
+    --danger-fg: #b82525;
+    --danger-border: rgba(184, 37, 37, 0.24);
+    --info-bg: rgba(45, 93, 168, 0.09);
+    --info-fg: #2d5da8;
+    --code-bg: #f4f4f6;
+  }
+  :root[data-theme="dark"] {
+    --card-shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.35);
+    --warn-bg: rgba(230, 178, 94, 0.14);
+    --warn-fg: #e8b765;
+    --warn-border: rgba(230, 178, 94, 0.28);
+    --danger-bg: rgba(235, 122, 122, 0.14);
+    --danger-fg: #f08a8a;
+    --danger-border: rgba(235, 122, 122, 0.28);
+    --info-bg: rgba(123, 174, 232, 0.14);
+    --info-fg: #8bb9ee;
+    --code-bg: #1c1c22;
+  }
+  body { background: var(--bg); color: var(--fg); padding: 0; margin: 0; }
+  .proto-topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 14px 28px; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(12px);
+  }
+  .proto-topbar h1 { font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: -0.2px; }
+  .proto-topbar .sub { font-size: 12px; color: var(--muted); }
+  .proto-controls { display: flex; align-items: center; gap: 8px; }
+  .proto-btn {
+    min-height: 32px; padding: 0 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--fg);
+    font-size: 12.5px; font-weight: 500;
+  }
+  .proto-btn:hover { background: var(--hover); }
+  .proto-btn.active { background: var(--button); color: var(--inverse); border-color: var(--button); }
+
+  .proto-page { max-width: 1120px; margin: 0 auto; padding: 32px 28px 80px; display: grid; gap: 36px; }
+  .proto-section { display: grid; gap: 14px; }
+  .proto-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .proto-section-head h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.2px; }
+  .proto-section-head span { font-size: 12px; color: var(--muted); }
+  .proto-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; align-items: start; }
+  .proto-mobile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 375px)); gap: 24px; align-items: start; }
+  .proto-frame { display: grid; gap: 8px; }
+  .proto-label { font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.3px; }
+  .mobile-shell {
+    border: 1px solid var(--line); border-radius: 24px; padding: 16px;
+    background: var(--bg); box-shadow: var(--card-shadow); display: grid; gap: 12px;
+  }
+
+  /* =========================================================================
+     NOLA UNIFIED INTERACTION & ERROR CARD SYSTEM (Obsidian & Porcelain)
+     ========================================================================= */
+  .nola-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 15px 16px;
+    box-shadow: var(--card-shadow);
+    display: grid;
+    gap: 11px;
+  }
+  .nola-card.is-danger { border-color: var(--danger-border); }
+  .nola-card.is-warn { border-color: var(--warn-border); }
+
+  .nola-card-head {
+    display: flex; align-items: center; gap: 10px; min-width: 0;
+  }
+  .nola-icon-box {
+    width: 28px; height: 28px; border-radius: 8px; flex: none;
+    display: grid; place-items: center;
+  }
+  .nola-icon-box svg { width: 15px; height: 15px; stroke-width: 1.85; }
+  .nola-icon-box.warn { background: var(--warn-bg); color: var(--warn-fg); }
+  .nola-icon-box.danger { background: var(--danger-bg); color: var(--danger-fg); }
+  .nola-icon-box.info { background: var(--info-bg); color: var(--info-fg); }
+
+  .nola-card-title-group { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .nola-card-title { font-size: 14px; font-weight: 600; line-height: 20px; color: var(--fg); letter-spacing: -0.15px; }
+  .nola-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; line-height: 16px; font-weight: 500;
+    padding: 2px 7px; border-radius: 6px;
+    background: var(--soft); color: var(--muted); border: 1px solid var(--line);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .nola-pill.danger { background: var(--danger-bg); color: var(--danger-fg); border-color: transparent; font-family: inherit; font-weight: 600; }
+  .nola-pill.queue { font-variant-numeric: tabular-nums; font-family: inherit; }
+
+  .nola-target-box {
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 9px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px; line-height: 18px; color: var(--fg);
+    overflow-wrap: anywhere;
+    display: flex; align-items: flex-start; gap: 8px;
+  }
+  .nola-target-prefix { color: var(--muted); user-select: none; flex: none; }
+
+  .nola-card-desc { font-size: 13px; line-height: 19px; color: var(--muted); margin: 0; }
+
+  .nola-details { border-top: 1px solid var(--line); padding-top: 8px; }
+  .nola-details summary {
+    cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12px; color: var(--muted); font-weight: 500; user-select: none;
+  }
+  .nola-details summary::-webkit-details-marker { display: none; }
+  .nola-details summary:hover { color: var(--fg); }
+  .nola-details pre {
+    margin: 8px 0 0; padding: 10px 12px; border-radius: 8px;
+    background: var(--code-bg); border: 1px solid var(--line);
+    font-size: 11.5px; line-height: 17px; color: var(--muted);
+    overflow: auto; max-height: 140px;
+  }
+
+  .nola-card-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  .nola-footer-right { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+
+  .nola-btn {
+    min-height: 34px; padding: 0 13px; border-radius: 9px;
+    font-size: 13px; font-weight: 550; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid transparent; transition: background .12s ease, opacity .12s ease;
+  }
+  .nola-btn.primary { background: var(--button); color: var(--inverse); }
+  .nola-btn.primary:hover { opacity: 0.88; }
+  .nola-btn.secondary { background: var(--surface); color: var(--fg); border-color: var(--line); }
+  .nola-btn.secondary:hover { background: var(--hover); }
+  .nola-btn.ghost { background: transparent; color: var(--muted); }
+  .nola-btn.ghost:hover { background: var(--hover); color: var(--fg); }
+  .nola-btn.danger-outline { background: transparent; color: var(--danger-fg); border-color: var(--danger-border); }
+  .nola-btn.danger-outline:hover { background: var(--danger-bg); }
+  .nola-btn.icon-close {
+    width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 7px;
+    color: var(--muted); font-size: 16px;
+  }
+  .nola-btn.icon-close:hover { background: var(--hover); color: var(--fg); }
+
+  /* Question options */
+  .nola-options { display: grid; gap: 7px; }
+  .nola-option {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--bg); text-align: left; font-size: 13px; color: var(--fg);
+  }
+  .nola-option:hover { background: var(--hover); }
+  .nola-option.selected { border-color: var(--fg); background: var(--soft); font-weight: 550; }
+  .nola-option small { font-size: 11.5px; color: var(--muted); font-weight: 400; display: block; margin-top: 2px; }
+  .nola-radio {
+    width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--edge); flex: none;
+    display: grid; place-items: center;
+  }
+  .nola-option.selected .nola-radio { border-color: var(--fg); background: var(--fg); }
+  .nola-option.selected .nola-radio::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--inverse); }
+
+  .nola-mobile-stack { display: grid; gap: 8px; }
+  .nola-mobile-stack .nola-btn { width: 100%; min-height: 40px; }
+  .nola-mobile-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+</style>
+</head>
+<body>
+<header class="proto-topbar">
+  <div>
+    <h1>Nola · 权限审批、问答与错误提示统一设计原型</h1>
+    <div class="sub">Obsidian &amp; Porcelain 统一视觉规范 · 覆盖 Web / Windows / macOS / iOS / Android</div>
+  </div>
+  <div class="proto-controls">
+    <button class="proto-btn active" id="btn-light" onclick="setTheme('light')">浅色 Porcelain</button>
+    <button class="proto-btn" id="btn-dark" onclick="setTheme('dark')">深色 Obsidian</button>
+  </div>
+</header>
+
+<main class="proto-page">
+
+  <!-- 1. Permission Approval Cards (Desktop) -->
+  <section class="proto-section">
+    <div class="proto-section-head">
+      <h2>1. 权限审批卡片（桌面端：Web / Windows / macOS）</h2>
+      <span>克制中性卡片 + 语义图标角标 + 明确目标预览 + 统一左右按钮秩序</span>
+    </div>
+    <div class="proto-grid">
+
+      <!-- Standard Approval -->
+      <div class="proto-frame">
+        <div class="proto-label">A. 标准审批（覆盖已有文件 / 执行命令，支持「本会话记住」）</div>
+        <div class="nola-card is-warn" role="region" aria-label="需要确认操作">
+          <div class="nola-card-head">
+            <div class="nola-icon-box warn">
+              <svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/><path d="M12 9v4M12 16h.01"/></svg>
+            </div>
+            <div class="nola-card-title-group">
+              <span class="nola-card-title">覆盖已有文件</span>
+              <span class="nola-pill">write_file</span>
+              <span class="nola-pill queue">1 / 2</span>
+            </div>
+          </div>
+          <div class="nola-target-box">
+            <span class="nola-target-prefix">→</span>
+            <span>crates/nola-engine/src/policy.rs</span>
+          </div>
+          <p class="nola-card-desc">谨慎模式下覆盖已有文件内容需要你的确认。新建非敏感文件无需确认。</p>
+          <details class="nola-details">
+            <summary>查看技术参数 ▾</summary>
+            <pre>{
+  "path": "crates/nola-engine/src/policy.rs",
+  "bytes": 4280
+}</pre>
+          </details>
+          <div class="nola-card-footer">
+            <button type="button" class="nola-btn ghost">拒绝</button>
+            <div class="nola-footer-right">
+              <button type="button" class="nola-btn secondary">本会话记住</button>
+              <button type="button" class="nola-btn primary">仅本次允许</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- High-Risk / Sensitive Approval -->
+      <div class="proto-frame">
+        <div class="proto-label">B. 高风险 / 敏感审批（删除文件 / 敏感凭据 / 外发消息，不提供会话记忆）</div>
+        <div class="nola-card is-danger" role="region" aria-label="高风险操作确认">
+          <div class="nola-card-head">
+            <div class="nola-icon-box danger">
+              <svg viewBox="0 0 24 24"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+            </div>
+            <div class="nola-card-title-group">
+              <span class="nola-card-title">访问敏感文件</span>
+              <span class="nola-pill danger">高风险</span>
+              <span class="nola-pill">read_file</span>
+            </div>
+          </div>
+          <div class="nola-target-box">
+            <span class="nola-target-prefix">!</span>
+            <span>/Users/dev/project/.env.production</span>
+          </div>
+          <p class="nola-card-desc">该路径包含凭据或密钥，仅在明确确认后才允许本次读取，不会记住授权。</p>
+          <div class="nola-card-footer">
+            <button type="button" class="nola-btn danger-outline">拒绝</button>
+            <div class="nola-footer-right">
+              <button type="button" class="nola-btn primary">仅本次允许</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 2. Error & Recovery Cards -->
+  <section class="proto-section">
+    <div class="proto-section-head">
+      <h2>2. 错误提示与恢复卡片（替代杂乱的原始单行红框）</h2>
+      <span>标题归因 + 一句话建议 + 可操作恢复按钮（重试 / 复制诊断）+ 可折叠原始详情</span>
+    </div>
+    <div class="proto-grid">
+
+      <!-- Structured API / Rate Limit Error -->
+      <div class="proto-frame">
+        <div class="proto-label">A. 模型/网络错误（结构化摘要 + 一键重试 + 折叠技术详情）</div>
+        <div class="nola-card is-danger" role="alert">
+          <div class="nola-card-head">
+            <div class="nola-icon-box danger">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+            </div>
+            <div class="nola-card-title-group">
+              <span class="nola-card-title">模型请求受限（429）</span>
+              <span class="nola-pill">OpenRouter</span>
+            </div>
+            <button type="button" class="nola-btn icon-close" aria-label="关闭">×</button>
+          </div>
+          <p class="nola-card-desc">上游模型触发频率限制，已保留当前已生成的回复内容。你可以稍后重试或切换其他模型。</p>
+          <details class="nola-details">
+            <summary>技术详情 ▾</summary>
+            <pre>HTTP 429 Too Many Requests · provider=openrouter/free
+request_id=req_019b7a2c · retry_after=12s</pre>
+          </details>
+          <div class="nola-card-footer">
+            <button type="button" class="nola-btn ghost">复制诊断</button>
+            <div class="nola-footer-right">
+              <button type="button" class="nola-btn secondary">切换模型</button>
+              <button type="button" class="nola-btn primary">重试</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Question / Waiting Input Card -->
+      <div class="proto-frame">
+        <div class="proto-label">B. 澄清问答卡片（与审批卡片同源视觉语言，清晰选项态）</div>
+        <div class="nola-card" role="region" aria-label="等待回复">
+          <div class="nola-card-head">
+            <div class="nola-icon-box info">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.8c0 1.6-2.3 2.1-2.3 3.2M12 17h.01"/></svg>
+            </div>
+            <div class="nola-card-title-group">
+              <span class="nola-card-title">发布到哪个目标环境？</span>
+              <span class="nola-pill queue">1 / 1</span>
+            </div>
+          </div>
+          <div class="nola-options">
+            <button type="button" class="nola-option selected">
+              <div>Staging 预发布环境<small>先跑完冒烟测试，不影响线上流量</small></div>
+              <span class="nola-radio" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="nola-option">
+              <div>Production 生产环境<small>直接发布至正式版本</small></div>
+              <span class="nola-radio" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="nola-card-footer">
+            <button type="button" class="nola-btn ghost">跳过</button>
+            <div class="nola-footer-right">
+              <button type="button" class="nola-btn primary">提交回复</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 3. Mobile (iOS / Android) -->
+  <section class="proto-section">
+    <div class="proto-section-head">
+      <h2>3. 移动端适配（iOS / Android 窄屏触控规范）</h2>
+      <span>最小 40–44pt 触控高度 · 主操作通栏或双列等宽 · 永不溢出换行挤压</span>
+    </div>
+    <div class="proto-mobile-grid">
+      <div class="proto-frame">
+        <div class="proto-label">移动端 · 权限审批卡</div>
+        <div class="mobile-shell">
+          <div class="nola-card is-warn">
+            <div class="nola-card-head">
+              <div class="nola-icon-box warn">
+                <svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/><path d="M12 9v4M12 16h.01"/></svg>
+              </div>
+              <div class="nola-card-title-group">
+                <span class="nola-card-title">执行终端命令</span>
+                <span class="nola-pill">bash</span>
+              </div>
+            </div>
+            <div class="nola-target-box">
+              <span class="nola-target-prefix">$</span>
+              <span>cargo test --locked -p nola-engine --lib</span>
+            </div>
+            <p class="nola-card-desc">将在当前工作区执行命令，确认后继续。</p>
+            <div class="nola-mobile-stack">
+              <button type="button" class="nola-btn primary">仅本次允许</button>
+              <div class="nola-mobile-row">
+                <button type="button" class="nola-btn secondary">本会话记住</button>
+                <button type="button" class="nola-btn ghost">拒绝</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="proto-frame">
+        <div class="proto-label">移动端 · 错误与恢复卡</div>
+        <div class="mobile-shell">
+          <div class="nola-card is-danger" role="alert">
+            <div class="nola-card-head">
+              <div class="nola-icon-box danger">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+              </div>
+              <div class="nola-card-title-group">
+                <span class="nola-card-title">无法连接本地宿主机</span>
+              </div>
+              <button type="button" class="nola-btn icon-close" aria-label="关闭">×</button>
+            </div>
+            <p class="nola-card-desc">宿主机可能已休眠或网络切换，已保留当前草稿与对话记录。</p>
+            <div class="nola-mobile-row">
+              <button type="button" class="nola-btn secondary">复制诊断</button>
+              <button type="button" class="nola-btn primary">重新连接</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  function setTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    document.getElementById('btn-light').classList.toggle('active', theme === 'light');
+    document.getElementById('btn-dark').classList.toggle('active', theme === 'dark');
+  }
+  const q = new URLSearchParams(location.search).get('theme');
+  if (q === 'dark' || q === 'light') setTheme(q);
+</script>
+</body>
+</html>

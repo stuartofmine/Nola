@@ -2386,3 +2386,82 @@ fn p1_12_host_permission_decision_parses_session_scope_variants() {
     assert!(!d6.allow);
     assert!(!d6.allow_in_session);
 }
+
+#[test]
+fn run_turn_enforces_security_policy_external_agents_network_and_pii_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("nola.db");
+    let store = Store::open(&db_path).unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+
+    // Configure security policy: deny external_agents, deny network, and set pii_redaction_mode=always.
+    crate::security_policy::patch_security_policy(
+        &store,
+        &json!({
+            "data_boundary": { "pii_redaction_mode": "always" },
+            "tool_policy": {
+                "domain_policies": {
+                    "external_agents": "deny",
+                    "network": "deny"
+                }
+            }
+        }),
+    )
+    .unwrap();
+
+    // Reset process-global override to Auto so we prove execute_agent_turn reloads and syncs it.
+    nola_llm::set_pii_redaction_mode_override(nola_llm::PiiRedactionModeOverride::Auto);
+
+    let opts = CliOptions::default();
+    let overrides = HostRunOverrides {
+        execution_backend: Some("codex".into()),
+        ..HostRunOverrides::default()
+    };
+
+    let err = execute_agent_turn(
+        &store,
+        &suite,
+        &db_path,
+        dir.path(),
+        &None,
+        &opts,
+        "hello external agent",
+        Some(overrides),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("external_agents_denied"),
+        "expected external_agents_denied error, got: {err}"
+    );
+    assert_eq!(
+        nola_llm::pii_redaction_mode_override(),
+        nola_llm::PiiRedactionModeOverride::Always,
+        "execute_agent_turn must sync PII redaction mode override from security policy"
+    );
+
+    // Verify network_allowed respects security_policy domain_policies.network == Deny.
+    let cfg = crate::config::load_active_config(&store);
+    let sec_denied = crate::security_policy::load_security_policy(&store, &cfg);
+    assert!(
+        !run_turn::resolve_effective_network_allowed(&opts, &cfg, &sec_denied),
+        "network domain policy Deny must disable network_allowed in run_turn"
+    );
+
+    crate::security_policy::patch_security_policy(
+        &store,
+        &json!({"tool_policy": {"domain_policies": {"network": "allow"}}}),
+    )
+    .unwrap();
+    let sec_allowed = crate::security_policy::load_security_policy(&store, &cfg);
+    assert!(
+        run_turn::resolve_effective_network_allowed(&opts, &cfg, &sec_allowed),
+        "network domain policy Allow should permit network_allowed when config allows"
+    );
+
+    // Restore default global PII override so unrelated tests are unaffected.
+    nola_llm::set_pii_redaction_mode_override(nola_llm::PiiRedactionModeOverride::Auto);
+}

@@ -14,12 +14,17 @@
     import { locale, t } from '../lib/i18n';
     import type { Capability, CapabilityMode, CapabilitySettings } from '../lib/capabilities';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
-    const requestedTab = $derived.by((): 'skills' | 'mcp' | 'plugins' => {
+    import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
+    const allTabs = ['skills', 'mcp', 'experts', 'plugins'] as const;
+    type CapabilityTab = typeof allTabs[number];
+    const requestedTab = $derived.by((): CapabilityTab => {
         const raw = pageLocation.read().searchParams.get('tab');
-        return raw === 'plugins' ? 'plugins' : raw === 'mcp' ? 'mcp' : 'skills';
+        return raw === 'plugins' || raw === 'mcp' || raw === 'experts' || raw === 'skills' ? raw : 'skills';
     });
-    let activeTab = $state<'skills' | 'mcp' | 'plugins'>(untrack(() => requestedTab));
+    let activeTab = $state<CapabilityTab>(untrack(() => requestedTab));
     const plugins = $derived(activeTab === 'plugins');
+    const experts = $derived(activeTab === 'experts');
+    const isCapabilityListTab = $derived(activeTab === 'skills' || activeTab === 'mcp');
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     let confirmation = $state<ConfirmationHandle>(null!);
@@ -28,7 +33,7 @@
         const next = requestedTab;
         if (next !== activeTab) {
             activeTab = next;
-            if (next !== 'plugins') {
+            if (next === 'skills' || next === 'mcp') {
                 mode = next;
             }
         }
@@ -144,7 +149,7 @@
         }
         finally { busy = false; }
     }
-    onMount(() => { if (!plugins) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); githubSearchRead?.abort(); }; });
+    onMount(() => { if (isCapabilityListTab) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); githubSearchRead?.abort(); }; });
     function openGithubInstall() {
         if (busy || !settings || mode !== 'skills') return;
         githubError = '';
@@ -322,11 +327,10 @@
         if (disposed || !original) return;
         try { await persist(restoredSkill(original)); } catch (cause) { showError(cause, true); }
     }
-    const allTabs = ['skills', 'mcp', 'plugins'] as const;
-    function switchTab(next: typeof allTabs[number]) {
+    function switchTab(next: CapabilityTab) {
         if (busy) return;
         activeTab = next;
-        if (next !== 'plugins') {
+        if (next === 'skills' || next === 'mcp') {
             mode = next; source = 'all'; query = ''; notice = '';
             if (settings) { error = ''; errorDetail = ''; }
             else void load();
@@ -346,12 +350,12 @@
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : 'capability.title')} — Nola</title>{/if}</svelte:head>
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : 'capability.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 <header class="page-header">
     <div><h1>{t($locale, 'capability.title')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
     <div class="actions">
-        {#if !plugins}
+        {#if isCapabilityListTab}
             {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
             {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
             <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
@@ -360,10 +364,12 @@
 </header>
 <div class="content management-content">
     <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
-        {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : 'plugin.title')}</button>{/each}
+        {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
     </div>
     {#if plugins}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-plugins"><HarnessPlugins /></div>
+    {:else if experts}
+    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-experts"><ExpertRoomManager standalone={true} /></div>
     {:else}
     <aside aria-label={t($locale, 'execution.scope.host')}>
         <p class="muted">{t($locale, 'execution.scope.host')}</p><p class="muted">{t($locale, 'execution.scope.child')}</p>
@@ -407,7 +413,7 @@
     </div>
     {/if}
 </div>
-{#if !plugins}
+{#if isCapabilityListTab}
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, mode === 'skills' ? 'capability.skillSettings' : 'capability.mcpSettings')}>
     {#if original}<form onsubmit={save} aria-busy={busy}>
         <h2>{displayName(original)}</h2>

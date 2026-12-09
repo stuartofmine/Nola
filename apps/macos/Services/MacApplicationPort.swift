@@ -1341,8 +1341,59 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
     }
 
     struct ContextUsage: Codable, Equatable, Sendable {
+        struct ContextBreakdown: Codable, Equatable, Hashable, Sendable {
+            let systemTokens: UInt64
+            let toolsTokens: UInt64
+            let memoryTokens: UInt64
+            let historyTokens: UInt64
+            let outputReservedTokens: UInt64
+            let remainingTokens: UInt64
+            let contextWindowTokens: UInt64
+
+            private enum CodingKeys: String, CodingKey {
+                case systemTokens = "system_tokens"
+                case toolsTokens = "tools_tokens"
+                case memoryTokens = "memory_tokens"
+                case historyTokens = "history_tokens"
+                case outputReservedTokens = "output_reserved_tokens"
+                case remainingTokens = "remaining_tokens"
+                case contextWindowTokens = "context_window_tokens"
+            }
+
+            init(
+                systemTokens: UInt64 = 0,
+                toolsTokens: UInt64 = 0,
+                memoryTokens: UInt64 = 0,
+                historyTokens: UInt64 = 0,
+                outputReservedTokens: UInt64 = 0,
+                remainingTokens: UInt64 = 0,
+                contextWindowTokens: UInt64 = 0
+            ) {
+                self.systemTokens = systemTokens
+                self.toolsTokens = toolsTokens
+                self.memoryTokens = memoryTokens
+                self.historyTokens = historyTokens
+                self.outputReservedTokens = outputReservedTokens
+                self.remainingTokens = remainingTokens
+                self.contextWindowTokens = contextWindowTokens
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.systemTokens = try c.decodeIfPresent(UInt64.self, forKey: .systemTokens) ?? 0
+                self.toolsTokens = try c.decodeIfPresent(UInt64.self, forKey: .toolsTokens) ?? 0
+                self.memoryTokens = try c.decodeIfPresent(UInt64.self, forKey: .memoryTokens) ?? 0
+                self.historyTokens = try c.decodeIfPresent(UInt64.self, forKey: .historyTokens) ?? 0
+                self.outputReservedTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputReservedTokens) ?? 0
+                self.remainingTokens = try c.decodeIfPresent(UInt64.self, forKey: .remainingTokens) ?? 0
+                self.contextWindowTokens = try c.decodeIfPresent(UInt64.self, forKey: .contextWindowTokens) ?? 0
+            }
+        }
+
         var conversationCacheUsage: MacConversationCacheUsage? = nil
         var cacheUsage: MacPromptCacheUsage? = nil
+        var cacheHitRate: Double? = nil
+        var contextBreakdown: ContextBreakdown? = nil
         var measurement: MacContextMeasurement? = nil
         var promptCacheMeasurement: MacContextMeasurement? = nil
         var promptCacheDiagnostic: MacPromptCacheDiagnostic? = nil
@@ -1355,6 +1406,8 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         private enum CodingKeys: String, CodingKey {
             case cacheUsage = "cache_usage"
             case conversationCacheUsage = "conversation_cache_usage"
+            case cacheHitRate = "cache_hit_rate"
+            case contextBreakdown = "context_breakdown"
             case measurement
             case promptCacheMeasurement = "prompt_cache_measurement"
             case promptCacheDiagnostic = "prompt_cache_diagnostic"

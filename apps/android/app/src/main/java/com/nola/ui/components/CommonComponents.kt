@@ -40,7 +40,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -1022,6 +1026,8 @@ fun PermissionDialog(
     pendingCount: Int = 1,
     modifier: Modifier = Modifier,
     allowEnabled: Boolean = true,
+    reason: String? = null,
+    commandPreview: String? = null,
 ) {
     var instruction by remember(permissionIdentity) { mutableStateOf("") }
     var editingInstruction by remember(permissionIdentity) { mutableStateOf(false) }
@@ -1029,14 +1035,29 @@ fun PermissionDialog(
     val validInstruction = runCatching { com.nola.core.normalizedPermissionInstruction(permissionIdentity, permissionInstructions, instruction) }.isSuccess
     val historyFull = permissionInstructions.size >= 16 || permissionInstructions.sumOf { it.permissionRequestId.toByteArray(Charsets.UTF_8).size.toLong() + it.instruction.toByteArray(Charsets.UTF_8).size } + permissionIdentity.toByteArray(Charsets.UTF_8).size >= 16384
     val haptics = rememberNolaHaptics()
+    val context = LocalContext.current
     val displayName = hostToolDisplayName(toolName)
+    val rawReasonText = reason?.trim().orEmpty()
+    val localizedReason = when {
+        rawReasonText.isNotEmpty() -> AndroidPermissionReasonLocalizer.localize(rawReasonText, fallbackTool = displayName)
+        AndroidPermissionReasonLocalizer.match(message, fallbackTool = displayName) != null ->
+            AndroidPermissionReasonLocalizer.localize(message, fallbackTool = displayName)
+        else -> ""
+    }
+    val previewText = commandPreview?.trim()?.takeIf { it.isNotEmpty() }
+        ?: message.trim().takeIf { it.isNotEmpty() && it != rawReasonText && it != localizedReason }
+    val detailsBody = listOfNotNull(
+        localizedReason.takeIf { it.isNotBlank() },
+        previewText,
+        message.trim().takeIf { it.isNotBlank() && it != rawReasonText && it != previewText && it != localizedReason },
+    ).distinct().joinToString("\n\n")
     if (showingDetails) {
         NolaAlertDialog(
             onDismissRequest = { showingDetails = false },
             title = { Text(stringResource(R.string.permission_required_title, displayName)) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    androidx.compose.foundation.text.selection.SelectionContainer { Text(message) }
+                    androidx.compose.foundation.text.selection.SelectionContainer { Text(detailsBody.ifBlank { message }) }
                     Spacer(Modifier.height(12.dp))
                     if (!taskAttribution.isNullOrBlank()) {
                         PermissionDetailRow(stringResource(R.string.chat_task_agent), taskAttribution)
@@ -1051,11 +1072,7 @@ fun PermissionDialog(
             },
         )
     }
-    val isHighRisk = toolName.equals("delete_file", ignoreCase = true) ||
-        toolName.equals("messaging_manage", ignoreCase = true) ||
-        message.contains(".env", ignoreCase = true) ||
-        message.contains("sensitive", ignoreCase = true) ||
-        message.contains("credential", ignoreCase = true)
+    val isHighRisk = AndroidPermissionReasonLocalizer.isHighRisk(toolName, message, rawReasonText)
     val accentColor = if (isHighRisk) MaterialTheme.colorScheme.error else NolaColors.warning
     Card(
         modifier = modifier
@@ -1067,8 +1084,11 @@ fun PermissionDialog(
         border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.32f)),
         shape = RoundedCornerShape(NolaRadius.card)
     ) {
-        Column(modifier = Modifier.padding(15.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 androidx.compose.material3.Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = accentColor.copy(alpha = 0.12f),
@@ -1083,12 +1103,28 @@ fun PermissionDialog(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = stringResource(R.string.permission_required_title, displayName),
                     style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (isHighRisk) {
+                    androidx.compose.material3.Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.permission_high_risk_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 if (pendingCount > 1) {
                     androidx.compose.material3.Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -1114,23 +1150,77 @@ fun PermissionDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (localizedReason.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = localizedReason,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (!previewText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(max = 132.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 2.dp),
+                        ) {
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(
+                                    text = previewText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                if (clipboard != null) {
+                                    clipboard.setPrimaryClip(ClipData.newPlainText(displayName, previewText))
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.permission_preview_copied),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = stringResource(R.string.chat_message_action_copy),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 stringResource(R.string.permission_detail_location) + ": " + executionLocation,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 TextButton(onClick = { showingDetails = true }, modifier = Modifier.testTag("permission.details.$permissionIdentity")) {
                     Text(stringResource(R.string.canonical_details))
@@ -1159,17 +1249,19 @@ fun PermissionDialog(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+            Spacer(modifier = Modifier.height(10.dp))
+            val configuration = LocalConfiguration.current
             val stackPrimaryButtons = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f
             val optionShape = NolaDialogTokens.optionShape
             val allowOnceInteraction = remember { MutableInteractionSource() }
             val allowAlwaysInteraction = remember { MutableInteractionSource() }
             val allowConversationInteraction = remember { MutableInteractionSource() }
             val denyInteraction = remember { MutableInteractionSource() }
+            val hasConversationAllow = conversationAllowLabel != null && onAllowConversation != null
+            val hasAlwaysAllow = alwaysAllowLabel != null && onAllowAlways != null
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = {
@@ -1188,37 +1280,13 @@ fun PermissionDialog(
                             interactionSource = allowOnceInteraction,
                             pressedScale = NolaMotion.tactileRowScale,
                         )
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 44.dp)
                         .testTag("permission.allow-once.$permissionIdentity")
                 ) {
-                    Text(allowLabel, style = MaterialTheme.typography.labelLarge)
+                    Text(allowLabel, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (alwaysAllowLabel != null && onAllowAlways != null) {
-                    Button(
-                        onClick = {
-                            haptics.success()
-                            onAllowAlways()
-                        },
-                        enabled = allowEnabled,
-                        interactionSource = allowAlwaysInteraction,
-                        shape = optionShape,
-                        colors = nolaOptionButtonColors(),
-                        border = nolaOptionButtonBorder(),
-                        elevation = nolaFlatButtonElevation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .nolaTactilePress(
-                                interactionSource = allowAlwaysInteraction,
-                                pressedScale = NolaMotion.tactileRowScale,
-                            )
-                            .heightIn(min = 46.dp)
-                            .testTag("permission.allow-always.$permissionIdentity")
-                    ) {
-                        Text(alwaysAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (conversationAllowLabel != null && onAllowConversation != null && !stackPrimaryButtons) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (hasConversationAllow && hasAlwaysAllow && !stackPrimaryButtons) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
                                 haptics.success()
@@ -1236,53 +1304,31 @@ fun PermissionDialog(
                                     interactionSource = allowConversationInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
-                                .heightIn(min = 46.dp)
+                                .heightIn(min = 42.dp)
                         ) {
                             Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = {
-                                haptics.warning()
-                                onDeny()
-                            },
-                            interactionSource = denyInteraction,
-                            shape = optionShape,
-                            colors = nolaDestructiveButtonColors(),
-                            border = nolaDestructiveButtonBorder(),
-                            elevation = nolaFlatButtonElevation(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .nolaTactilePress(
-                                    interactionSource = denyInteraction,
-                                    pressedScale = NolaMotion.tactileRowScale,
-                                )
-                                .heightIn(min = 46.dp)
-                        ) {
-                            Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                } else {
-                    if (conversationAllowLabel != null && onAllowConversation != null) {
-                        Button(
-                            onClick = {
                                 haptics.success()
-                                onAllowConversation()
+                                onAllowAlways()
                             },
                             enabled = allowEnabled,
-                            interactionSource = allowConversationInteraction,
+                            interactionSource = allowAlwaysInteraction,
                             shape = optionShape,
                             colors = nolaOptionButtonColors(),
                             border = nolaOptionButtonBorder(),
                             elevation = nolaFlatButtonElevation(),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .nolaTactilePress(
-                                    interactionSource = allowConversationInteraction,
+                                    interactionSource = allowAlwaysInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
-                                .heightIn(min = 46.dp)
+                                .heightIn(min = 42.dp)
+                                .testTag("permission.allow-always.$permissionIdentity")
                         ) {
-                            Text(conversationAllowLabel)
+                            Text(alwaysAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Button(
@@ -1301,9 +1347,123 @@ fun PermissionDialog(
                                 interactionSource = denyInteraction,
                                 pressedScale = NolaMotion.tactileRowScale,
                             )
-                            .heightIn(min = 46.dp)
+                            .heightIn(min = 42.dp)
                     ) {
-                        Text(stringResource(R.string.common_deny))
+                        Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    if (hasAlwaysAllow) {
+                        Button(
+                            onClick = {
+                                haptics.success()
+                                onAllowAlways()
+                            },
+                            enabled = allowEnabled,
+                            interactionSource = allowAlwaysInteraction,
+                            shape = optionShape,
+                            colors = nolaOptionButtonColors(),
+                            border = nolaOptionButtonBorder(),
+                            elevation = nolaFlatButtonElevation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nolaTactilePress(
+                                    interactionSource = allowAlwaysInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .heightIn(min = 42.dp)
+                                .testTag("permission.allow-always.$permissionIdentity")
+                        ) {
+                            Text(alwaysAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (hasConversationAllow && !stackPrimaryButtons) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    haptics.success()
+                                    onAllowConversation()
+                                },
+                                enabled = allowEnabled,
+                                interactionSource = allowConversationInteraction,
+                                shape = optionShape,
+                                colors = nolaOptionButtonColors(),
+                                border = nolaOptionButtonBorder(),
+                                elevation = nolaFlatButtonElevation(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .nolaTactilePress(
+                                        interactionSource = allowConversationInteraction,
+                                        pressedScale = NolaMotion.tactileRowScale,
+                                    )
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(
+                                onClick = {
+                                    haptics.warning()
+                                    onDeny()
+                                },
+                                interactionSource = denyInteraction,
+                                shape = optionShape,
+                                colors = nolaDestructiveButtonColors(),
+                                border = nolaDestructiveButtonBorder(),
+                                elevation = nolaFlatButtonElevation(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .nolaTactilePress(
+                                        interactionSource = denyInteraction,
+                                        pressedScale = NolaMotion.tactileRowScale,
+                                    )
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    } else {
+                        if (hasConversationAllow) {
+                            Button(
+                                onClick = {
+                                    haptics.success()
+                                    onAllowConversation()
+                                },
+                                enabled = allowEnabled,
+                                interactionSource = allowConversationInteraction,
+                                shape = optionShape,
+                                colors = nolaOptionButtonColors(),
+                                border = nolaOptionButtonBorder(),
+                                elevation = nolaFlatButtonElevation(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .nolaTactilePress(
+                                        interactionSource = allowConversationInteraction,
+                                        pressedScale = NolaMotion.tactileRowScale,
+                                    )
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                haptics.warning()
+                                onDeny()
+                            },
+                            interactionSource = denyInteraction,
+                            shape = optionShape,
+                            colors = nolaDestructiveButtonColors(),
+                            border = nolaDestructiveButtonBorder(),
+                            elevation = nolaFlatButtonElevation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .nolaTactilePress(
+                                    interactionSource = denyInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .heightIn(min = 42.dp)
+                        ) {
+                            Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }

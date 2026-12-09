@@ -7,6 +7,7 @@ import Foundation
 struct IOSContextUsageEvidence {
     let usedTokens: Int
     let limitTokens: Int
+    let cacheInputTokens: Int?
     let cachedInputTokens: Int?
     let cacheWriteInputTokens: Int?
     let promptCacheStatus: String?
@@ -24,10 +25,11 @@ struct IOSContextUsageEvidence {
               let limitTokens = Int(exactly: usage.promptTokenLimit) else { return nil }
         let totals = usage.conversationCacheUsage
         return Self(usedTokens: usedTokens, limitTokens: limitTokens,
-            cachedInputTokens: totals?.read_tokens.map { Int(clamping: $0) },
-            cacheWriteInputTokens: totals?.write_tokens.map { Int(clamping: $0) },
+            cacheInputTokens: (totals?.input_tokens ?? usage.cacheUsage?.input_tokens).map { Int(clamping: $0) },
+            cachedInputTokens: (totals?.read_tokens ?? usage.cacheUsage?.read_tokens).map { Int(clamping: $0) },
+            cacheWriteInputTokens: (totals?.write_tokens ?? usage.cacheUsage?.write_tokens).map { Int(clamping: $0) },
             promptCacheStatus: usage.promptCacheMeasurement == nil ? nil : usage.promptCacheDiagnostic?.status,
-            cacheHitRateBps: totals?.hit_rate_bps,
+            cacheHitRateBps: totals?.hit_rate_bps ?? usage.cacheUsage?.hit_rate_bps,
             cacheReportedRequests: totals?.reported_requests,
             cacheUnreportedRequests: totals?.unreported_requests,
             hasCommittedTokenTotals: limitTokens > 0, isEstimated: usage.estimated,

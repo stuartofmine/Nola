@@ -261,7 +261,6 @@
                     {/each}
                 </nav>
             {/if}
-            <a href="/experts" aria-current={path === '/experts' ? 'page' : undefined}>{t($locale, 'rooms.experts')}</a>
             <a href={viewportWidth > 760 ? '/chat' : '/conversations'}>{t($locale, 'chatInspector.list.conversations')}</a>
         </div>
     </header>{/if}

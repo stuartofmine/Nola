@@ -58,7 +58,7 @@ public final class DefaultHTTPClient: HTTPClient {
         if let uuid = KeychainHelper.shared.read("com.nola.client_uuid") {
             req.setValue(uuid, forHTTPHeaderField: "X-Client-UUID")
             // Temporary debug/info: log that we injected the client UUID
-            Logger().log(.info, "HTTPClient", "Injecting X-Client-UUID", metadata: ["uuid": uuid])
+            Logger().log(.info, "HTTPClient", "Injecting X-Client-UUID", metadata: [:])
         } else {
             // Temporary debug: explicitly log absence of client UUID
             Logger().log(.info, "HTTPClient", "No X-Client-UUID found in Keychain", metadata: [:])

@@ -873,6 +873,594 @@
         }
       }
     },
+    "policy.reason.cautious_overwrite": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im vorsichtigen Modus ist deine Zustimmung erforderlich, um eine vorhandene Datei über %@ zu überschreiben."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cautious mode requires your approval to overwrite an existing file via %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El modo cauteloso requiere tu aprobación para sobrescribir un archivo existente mediante %@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le mode prudent nécessite votre approbation pour écraser un fichier existant via %@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "慎重モードでは「%@」で既存ファイルを上書きする前に承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "신중 모드에서는 '%@'로 기존 파일을 덮어쓰기 전에 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Осторожный режим требует подтверждения для перезаписи существующего файла через %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "谨慎模式需要你确认后才能通过「%@」覆盖现有文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "謹慎模式需要你確認後才能透過「%@」覆寫現有檔案。"
+          }
+        }
+      }
+    },
+    "policy.reason.cautious_tool": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im vorsichtigen Modus ist deine Zustimmung erforderlich, bevor %@ ausgeführt wird."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cautious mode requires your approval before running %@."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El modo cauteloso requiere tu aprobación antes de ejecutar %@."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le mode prudent nécessite votre approbation avant d’exécuter %@."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "慎重モードでは「%@」を実行する前に承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "신중 모드에서는 '%@'을(를) 실행하기 전에 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Осторожный режим требует подтверждения перед выполнением %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "谨慎模式需要你确认后才能执行「%@」。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "謹慎模式需要你確認後才能執行「%@」。"
+          }
+        }
+      }
+    },
+    "policy.reason.computer_control": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Desktop-Steuerung erfordert deine ausdrückliche Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop control requires your explicit approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El control del escritorio requiere tu aprobación explícita."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le contrôle du bureau nécessite votre approbation explicite."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デスクトップ操作には明示的な承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "데스크톱 제어에는 명시적인 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Управление рабочим столом требует явного подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面控制操作需要你的明确确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "桌面控制操作需要你的明確確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.dangerous_shell": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein potenziell gefährlicher Shell-Befehl (%@) erfordert deine Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Potentially dangerous shell command (%@) requires your approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un comando de shell potencialmente peligroso (%@) requiere tu aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une commande shell potentiellement dangereuse (%@) nécessite votre approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "危険な可能性のあるシェルコマンド（%@）には承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "위험할 수 있는 셸 명령(%@)에는 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Потенциально опасная команда оболочки (%@) требует подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "潜在高风险终端命令（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "潛在高風險終端指令（%@）需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.delete_file": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Löschen von Dateien erfordert deine ausdrückliche Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleting files requires your explicit approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar archivos requiere tu aprobación explícita."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La suppression de fichiers nécessite votre approbation explicite."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルの削除には明示的な承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일 삭제에는 명시적인 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удаление файлов требует явного подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除文件需要你的明确确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除檔案需要你的明確確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.destructive_git": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die destruktive Git-Aktion (%@) erfordert deine Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destructive Git action (%@) requires your approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La acción destructiva de Git (%@) requiere tu aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’action Git destructive (%@) nécessite votre approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破壊的な Git 操作（%@）には承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "위험한 Git 작업(%@)에는 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Опасная операция Git (%@) требует подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破坏性 Git 操作（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破壞性 Git 操作（%@）需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.mutating_mcp": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ausführen des ändernden MCP-Tools %@ erfordert deine Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running the external MCP tool %@ requires your approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutar la herramienta MCP %@ requiere tu aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’exécution de l’outil MCP %@ nécessite votre approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更を伴う MCP ツール「%@」の実行には承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경 작업을 수행하는 MCP 도구 '%@' 실행에는 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполнение изменяющего MCP-инструмента %@ требует подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行具有修改能力的 MCP 工具「%@」需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "執行具有修改能力的 MCP 工具「%@」需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.network_tool": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Netzwerkzugriff über %@ erfordert deine Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network access via %@ requires your approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El acceso a la red mediante %@ requiere tu aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accès réseau via %@ nécessite votre approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」によるネットワークアクセスには承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "'%@'을(를) 통한 네트워크 액세스에는 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сетевой доступ через %@ требует подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过「%@」访问网络需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透過「%@」存取網路需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.outside_workspace": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ausführen von %@ außerhalb des aktuellen Arbeitsbereichs erfordert deine Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running %@ outside the current workspace requires your approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecutar %@ fuera del espacio de trabajo actual requiere tu aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’exécution de %@ hors de l’espace de travail actuel nécessite votre approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のワークスペース外で「%@」を実行するには承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 작업 공간 외부에서 '%@'을(를) 실행하려면 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполнение %@ вне текущей рабочей области требует подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前工作区之外执行「%@」需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在目前工作區之外執行「%@」需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.protected_metadata": {
+      "extractionState": "stale",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das Ändern geschützter Arbeitsbereichs-Metadaten (%@) erfordert deine Zustimmung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modifying protected workspace metadata (%@) requires your approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modificar metadatos protegidos del espacio de trabajo (%@) requiere tu aprobación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La modification de métadonnées protégées de l’espace de travail (%@) nécessite votre approbation."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保護されたワークスペースメタデータ（%@）の変更には承認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보호된 작업 공간 메타데이터(%@)를 수정하려면 승인이 필요합니다."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменение защищённых метаданных рабочей области (%@) требует подтверждения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改受保护的工作区元数据（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改受保護的工作區中繼資料（%@）需要你的確認。"
+          }
+        }
+      }
+    },
     "Request": {
       "localizations": {
         "de": {
@@ -1163,582 +1751,61 @@
         }
       }
     },
-    "policy.reason.cautious_overwrite": {
+    "High Risk": {
+      "extractionState": "manual",
       "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Im vorsichtigen Modus ist deine Zustimmung erforderlich, um eine vorhandene Datei über %@ zu überschreiben."
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cautious mode requires your approval to overwrite an existing file via %@."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El modo cauteloso requiere tu aprobación para sobrescribir un archivo existente mediante %@."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le mode prudent nécessite votre approbation pour écraser un fichier existant via %@."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "慎重モードでは「%@」で既存ファイルを上書きする前に承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "신중 모드에서는 '%@'로 기존 파일을 덮어쓰기 전에 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Осторожный режим требует подтверждения для перезаписи существующего файла через %@."
+            "value": "High Risk"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "谨慎模式需要你确认后才能通过「%@」覆盖现有文件。"
+            "value": "高风险"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "謹慎模式需要你確認後才能透過「%@」覆寫現有檔案。"
-          }
-        }
-      }
-    },
-    "policy.reason.cautious_tool": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Im vorsichtigen Modus ist deine Zustimmung erforderlich, bevor %@ ausgeführt wird."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cautious mode requires your approval before running %@."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El modo cauteloso requiere tu aprobación antes de ejecutar %@."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le mode prudent nécessite votre approbation avant d’exécuter %@."
+            "value": "高風險"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "慎重モードでは「%@」を実行する前に承認が必要です。"
+            "value": "高リスク"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "신중 모드에서는 '%@'을(를) 실행하기 전에 승인이 필요합니다."
+            "value": "고위험"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Осторожный режим требует подтверждения перед выполнением %@."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "谨慎模式需要你确认后才能执行「%@」。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "謹慎模式需要你確認後才能執行「%@」。"
-          }
-        }
-      }
-    },
-    "policy.reason.delete_file": {
-      "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Das Löschen von Dateien erfordert deine ausdrückliche Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deleting files requires your explicit approval."
+            "value": "Hohes Risiko"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eliminar archivos requiere tu aprobación explícita."
+            "value": "Alto riesgo"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La suppression de fichiers nécessite votre approbation explicite."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ファイルの削除には明示的な承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "파일 삭제에는 명시적인 승인이 필요합니다."
+            "value": "Risque élevé"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удаление файлов требует явного подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除文件需要你的明确确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刪除檔案需要你的明確確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.computer_control": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Desktop-Steuerung erfordert deine ausdrückliche Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Desktop control requires your explicit approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El control del escritorio requiere tu aprobación explícita."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le contrôle du bureau nécessite votre approbation explicite."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "デスクトップ操作には明示的な承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "데스크톱 제어에는 명시적인 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Управление рабочим столом требует явного подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "桌面控制操作需要你的明确确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "桌面控制操作需要你的明確確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.outside_workspace": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Ausführen von %@ außerhalb des aktuellen Arbeitsbereichs erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running %@ outside the current workspace requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ejecutar %@ fuera del espacio de trabajo actual requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’exécution de %@ hors de l’espace de travail actuel nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在のワークスペース外で「%@」を実行するには承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "현재 작업 공간 외부에서 '%@'을(를) 실행하려면 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выполнение %@ вне текущей рабочей области требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在当前工作区之外执行「%@」需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在目前工作區之外執行「%@」需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.mutating_mcp": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Ausführen des ändernden MCP-Tools %@ erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running the external MCP tool %@ requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ejecutar la herramienta MCP %@ requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’exécution de l’outil MCP %@ nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "変更を伴う MCP ツール「%@」の実行には承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "변경 작업을 수행하는 MCP 도구 '%@' 실행에는 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выполнение изменяющего MCP-инструмента %@ требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "执行具有修改能力的 MCP 工具「%@」需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "執行具有修改能力的 MCP 工具「%@」需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.network_tool": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Netzwerkzugriff über %@ erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Network access via %@ requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El acceso a la red mediante %@ requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’accès réseau via %@ nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "「%@」によるネットワークアクセスには承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "'%@'을(를) 통한 네트워크 액세스에는 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сетевой доступ через %@ требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过「%@」访问网络需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "透過「%@」存取網路需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.destructive_git": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die destruktive Git-Aktion (%@) erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Destructive Git action (%@) requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La acción destructiva de Git (%@) requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’action Git destructive (%@) nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破壊的な Git 操作（%@）には承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "위험한 Git 작업(%@)에는 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Опасная операция Git (%@) требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破坏性 Git 操作（%@）需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破壞性 Git 操作（%@）需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.dangerous_shell": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ein potenziell gefährlicher Shell-Befehl (%@) erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Potentially dangerous shell command (%@) requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Un comando de shell potencialmente peligroso (%@) requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Une commande shell potentiellement dangereuse (%@) nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "危険な可能性のあるシェルコマンド（%@）には承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "위험할 수 있는 셸 명령(%@)에는 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Потенциально опасная команда оболочки (%@) требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "潜在高风险终端命令（%@）需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "潛在高風險終端指令（%@）需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.protected_metadata": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Ändern geschützter Arbeitsbereichs-Metadaten (%@) erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modifying protected workspace metadata (%@) requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modificar metadatos protegidos del espacio de trabajo (%@) requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La modification de métadonnées protégées de l’espace de travail (%@) nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保護されたワークスペースメタデータ（%@）の変更には承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "보호된 작업 공간 메타데이터(%@)를 수정하려면 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Изменение защищённых метаданных рабочей области (%@) требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改受保护的工作区元数据（%@）需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改受保護的工作區中繼資料（%@）需要你的確認。"
+            "value": "Высокий риск"
           }
         }
       }

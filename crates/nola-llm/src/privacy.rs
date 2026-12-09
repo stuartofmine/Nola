@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::LazyLock;
 
 use nola_types::{HistoryMessage, StructuredModelRequest, ToolModelPayload};
@@ -162,11 +163,43 @@ pub fn is_local_or_lan_endpoint(endpoint: &str) -> bool {
     false
 }
 
+/// Runtime override for PII redaction mode, allowing SecurityPolicy to enforce
+/// `Auto`, `Always`, or `Never` without requiring the `NOLA_REDACT_PII` env var.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PiiRedactionModeOverride {
+    Auto = 0,
+    Always = 1,
+    Never = 2,
+}
+
+static PII_MODE_OVERRIDE: AtomicU8 = AtomicU8::new(PiiRedactionModeOverride::Auto as u8);
+
+/// Set the process-wide runtime PII redaction mode override.
+pub fn set_pii_redaction_mode_override(mode: PiiRedactionModeOverride) {
+    PII_MODE_OVERRIDE.store(mode as u8, Ordering::Release);
+}
+
+/// Read the current process-wide runtime PII redaction mode override.
+pub fn pii_redaction_mode_override() -> PiiRedactionModeOverride {
+    match PII_MODE_OVERRIDE.load(Ordering::Acquire) {
+        1 => PiiRedactionModeOverride::Always,
+        2 => PiiRedactionModeOverride::Never,
+        _ => PiiRedactionModeOverride::Auto,
+    }
+}
+
 /// Controls whether PII (`[EMAIL]`, `[PHONE]`, `[ID]`) should be redacted for `endpoint`.
 ///
-/// Honors `NOLA_REDACT_PII=0|false` and `NOLA_REDACT_PII=1|true` overrides;
+/// Honors runtime `PiiRedactionModeOverride` (`Always` / `Never`), then
+/// `NOLA_REDACT_PII=0|false` and `NOLA_REDACT_PII=1|true` overrides;
 /// otherwise defaults to `false` on local/LAN endpoints and `true` on public/cloud endpoints.
 pub fn should_redact_pii(endpoint: &str) -> bool {
+    match pii_redaction_mode_override() {
+        PiiRedactionModeOverride::Always => return true,
+        PiiRedactionModeOverride::Never => return false,
+        PiiRedactionModeOverride::Auto => {}
+    }
     if let Ok(raw) = std::env::var("NOLA_REDACT_PII") {
         let trimmed = raw.trim();
         if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {

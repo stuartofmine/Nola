@@ -32,23 +32,27 @@ struct MacChatModelCatalog {
             ($0.profileID, $0.executionCapabilityStatus)
         })
         var entries = endpoints.flatMap { endpoint in
-            endpoint.models.map { model in
+            let normalizedSource = Self.normalizedSourceName(endpoint.name)
+            return endpoint.models.map { model in
                 Entry(option: MacChatModelOption(source: .configured, modelID: model.modelName,
-                    displayName: "\(model.displayName) · \(endpoint.name)", configurationID: model.id),
+                    displayName: Self.formattedDisplayName(modelName: model.displayName, sourceName: normalizedSource),
+                    configurationID: model.id),
                     candidate: MacChatModelCandidate(profileID: model.id,
                         allowedForChat: model.capabilities.contains(.chat),
                         availability: endpoint.isEnabled && model.isEnabled ? .available : .disabled),
-                    sourceName: endpoint.name,
+                    sourceName: normalizedSource,
                     executionCapabilityStatus: capabilityStatuses[model.id])
             }
         }
         let existingIDs = Set(entries.map { $0.candidate.profileID })
         entries += configuredModels.filter { !existingIDs.contains($0.profileID) }.map { model in
-            Entry(option: MacChatModelOption(source: .configured, modelID: model.modelName,
-                displayName: "\(model.displayName) · \(model.endpointName)", configurationID: model.profileID),
+            let normalizedSource = Self.normalizedSourceName(model.endpointName)
+            return Entry(option: MacChatModelOption(source: .configured, modelID: model.modelName,
+                displayName: Self.formattedDisplayName(modelName: model.displayName, sourceName: normalizedSource),
+                configurationID: model.profileID),
                 candidate: MacChatModelCandidate(profileID: model.profileID,
                     allowedForChat: model.capabilities.contains(.chat), availability: .available),
-                sourceName: model.endpointName, executionCapabilityStatus: model.executionCapabilityStatus)
+                sourceName: normalizedSource, executionCapabilityStatus: model.executionCapabilityStatus)
         }
         entries.sort {
             (automaticOrder.firstIndex(of: $0.candidate.profileID) ?? Int.max)
@@ -74,5 +78,20 @@ struct MacChatModelCatalog {
                 sourceName: profile.provider)
         }
         return Self(entries: entries)
+    }
+
+    private static func normalizedSourceName(_ raw: String) -> String {
+        let stripped = raw
+            .replacingOccurrences(of: " (Sign in with ChatGPT)", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? raw : stripped
+    }
+
+    private static func formattedDisplayName(modelName: String, sourceName: String) -> String {
+        let normalized = normalizedSourceName(sourceName)
+        if normalized.caseInsensitiveCompare("ChatGPT") == .orderedSame {
+            return modelName
+        }
+        return "\(modelName) · \(normalized)"
     }
 }

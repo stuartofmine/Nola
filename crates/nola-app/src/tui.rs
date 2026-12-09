@@ -3102,6 +3102,21 @@ impl TuiApp {
             Err(error) => { self.push_error(error.to_string()); return; }
             _ => {}
         }
+        let turn_policy = crate::turn_context::resolve_turn_policy(
+            &self.store,
+            &self.cfg,
+            Some(&self.session_id),
+            None,
+            None,
+        );
+        if turn_policy.effective_permission_profile != self.permission_profile {
+            self.sync_permission_profile(turn_policy.effective_permission_profile, false);
+        }
+        if self.network_allowed != turn_policy.network_allowed {
+            self.network_allowed = turn_policy.network_allowed;
+            self.ctx.network_allowed = turn_policy.network_allowed;
+            self.base_policy.network_allowed = turn_policy.network_allowed;
+        }
         if let Some(message) = self.turn_blocker() {
             self.push_error(message);
             return;
@@ -3232,17 +3247,12 @@ impl TuiApp {
         self.subagents
             .set_approval_callback(Some(Arc::clone(&approval_cb)));
 
-        let auto_recall_memory = self
-            .store
-            .get_kv("assistant_memory_default")
-            .ok()
-            .flatten()
-            .and_then(|v| {
-                v.get("enabled")
-                    .and_then(|b| b.as_bool())
-                    .or_else(|| v.as_bool())
-            })
-            .unwrap_or(true);
+        let mut effective_turn_policy = self.base_policy.clone();
+        effective_turn_policy.network_allowed = turn_policy.network_allowed;
+        crate::turn_context::apply_local_dev_tools_policy(
+            &mut effective_turn_policy,
+            turn_policy.enable_local_dev_tools,
+        );
 
         let run_cfg = AgentRunConfig {
             session_id: Some(self.session_id.clone()),
@@ -3251,9 +3261,9 @@ impl TuiApp {
             frozen_system_blocks: frozen_blocks,
             host_capabilities: HostCapabilities {
                 interactive_user_input: true,
-                network_allowed: self.network_allowed,
+                network_allowed: turn_policy.network_allowed,
             },
-            policy: self.base_policy.clone(),
+            policy: effective_turn_policy,
             hooks,
             approval: Some(approval_cb),
             max_steps: self.cfg.max_iterations.unwrap_or(0),
@@ -3261,7 +3271,7 @@ impl TuiApp {
             stream: true,
             json_schema: None,
             cancel: Arc::clone(&self.cancel),
-            auto_recall_memory,
+            auto_recall_memory: turn_policy.auto_recall_memory,
             inbox: Some(inbox),
         };
 
@@ -8319,12 +8329,6 @@ pub fn run_tui(
     );
     let llm_client = LlmClient::new(120).ok();
 
-    let network_allowed = !cfg
-        .network_policy
-        .as_deref()
-        .unwrap_or("allow")
-        .eq_ignore_ascii_case("deny");
-
     // Never implicitly trust repository `.nola/settings.json` or `.nola/hooks.json` in TUI!
     let workspace_trusted = false;
     let explicit_cli_profile = launch
@@ -8335,6 +8339,14 @@ pub fn run_tui(
                 .and_then(|s| PermissionProfile::parse(&s))
         })
         .or_else(|| launch.yes.then_some(PermissionProfile::AllowAll));
+    let startup_turn_policy = crate::turn_context::resolve_turn_policy(
+        &store,
+        &cfg,
+        None,
+        None,
+        explicit_cli_profile,
+    );
+    let network_allowed = startup_turn_policy.network_allowed;
     let mut base_policy = EffectivePolicy::load(
         workspace,
         suite.user_home.as_deref(),
@@ -8343,8 +8355,12 @@ pub fn run_tui(
         network_allowed,
     );
     crate::web_api::apply_store_user_permission_rules(&store, &mut base_policy);
+    crate::turn_context::apply_local_dev_tools_policy(
+        &mut base_policy,
+        startup_turn_policy.enable_local_dev_tools,
+    );
     if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::default() {
-        let global_default = crate::web_api::global_default_permission_profile(&store);
+        let global_default = startup_turn_policy.effective_permission_profile;
         if global_default != PermissionProfile::default() {
             base_policy.profile = global_default;
         }

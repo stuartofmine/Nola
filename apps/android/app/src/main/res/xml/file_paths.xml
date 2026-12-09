@@ -4,5 +4,6 @@
     <cache-path
         name="export"
         path="export/" />
+    <cache-path name="diagnostic_exports" path="diagnostic-exports/" />
     <cache-path name="software_updates" path="software-updates/" />
 </paths>

@@ -45,63 +45,61 @@ public final class Logger: ObservableObject {
     public struct RuntimeLoggingState: Equatable, Sendable {
         public let isDetailedLoggingEnabled: Bool
         public let minimumLevel: Level
+
+        public init(isDetailedLoggingEnabled: Bool, minimumLevel: Level) {
+            self.isDetailedLoggingEnabled = isDetailedLoggingEnabled
+            self.minimumLevel = minimumLevel
+        }
     }
 
+    // One policy for every iOS logger (including service-owned instances).
+    static let diagnostics = IOSDiagnosticLogPolicy()
+    public static let shared = Logger()
+
     @Published public private(set) var entries: [Entry] = []
-    @Published public private(set) var minLevel: Level
     private let capacity: Int
     private let queue = DispatchQueue(label: "nola.logger", qos: .utility)
-    private let policyLock = NSLock()
-    private var detailedLoggingEnabled: Bool
-    private var configuredMinimumLevel: Level
+    private let runtimeLock = NSLock()
+    private var runtimeOverride: RuntimeLoggingState?
 
     public init(capacity: Int = 300) {
         self.capacity = capacity
-        // Ensure debug builds default to debug verbosity for easier troubleshooting.
-        #if DEBUG
-        self.minLevel = .debug
-        self.configuredMinimumLevel = .debug
-        self.detailedLoggingEnabled = true
-        #else
-        self.minLevel = .info
-        self.configuredMinimumLevel = .info
-        self.detailedLoggingEnabled = false
-        #endif
     }
 
-    // Shared singleton for convenience in modules that don't have DI
-    public static let shared = Logger()
-
-    public var runtimeLoggingState: RuntimeLoggingState {
-        policyLock.lock()
-        defer { policyLock.unlock() }
+    public nonisolated var runtimeLoggingState: RuntimeLoggingState {
+        runtimeLock.lock()
+        defer { runtimeLock.unlock() }
+        if let runtimeOverride {
+            return runtimeOverride
+        }
+        let level = Self.diagnostics.effectiveLevel()
         return RuntimeLoggingState(
-            isDetailedLoggingEnabled: detailedLoggingEnabled,
-            minimumLevel: configuredMinimumLevel
+            isDetailedLoggingEnabled: level >= .debug,
+            minimumLevel: level
         )
     }
 
-    public func configureRuntimeLogging(detailedLoggingEnabled: Bool, minimumLevel: Level) {
-        policyLock.lock()
-        self.detailedLoggingEnabled = detailedLoggingEnabled
-        configuredMinimumLevel = minimumLevel
-        policyLock.unlock()
-
-        if Thread.isMainThread {
-            minLevel = minimumLevel
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.minLevel = minimumLevel
-            }
-        }
+    public nonisolated func configureRuntimeLogging(
+        detailedLoggingEnabled: Bool,
+        minimumLevel: Level
+    ) {
+        runtimeLock.lock()
+        runtimeOverride = RuntimeLoggingState(
+            isDetailedLoggingEnabled: detailedLoggingEnabled,
+            minimumLevel: minimumLevel
+        )
+        runtimeLock.unlock()
     }
 
     func shouldRecord(_ level: Level) -> Bool {
-        let state = runtimeLoggingState
-        if !state.isDetailedLoggingEnabled {
-            return level == .error || level == .warn
+        runtimeLock.lock()
+        let overrideState = runtimeOverride
+        runtimeLock.unlock()
+        if let overrideState {
+            let ceiling: Level = overrideState.isDetailedLoggingEnabled ? overrideState.minimumLevel : .warn
+            return level.rawValue <= ceiling.rawValue
         }
-        return level.rawValue <= state.minimumLevel.rawValue
+        return level.rawValue <= Self.diagnostics.effectiveLevel().rawValue
     }
 
     public func log(_ level: Level, _ category: String, _ message: String, metadata: [String: String]? = nil) {
@@ -260,6 +258,45 @@ extension Logger.Level: CustomStringConvertible {
         case .info: return "INFO"
         case .debug: return "DEBUG"
         case .trace: return "TRACE"
+        }
+    }
+}
+
+/// Stores only the normal minimum. Debug uses a monotonic, process-local deadline.
+nonisolated final class IOSDiagnosticLogPolicy: @unchecked Sendable {
+    private let lock = NSLock()
+    private let defaults: UserDefaults
+    private let now: () -> TimeInterval
+    private var debugUntil: TimeInterval?
+    private static let key = "diagnostics.normalLogLevel"
+    static let debugDuration: TimeInterval = 30 * 60
+
+    init(defaults: UserDefaults = .standard, now: @escaping () -> TimeInterval = {
+        ProcessInfo.processInfo.systemUptime
+    }) {
+        self.defaults = defaults
+        self.now = now
+    }
+
+    func effectiveLevel() -> Logger.Level {
+        lock.lock()
+        defer { lock.unlock() }
+        if let debugUntil, now() < debugUntil { return .debug }
+        guard let raw = defaults.object(forKey: Self.key) as? Int,
+              let level = Logger.Level(rawValue: raw), level.rawValue <= Logger.Level.info.rawValue
+        else { return .warn }
+        return level
+    }
+
+    func select(_ level: Logger.Level) {
+        lock.lock()
+        defer { lock.unlock() }
+        switch level {
+        case .debug: debugUntil = now() + Self.debugDuration
+        case .error, .warn, .info:
+            defaults.set(level.rawValue, forKey: Self.key)
+            debugUntil = nil
+        case .trace: break
         }
     }
 }

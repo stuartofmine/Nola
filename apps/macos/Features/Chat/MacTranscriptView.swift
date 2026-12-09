@@ -59,6 +59,7 @@ struct MacTranscriptView: View {
     let bottomClearance: CGFloat
     var viewportStore: MacTranscriptViewportStore? = nil
     var terminalRevision: UInt64 = 0
+    var scrollToLatestToken: Int = 0
     let onSendTaskGuidance: (String, String, String) -> Void
     let onRequestTaskCancellation: (String, String) -> Void
     var resolveTaskRunID: ((MacChatMessage) -> String?)? = nil
@@ -165,7 +166,7 @@ struct MacTranscriptView: View {
                         let isEntering = !enteringMessageIDs.isEmpty && enteringMessageIDs.contains(message.id)
                         messageRow(message, transcriptWidth: transcriptWidth, lastMessageID: lastMessageID)
                             .transition(isEntering && !reduceMotion
-                                ? .opacity.combined(with: .offset(y: 8))
+                                ? .opacity
                                 : .identity)
                             .transaction { transaction in
                                 if isEntering {
@@ -255,10 +256,13 @@ struct MacTranscriptView: View {
             .onChange(of: terminalRevision) { _, _ in
                 scrollController.contentChanged()
             }
+            .onChange(of: scrollToLatestToken) { _, _ in
+                scrollController.returnToLatest()
+            }
             .onChange(of: messageIDs, initial: true) { _, ids in
                 if knownMessageConversationID == conversationID,
                    let previousIDs = knownMessageIDs,
-                   ids.last != previousIDs.last {
+                   ids != previousIDs {
                     let previousSet = Set(previousIDs)
                     let appendedNewUserMessage = messages.contains {
                         !previousSet.contains($0.id) && $0.role == .user

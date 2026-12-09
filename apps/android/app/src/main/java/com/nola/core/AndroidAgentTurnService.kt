@@ -2,6 +2,7 @@
 
 package com.nola.core
 
+import com.nola.util.DiagnosticLog as Log
 import android.content.Context
 import com.nola.work.occurrenceKey
 import com.nola.work.journalSessionId
@@ -110,7 +111,7 @@ class AndroidAgentTurnService @Inject constructor(
                             try { resumeEmbeddedChild(candidate.jsonObject) }
                             catch (cancel: CancellationException) { throw cancel }
                             catch (error: Exception) {
-                                android.util.Log.e("NolaChildHost", "Child recovery authorization unavailable", error)
+                                Log.e("NolaChildHost", "Child recovery authorization unavailable", error)
                             }
                         }
                         val next = plan["next_wake_at_ms"]?.jsonPrimitive?.longOrNull
@@ -122,7 +123,7 @@ class AndroidAgentTurnService @Inject constructor(
                     }
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (error: Exception) {
-                    android.util.Log.e("NolaChildHost", "Core child wake observation failed", error)
+                    Log.e("NolaChildHost", "Core child wake observation failed", error)
                 }
             }
         }
@@ -789,7 +790,7 @@ class AndroidAgentTurnService @Inject constructor(
             val captured = try { captureModel(candidate, parameters) } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                android.util.Log.w("NolaAgentProtocol", "recovery_model_capture_unavailable type=${failure.javaClass.simpleName}")
+                Log.w("NolaAgentProtocol", "recovery_model_capture_unavailable type=${failure.javaClass.simpleName}")
                 continue
             }
             val admission = prepareInvocation(captured, parameters.enableThinking)
@@ -799,11 +800,11 @@ class AndroidAgentTurnService @Inject constructor(
                 val routeDifferences = (route.keys + admittedRoute.keys).filter { route[it] != admittedRoute[it] }
                 val frozenGeneration = binding.getValue("generation").jsonObject
                 val generationDifferences = (generation.keys + frozenGeneration.keys).filter { generation[it] != frozenGeneration[it] }
-                android.util.Log.w("NolaAgentProtocol", "recovery_model_binding_mismatch route_fields=$routeDifferences generation_fields=$generationDifferences")
+                Log.w("NolaAgentProtocol", "recovery_model_binding_mismatch route_fields=$routeDifferences generation_fields=$generationDifferences")
                 continue
             }
             if (admission["output_admission"] != binding["output_admission"]) {
-                android.util.Log.w("NolaAgentProtocol", "recovery_output_admission_mismatch")
+                Log.w("NolaAgentProtocol", "recovery_output_admission_mismatch")
                 continue
             }
             return captured

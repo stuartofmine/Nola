@@ -144,11 +144,133 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
     }
 }
 
+nonisolated struct AppleLiveTurnStageEvent: Codable, Equatable, Sendable {
+    let stage: String
+    let startedAtMs: Int64
+    let finishedAtMs: Int64?
+    let stepCount: UInt32
+    let target: String?
+
+    enum CodingKeys: String, CodingKey {
+        case stage
+        case startedAtMs = "started_at_ms"
+        case finishedAtMs = "finished_at_ms"
+        case stepCount = "step_count"
+        case target
+    }
+
+    init(
+        stage: String,
+        startedAtMs: Int64 = 0,
+        finishedAtMs: Int64? = nil,
+        stepCount: UInt32 = 0,
+        target: String? = nil
+    ) {
+        self.stage = stage
+        self.startedAtMs = startedAtMs
+        self.finishedAtMs = finishedAtMs
+        self.stepCount = stepCount
+        self.target = target
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? ""
+        self.startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs) ?? 0
+        self.finishedAtMs = try c.decodeIfPresent(Int64.self, forKey: .finishedAtMs)
+        self.stepCount = try c.decodeIfPresent(UInt32.self, forKey: .stepCount) ?? 0
+        self.target = try c.decodeIfPresent(String.self, forKey: .target)
+    }
+}
+
+nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let status: String
+    let stage: String?
+    let target: String?
+    let summary: String?
+    let startedAtMs: Int64?
+    let finishedAtMs: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case toolCallID = "tool_call_id"
+        case callID = "call_id"
+        case name
+        case toolName = "tool_name"
+        case capabilityID = "capability_id"
+        case status
+        case state
+        case stage
+        case target
+        case summary
+        case startedAtMs = "started_at_ms"
+        case finishedAtMs = "finished_at_ms"
+    }
+
+    init(
+        id: String,
+        name: String,
+        status: String = "running",
+        stage: String? = nil,
+        target: String? = nil,
+        summary: String? = nil,
+        startedAtMs: Int64? = nil,
+        finishedAtMs: Int64? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.status = status
+        self.stage = stage
+        self.target = target
+        self.summary = summary
+        self.startedAtMs = startedAtMs
+        self.finishedAtMs = finishedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? (try c.decodeIfPresent(String.self, forKey: .toolCallID))
+            ?? (try c.decodeIfPresent(String.self, forKey: .callID))
+            ?? UUID().uuidString
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+            ?? (try c.decodeIfPresent(String.self, forKey: .toolName))
+            ?? (try c.decodeIfPresent(String.self, forKey: .capabilityID))
+            ?? ""
+        self.status = try c.decodeIfPresent(String.self, forKey: .status)
+            ?? (try c.decodeIfPresent(String.self, forKey: .state))
+            ?? "running"
+        self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
+        self.target = try c.decodeIfPresent(String.self, forKey: .target)
+        self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        self.startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
+        self.finishedAtMs = try c.decodeIfPresent(Int64.self, forKey: .finishedAtMs)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(stage, forKey: .stage)
+        try c.encodeIfPresent(target, forKey: .target)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(startedAtMs, forKey: .startedAtMs)
+        try c.encodeIfPresent(finishedAtMs, forKey: .finishedAtMs)
+    }
+}
+
 nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     let runID: String
     let model: String
     let text: String
     let reasoning: String
+    let stage: String?
+    let stepCount: UInt32
+    let stageTimeline: [AppleLiveTurnStageEvent]
+    let toolCalls: [AppleLiveTurnToolCall]
     let startedAtMs: Int64
     let updatedAtMs: Int64
 
@@ -157,8 +279,50 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         case model
         case text
         case reasoning
+        case stage
+        case stepCount = "step_count"
+        case stageTimeline = "stage_timeline"
+        case toolCalls = "tool_calls"
         case startedAtMs = "started_at_ms"
         case updatedAtMs = "updated_at_ms"
+    }
+
+    init(
+        runID: String,
+        model: String,
+        text: String,
+        reasoning: String,
+        stage: String? = nil,
+        stepCount: UInt32 = 0,
+        stageTimeline: [AppleLiveTurnStageEvent] = [],
+        toolCalls: [AppleLiveTurnToolCall] = [],
+        startedAtMs: Int64,
+        updatedAtMs: Int64
+    ) {
+        self.runID = runID
+        self.model = model
+        self.text = text
+        self.reasoning = reasoning
+        self.stage = stage
+        self.stepCount = stepCount
+        self.stageTimeline = stageTimeline
+        self.toolCalls = toolCalls
+        self.startedAtMs = startedAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.runID = try c.decode(String.self, forKey: .runID)
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
+        self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
+        self.stepCount = try c.decodeIfPresent(UInt32.self, forKey: .stepCount) ?? 0
+        self.stageTimeline = try c.decodeIfPresent([AppleLiveTurnStageEvent].self, forKey: .stageTimeline) ?? []
+        self.toolCalls = try c.decodeIfPresent([AppleLiveTurnToolCall].self, forKey: .toolCalls) ?? []
+        self.startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs) ?? 0
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 }
 
