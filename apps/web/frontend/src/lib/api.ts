@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { locale } from './i18n.ts';
+import { normalizeEngineStatus, type EngineStatus, type LocalEngine } from './modelAcquisition.ts';
 
 export type ErrorCategory =
     | 'validation'
@@ -337,4 +338,56 @@ export function errorMessage(error: unknown): string {
     const canonical = parseCanonicalError(error);
     if (canonical) return canonical.user_message;
     return error instanceof Error ? error.message : String(error);
+}
+
+export type LocalEngineApiClient = <T>(path: string, options?: RequestInit) => Promise<T>;
+
+export async function fetchLocalEngineStatus(
+    engine: LocalEngine,
+    options: { signal?: AbortSignal; client?: LocalEngineApiClient } = {},
+): Promise<{ engineStatus?: EngineStatus }> {
+    const request = options.client ?? api;
+    const payload = await request<{ engineStatus?: unknown; engine_status?: unknown }>(
+        '/api/local-models/engine-status?engine=' + encodeURIComponent(engine),
+        { signal: options.signal },
+    );
+    const engineStatus = normalizeEngineStatus(payload?.engineStatus ?? payload?.engine_status);
+    return { engineStatus };
+}
+
+export async function setupLocalEngine(
+    engine: LocalEngine,
+    options: { optInInstall?: boolean; variant?: string; client?: LocalEngineApiClient } = {},
+): Promise<{ engineStatus?: EngineStatus }> {
+    const request = options.client ?? api;
+    const body: Record<string, unknown> = {
+        engine,
+        opt_in_install: options.optInInstall ?? true,
+    };
+    const trimmedVariant = options.variant?.trim();
+    if (trimmedVariant) {
+        body.variant = trimmedVariant;
+    }
+    const payload = await request<{ engineStatus?: unknown; engine_status?: unknown }>(
+        '/api/local-models/setup-engine',
+        {
+            method: 'POST',
+            body: JSON.stringify(body),
+        },
+    );
+    const engineStatus = normalizeEngineStatus(payload?.engineStatus ?? payload?.engine_status);
+    return { engineStatus };
+}
+
+export async function removeLocalEngineRuntime(
+    engine: LocalEngine,
+    options: { client?: LocalEngineApiClient } = {},
+): Promise<{ engineStatus?: EngineStatus }> {
+    const request = options.client ?? api;
+    const payload = await request<{ engineStatus?: unknown; engine_status?: unknown }>(
+        '/api/local-models/engine-runtime?engine=' + encodeURIComponent(engine),
+        { method: 'DELETE' },
+    );
+    const engineStatus = normalizeEngineStatus(payload?.engineStatus ?? payload?.engine_status);
+    return { engineStatus };
 }

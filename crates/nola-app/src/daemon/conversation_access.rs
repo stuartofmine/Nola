@@ -28,7 +28,7 @@ pub(super) fn blocked(store: &Store, id: &str) -> Result<BTreeSet<String>, Failu
     nola_store::conversation_access::blocked(store, id).map_err(storage_error)
 }
 
-pub(super) fn command(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
+pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
     let input = args.get("input").unwrap_or(args);
     let id = input["conversation_id"]
         .as_str()
@@ -315,28 +315,40 @@ pub(super) fn prepare_delivery(
     match request["payload"]["type"].as_str() {
         Some("execute_tool") => {
             // The grant profile may have changed since this request was queued.
-            if let Some(value) = store
-                .get_kv(&format!("conv_perm:{conversation}"))
+            // Prefer canonical `session_meta:<id>` (written by `runtime_state::patch_conversation_control_state`),
+            // with read-through fallback to legacy `conv_perm:<id>` for existing 2.0.0 DBs.
+            let explicit_stored = store
+                .get_kv(&crate::web_api::session_meta_key(conversation))
                 .map_err(storage_error)?
-            {
-                if !value.is_null() {
-                    let profile = value
-                        .as_str()
-                        .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
-                        .unwrap_or(nola_types::PermissionProfile::Cautious);
-                    let queued = request["payload"]["permission_profile"]
-                        .as_str()
-                        .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
-                        .unwrap_or(nola_types::PermissionProfile::WorkspaceAuto);
-                    let rank = |p: nola_types::PermissionProfile| match p {
-                        nola_types::PermissionProfile::Cautious => 0u8,
-                        nola_types::PermissionProfile::WorkspaceAuto => 1u8,
-                        nola_types::PermissionProfile::AllowAll => 2u8,
-                    };
-                    if rank(profile) < rank(queued) {
-                        request["payload"]["permission_profile"] =
-                            json!(profile.as_canonical_str());
-                    }
+                .and_then(|meta| {
+                    meta.get("permissionProfile")
+                        .or_else(|| meta.get("permission_profile"))
+                        .cloned()
+                })
+                .filter(|v| !v.is_null())
+                .or_else(|| {
+                    store
+                        .get_kv(&format!("conv_perm:{conversation}"))
+                        .ok()
+                        .flatten()
+                        .filter(|v| !v.is_null())
+                });
+            if let Some(value) = explicit_stored {
+                let profile = value
+                    .as_str()
+                    .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
+                    .unwrap_or(nola_types::PermissionProfile::Cautious);
+                let queued = request["payload"]["permission_profile"]
+                    .as_str()
+                    .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
+                    .unwrap_or(nola_types::PermissionProfile::WorkspaceAuto);
+                let rank = |p: nola_types::PermissionProfile| match p {
+                    nola_types::PermissionProfile::Cautious => 0u8,
+                    nola_types::PermissionProfile::WorkspaceAuto => 1u8,
+                    nola_types::PermissionProfile::AllowAll => 2u8,
+                };
+                if rank(profile) < rank(queued) {
+                    request["payload"]["permission_profile"] = json!(profile.as_canonical_str());
                 }
             }
             return Ok(());

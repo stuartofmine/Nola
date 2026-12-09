@@ -161,13 +161,50 @@ export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string
 export function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale: Locale): string {
     const raw = (prompt.reason ?? '').trim();
     if (!raw) return t(currentLocale, 'chatPermission.ready');
+    const lower = raw.toLowerCase();
+    if (lower === 'computer control requires approval' || lower === 'workspace_auto profile requires approval for desktop control via computer') {
+        return t(currentLocale, 'chatPermission.reasonComputerControl');
+    }
+    if (lower === 'workspace_auto profile requires approval for delete_file') {
+        return t(currentLocale, 'chatPermission.reasonDeleteFile');
+    }
     const overwriteMatch = raw.match(/^cautious profile requires approval to overwrite existing file via (\S+)$/i);
     if (overwriteMatch) {
         return t(currentLocale, 'chatPermission.overwriteRequiresApproval', {
             tool: localizedToolName(currentLocale, overwriteMatch[1]),
         });
     }
-    const cautiousMatch = raw.match(/^(?:cautious profile requires approval for|approval required for)\s+(.+)$/i);
+    const outsideMatch = raw.match(/^workspace_auto profile requires approval for (.+) outside workspace$/i);
+    if (outsideMatch) {
+        return t(currentLocale, 'chatPermission.reasonOutsideWorkspace', {
+            tool: localizedToolName(currentLocale, outsideMatch[1].trim()),
+        });
+    }
+    const mcpMatch = raw.match(/^workspace_auto profile requires approval for mutating mcp tool (.+)$/i);
+    if (mcpMatch) {
+        return t(currentLocale, 'chatPermission.reasonMutatingMcp', {
+            tool: localizedToolName(currentLocale, mcpMatch[1].trim()),
+        });
+    }
+    const netMatch = raw.match(/^workspace_auto profile requires approval for network tool (.+)$/i);
+    if (netMatch) {
+        return t(currentLocale, 'chatPermission.reasonNetworkTool', {
+            tool: localizedToolName(currentLocale, netMatch[1].trim()),
+        });
+    }
+    const gitMatch = raw.match(/^workspace_auto profile requires approval for destructive git action '(.+)'$/i);
+    if (gitMatch) {
+        return t(currentLocale, 'chatPermission.reasonDestructiveGit', { detail: gitMatch[1].trim() });
+    }
+    const shellMatch = raw.match(/^dangerous shell command \((.+)\) requires approval$/i);
+    if (shellMatch) {
+        return t(currentLocale, 'chatPermission.reasonDangerousShell', { detail: shellMatch[1].trim() });
+    }
+    const metaMatch = raw.match(/^modifying protected workspace metadata '(.+)' requires approval$/i);
+    if (metaMatch) {
+        return t(currentLocale, 'chatPermission.reasonProtectedMetadata', { detail: metaMatch[1].trim() });
+    }
+    const cautiousMatch = raw.match(/^(?:(?:cautious|workspace_auto) profile requires approval for|approval required for)\s+(.+)$/i);
     if (cautiousMatch) {
         return t(currentLocale, 'chatPermission.cautiousRequiresApproval', {
             tool: localizedToolName(currentLocale, cautiousMatch[1].trim()),

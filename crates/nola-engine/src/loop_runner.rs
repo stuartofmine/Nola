@@ -1233,16 +1233,21 @@ impl AgentEngine {
 
         let mut active_route = cfg.route.clone();
         active_route.context_window = effective_context_window;
-        if let Some(base_key) = active_route
+        let sid_hash = &sha256_hex(session_id.as_bytes())[..16];
+        match active_route
             .prompt_cache_key
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let sid_hash = &sha256_hex(session_id.as_bytes())[..16];
-            if !base_key.ends_with(sid_hash) {
-                let prefix: String = base_key.chars().take(47).collect();
-                active_route.prompt_cache_key = Some(format!("{prefix}:{sid_hash}"));
+            Some(base_key) => {
+                if !base_key.ends_with(sid_hash) {
+                    let prefix: String = base_key.chars().take(47).collect();
+                    active_route.prompt_cache_key = Some(format!("{prefix}:{sid_hash}"));
+                }
+            }
+            None => {
+                active_route.prompt_cache_key = Some(format!("nola:{sid_hash}"));
             }
         }
         let mut persister = SessionStatePersister {

@@ -26,8 +26,8 @@ use nola_modules::code_memory::codebase_architecture;
 use nola_modules::local_models_plugins::{
     find_binary_on_path, install_plugin_package, active_desktop_plugin_pages, list_harness_plugins,
     probe_engine_status, probe_hardware, recommend_local_models, reconcile_enabled_plugins,
-    run_engine_setup, ModelDownloadManager, ModelDownloadPlan, KIND_LOCAL_MODEL,
-    KIND_PLUGIN,
+    remove_managed_engine_runtime, run_engine_setup_with_opt_in_and_variant, ModelDownloadManager,
+    ModelDownloadPlan, KIND_LOCAL_MODEL, KIND_PLUGIN,
 };
 use nola_modules::skills::{
     discover_skills_detailed, prepare_github_skill_package, set_skill_enabled,
@@ -58,7 +58,7 @@ use crate::tui::TuiLaunchOptions;
 mod domain_cmds;
 mod model_cmd;
 mod model_import;
-mod model_siwc;
+pub(crate) mod model_siwc;
 mod plugin_cmd;
 mod run_turn;
 
@@ -1167,7 +1167,7 @@ const CLI_USAGE: &str = "Nola v2 (Lean 8-Crate Full-Capability Architecture)\n\n
            nola run [--json] [--host-request-stdin] [--session <id>] [--continue] [--project <dir>] [-m <model>] [--endpoint <url>] [--reasoning-effort <lvl>] [--profile <name>] [--no-tools] [--output <file>] [--lang <locale>] [--debug] [--allow-dir <dir>] [--no-skills] [--github-skill <id>]\n  \
            nola init [--force]\n  \
            nola config [check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
-           nola model [list | connections | discover [conn] [--save] | configure ... | import <path> | probe [conn] | apply-config [path] | acquire <engine-status|setup-engine|hardware|recommend|confirm|remove>]\n  \
+           nola model [list | connections | discover [conn] [--save] | configure ... | import <path> | probe [conn] | apply-config [path] | acquire <engine-status|setup-engine|remove-engine|hardware|recommend|confirm|remove>]\n  \
            nola mcp [list | add <id> --transport <stdio|http|sse> ... | remove <id> | auth <id> [--status]]\n  \
            nola skills [list | find <query> | install <owner/repo|url> | enable <name> | disable <name>]\n  \
            nola memory [list | create [--title <t>] [--content <c>] [--summary <s>] [--kind <k>] [--scope <s>] [--tags <a,b>] [--id <id>] | revise <id> [flags] | delete <id>]\n  \

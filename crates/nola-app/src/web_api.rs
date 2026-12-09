@@ -297,10 +297,12 @@ pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
     })
 }
 
-/// Project real persisted `TokenUsage` from `session_state:{session_id}`.
+/// Project real persisted `TokenUsage` from `session_state:{session_id}` along with
+/// prompt-cache hit rate and active context breakdown.
 pub fn session_usage_json(store: &Store, session_id: &str) -> Value {
     let usage = load_session_usage(store, session_id);
     let total_tokens = usage.input_tokens.saturating_add(usage.output_tokens);
+    let ctx = crate::daemon::context::build_context_usage_json(store, session_id, 1);
     json!({
         "inputTokens": usage.input_tokens,
         "outputTokens": usage.output_tokens,
@@ -308,7 +310,12 @@ pub fn session_usage_json(store: &Store, session_id: &str) -> Value {
         "cacheReadTokens": usage.cache_read_tokens,
         "cacheWriteTokens": usage.cache_write_tokens,
         "reasoningTokens": usage.reasoning_tokens,
-        "usageReported": usage.usage_reported
+        "usageReported": usage.usage_reported,
+        "cumulative_input_tokens": usage.input_tokens,
+        "used_tokens": ctx.get("used_tokens").cloned().unwrap_or_else(|| json!(0)),
+        "cache_hit_rate": ctx.get("cache_hit_rate").cloned().unwrap_or_else(|| json!(0.0)),
+        "conversation_cache_usage": ctx.get("conversation_cache_usage").cloned().unwrap_or(Value::Null),
+        "context_breakdown": ctx.get("context_breakdown").cloned().unwrap_or(Value::Null)
     })
 }
 

@@ -75,6 +75,12 @@ For model configuration, use the Web/native settings or run `nola config` to ins
 
 In the interactive CLI, `Ctrl+V` attaches a clipboard image; an absolute image path can also be pasted. Image analysis requires declared image-input support. After a permission denial, `/allow` opens conversation permissions. Explicit configuration denials and operating-system permissions must be changed at their source; request a retry afterward.
 
+## Mobile data and diagnostics
+
+- **Personal data:** On iOS, use Settings → Privacy & Data → Export Data to share JSON. On Android, use Settings → Privacy → Export readable archive to share a ZIP with Markdown transcripts. Personal exports contain user data and are not restorable device backups.
+- **Diagnostics:** Open Diagnostic Logs under Settings → About & Diagnostics on iOS or Settings → About on Android. Choose Error, Warning (default), Info, or temporary Debug. Debug reverts to the saved level after 30 minutes or an app-process restart. The setting affects new client diagnostics, not Rust Core or remote hosts.
+- **Sharing:** Reproduce the issue, refresh and review the preview, then use the system share sheet to save or send it as a text file. This does not attach the personal export or upload anything automatically.
+
 ## Tests
 
 Run checks for the area being changed:

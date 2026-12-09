@@ -36,12 +36,72 @@ struct MacThinkingProcessRow: View {
         _hasExplicitDisclosureChoice = State(initialValue: initiallyExpanded)
     }
 
+    private struct StageTimelineSection: Identifiable {
+        let id: String
+        let stage: MacExecutionStage?
+        let groups: [MacAssistantTraceGroup]
+
+        var toolCount: Int {
+            groups.reduce(0) { $0 + ($1.isToolGroup ? $1.traces.count : 0) }
+        }
+    }
+
     private var visibleTraces: [MacAssistantTrace] {
         MacAssistantArtifactPresentationPolicy.visibleProcessTraces(traces)
     }
 
+    private var toolTraceCount: Int {
+        visibleTraces.reduce(0) { $0 + ($1.kind == .tool ? 1 : 0) }
+    }
+
+    private var activeTargetChip: String? {
+        guard isStreaming,
+              let runningTool = visibleTraces.last(where: { $0.kind == .tool && ($0.state == .running || $0.state == .waiting) }) else {
+            return nil
+        }
+        return MacExecutionStage.conciseTarget(from: runningTool.affectedFiles?.first)
+    }
+
     private var displayedTraceGroups: [MacAssistantTraceGroup] {
         MacAssistantTraceTimelinePolicy.groupedDetailTraces(tracePage.traces)
+    }
+
+    private var stagedTimelineSections: [StageTimelineSection] {
+        var sections: [StageTimelineSection] = []
+        var currentStage: MacExecutionStage?
+        var currentGroups: [MacAssistantTraceGroup] = []
+
+        func flush() {
+            guard !currentGroups.isEmpty else { return }
+            let id = "\(currentStage?.rawValue ?? "non-tool")-\(currentGroups[0].id)"
+            sections.append(StageTimelineSection(id: id, stage: currentStage, groups: currentGroups))
+            currentStage = nil
+            currentGroups.removeAll(keepingCapacity: true)
+        }
+
+        for group in displayedTraceGroups {
+            if group.isToolGroup {
+                let stage = MacExecutionStage.from(capabilityID: group.representative.capabilityID)
+                if currentStage == stage {
+                    currentGroups.append(group)
+                } else {
+                    flush()
+                    currentStage = stage
+                    currentGroups = [group]
+                }
+            } else {
+                flush()
+                sections.append(
+                    StageTimelineSection(
+                        id: "step-\(group.id)",
+                        stage: nil,
+                        groups: [group]
+                    )
+                )
+            }
+        }
+        flush()
+        return sections
     }
 
     private var tracePage: MacAssistantTraceTimelinePolicy.Page {
@@ -100,12 +160,37 @@ struct MacThinkingProcessRow: View {
                 .frame(width: 16, height: 16)
 
                 MacFlowingStatusText(text: Text(showsTimeline ? title : collapsedTitle),
-                    isRunning: isStreaming && visibleTraces.last?.state == .running)
+                    isRunning: isStreaming)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
+                if let targetChip = activeTargetChip {
+                    Text(verbatim: targetChip)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                }
+
                 Spacer(minLength: 8)
+                if toolTraceCount > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 10, weight: .medium))
+                        Text(verbatim: String(toolTraceCount))
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .accessibilityLabel(Text("Tool calls", tableName: "Chat"))
+                    .accessibilityValue(Text(verbatim: String(toolTraceCount)))
+                }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(.tertiary)
@@ -142,11 +227,31 @@ struct MacThinkingProcessRow: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     }
-                    ForEach(displayedTraceGroups) { group in
-                        if group.isToolGroup {
-                            MacGroupedToolTraceRow(group: group)
+                    ForEach(stagedTimelineSections) { section in
+                        if let stage = section.stage, section.toolCount >= 2 {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: stage.symbolName)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                    Text(verbatim: "\(stage.groupTitle) · \(section.toolCount)")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.top, 2)
+
+                                ForEach(section.groups) { group in
+                                    MacGroupedToolTraceRow(group: group)
+                                }
+                            }
                         } else {
-                            thinkingStepView(trace: group.representative)
+                            ForEach(section.groups) { group in
+                                if group.isToolGroup {
+                                    MacGroupedToolTraceRow(group: group)
+                                } else {
+                                    thinkingStepView(trace: group.representative)
+                                }
+                            }
                         }
                     }
                 }

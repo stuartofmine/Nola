@@ -54,7 +54,15 @@ pub(crate) fn permission_profile_for_turn(
             .map(|value| PermissionProfile::parse_strict(value.as_str().unwrap_or(""))
                 .map_err(nola_store::StoreError::Other)).transpose()
     };
+    let read_conv_perm = |val: Option<Value>| -> Option<PermissionProfile> {
+        val.as_ref()
+            .and_then(Value::as_str)
+            .and_then(|s| PermissionProfile::parse_strict(s).ok())
+    };
     if let Some(profile) = store.get_kv(&key)?.as_ref().map(read).transpose()?.flatten() {
+        return Ok(profile);
+    }
+    if let Some(profile) = read_conv_perm(store.get_kv(&format!("conv_perm:{conversation_id}"))?) {
         return Ok(profile);
     }
     store.with_write_tx(|tx| {
@@ -63,6 +71,9 @@ pub(crate) fn permission_profile_for_turn(
         }
         let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
         if let Some(profile) = read(&meta)? { return Ok(profile); }
+        if let Some(profile) = read_conv_perm(tx.get_kv(&format!("conv_perm:{conversation_id}"))?) {
+            return Ok(profile);
+        }
         let fields = meta.as_object_mut().ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
         fields.insert("permissionProfile".into(), json!(initial.as_str()));
         tx.set_kv(&key, &meta)?;
@@ -155,7 +166,38 @@ pub fn load_conversation_control_state(
         Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => {
             normalize_permission_profile(v.as_str())
         }
-        _ => crate::web_api::global_default_permission_profile(store).as_canonical_str(),
+        _ => {
+            // Read-through fallback for existing 2.0.0 DBs that only wrote `conv_perm:<id>` or `conv_settings:<id>`.
+            let legacy_perm = store
+                .get_kv(&format!("conv_perm:{conversation_id}"))
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_str().and_then(|s| PermissionProfile::parse_strict(s).ok()))
+                .or_else(|| {
+                    store
+                        .get_kv(&format!("conv_settings:{conversation_id}"))
+                        .ok()
+                        .flatten()
+                        .and_then(|v| match v {
+                            Value::String(raw) => serde_json::from_str::<Value>(&raw).ok(),
+                            other => Some(other),
+                        })
+                        .and_then(|settings| {
+                            settings
+                                .str_any(&[
+                                    "permissionModeRawValue",
+                                    "permissionProfile",
+                                    "permission_profile",
+                                ])
+                                .and_then(|s| PermissionProfile::parse_strict(s).ok())
+                        })
+                });
+            legacy_perm
+                .map(|p| p.as_canonical_str())
+                .unwrap_or_else(|| {
+                    crate::web_api::global_default_permission_profile(store).as_canonical_str()
+                })
+        }
     }
     .to_string();
     let plan_mode = is_plan_mode(store, conversation_id);
@@ -339,6 +381,7 @@ pub fn patch_conversation_control_state(
                 })?;
                 if let Some(profile) = permission {
                     fields.insert("permissionProfile".into(), json!(profile.as_str()));
+                    fields.remove("permission_profile");
                     let perm_key = format!("conv_perm:{conversation_id}");
                     if tx.get_kv(&perm_key)?.is_some() {
                         tx.set_kv(&perm_key, &json!(profile.as_str()))?;
@@ -410,6 +453,50 @@ pub fn patch_conversation_control_state(
     drop(_guard);
     snapshot.background_tasks = load_conversation_background_tasks(store, conversation_id);
     Ok(snapshot)
+}
+
+/// Clear any explicit per-conversation permission profile override so the conversation
+/// inherits the global default profile without leaving stale `conv_perm:<id>` values behind.
+pub(crate) fn clear_conversation_permission_override(
+    store: &Store,
+    runtime: &ConversationRuntime,
+    conversation_id: &str,
+) -> Result<(), (&'static str, String)> {
+    let _guard = conversation_commit_guard();
+    let exists = store
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
+                .is_some()
+            {
+                return Ok(false);
+            }
+            let meta_key = session_meta_key(conversation_id);
+            if let Some(mut meta) = tx.get_kv(&meta_key)? {
+                if let Some(fields) = meta.as_object_mut() {
+                    let removed_camel = fields.remove("permissionProfile").is_some();
+                    let removed_snake = fields.remove("permission_profile").is_some();
+                    if removed_camel || removed_snake {
+                        tx.set_kv(&meta_key, &meta)?;
+                    }
+                }
+            }
+            let perm_key = format!("conv_perm:{conversation_id}");
+            if tx.get_kv(&perm_key)?.is_some() {
+                tx.set_kv(&perm_key, &Value::Null)?;
+            }
+            Ok(true)
+        })
+        .map_err(|error| ("storage_error", error.to_string()))?;
+    if !exists {
+        return Err((
+            "conversation_not_found",
+            "Conversation no longer exists".into(),
+        ));
+    }
+    let state = load_conversation_control_state(store, conversation_id);
+    runtime.set_control_state(conversation_id, state);
+    Ok(())
 }
 
 /// Synchronize `session_draft:<id>`, `session_meta:<id>`, `plan_mode:<id>`, and the in-memory

@@ -246,16 +246,56 @@ fn save_memory_extra_meta(store: &Store, id: &str, payload: &Value) {
         }
     }
     if !meta.is_empty() {
+        let scope = meta
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let kind = meta
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut v2_patch = meta.clone();
+        if !v2_patch.contains_key("source") {
+            if let Some(src) = meta
+                .get("provenance")
+                .and_then(|p| p.get("source"))
+                .and_then(Value::as_str)
+            {
+                v2_patch.insert("source".to_string(), json!(src));
+            }
+        }
+        crate::web_api::persist_memory_v2_metadata(
+            store,
+            id,
+            &scope,
+            &kind,
+            &Value::Object(v2_patch),
+        );
         let _ = store.set_kv(&format!("mem_meta:{id}"), &Value::Object(meta));
     }
 }
 
 fn canonical_memory_envelope_with_meta(store: &Store, item: &MemoryItem) -> Value {
     let mut env = canonical_memory_envelope(item);
-    if let Ok(Some(Value::Object(meta))) = store.get_kv(&format!("mem_meta:{}", item.id)) {
-        if let Some(rec) = env.get_mut("record").and_then(|v| v.as_object_mut()) {
+    if let Some(rec) = env.get_mut("record").and_then(|v| v.as_object_mut()) {
+        if let Ok(Some(Value::Object(meta))) = store.get_kv(&format!("mem_meta:{}", item.id)) {
             for (k, v) in meta {
                 rec.insert(k, v);
+            }
+        }
+        if let Ok(Some(v2)) = store.get_module_record::<nola_modules::MemoryMetadata>(
+            nola_modules::memory::KIND_MEMORY_META,
+            &item.id,
+        ) {
+            rec.insert("scope".into(), json!(v2.scope.as_string()));
+            rec.insert("kind".into(), json!(v2.kind.as_str()));
+            rec.insert("confidence".into(), json!(v2.confidence));
+            rec.insert("importance".into(), json!(v2.importance));
+            rec.insert("sensitivity".into(), json!(v2.sensitivity));
+            if !v2.provenance.supersedes.is_empty() {
+                rec.insert("supersedes".into(), json!(v2.provenance.supersedes));
             }
         }
     }
@@ -598,6 +638,17 @@ pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str)
     }))
 }
 
+pub(crate) fn normalize_chatgpt_connection_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some(stripped) = trimmed.strip_suffix(" (Sign in with ChatGPT)") {
+        let clean = stripped.trim();
+        if !clean.is_empty() {
+            return clean.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
 pub(crate) fn build_connection_snapshot(rec: &Value) -> Value {
     let id = rec.str_or(&["id"], "");
     let rev = rec.i64_any(&["revision"]).unwrap_or(1);
@@ -610,6 +661,14 @@ pub(crate) fn build_connection_snapshot(rec: &Value) -> Value {
     if let Some(obj) = conn_only.as_object_mut() {
         obj.remove("catalog");
         obj.remove("capability_assessments");
+        for field in ["display_name", "name"] {
+            if let Some(raw) = obj.get(field).and_then(Value::as_str) {
+                let normalized = normalize_chatgpt_connection_name(raw);
+                if normalized != raw {
+                    obj.insert(field.into(), json!(normalized));
+                }
+            }
+        }
     }
     json!({
         "ok": true,
@@ -1107,12 +1166,50 @@ fn overlay_connection_catalog_on_profile(
     profile: &mut Value,
     connections_by_id: &HashMap<String, Value>,
 ) {
+    if let Some(pobj) = profile.as_object_mut() {
+        for field in ["display_name", "displayName", "connection_name", "connectionName"] {
+            if let Some(raw) = pobj.get(field).and_then(Value::as_str) {
+                let normalized = normalize_chatgpt_connection_name(raw);
+                if normalized != raw {
+                    pobj.insert(field.into(), json!(normalized));
+                }
+            }
+        }
+    }
     let Some(src_str) = profile.str_any(&["source_json"]) else {
         return;
     };
     let Ok(mut src_val) = serde_json::from_str::<Value>(src_str) else {
         return;
     };
+    let mut src_name_cleaned = false;
+    if let Some(sobj) = src_val.as_object_mut() {
+        for field in ["connectionName", "connection_name", "displayName", "display_name"] {
+            if let Some(raw) = sobj.get(field).and_then(Value::as_str) {
+                let normalized = normalize_chatgpt_connection_name(raw);
+                if normalized != raw {
+                    sobj.insert(field.into(), json!(normalized));
+                    src_name_cleaned = true;
+                }
+            }
+        }
+        if let Some(ep) = sobj.get_mut("endpoint").and_then(Value::as_object_mut) {
+            if let Some(raw) = ep.get("name").and_then(Value::as_str) {
+                let normalized = normalize_chatgpt_connection_name(raw);
+                if normalized != raw {
+                    ep.insert("name".into(), json!(normalized));
+                    src_name_cleaned = true;
+                }
+            }
+        }
+    }
+    if src_name_cleaned {
+        if let Ok(new_src) = serde_json::to_string(&src_val) {
+            if let Some(pobj) = profile.as_object_mut() {
+                pobj.insert("source_json".into(), json!(new_src));
+            }
+        }
+    }
     let Some(conn_id) = src_val.str_any(&["connectionID"])
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
@@ -3585,7 +3682,7 @@ pub(super) fn dispatch_domain_command(
                         store
                             .delete_memory(&old.id)
                             .storage_err()?;
-                        let _ = store.set_kv(&format!("mem_meta:{}", old.id), &Value::Null);
+                        let _ = store.delete_kv(&format!("mem_meta:{}", old.id));
                     }
                 }
                 for (item, raw) in &parsed_items {

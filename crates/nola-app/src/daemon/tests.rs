@@ -4186,3 +4186,191 @@ fn batch1_daemon_and_run_journal_permission_decision_parity_allow_all_and_macos_
         .unwrap();
     assert!(grants_kv.get("write_file:notes.md").is_some());
 }
+
+#[test]
+fn daemon_memory_sidecar_syncs_canonical_memory_meta_and_deletes_without_null_leak() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+
+    // 1. Daemon memory.replace writes sensitivity/importance/confidence to canonical module_records("memory_meta", id)
+    let saved = ok(
+        &store,
+        &suite,
+        "memory",
+        &json!({
+            "command": {
+                "type": "replace",
+                "expected": [],
+                "candidates": [{
+                    "record": {
+                        "id": "mem-daemon-v2",
+                        "content": "My SSN must never be leaked",
+                        "scope": "global",
+                        "kind": "fact",
+                        "confidence": 0.95,
+                        "importance": 0.9,
+                        "sensitivity": "sensitive"
+                    }
+                }]
+            }
+        }),
+    );
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+
+    // nola-modules / nola-engine recall reads canonical module_records("memory_meta", id)
+    let v2 = nola_modules::load_memory_metadata(&store, "mem-daemon-v2");
+    assert_eq!(v2.sensitivity, nola_modules::MemorySensitivity::Sensitive);
+    assert!((v2.importance - 0.9).abs() < 0.01);
+    assert!((v2.confidence - 0.95).abs() < 0.01);
+
+    // web_api projection also sees daemon-updated sensitivity/importance/confidence
+    let item = store
+        .search_memory("SSN", None, 10)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == "mem-daemon-v2")
+        .unwrap();
+    let web_rec = crate::web_api::memory_item_to_record_with_store(&store, &item);
+    assert_eq!(web_rec["sensitivity"], json!("sensitive"));
+    assert!((web_rec["importance"].as_f64().unwrap() - 0.9).abs() < 0.01);
+    assert!((web_rec["confidence"].as_f64().unwrap() - 0.95).abs() < 0.01);
+
+    // 2. Updates to canonical module_records("memory_meta", id) are visible back through daemon memory.list
+    crate::web_api::persist_memory_v2_metadata(
+        &store,
+        "mem-daemon-v2",
+        "global",
+        "preference",
+        &json!({"importance": 0.25, "sensitivity": "normal"}),
+    );
+    let listed = ok(&store, &suite, "memory", &json!({"command": {"type": "list"}}));
+    let listed_rec = &listed["records"][0]["record"];
+    assert_eq!(listed_rec["sensitivity"], json!("normal"));
+    assert!((listed_rec["importance"].as_f64().unwrap() - 0.25).abs() < 0.01);
+
+    // 3. Removing the memory via daemon memory.replace deletes mem_meta:<id> and module_records("memory_meta", id) cleanly (no Value::Null leak!)
+    let snapshot_before_delete = listed["records"].clone();
+    let after_del = ok(
+        &store,
+        &suite,
+        "memory",
+        &json!({
+            "command": {
+                "type": "replace",
+                "expected": snapshot_before_delete,
+                "candidates": []
+            }
+        }),
+    );
+    assert!(after_del.as_array().unwrap().is_empty());
+    assert!(
+        store.get_kv("mem_meta:mem-daemon-v2").unwrap().is_none(),
+        "mem_meta:<id> must be deleted, not overwritten with Value::Null"
+    );
+    assert!(
+        store
+            .get_module_record::<Value>("memory_meta", "mem-daemon-v2")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn daemon_control_state_converges_into_runtime_state_without_stale_conv_perm_shadowing() {
+    let TestAppEnv { dir: _dir, store, suite } = TestAppEnv::new();
+    let created = ok(&store, &suite, "create_conversation", &json!({"title": "Control Convergence"}));
+    let conv_id = created["id"].as_str().unwrap().to_string();
+
+    // 1. Legacy 2.0.0 DB with only `conv_perm:<id>` is honored via read-through fallback.
+    store
+        .set_kv(&format!("conv_perm:{conv_id}"), &json!("cautious"))
+        .unwrap();
+    let legacy_ctrl = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
+    assert_eq!(legacy_ctrl.permission_profile, "cautious");
+    let proj_legacy = ok(
+        &store,
+        &suite,
+        "load_conversation_permission_projection_v1",
+        &json!({"conversation_id": conv_id}),
+    );
+    assert_eq!(proj_legacy["permission_profile"], "cautious");
+
+    // 2. Daemon `set_conversation_permission` routes through `runtime_state::patch_conversation_control_state`.
+    let _ = ok(
+        &store,
+        &suite,
+        "set_conversation_permission",
+        &json!({"conversation_id": conv_id, "permission_profile": "allow_all"}),
+    );
+    let after_set = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
+    assert_eq!(after_set.permission_profile, "allow_all");
+    assert_eq!(
+        store.get_kv(&format!("conv_perm:{conv_id}")).unwrap().unwrap(),
+        json!("allow_all"),
+        "existing conv_perm:<id> must be kept in sync so it never shadows"
+    );
+
+    // 3. Daemon `patch_conversation_configuration` updates canonical ConversationControlState fields atomically.
+    let _ = ok(
+        &store,
+        &suite,
+        "patch_conversation_configuration",
+        &json!({
+            "conversation_id": conv_id,
+            "permission_profile": "cautious",
+            "selected_model_id": "gpt-5.4",
+            "reasoning_effort": "high",
+            "plan_mode": true
+        }),
+    );
+    let after_patch = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
+    assert_eq!(after_patch.permission_profile, "cautious");
+    assert_eq!(after_patch.model_override.as_deref(), Some("gpt-5.4"));
+    assert_eq!(after_patch.reasoning_effort.as_deref(), Some("high"));
+    assert!(after_patch.plan_mode);
+
+    // 4. Fresh conversation mutated via `conversation_control_patch` (no `conv_perm:<id>` key)
+    //    is immediately visible to daemon `read_permission_state` and `prepare_delivery`.
+    let created2 = ok(&store, &suite, "create_conversation", &json!({"title": "Canonical Control"}));
+    let conv2 = created2["id"].as_str().unwrap().to_string();
+    assert!(store.get_kv(&format!("conv_perm:{conv2}")).unwrap().is_none());
+    let _ = ok(
+        &store,
+        &suite,
+        "conversation_control_patch",
+        &json!({"conversation_id": conv2, "permission_profile": "cautious"}),
+    );
+    let proj2 = ok(
+        &store,
+        &suite,
+        "load_conversation_permission_projection_v1",
+        &json!({"conversation_id": conv2}),
+    );
+    assert_eq!(
+        proj2["permission_profile"], "cautious",
+        "daemon read_permission_state must observe canonical runtime_state without conv_perm:<id>"
+    );
+    let mut req = json!({
+        "payload": {
+            "type": "execute_tool",
+            "permission_profile": "allow_all"
+        }
+    });
+    super::conversation_access::prepare_delivery(
+        &mut req,
+        &std::collections::BTreeSet::new(),
+        &store,
+        &conv2,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        req["payload"]["permission_profile"], "cautious",
+        "prepare_delivery must enforce canonical runtime_state permission downgrade"
+    );
+}

@@ -42,6 +42,12 @@ nonisolated struct MacGitWorktree: Identifiable, Hashable, Sendable {
     }
 }
 
+nonisolated struct MacGitNumStat: Equatable, Hashable, Sendable {
+    let additions: Int
+    let deletions: Int
+    let isBinary: Bool
+}
+
 nonisolated struct MacGitChange: Identifiable, Hashable, Sendable {
     enum Group: String, Sendable {
         case staged
@@ -50,9 +56,17 @@ nonisolated struct MacGitChange: Identifiable, Hashable, Sendable {
 
         var title: String {
             switch self {
-            case .staged: return String(localized: "Staged")
+            case .staged: return String(localized: "Staged Changes")
             case .workingTree: return String(localized: "Changes")
             case .untracked: return String(localized: "Untracked")
+            }
+        }
+
+        var sortRank: Int {
+            switch self {
+            case .staged: return 0
+            case .workingTree: return 1
+            case .untracked: return 2
             }
         }
     }
@@ -61,23 +75,82 @@ nonisolated struct MacGitChange: Identifiable, Hashable, Sendable {
     let workTreeStatus: Character
     let path: String
     let originalPath: String?
+    let isStaged: Bool
+    let additions: Int
+    let deletions: Int
+    let isBinary: Bool
 
-    var id: String { "\(indexStatus)\(workTreeStatus):\(path)" }
+    init(
+        indexStatus: Character,
+        workTreeStatus: Character,
+        path: String,
+        originalPath: String? = nil,
+        isStaged: Bool = false,
+        additions: Int = 0,
+        deletions: Int = 0,
+        isBinary: Bool = false
+    ) {
+        self.indexStatus = indexStatus
+        self.workTreeStatus = workTreeStatus
+        self.path = path
+        self.originalPath = originalPath
+        self.isStaged = isStaged
+        self.additions = additions
+        self.deletions = deletions
+        self.isBinary = isBinary
+    }
+
+    var id: String {
+        if isUntracked { return "untracked:\(path)" }
+        return isStaged ? "staged:\(path)" : "unstaged:\(path)"
+    }
+
     var isUntracked: Bool { indexStatus == "?" && workTreeStatus == "?" }
+
+    var isConflict: Bool {
+        indexStatus == "U"
+            || workTreeStatus == "U"
+            || (indexStatus == "A" && workTreeStatus == "A")
+            || (indexStatus == "D" && workTreeStatus == "D")
+    }
+
     var group: Group {
         if isUntracked { return .untracked }
-        if indexStatus != " " { return .staged }
+        if isStaged { return .staged }
         return .workingTree
     }
+
     var statusCode: String { String([indexStatus, workTreeStatus]) }
+
+    var activeStatusCharacter: Character {
+        if isUntracked { return "?" }
+        return isStaged ? indexStatus : workTreeStatus
+    }
+
+    var statusLetter: String {
+        if isConflict { return "!" }
+        if isUntracked { return "U" }
+        switch activeStatusCharacter {
+        case "A": return "A"
+        case "D": return "D"
+        case "R": return "R"
+        case "C": return "C"
+        case "M": return "M"
+        default: return "M"
+        }
+    }
+
     var displayStatus: String {
-        if isUntracked { return String(localized: "New") }
-        if indexStatus == "R" || workTreeStatus == "R" { return String(localized: "Renamed") }
-        if indexStatus == "D" || workTreeStatus == "D" { return String(localized: "Deleted") }
-        if indexStatus == "A" { return String(localized: "Added") }
-        if indexStatus == "M" || workTreeStatus == "M" { return String(localized: "Modified") }
-        if indexStatus == "U" || workTreeStatus == "U" { return String(localized: "Conflict") }
-        return statusCode.trimmingCharacters(in: .whitespaces)
+        if isConflict { return String(localized: "Conflict") }
+        if isUntracked { return String(localized: "Untracked") }
+        switch activeStatusCharacter {
+        case "R": return String(localized: "Renamed")
+        case "C": return String(localized: "Copied")
+        case "D": return String(localized: "Deleted")
+        case "A": return String(localized: "Added")
+        case "M": return String(localized: "Modified")
+        default: return statusCode.trimmingCharacters(in: .whitespaces)
+        }
     }
 }
 
@@ -91,6 +164,14 @@ nonisolated struct MacGitWorkspaceSnapshot: Sendable {
     let upstreamName: String?
     let aheadCount: Int
     let behindCount: Int
+
+    var stagedChanges: [MacGitChange] { changes.filter { $0.group == .staged } }
+    var workingTreeChanges: [MacGitChange] { changes.filter { $0.group == .workingTree } }
+    var untrackedChanges: [MacGitChange] { changes.filter { $0.group == .untracked } }
+
+    var totalAdditions: Int { changes.reduce(0) { $0 + $1.additions } }
+    var totalDeletions: Int { changes.reduce(0) { $0 + $1.deletions } }
+    var uniqueChangedFileCount: Int { Set(changes.map(\.path)).count }
 
     var canPush: Bool {
         guard hasCommits, branch != "Detached HEAD" else { return false }
@@ -505,10 +586,21 @@ actor MacWorkspaceGitService {
         }
         let branch = (try? await runGit(["branch", "--show-current"], at: repositoryURL))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let statusData = try await runGitData(
+        async let statusDataTask = runGitData(
             ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
             at: repositoryURL
         )
+        async let unstagedNumStatTask = try? runGitData(
+            ["diff", "--numstat", "-z"],
+            at: repositoryURL
+        )
+        async let stagedNumStatTask = try? runGitData(
+            ["diff", "--cached", "--numstat", "-z"],
+            at: repositoryURL
+        )
+        let statusData = try await statusDataTask
+        let unstagedStats = (await unstagedNumStatTask).map(Self.parseNumStat) ?? [:]
+        let stagedStats = (await stagedNumStatTask).map(Self.parseNumStat) ?? [:]
         let hasCommits = (try? await runGit(["rev-parse", "--verify", "HEAD"], at: repositoryURL)) != nil
         let remotes = (try? await runGit(["remote"], at: repositoryURL))?
             .split(whereSeparator: \ .isNewline)
@@ -522,7 +614,12 @@ actor MacWorkspaceGitService {
             requestedURL: workspaceURL,
             repositoryURL: repositoryURL,
             branch: branch?.isEmpty == false ? branch! : "Detached HEAD",
-            changes: parseStatus(statusData),
+            changes: parseStatus(
+                statusData,
+                stagedStats: stagedStats,
+                unstagedStats: unstagedStats,
+                repositoryURL: repositoryURL
+            ),
             hasCommits: hasCommits,
             hasOriginRemote: remotes.contains("origin"),
             upstreamName: upstreamName?.isEmpty == false ? upstreamName : nil,
@@ -532,26 +629,131 @@ actor MacWorkspaceGitService {
     }
 
     func diff(for change: MacGitChange, in snapshot: MacGitWorkspaceSnapshot) async throws -> String {
+        try await diff(for: change, staged: change.isStaged, in: snapshot)
+    }
+
+    func diff(for change: MacGitChange, staged: Bool, in snapshot: MacGitWorkspaceSnapshot) async throws -> String {
         if change.isUntracked {
             return try previewUntrackedFile(snapshot.repositoryURL.appendingPathComponent(change.path))
         }
-        let value = try await runGit(
-            ["diff", "HEAD", "--no-ext-diff", "--no-color", "--", change.path],
+        let arguments: [String]
+        if staged {
+            arguments = ["diff", "--cached", "--no-ext-diff", "--no-color", "--", change.path]
+        } else {
+            arguments = ["diff", "--no-ext-diff", "--no-color", "--", change.path]
+        }
+        return try await runGit(
+            arguments,
             at: snapshot.repositoryURL,
             maximumBytes: 800_000
         )
-        if value.isEmpty, change.indexStatus != " " {
-            return try await runGit(
-                ["diff", "--cached", "--no-ext-diff", "--no-color", "--", change.path],
-                at: snapshot.repositoryURL,
-                maximumBytes: 800_000
-            )
-        }
-        return value.isEmpty ? "No textual diff is available for this file." : value
     }
 
-    func suggestedCommitMessage(for snapshot: MacGitWorkspaceSnapshot) -> String {
-        let changes = snapshot.changes
+    func stageFile(path: String, in workspaceRoot: URL) async throws {
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        _ = try await runGit(["add", "--", path], at: repositoryURL)
+    }
+
+    func stageFiles(paths: [String], in workspaceRoot: URL) async throws {
+        guard !paths.isEmpty else { return }
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        let chunkSize = 100
+        var offset = 0
+        while offset < paths.count {
+            let end = min(offset + chunkSize, paths.count)
+            let batch = Array(paths[offset..<end])
+            _ = try await runGit(["add", "--"] + batch, at: repositoryURL)
+            offset = end
+        }
+    }
+
+    func unstageFile(path: String, in workspaceRoot: URL) async throws {
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        do {
+            _ = try await runGit(["restore", "--staged", "--", path], at: repositoryURL)
+        } catch {
+            do {
+                _ = try await runGit(["reset", "HEAD", "--", path], at: repositoryURL)
+            } catch {
+                _ = try await runGit(["rm", "--cached", "--", path], at: repositoryURL)
+            }
+        }
+    }
+
+    func stageAll(in workspaceRoot: URL) async throws {
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        _ = try await runGit(["add", "--all", "--", "."], at: repositoryURL)
+    }
+
+    func unstageAll(in workspaceRoot: URL) async throws {
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        do {
+            _ = try await runGit(["restore", "--staged", "--", "."], at: repositoryURL)
+        } catch {
+            do {
+                _ = try await runGit(["reset", "HEAD"], at: repositoryURL)
+            } catch {
+                _ = try await runGit(["rm", "-r", "--cached", "--", "."], at: repositoryURL)
+            }
+        }
+    }
+
+    func discardFile(change: MacGitChange, in workspaceRoot: URL) async throws {
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        if change.isUntracked {
+            try removeUntrackedFile(relativePath: change.path, in: repositoryURL)
+            return
+        }
+        if change.isStaged {
+            do {
+                _ = try await runGit(["restore", "--staged", "--worktree", "--", change.path], at: repositoryURL)
+            } catch {
+                try await unstageFile(path: change.path, in: repositoryURL)
+                if change.indexStatus == "A" {
+                    try removeUntrackedFile(relativePath: change.path, in: repositoryURL)
+                } else {
+                    _ = try await runGit(["checkout", "HEAD", "--", change.path], at: repositoryURL)
+                }
+            }
+            return
+        }
+        do {
+            _ = try await runGit(["restore", "--", change.path], at: repositoryURL)
+        } catch {
+            _ = try await runGit(["checkout", "--", change.path], at: repositoryURL)
+        }
+    }
+
+    func commit(
+        message: String,
+        body: String = "",
+        stagedOnly: Bool,
+        in workspaceRoot: URL
+    ) async throws -> MacGitOperationReceipt {
+        let subject = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !subject.isEmpty else {
+            throw MacWorkspaceGitError.commandFailed(String(localized: "Enter a commit message first."))
+        }
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
+        if !stagedOnly {
+            _ = try await runGit(["add", "--all", "--", "."], at: repositoryURL)
+        }
+        var arguments = ["commit", "-m", subject]
+        let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBody.isEmpty {
+            arguments.append(contentsOf: ["-m", trimmedBody])
+        }
+        let output = try await runGit(arguments, at: repositoryURL)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return MacGitOperationReceipt(
+            title: String(localized: "Changes committed"),
+            detail: output
+        )
+    }
+
+    func suggestedCommitMessage(for snapshot: MacGitWorkspaceSnapshot, stagedOnly: Bool = false) -> String {
+        let staged = snapshot.stagedChanges
+        let changes = (stagedOnly && !staged.isEmpty) ? staged : snapshot.changes
         guard !changes.isEmpty else { return "" }
         let paths = changes.map(\.path)
         let extensions = paths.map { URL(fileURLWithPath: $0).pathExtension.lowercased() }
@@ -628,17 +830,7 @@ actor MacWorkspaceGitService {
     }
 
     func commitAll(message: String, in snapshot: MacGitWorkspaceSnapshot) async throws -> MacGitOperationReceipt {
-        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else {
-            throw MacWorkspaceGitError.commandFailed(String(localized: "Enter a commit message first."))
-        }
-        _ = try await runGit(["add", "--all", "--", "."], at: snapshot.repositoryURL)
-        let output = try await runGit(["commit", "-m", message], at: snapshot.repositoryURL)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return MacGitOperationReceipt(
-            title: String(localized: "Changes committed"),
-            detail: output
-        )
+        try await commit(message: message, body: "", stagedOnly: false, in: snapshot.repositoryURL)
     }
 
     func push(_ snapshot: MacGitWorkspaceSnapshot) async throws -> MacGitOperationReceipt {
@@ -679,7 +871,54 @@ actor MacWorkspaceGitService {
         return (values[0], values[1])
     }
 
-    private func parseStatus(_ data: Data) -> [MacGitChange] {
+    nonisolated static func parseNumStat(_ data: Data) -> [String: MacGitNumStat] {
+        let tokens = data.split(separator: 0, omittingEmptySubsequences: false).map {
+            String(decoding: Data($0), as: UTF8.self)
+        }
+        var results: [String: MacGitNumStat] = [:]
+        var index = 0
+        while index < tokens.count {
+            let token = tokens[index]
+            guard !token.isEmpty else {
+                index += 1
+                continue
+            }
+            let parts = token.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else {
+                index += 1
+                continue
+            }
+            let addPart = String(parts[0])
+            let delPart = String(parts[1])
+            let pathPart = String(parts[2])
+            let isBinary = addPart == "-" && delPart == "-"
+            let stat = MacGitNumStat(
+                additions: Int(addPart) ?? 0,
+                deletions: Int(delPart) ?? 0,
+                isBinary: isBinary
+            )
+            if pathPart.isEmpty {
+                // Rename/copy format under `-z`: "<add>\t<del>\t\0<oldPath>\0<newPath>\0"
+                guard index + 2 < tokens.count else { break }
+                let newPath = tokens[index + 2]
+                if !newPath.isEmpty {
+                    results[newPath] = stat
+                }
+                index += 3
+            } else {
+                results[pathPart] = stat
+                index += 1
+            }
+        }
+        return results
+    }
+
+    private func parseStatus(
+        _ data: Data,
+        stagedStats: [String: MacGitNumStat],
+        unstagedStats: [String: MacGitNumStat],
+        repositoryURL: URL
+    ) -> [MacGitChange] {
         let records = data.split(separator: 0, omittingEmptySubsequences: true).map { Data($0) }
         var output: [MacGitChange] = []
         var index = 0
@@ -701,33 +940,132 @@ actor MacWorkspaceGitService {
                     index = nextIndex
                 }
             }
-            output.append(MacGitChange(
-                indexStatus: indexStatus,
-                workTreeStatus: workTreeStatus,
-                path: path,
-                originalPath: originalPath
-            ))
+
+            if indexStatus == "?" && workTreeStatus == "?" {
+                let untrackedStat = untrackedFileStats(at: repositoryURL.appendingPathComponent(path))
+                output.append(MacGitChange(
+                    indexStatus: "?",
+                    workTreeStatus: "?",
+                    path: path,
+                    originalPath: nil,
+                    isStaged: false,
+                    additions: untrackedStat.additions,
+                    deletions: 0,
+                    isBinary: untrackedStat.isBinary
+                ))
+            } else if indexStatus == "U"
+                || workTreeStatus == "U"
+                || (indexStatus == "A" && workTreeStatus == "A")
+                || (indexStatus == "D" && workTreeStatus == "D")
+            {
+                let stat = unstagedStats[path] ?? stagedStats[path]
+                output.append(MacGitChange(
+                    indexStatus: indexStatus,
+                    workTreeStatus: workTreeStatus,
+                    path: path,
+                    originalPath: originalPath,
+                    isStaged: false,
+                    additions: stat?.additions ?? 0,
+                    deletions: stat?.deletions ?? 0,
+                    isBinary: stat?.isBinary ?? false
+                ))
+            } else {
+                if indexStatus != " " {
+                    let stat = stagedStats[path]
+                    output.append(MacGitChange(
+                        indexStatus: indexStatus,
+                        workTreeStatus: " ",
+                        path: path,
+                        originalPath: originalPath,
+                        isStaged: true,
+                        additions: stat?.additions ?? 0,
+                        deletions: stat?.deletions ?? 0,
+                        isBinary: stat?.isBinary ?? false
+                    ))
+                }
+                if workTreeStatus != " " {
+                    let stat = unstagedStats[path]
+                    output.append(MacGitChange(
+                        indexStatus: " ",
+                        workTreeStatus: workTreeStatus,
+                        path: path,
+                        originalPath: nil,
+                        isStaged: false,
+                        additions: stat?.additions ?? 0,
+                        deletions: stat?.deletions ?? 0,
+                        isBinary: stat?.isBinary ?? false
+                    ))
+                }
+            }
             index += 1
         }
         return output.sorted {
-            if $0.group != $1.group { return $0.group.rawValue < $1.group.rawValue }
+            if $0.group != $1.group { return $0.group.sortRank < $1.group.sortRank }
             return $0.path.localizedCaseInsensitiveCompare($1.path) == .orderedAscending
         }
     }
 
-    private func previewUntrackedFile(_ url: URL) throws -> String {
+    private func removeUntrackedFile(relativePath: String, in repositoryURL: URL) throws {
+        let canonicalRoot = repositoryURL.standardizedFileURL.resolvingSymlinksInPath()
+        let fileURL = canonicalRoot.appendingPathComponent(relativePath).standardizedFileURL
+        guard MacAppEnvironment.contains(fileURL, in: canonicalRoot),
+              fileURL.path != canonicalRoot.path else {
+            throw MacWorkspaceGitError.commandFailed(String(localized: "Refused to remove a file outside the workspace."))
+        }
+        let parentCanonical = fileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard MacAppEnvironment.contains(parentCanonical, in: canonicalRoot) else {
+            throw MacWorkspaceGitError.commandFailed(String(localized: "Refused to remove a file outside the workspace."))
+        }
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    private func isRegularTextReadableFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else {
+            return false
+        }
+        return values.isRegularFile == true && values.isSymbolicLink != true
+    }
+
+    private func untrackedFileStats(at url: URL) -> MacGitNumStat {
+        guard isRegularTextReadableFile(url),
+              let handle = try? FileHandle(forReadingFrom: url) else {
+            return MacGitNumStat(additions: 0, deletions: 0, isBinary: false)
+        }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 500_000), !data.isEmpty else {
+            return MacGitNumStat(additions: 0, deletions: 0, isBinary: false)
+        }
+        if data.contains(0) {
+            return MacGitNumStat(additions: 0, deletions: 0, isBinary: true)
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true {
+            lines.removeLast()
+        }
+        return MacGitNumStat(additions: lines.count, deletions: 0, isBinary: false)
+    }
+
+    private func previewUntrackedFile(_ url: URL, maxLines: Int = 500) throws -> String {
+        guard isRegularTextReadableFile(url) else { return "" }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: 500_000) ?? Data()
-        if data.contains(0) {
-            return String.localizedStringWithFormat(
-                String(localized: "Binary file · %@ previewed"),
-                ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
-            )
-        }
+        guard !data.isEmpty, !data.contains(0) else { return "" }
         let text = String(decoding: data, as: UTF8.self)
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        return lines.map { "+\($0)" }.joined(separator: "\n")
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true {
+            lines.removeLast()
+        }
+        guard !lines.isEmpty else { return "" }
+        let totalCount = lines.count
+        let clipped = lines.prefix(maxLines)
+        let headerSuffix = totalCount > maxLines ? " (\(clipped.count)/\(totalCount))" : ""
+        var output = ["@@ -0,0 +1,\(clipped.count) @@\(headerSuffix)"]
+        output.append(contentsOf: clipped.map { "+\($0)" })
+        return output.joined(separator: "\n")
     }
 
     private func runGit(

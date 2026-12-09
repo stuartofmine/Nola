@@ -359,6 +359,7 @@ struct ChatMessageTimeline: View {
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
     var scrollToMessageID: Binding<UUID?> = .constant(nil)
+    var scrollToBottomTrigger: Int = 0
 
     private var followSignal: ChatTimelineFollowSignal {
         let metrics = messages.last?.timelineFollowMetrics
@@ -400,9 +401,12 @@ struct ChatMessageTimeline: View {
                     reengageFollowAtLatestOnDeceleration = false
                     userScrolling = false
                     followsLatest = true
+                    isAtLatest = false
                     cancelFollow()
-                    scrollToLatestMessage(with: proxy, duration: 0.24)
-                    scheduleSmoothFollow(with: proxy)
+                    DispatchQueue.main.async {
+                        scrollToLatestMessage(with: proxy, duration: 0.24)
+                        scheduleSmoothFollow(with: proxy)
+                    }
                 }
                 guard !ids.isEmpty, !restoredReadingPosition else { return }
                 restoredReadingPosition = true
@@ -450,6 +454,17 @@ struct ChatMessageTimeline: View {
             }
             .onChange(of: followSignal) { _, _ in
                 scheduleSmoothFollow(with: proxy)
+            }
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                reengageFollowAtLatestOnDeceleration = false
+                userScrolling = false
+                followsLatest = true
+                isAtLatest = false
+                cancelFollow()
+                DispatchQueue.main.async {
+                    scrollToLatestMessage(with: proxy, duration: 0.24)
+                    scheduleSmoothFollow(with: proxy)
+                }
             }
             .onChange(of: scrollToMessageID.wrappedValue) { _, targetID in
                 guard let targetID else { return }

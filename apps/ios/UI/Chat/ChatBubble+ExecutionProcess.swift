@@ -242,6 +242,252 @@ nonisolated struct IOSMessagePartReadingKey: Hashable {
     let part: String
 }
 
+/// Semantic execution stage classified strictly from concrete tool capability IDs / names.
+/// Never matches user prompt text.
+nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, Sendable {
+    case reading
+    case searching
+    case editing
+    case git
+    case command
+    case web
+    case memory
+    case delegating
+    case compacting
+    case analyzing
+    case working
+
+    static func classify(toolName: String) -> IOSExecutionStage {
+        let raw = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !raw.isEmpty else { return .working }
+        let normalized = raw
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: ".", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "/", with: "_")
+        let tokens = Set(normalized.split(separator: "_").map(String.init))
+
+        if tokens.contains("compact") || tokens.contains("compacted") || tokens.contains("compacting")
+            || tokens.contains("compaction") || normalized.contains("compact") {
+            return .compacting
+        }
+
+        if tokens.contains("subagent") || tokens.contains("delegate") || tokens.contains("spawn")
+            || tokens.contains("agent") || normalized.contains("invoke_subagent")
+            || normalized.contains("send_message") || normalized.contains("task_create") {
+            return .delegating
+        }
+
+        if tokens.contains("memory") || tokens.contains("recall") || tokens.contains("knowledge")
+            || tokens.contains("wiki") || tokens.contains("preference") || tokens.contains("remember") {
+            return .memory
+        }
+
+        if tokens.contains("web") || tokens.contains("http") || tokens.contains("fetch")
+            || tokens.contains("browser") || tokens.contains("url") || tokens.contains("crawl")
+            || normalized.contains("search_web") || normalized.contains("web_search")
+            || normalized.contains("web_fetch") || normalized.contains("cdp_") {
+            return .web
+        }
+
+        if tokens.contains("git") || tokens.contains("diff") || tokens.contains("commit")
+            || tokens.contains("branch") || tokens.contains("merge") || tokens.contains("rebase")
+            || tokens.contains("stash") || tokens.contains("cherry") {
+            return .git
+        }
+
+        if tokens.contains("bash") || tokens.contains("shell") || tokens.contains("exec")
+            || tokens.contains("terminal") || tokens.contains("pty") || tokens.contains("command")
+            || tokens.contains("run") || tokens.contains("test") || tokens.contains("build") {
+            return .command
+        }
+
+        if tokens.contains("write") || tokens.contains("edit") || tokens.contains("patch")
+            || tokens.contains("replace") || tokens.contains("apply") || tokens.contains("create")
+            || tokens.contains("delete") || tokens.contains("remove") || tokens.contains("mkdir")
+            || tokens.contains("rename") || tokens.contains("move") || tokens.contains("modify") {
+            return .editing
+        }
+
+        if tokens.contains("grep") || tokens.contains("ripgrep") || tokens.contains("rg")
+            || tokens.contains("glob") || tokens.contains("find") || tokens.contains("search")
+            || tokens.contains("lsp") || tokens.contains("symbol") || tokens.contains("definition")
+            || tokens.contains("reference") {
+            return .searching
+        }
+
+        if tokens.contains("read") || tokens.contains("list") || tokens.contains("ls")
+            || tokens.contains("inspect") || tokens.contains("view") || tokens.contains("cat")
+            || tokens.contains("stat") || tokens.contains("tree") || tokens.contains("outline")
+            || tokens.contains("file") || tokens.contains("dir") || tokens.contains("directory") {
+            return .reading
+        }
+
+        if tokens.contains("think") || tokens.contains("plan") || tokens.contains("analyze")
+            || tokens.contains("analyse") || tokens.contains("reason") || tokens.contains("review") {
+            return .analyzing
+        }
+
+        return .working
+    }
+
+    var iconName: String {
+        switch self {
+        case .reading: return "doc.text"
+        case .searching: return "magnifyingglass"
+        case .editing: return "pencil.line"
+        case .git: return "arrow.triangle.branch"
+        case .command: return "terminal"
+        case .web: return "globe"
+        case .memory: return "brain"
+        case .delegating: return "person.2"
+        case .compacting: return "rectangle.compress.vertical"
+        case .analyzing: return "sparkles"
+        case .working: return "gearshape"
+        }
+    }
+
+    var activeNarrativeKey: String {
+        "chat.execution.stage.\(rawValue).active"
+    }
+
+    var groupHeaderKey: String {
+        "chat.execution.stage.\(rawValue).group"
+    }
+
+    var completedCountKey: String {
+        "chat.execution.stage.\(rawValue).completed_count"
+    }
+
+    private var defaultActiveNarrative: String {
+        switch self {
+        case .reading: return "Reading files…"
+        case .searching: return "Searching codebase…"
+        case .editing: return "Editing files…"
+        case .git: return "Checking Git state…"
+        case .command: return "Running commands…"
+        case .web: return "Searching the web…"
+        case .memory: return "Checking memory…"
+        case .delegating: return "Coordinating sub-tasks…"
+        case .compacting: return "Compacting context…"
+        case .analyzing: return "Analyzing results and planning next step…"
+        case .working: return "Working on step…"
+        }
+    }
+
+    private var defaultGroupHeader: String {
+        switch self {
+        case .reading: return "Reading"
+        case .searching: return "Searching"
+        case .editing: return "Editing"
+        case .git: return "Git"
+        case .command: return "Commands"
+        case .web: return "Web lookup"
+        case .memory: return "Memory"
+        case .delegating: return "Delegation"
+        case .compacting: return "Compacted context"
+        case .analyzing: return "Analysis"
+        case .working: return "Actions"
+        }
+    }
+
+    private var defaultCompletedCountFormat: String {
+        switch self {
+        case .reading: return "Read %d"
+        case .searching: return "Searched %d"
+        case .editing: return "Edited %d"
+        case .git: return "Git %d"
+        case .command: return "Ran %d"
+        case .web: return "Looked up %d"
+        case .memory: return "Memory %d"
+        case .delegating: return "Delegated %d"
+        case .compacting: return "Compacted %d"
+        case .analyzing: return "Analyzed %d"
+        case .working: return "Completed %d"
+        }
+    }
+
+    func activeNarrative(bundle: Bundle = .main) -> String {
+        NSLocalizedString(activeNarrativeKey, bundle: bundle, value: defaultActiveNarrative, comment: "Active execution stage narrative")
+    }
+
+    func groupHeader(bundle: Bundle = .main) -> String {
+        NSLocalizedString(groupHeaderKey, bundle: bundle, value: defaultGroupHeader, comment: "Expanded execution stage group header")
+    }
+
+    func completedCountSummary(_ count: Int, bundle: Bundle = .main) -> String {
+        let format = NSLocalizedString(completedCountKey, bundle: bundle, value: defaultCompletedCountFormat, comment: "Completed execution stage count summary")
+        return String(format: format, count)
+    }
+
+    static func stepCountLabel(_ count: Int, bundle: Bundle = .main) -> String {
+        let format = NSLocalizedString("chat.execution.steps_count", bundle: bundle, value: "%d steps", comment: "Execution process step count")
+        return String(format: format, max(1, count))
+    }
+
+    static func draftingNarrative(bundle: Bundle = .main) -> String {
+        NSLocalizedString(
+            "chat.execution.stage.drafting.active",
+            bundle: bundle,
+            value: "Drafting reply…",
+            comment: "Active narrative when assistant text has started streaming after tools"
+        )
+    }
+
+    static func collapsedNarrative(
+        stages: [IOSExecutionStage],
+        activeStage: IOSExecutionStage?,
+        isLive: Bool,
+        hasReasoning: Bool,
+        hasStartedText: Bool = false,
+        bundle: Bundle = .main
+    ) -> String {
+        if isLive {
+            if let activeStage {
+                return activeStage.activeNarrative(bundle: bundle)
+            }
+            if hasStartedText {
+                return draftingNarrative(bundle: bundle)
+            }
+            // Inter-tool gap: stay anchored on the most recent concrete tool stage
+            // instead of bouncing back to generic "Analyzing results…".
+            if let lastToolStage = stages.last {
+                return lastToolStage.activeNarrative(bundle: bundle)
+            }
+            let fallbackStage: IOSExecutionStage = hasReasoning ? .analyzing : .working
+            return fallbackStage.activeNarrative(bundle: bundle)
+        }
+        guard !stages.isEmpty else {
+            return NSLocalizedString(
+                "chat.execution.stage.analyzing.completed",
+                bundle: bundle,
+                value: "Analysis complete",
+                comment: "Completed reasoning-only execution narrative"
+            )
+        }
+        var order: [IOSExecutionStage] = []
+        var counts: [IOSExecutionStage: Int] = [:]
+        for stage in stages {
+            if counts[stage] == nil {
+                order.append(stage)
+            }
+            counts[stage, default: 0] += 1
+        }
+        var selected = Array(order.prefix(3))
+        if counts[.compacting, default: 0] > 0, !selected.contains(.compacting) {
+            if selected.count >= 3 {
+                selected[2] = .compacting
+            } else {
+                selected.append(.compacting)
+            }
+        }
+        return selected.compactMap { stage in
+            guard let count = counts[stage], count > 0 else { return nil }
+            return stage.completedCountSummary(count, bundle: bundle)
+        }.joined(separator: " · ")
+    }
+}
+
 enum ChatExecutionProcessPolicy {
     static func heading(live: Bool, currentTitle: String?, containsTools: Bool, hasReasoning: Bool = false) -> String {
         if live {
@@ -340,12 +586,25 @@ enum ChatExecutionProcessPolicy {
 }
 
 struct ChatCanonicalExecutionProcess: View {
+    private enum ExpandedProcessEntry: Identifiable {
+        case reasoning(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ReasoningPart)
+        case toolGroup(id: String, stage: IOSExecutionStage, items: [(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ToolPart)])
+
+        var id: String {
+            switch self {
+            case .reasoning(let part, _): return "r:\(part.partID)"
+            case .toolGroup(let id, _, _): return "g:\(id)"
+            }
+        }
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let parts: [IOSConversationProjectionV1.Part]
     let events: [HostAgentToolEvent]
     let activities: [AgentTraceActivity]
     let isLive: Bool
+    var hasStartedText: Bool = false
     @Binding var expanded: Bool
     let toolExpanded: (String) -> Binding<Bool>
     let technicalExpanded: (String) -> Binding<Bool>
@@ -359,22 +618,90 @@ struct ChatCanonicalExecutionProcess: View {
         parts.contains { if case .reasoning = $0 { true } else { false } }
     }
 
-    private var currentTitle: String? {
+    private var toolStages: [IOSExecutionStage] {
+        parts.compactMap { part in
+            guard case .tool(let tool) = part else { return nil }
+            return IOSExecutionStage.classify(toolName: tool.capabilityID)
+        }
+    }
+
+    private var activeStage: IOSExecutionStage? {
         guard isLive else { return nil }
-        let current = parts.last { part in
+        if let activeTool = parts.last(where: { part in
+            if case .tool(let tool) = part {
+                return [.running, .pending].contains(tool.state)
+            }
+            return false
+        }), case .tool(let tool) = activeTool {
+            return IOSExecutionStage.classify(toolName: tool.capabilityID)
+        }
+        // Inter-tool gap: when completed tools exist, return nil so collapsedNarrative
+        // stays anchored on the most recent concrete tool stage (or "Drafting reply…").
+        if !toolStages.isEmpty {
+            return nil
+        }
+        if parts.contains(where: { part in
+            if case .reasoning(let reasoning) = part {
+                return reasoning.state == .running
+            }
+            return false
+        }) {
+            return .analyzing
+        }
+        return nil
+    }
+
+    private var totalStepCount: Int {
+        let tools = toolStages.count
+        if tools > 0 { return tools }
+        return hasReasoning ? 1 : max(parts.count, 1)
+    }
+
+    private var collapsedNarrative: String {
+        IOSExecutionStage.collapsedNarrative(
+            stages: toolStages,
+            activeStage: activeStage,
+            isLive: isLive,
+            hasReasoning: hasReasoning,
+            hasStartedText: hasStartedText
+        )
+    }
+
+    private var expandedEntries: [ExpandedProcessEntry] {
+        var result: [ExpandedProcessEntry] = []
+        var pendingStage: IOSExecutionStage? = nil
+        var pendingItems: [(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ToolPart)] = []
+
+        func flushTools() {
+            guard let stage = pendingStage, !pendingItems.isEmpty else { return }
+            let groupID = "\(stage.rawValue):\(pendingItems.first?.0.partID ?? UUID().uuidString)"
+            result.append(.toolGroup(id: groupID, stage: stage, items: pendingItems))
+            pendingStage = nil
+            pendingItems = []
+        }
+
+        for part in parts {
             switch part {
-            case .tool(let tool): [.running, .pending].contains(tool.state)
-            case .reasoning(let reasoning): reasoning.state == .running
-            default: false
+            case .reasoning(let reasoning):
+                flushTools()
+                if let summary = reasoning.summary, !summary.isEmpty {
+                    result.append(.reasoning(part, reasoning))
+                }
+            case .tool(let tool):
+                let stage = IOSExecutionStage.classify(toolName: tool.capabilityID)
+                if pendingStage == stage {
+                    pendingItems.append((part, tool))
+                } else {
+                    flushTools()
+                    pendingStage = stage
+                    pendingItems = [(part, tool)]
+                }
+            default:
+                break
             }
         }
-        switch current {
-        case .tool(let tool) where [.running, .pending].contains(tool.state):
-            return AppleToolDisplayName.localized(tool.capabilityID, title: tool.title) ?? (tool.title.isEmpty ? nil : tool.title)
-        case .reasoning(let reasoning) where reasoning.state == .running:
-            return NSLocalizedString("chat.thinking.active", value: "Thinking", comment: "Active live thinking title")
-        default: return nil
-        }
+        flushTools()
+        return result
     }
 
     private var activeReasoningID: String? {
@@ -404,11 +731,13 @@ struct ChatCanonicalExecutionProcess: View {
 
     var body: some View {
         let currentReasoningID = activeReasoningID
+        let entries = expandedEntries
+        let stepCount = totalStepCount
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(parts, id: \.partID) { part in
-                    switch part {
-                    case .reasoning(let reasoning):
+                ForEach(entries) { entry in
+                    switch entry {
+                    case .reasoning(let part, let reasoning):
                         if let summary = reasoning.summary, !summary.isEmpty {
                             let isActiveRound = part.partID == currentReasoningID
                             if isActiveRound {
@@ -427,16 +756,70 @@ struct ChatCanonicalExecutionProcess: View {
                                 }
                             }
                         }
-                    case .tool(let tool):
-                        if let event = events.first(where: { $0.id == tool.toolCallID })
-                            ?? IOSConversationProjectionPresenter.toolEvent(part) {
-                            HostToolEventCard(event: event,
-                                activity: activities.first { $0.spanId == tool.toolCallID }, canonicalTool: tool,
-                                readingExpansion: toolExpanded(part.partID),
-                                technicalReadingExpansion: technicalExpanded(part.partID),
-                                readingSelection: reader(part.partID))
+                    case .toolGroup(_, let stage, let items):
+                        if stage == .compacting {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(items, id: \.0.partID) { part, tool in
+                                    let event = events.first(where: { $0.id == tool.toolCallID })
+                                        ?? IOSConversationProjectionPresenter.toolEvent(part)
+                                    let detail = event?.display.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                                        ?? event?.text.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                                    HStack(spacing: 8) {
+                                        Image(systemName: stage.iconName)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(stage.groupHeader())
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            if let detail {
+                                                Text(detail)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.tertiary)
+                                                    .lineLimit(2)
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .accessibilityIdentifier("chat.execution.compaction.row")
+                                }
+                            }
+                            .accessibilityIdentifier("chat.execution.stage.group.\(stage.rawValue)")
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: stage.iconName)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(stage.groupHeader())
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    if items.count > 1 {
+                                        Text("· \(items.count)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.top, 2)
+                                .accessibilityIdentifier("chat.execution.stage.group.\(stage.rawValue)")
+
+                                ForEach(items, id: \.0.partID) { part, tool in
+                                    if let event = events.first(where: { $0.id == tool.toolCallID })
+                                        ?? IOSConversationProjectionPresenter.toolEvent(part) {
+                                        HostToolEventCard(event: event,
+                                            activity: activities.first { $0.spanId == tool.toolCallID }, canonicalTool: tool,
+                                            readingExpansion: toolExpanded(part.partID),
+                                            technicalReadingExpansion: technicalExpanded(part.partID),
+                                            readingSelection: reader(part.partID))
+                                    }
+                                }
+                            }
                         }
-                    default: EmptyView()
                     }
                 }
             }.padding(.top, 8)
@@ -457,19 +840,33 @@ struct ChatCanonicalExecutionProcess: View {
                                 .accessibilityHidden(true)
                         }
                     } else {
-                        Image(systemName: containsTools ? "list.bullet" : "sparkles")
+                        Image(systemName: toolStages.last?.iconName ?? (containsTools ? "list.bullet" : "sparkles"))
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
                 }
                 .frame(width: 16, height: 16)
-                Text(ChatExecutionProcessPolicy.heading(live: isLive, currentTitle: currentTitle, containsTools: containsTools, hasReasoning: hasReasoning))
+
+                Text(collapsedNarrative)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)
+
+                Spacer(minLength: 4)
+
+                Text(IOSExecutionStage.stepCountLabel(stepCount))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.11), in: Capsule())
+                    .accessibilityIdentifier("chat.execution.step_count")
             }
-            .frame(minHeight: 44, alignment: .leading)
+            .frame(minHeight: 28, maxHeight: 28, alignment: .leading)
             .accessibilityIdentifier("chat.execution.process.toggle")
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle())

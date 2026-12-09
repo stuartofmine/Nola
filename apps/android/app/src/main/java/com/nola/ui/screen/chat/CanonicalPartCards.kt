@@ -9,10 +9,12 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.padding
@@ -101,9 +103,14 @@ internal fun CanonicalActivityCards(
     onChoicesChanged: (CanonicalActivityDisclosureChoices) -> Unit,
     onReadText: (CanonicalPartTextSnapshot) -> Unit,
     thinkingEnabled: Boolean = true,
+    hasStreamingText: Boolean = false,
 ) {
     // Callers pass a contiguous canonical segment. Keep steps in that order.
-    require(parts.all { it is ConversationProjectionV1.Part.Reasoning || it is ConversationProjectionV1.Part.Tool })
+    require(parts.all {
+        it is ConversationProjectionV1.Part.Reasoning ||
+            it is ConversationProjectionV1.Part.Tool ||
+            it is ConversationProjectionV1.Part.Compaction
+    })
     val activity = parts
     val placeholderId = visibleReasoningPlaceholderId(activity, isLive)
     val visible = activity.filter { it !is ConversationProjectionV1.Part.Reasoning ||
@@ -123,15 +130,23 @@ internal fun CanonicalActivityCards(
     } else {
         R.string.chat_execution_process
     }
-    val current = currentExecutionActivity(activity, isLive)
-    val currentTitle = when (current) {
-        is ConversationProjectionV1.Part.Tool -> hostToolDisplayName(current.capabilityId, current.title).takeIf {
-            current.state in setOf(ConversationProjectionV1.ActivityState.Running, ConversationProjectionV1.ActivityState.Pending)
+    val completedStageCounts = summarizeCompletedStageCounts(visible)
+    val collapsedNarrative = if (isLive) {
+        stringResource(resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
+    } else if (completedStageCounts.isNotEmpty()) {
+        val partsSummary = mutableListOf<String>()
+        for ((stage, count) in completedStageCounts) {
+            partsSummary += stringResource(stage.doneSummaryResId(), count)
         }
-        is ConversationProjectionV1.Part.Reasoning -> if (current.state == ConversationProjectionV1.ActivityState.Running)
-            stringResource(R.string.chat_thinking) else null
-        else -> null
+        partsSummary.joinToString(" · ")
+    } else {
+        stringResource(heading)
     }
+    val stepCount = visible.count {
+        it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
+    }.takeIf { it > 0 } ?: visible.size
+    val stepCountLabel = stringResource(R.string.execution_steps_count, stepCount)
+    val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
     // Keep the card surface steady as short-lived tools start and finish.
     val containerColor = MaterialTheme.colorScheme.surfaceContainer
@@ -141,59 +156,174 @@ internal fun CanonicalActivityCards(
         .background(containerColor, cardShape)
         .border(0.75.dp, borderColor, cardShape)
         .padding(horizontal = 12.dp)) {
-        TextButton(onClick = { onChoicesChanged(choices.expanded(activity, !expanded)) },
-            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            if (isLive) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(15.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                )
+        // Lock the collapsed header row to a constant single-line height so state transitions never shift reply text vertically.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(32.dp)
+                .clickable(role = Role.Button) { onChoicesChanged(choices.expanded(activity, !expanded)) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                if (isLive) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                executionProcessHeading(
-                    isLive,
-                    currentTitle,
-                    stringResource(if (hasReasoning) R.string.chat_thinking else R.string.chat_processing),
-                    stringResource(heading),
-                ),
+                text = collapsedNarrative,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.labelLarge,
                 color = if (isLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = stepCountLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(4.dp))
             NolaDisclosureChevron(expanded, reduceMotion)
         }
         AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
             Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                visible.forEachIndexed { index, part -> key(part.partId) {
-                    if (visible.size > 1) Text("${index + 1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    when (part) {
-                        is ConversationProjectionV1.Part.Reasoning -> ThinkingBody(
-                            thinking = part.summary.orEmpty(),
-                            modifier = Modifier.testTag("assistant.reasoning.block").semantics {
-                                this[ThinkingBodyVisibleCharactersKey] = part.summary.orEmpty().length
-                            },
-                            finished = reasoningIsFinished(part.state, isLive),
-                        )
-                        is ConversationProjectionV1.Part.Tool -> CanonicalActivityRow(part, details = part.partId in choices.detailsPartIds,
-                            onDetailsChanged = { onChoicesChanged(choices.details(activity, part.partId, it)) }, onReadText = onReadText)
-                        else -> Unit
+                val showStageHeaders = stageGroups.size > 1 || visible.any {
+                    it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
+                }
+                stageGroups.forEachIndexed { groupIndex, group ->
+                    key("${group.stage.name}:$groupIndex:${group.parts.first().partId}") {
+                        if (showStageHeaders) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = if (groupIndex == 0) 2.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(group.stage.headerLabelResId()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                                )
+                                if (group.parts.size > 1) {
+                                    Text(
+                                        text = "· ${group.parts.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        group.parts.forEach { part ->
+                            key(part.partId) {
+                                when (part) {
+                                    is ConversationProjectionV1.Part.Reasoning -> ThinkingBody(
+                                        thinking = part.summary.orEmpty(),
+                                        modifier = Modifier.testTag("assistant.reasoning.block").semantics {
+                                            this[ThinkingBodyVisibleCharactersKey] = part.summary.orEmpty().length
+                                        },
+                                        finished = reasoningIsFinished(part.state, isLive),
+                                    )
+                                    is ConversationProjectionV1.Part.Compaction -> CanonicalCompactionPillRow(
+                                        label = part.summary.takeIf { it.isNotBlank() }
+                                            ?: stringResource(R.string.execution_stage_compacting_header),
+                                        isRunning = false,
+                                    )
+                                    is ConversationProjectionV1.Part.Tool -> {
+                                        if (AndroidExecutionStage.classifyTool(part.capabilityId, part.title) == AndroidExecutionStage.COMPACTING) {
+                                            val facts = part.cardFacts()
+                                            val visualKind = resolveToolStatusVisualKind(facts.state)
+                                            CanonicalCompactionPillRow(
+                                                label = facts.summary?.takeIf { it.isNotBlank() }
+                                                    ?: stringResource(
+                                                        if (visualKind == ToolStatusVisualKind.Running) {
+                                                            R.string.execution_stage_compacting_live
+                                                        } else {
+                                                            R.string.execution_stage_compacting_header
+                                                        }
+                                                    ),
+                                                isRunning = visualKind == ToolStatusVisualKind.Running,
+                                            )
+                                        } else {
+                                            CanonicalActivityRow(
+                                                part,
+                                                details = part.partId in choices.detailsPartIds,
+                                                onDetailsChanged = { onChoicesChanged(choices.details(activity, part.partId, it)) },
+                                                onReadText = onReadText,
+                                            )
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
                     }
-                } }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun CanonicalCompactionPillRow(
+    label: String,
+    isRunning: Boolean,
+) {
+    val pillShape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(pillShape)
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f), pillShape)
+            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), pillShape)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isRunning) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.75.dp,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = NolaColors.success,
+            )
+        }
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -51,6 +51,8 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var requiresLatestAnchor = false
     @ObservationIgnored private var viewportSize: NSSize = .zero
     @ObservationIgnored private var lastObservedOrigin: NSPoint = .zero
+    @ObservationIgnored private var lastObservedDocumentHeight: CGFloat = 0
+    @ObservationIgnored private var followLockUntil: TimeInterval = 0
     @ObservationIgnored private var animatesNextReconcile = false
     @ObservationIgnored private var isProgrammaticScroll = false
     @ObservationIgnored private var programmaticAnimationGeneration: UInt64?
@@ -91,6 +93,7 @@ final class MacTranscriptScrollController {
         self.scrollView = scrollView
         viewportSize = scrollView.contentView.bounds.size
         lastObservedOrigin = scrollView.contentView.bounds.origin
+        lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? 0
         contentChanged()
     }
 
@@ -100,6 +103,8 @@ final class MacTranscriptScrollController {
         invalidateLayout()
         scrollView = nil
         userInteracting = false
+        lastObservedDocumentHeight = 0
+        followLockUntil = 0
         animatesNextReconcile = false
         isProgrammaticScroll = false
         programmaticAnimationGeneration = nil
@@ -109,6 +114,7 @@ final class MacTranscriptScrollController {
         generation &+= 1
         userInteracting = true
         observedUserScroll = false
+        followLockUntil = 0
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
         intent = .reading
@@ -139,6 +145,7 @@ final class MacTranscriptScrollController {
         generation &+= 1
         intent = .latest
         userInteracting = false
+        followLockUntil = ProcessInfo.processInfo.systemUptime + 0.35
         programmaticAnimationGeneration = nil
         animatesNextReconcile = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         saveViewport()
@@ -224,12 +231,17 @@ final class MacTranscriptScrollController {
 
     func viewportChanged() {
         guard let bounds = scrollView?.contentView.bounds else { return }
+        let previousOrigin = lastObservedOrigin
+        let previousDocumentHeight = lastObservedDocumentHeight
+        let currentDocumentHeight = scrollView?.documentView?.bounds.height ?? previousDocumentHeight
         let sizeChanged = bounds.size != viewportSize
-        let originChanged = bounds.origin != lastObservedOrigin
+        let originChanged = bounds.origin != previousOrigin
+        let documentHeightChanged = abs(currentDocumentHeight - previousDocumentHeight) > 0.5
         viewportSize = bounds.size
         lastObservedOrigin = bounds.origin
+        lastObservedDocumentHeight = currentDocumentHeight
         if isProgrammaticScroll || programmaticAnimationGeneration == generation {
-            if sizeChanged { contentChanged() }
+            if sizeChanged || documentHeightChanged { contentChanged() }
             return
         }
         if sizeChanged {
@@ -238,13 +250,24 @@ final class MacTranscriptScrollController {
         }
         // Scrollbar thumb drags, track clicks, and PageUp/Home change the clip
         // origin without firing live-scroll notifications. Respect non-programmatic
-        // origin changes so auto-follow never fights user scrollbar/keyboard navigation.
+        // origin changes so auto-follow never fights user scrollbar/keyboard navigation,
+        // but never mistake document height growth during streaming/send for a user scroll.
         guard originChanged, !userInteracting else { return }
         let distance = distanceFromLatest()
         guard distance.isFinite else { return }
         switch intent {
         case .latest:
-            if distance > 4 {
+            if ProcessInfo.processInfo.systemUptime < followLockUntil || documentHeightChanged {
+                if documentHeightChanged {
+                    contentChanged()
+                }
+                break
+            }
+            let isFlipped = scrollView?.documentView?.isFlipped ?? true
+            let movedAwayFromLatest = isFlipped
+                ? (bounds.origin.y < previousOrigin.y - 0.5)
+                : (bounds.origin.y > previousOrigin.y + 0.5)
+            if movedAwayFromLatest && distance > 4 {
                 generation &+= 1
                 animatesNextReconcile = false
                 programmaticAnimationGeneration = nil
@@ -324,6 +347,7 @@ final class MacTranscriptScrollController {
                         self.isProgrammaticScroll = true
                         scrollView.reflectScrolledClipView(clip)
                         self.lastObservedOrigin = clip.bounds.origin
+                        self.lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? self.lastObservedDocumentHeight
                         self.isProgrammaticScroll = false
                     } else {
                         scrollView.reflectScrolledClipView(clip)
@@ -331,11 +355,13 @@ final class MacTranscriptScrollController {
                 }
             }
             lastObservedOrigin = clip.bounds.origin
+            lastObservedDocumentHeight = document.bounds.height
             isProgrammaticScroll = false
         } else {
             isProgrammaticScroll = true
             defer {
                 lastObservedOrigin = clip.bounds.origin
+                lastObservedDocumentHeight = document.bounds.height
                 isProgrammaticScroll = false
             }
             clip.scroll(to: targetPoint)

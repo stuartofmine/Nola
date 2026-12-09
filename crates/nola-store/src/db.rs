@@ -1743,6 +1743,7 @@ impl Store {
             let n = tx.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
             tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![id])?;
             tx.execute("DELETE FROM kv WHERE key = ?1", [format!("memory_meta:{id}")])?;
+            tx.execute("DELETE FROM kv WHERE key = ?1", [format!("mem_meta:{id}")])?;
             tx.execute("DELETE FROM module_records WHERE kind = 'memory_meta' AND id = ?1", [id])?;
             Ok(n > 0)
         })
@@ -2686,6 +2687,26 @@ mod tests {
             id: id.into(), source_id: source_id.into(), path: path.into(), chunk_index,
             content: content.into(), sha256: sha256.into(), updated_at_ms,
         }
+    }
+
+    #[test]
+    fn delete_memory_cleans_all_sidecar_metadata_including_mem_meta() {
+        let store = Store::open_in_memory().unwrap();
+        let item = test_memory("mem-sidecar-del", "global:fact", "Title", "Body", &["tag"], 100, 100);
+        store.upsert_memory(&item).unwrap();
+        store.set_kv("mem_meta:mem-sidecar-del", &json!({"importance": 0.9})).unwrap();
+        store.set_kv("memory_meta:mem-sidecar-del", &json!({"importance": 0.9})).unwrap();
+        store
+            .put_module_record("memory_meta", "mem-sidecar-del", &json!({"importance": 0.9}))
+            .unwrap();
+
+        assert!(store.delete_memory("mem-sidecar-del").unwrap());
+        assert!(store.get_kv("mem_meta:mem-sidecar-del").unwrap().is_none());
+        assert!(store.get_kv("memory_meta:mem-sidecar-del").unwrap().is_none());
+        assert!(store
+            .get_module_record::<Value>("memory_meta", "mem-sidecar-del")
+            .unwrap()
+            .is_none());
     }
 
     fn test_sync_change(id: &str, scope: &str, entity_kind: &str, entity_id: &str, created_at_ms: i64) -> SyncChangeRecord {

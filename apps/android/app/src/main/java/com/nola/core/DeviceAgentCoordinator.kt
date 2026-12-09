@@ -2,7 +2,7 @@
 
 package com.nola.core
 
-import android.util.Log
+import com.nola.util.DiagnosticLog as Log
 import android.os.SystemClock
 import com.nola.agent.trace.AgentTraceEvent
 import com.nola.llm.LlmRequestException
@@ -414,7 +414,7 @@ class DeviceAgentCoordinator internal constructor(
                     checkNotNull(seal) {
                         "Agent Core has no pending Host effect or exact committed terminal seal"
                     }
-                    Log.d(AGENT_PROTOCOL_LOG_TAG, "run_sealed session=${state.sessionId}")
+                    Log.d(AGENT_PROTOCOL_LOG_TAG, "run_sealed")
                     state.hostJournal.finishTurn()
                     // End transport while retaining the business result, including
                     // incomplete/blocked/cancelled. Sealing is not task success.
@@ -724,11 +724,12 @@ class DeviceAgentCoordinator internal constructor(
         var completion: AgentModelCompletion? = null
         var emittedToolCall = false
         var attempt = 1
+        Log.i(AGENT_PROTOCOL_LOG_TAG, "model_stream_start")
         val streamStartedAt = SystemClock.elapsedRealtime()
         var observedFirstText = false
         Log.d(
             AGENT_PROTOCOL_LOG_TAG,
-            "model_stream_begin session=${state.sessionId} turn=$turnId iteration=${modelRequest.iteration}",
+            "model_stream_begin iteration=${modelRequest.iteration}",
         )
         while (completion == null) {
             try {
@@ -759,7 +760,7 @@ class DeviceAgentCoordinator internal constructor(
                             if (firstText) {
                                 observedFirstText = true
                                 Log.d(AGENT_PROTOCOL_LOG_TAG,
-                                    "model_first_text_received session=${state.sessionId} elapsed_ms=${receivedAt - streamStartedAt}")
+                                    "model_first_text_received elapsed_ms=${receivedAt - streamStartedAt}")
                             }
                             streamedText.append(modelEvent.text)
                             val transition = submitHostResponse(
@@ -771,7 +772,7 @@ class DeviceAgentCoordinator internal constructor(
                             val committedAt = SystemClock.elapsedRealtime()
                             acceptTransition(transition, toolPlan, state, emitEvent)
                             if (firstText) Log.d(AGENT_PROTOCOL_LOG_TAG,
-                                "model_first_text_published session=${state.sessionId} commit_ms=${committedAt - receivedAt} publish_ms=${SystemClock.elapsedRealtime() - committedAt}")
+                                "model_first_text_published commit_ms=${committedAt - receivedAt} publish_ms=${SystemClock.elapsedRealtime() - committedAt}")
                         }
                         is AgentModelEvent.ReasoningDelta -> {
                             streamedReasoning.append(modelEvent.text)
@@ -797,14 +798,14 @@ class DeviceAgentCoordinator internal constructor(
                             completion = modelEvent.completion
                             Log.d(
                                 AGENT_PROTOCOL_LOG_TAG,
-                                "model_stream_terminal session=${state.sessionId} turn=$turnId reason=${modelEvent.completion.finishReason}",
+                                "model_stream_terminal",
                             )
                         }
                     }
                 }
                 Log.d(
                     AGENT_PROTOCOL_LOG_TAG,
-                    "model_stream_collected session=${state.sessionId} turn=$turnId completed=${completion != null}",
+                    "model_stream_collected completed=${completion != null}",
                 )
                 if (completion == null) error("The model stream ended without a completion")
             } catch (error: Throwable) {
@@ -906,7 +907,7 @@ class DeviceAgentCoordinator internal constructor(
         )
         Log.d(
             AGENT_PROTOCOL_LOG_TAG,
-            "model_completed_submitted session=${state.sessionId} turn=$turnId traces=${transition.array("trace_events").size} requests=${transition.array("host_requests").size}",
+            "model_completed_submitted traces=${transition.array("trace_events").size} requests=${transition.array("host_requests").size}",
         )
         return transition
     }

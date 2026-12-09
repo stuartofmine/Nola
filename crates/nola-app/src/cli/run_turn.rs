@@ -457,6 +457,16 @@ pub(super) fn handle_run_subcommand(
     execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, None)
 }
 
+pub(super) fn resolve_effective_network_allowed(
+    opts: &CliOptions,
+    cfg: &AppliedConfig,
+    sec_policy: &crate::security_policy::SecurityPolicySnapshot,
+) -> bool {
+    resolve_network_allowed(opts, cfg)
+        && sec_policy.tool_policy.domain_policies.network
+            != crate::security_policy::ToolDomainDecision::Deny
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_agent_turn(
     store: &Store,
@@ -469,9 +479,20 @@ pub(super) fn execute_agent_turn(
     overrides: Option<HostRunOverrides>,
 ) -> Result<u8, String> {
     let cfg = load_active_config(store);
+    let is_eval = std::env::var("NOLA_BENCHMARK_TOKEN").is_ok();
+    let initial_turn_policy = crate::turn_context::resolve_turn_policy(
+        store,
+        &cfg,
+        None,
+        is_eval.then_some(false),
+        None,
+    );
     let is_external_backend_override = crate::execution_backends::is_external_backend(
         overrides.as_ref().and_then(|o| o.execution_backend.as_deref()),
     );
+    if is_external_backend_override {
+        crate::turn_context::ensure_external_agent_allowed(&initial_turn_policy)?;
+    }
     let mut route = if is_external_backend_override {
         let backend_id = overrides
             .as_ref()
@@ -644,58 +665,83 @@ pub(super) fn execute_agent_turn(
         .as_ref()
         .and_then(|o| o.permission_profile)
         .or_else(|| resolve_explicit_cli_profile(opts));
-    let network_allowed = resolve_network_allowed(opts, &cfg);
-
-    let (profile, workspace_trusted, mut policy) = if let Some(explicit) = explicit_profile {
-        let profile = crate::runtime_state::override_permission_profile_for_turn(
-            store,
-            &effective_session_id,
-            explicit,
-        )
-        .map_err(|error| error.to_string())?;
-        let workspace_trusted = profile == PermissionProfile::AllowAll;
-        let policy = EffectivePolicy::load(
-            workspace,
-            home.as_deref(),
-            workspace_trusted,
-            Some(profile),
-            network_allowed,
-        );
-        (profile, workspace_trusted, policy)
+    let network_allowed = if opts.network_policy.is_some() {
+        resolve_effective_network_allowed(opts, &cfg, &initial_turn_policy.security_policy)
     } else {
-        // Load user settings (~/.nola/settings.json) with cli_profile=None so user settings
-        // permission_profile is NOT overwritten back to Cautious!
-        let mut loaded = EffectivePolicy::load(
-            workspace,
-            home.as_deref(),
-            false,
-            None,
-            network_allowed,
-        );
-        let initial = if loaded.profile != PermissionProfile::default() {
-            loaded.profile
-        } else {
-            crate::web_api::global_default_permission_profile(store)
-        };
-        let profile = crate::runtime_state::permission_profile_for_turn(
-            store,
-            &effective_session_id,
-            initial,
-        )
-        .map_err(|error| error.to_string())?;
-        let workspace_trusted = profile == PermissionProfile::AllowAll;
-        if workspace_trusted || profile != loaded.profile {
-            loaded = EffectivePolicy::load(
+        initial_turn_policy.network_allowed
+    };
+
+    let (turn_policy, profile, workspace_trusted, mut policy) =
+        if let Some(explicit) = explicit_profile {
+            let _ = crate::runtime_state::override_permission_profile_for_turn(
+                store,
+                &effective_session_id,
+                explicit,
+            )
+            .map_err(|error| error.to_string())?;
+            let turn_policy = crate::turn_context::resolve_turn_policy(
+                store,
+                &cfg,
+                Some(&effective_session_id),
+                is_eval.then_some(false),
+                Some(explicit),
+            );
+            let profile = turn_policy.effective_permission_profile;
+            let workspace_trusted = profile == PermissionProfile::AllowAll;
+            let policy = EffectivePolicy::load(
                 workspace,
                 home.as_deref(),
                 workspace_trusted,
                 Some(profile),
                 network_allowed,
             );
-        }
-        (profile, workspace_trusted, loaded)
-    };
+            (turn_policy, profile, workspace_trusted, policy)
+        } else {
+            // Load user settings (~/.nola/settings.json) with cli_profile=None so user settings
+            // permission_profile is NOT overwritten back to Cautious!
+            let mut loaded = EffectivePolicy::load(
+                workspace,
+                home.as_deref(),
+                false,
+                None,
+                network_allowed,
+            );
+            let initial = if loaded.profile != PermissionProfile::default() {
+                loaded.profile
+            } else {
+                initial_turn_policy.effective_permission_profile
+            };
+            let _ = crate::runtime_state::permission_profile_for_turn(
+                store,
+                &effective_session_id,
+                initial,
+            )
+            .map_err(|error| error.to_string())?;
+            let turn_policy = crate::turn_context::resolve_turn_policy(
+                store,
+                &cfg,
+                Some(&effective_session_id),
+                is_eval.then_some(false),
+                None,
+            );
+            let profile = turn_policy.effective_permission_profile;
+            let workspace_trusted = profile == PermissionProfile::AllowAll;
+            if workspace_trusted || profile != loaded.profile {
+                loaded = EffectivePolicy::load(
+                    workspace,
+                    home.as_deref(),
+                    workspace_trusted,
+                    Some(profile),
+                    network_allowed,
+                );
+            }
+            (turn_policy, profile, workspace_trusted, loaded)
+        };
     crate::web_api::apply_store_user_permission_rules(store, &mut policy);
+    crate::turn_context::apply_local_dev_tools_policy(
+        &mut policy,
+        turn_policy.enable_local_dev_tools,
+    );
 
     let fallbacks = resolve_fallback_routes(&cfg);
     let show_cli_retry_notice =
@@ -1270,7 +1316,6 @@ pub(super) fn execute_agent_turn(
         .or(opts.max_steps)
         .or(cfg.max_iterations)
         .unwrap_or(0);
-    let is_eval = std::env::var("NOLA_BENCHMARK_TOKEN").is_ok();
 
     let route_endpoint = route.endpoint.clone();
     let route_model = route.model.clone();
@@ -1303,7 +1348,7 @@ pub(super) fn execute_agent_turn(
         stream: true,
         json_schema,
         cancel: Arc::clone(&cancel),
-        auto_recall_memory: !is_eval,
+        auto_recall_memory: turn_policy.auto_recall_memory,
         inbox: None,
     };
 
@@ -1656,6 +1701,22 @@ pub(super) fn execute_agent_turn(
                     tokens_after,
                     ..
                 } => {
+                    let summary = format!("{tokens_before} -> {tokens_after} tokens");
+                    let call_id = format!("compaction:{}", recorded_tools.len() + 1);
+                    let now = now_ms();
+                    recorded_tools.push(json!({
+                        "id": call_id,
+                        "call_id": call_id,
+                        "name": "context.compacted",
+                        "arguments": {
+                            "tokens_before": tokens_before,
+                            "tokens_after": tokens_after
+                        },
+                        "is_error": false,
+                        "summary": summary,
+                        "started_at_ms": now,
+                        "finished_at_ms": now
+                    }));
                     emit_trace(
                         "context.compacted",
                         "completed",
@@ -1670,13 +1731,20 @@ pub(super) fn execute_agent_turn(
         };
         let run_res = if is_external_turn {
             let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
+            let effective_ext_session_id = turn_external_session_id.clone().or_else(|| {
+                crate::execution_backends::load_persisted_external_session_id(
+                    store,
+                    &conv_id,
+                    ext_backend,
+                )
+            });
             let ext_res = crate::execution_backends::run_external_agent_turn(
                 ext_backend,
                 &effective_prompt,
                 workspace,
                 turn_execution_model.as_deref(),
                 run_cfg.route.reasoning_effort.as_deref(),
-                turn_external_session_id.as_deref(),
+                effective_ext_session_id.as_deref(),
                 &cancel,
                 |ev| match ev {
                     crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
@@ -1690,6 +1758,12 @@ pub(super) fn execute_agent_turn(
                         }
                     }
                     crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
+                        crate::execution_backends::persist_external_session_id(
+                            store,
+                            &conv_id,
+                            ext_backend,
+                            &sid,
+                        );
                         emit_line(&json!({
                             "type": "status",
                             "title": ext_backend,
@@ -1703,7 +1777,8 @@ pub(super) fn execute_agent_turn(
                             external_reported_model = Some(m);
                         }
                     }
-                    crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
+                    crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
+                    | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
                     | crate::execution_backends::ExternalAgentStreamEvent::Error(_) => {}
                 },
             );
@@ -1712,11 +1787,24 @@ pub(super) fn execute_agent_turn(
                     if let Some(m) = er.reported_model {
                         external_reported_model = Some(m);
                     }
+                    if let Some(ref sid) = er.session_id {
+                        crate::execution_backends::persist_external_session_id(
+                            store,
+                            &conv_id,
+                            ext_backend,
+                            sid,
+                        );
+                    }
+                    crate::execution_backends::persist_external_turn_usage(
+                        store,
+                        &conv_id,
+                        &er.usage,
+                    );
                     Ok(nola_engine::AgentRunResult {
                         session_id: conv_id.clone(),
                         final_text: er.final_text,
                         steps: 1,
-                        usage: nola_types::TokenUsage::default(),
+                        usage: er.usage,
                         effects: Vec::new(),
                         cancelled: er.cancelled,
                         stop_reason: None,
@@ -1794,7 +1882,8 @@ pub(super) fn execute_agent_turn(
                         "stop_reason": res.stop_reason,
                         "cancelled": was_cancelled,
                         "toolCalls": recorded_tools,
-                        "uiSurfaces": recorded_surfaces
+                        "uiSurfaces": recorded_surfaces,
+                        "usage": res.usage
                     });
                     if let Some(m) = effective_attribution_model {
                         payload["model_id"] = json!(m);
@@ -1832,6 +1921,14 @@ pub(super) fn execute_agent_turn(
                 );
                 journal_pub.run_state["status"] = json!(terminal_status);
                 journal_pub.run_state["sequence"] = json!(seq);
+                let context_usage_event = build_committed_context_usage_event(
+                    store,
+                    &conv_id,
+                    &run_id,
+                    seq.min(i64::MAX as u64) as i64,
+                    &res.usage,
+                );
+                emit_line(&context_usage_event);
                 let seal = crate::daemon::build_and_store_terminal_seal(
                     store,
                     &journal_pub.run_state,
@@ -1864,7 +1961,8 @@ pub(super) fn execute_agent_turn(
                     "turn_id": run_id,
                     "canonical_run_id": run_id,
                     "cursor": seq,
-                    "revision": seq
+                    "revision": seq,
+                    "usage": res.usage
                 });
                 if let Some(reason) = res.stop_reason.as_deref() {
                     terminal_event["code"] = json!(reason);
@@ -2582,4 +2680,95 @@ fn select_connection_for_model(
     }
 
     None
+}
+
+/// Build the committed `context_usage` notification frame emitted on stdout after a turn
+/// finishes and persists `session_state` / `usage` (covers both normal Nola turns and
+/// external execution backend turns).
+///
+/// Emits `"type": "context_usage"` (matched by `MacLocalAgentRuntime.decodeContextUsage`)
+/// with `"detail": "context_usage_committed"`, `"context_used_tokens"`, `"usage"`, and the
+/// canonical `MacAgentTraceUsage` fields (`used_tokens`, `context_window_tokens`,
+/// `prompt_token_limit`, `cached_input_tokens*`, `cache_write_input_tokens*`).
+pub(crate) fn build_committed_context_usage_event(
+    store: &Store,
+    conv_id: &str,
+    run_id: &str,
+    rev: i64,
+    turn_usage: &nola_types::TokenUsage,
+) -> Value {
+    let mut event = crate::daemon::context::build_context_usage_json(store, conv_id, rev);
+    let used_tokens = event["used_tokens"].as_u64().unwrap_or(0);
+    let cached_input = event["cache_read_tokens"]
+        .as_u64()
+        .unwrap_or(turn_usage.cache_read_tokens);
+    let cache_write = event["cache_write_tokens"]
+        .as_u64()
+        .unwrap_or(turn_usage.cache_write_tokens);
+    let usage_reported = event["usage_reported"]
+        .as_bool()
+        .unwrap_or(turn_usage.usage_reported);
+    if let Some(obj) = event.as_object_mut() {
+        obj.insert("type".into(), json!("context_usage"));
+        obj.insert("detail".into(), json!("context_usage_committed"));
+        obj.insert("session_id".into(), json!(conv_id));
+        obj.insert("canonical_run_id".into(), json!(run_id));
+        obj.insert("context_used_tokens".into(), json!(used_tokens));
+        obj.insert("cached_input_tokens".into(), json!(cached_input));
+        obj.insert("cached_input_tokens_reported".into(), json!(usage_reported));
+        obj.insert("cache_write_input_tokens".into(), json!(cache_write));
+        obj.insert(
+            "cache_write_input_tokens_reported".into(),
+            json!(usage_reported),
+        );
+    }
+    event
+}
+
+#[cfg(test)]
+mod committed_context_usage_tests {
+    use super::*;
+
+    #[test]
+    fn committed_context_usage_event_contains_mac_and_status_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("run-turn-ctx.db")).unwrap();
+        let conv_id = "conv-committed-usage";
+        let turn_usage = nola_types::TokenUsage {
+            input_tokens: 10_000,
+            output_tokens: 1_500,
+            cache_read_tokens: 7_500,
+            cache_write_tokens: 500,
+            reasoning_tokens: 0,
+            usage_reported: true,
+        };
+        store
+            .set_kv(
+                &format!("session_state:{conv_id}"),
+                &json!({
+                    "history": [{"role": "user", "content": "hi"}],
+                    "usage": turn_usage,
+                }),
+            )
+            .unwrap();
+
+        let ev = build_committed_context_usage_event(&store, conv_id, "run-42", 7, &turn_usage);
+        assert_eq!(ev["type"], "context_usage");
+        assert_eq!(ev["detail"], "context_usage_committed");
+        assert_eq!(ev["session_id"], conv_id);
+        assert_eq!(ev["canonical_run_id"], "run-42");
+        assert_eq!(ev["context_used_tokens"], ev["used_tokens"]);
+        assert!(ev["context_window_tokens"].as_u64().unwrap() > 0);
+        assert!(ev["prompt_token_limit"].as_u64().unwrap() > 0);
+        assert!(
+            ev["prompt_token_limit"].as_u64().unwrap()
+                <= ev["context_window_tokens"].as_u64().unwrap()
+        );
+        assert_eq!(ev["cached_input_tokens"], 7_500);
+        assert_eq!(ev["cached_input_tokens_reported"], true);
+        assert_eq!(ev["cache_write_input_tokens"], 500);
+        assert_eq!(ev["cache_write_input_tokens_reported"], true);
+        assert!(ev["usage"].is_object());
+        assert!(ev["cache_hit_rate"].as_f64().unwrap() > 0.0);
+    }
 }

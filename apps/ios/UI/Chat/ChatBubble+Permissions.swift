@@ -24,6 +24,7 @@ struct HostPermissionDecisionCard: View {
     @State private var permissionInstruction = ""
     @State private var showDetails = false
     @State private var showGuidance = false
+    @State private var copiedTarget = false
 
     var body: some View {
         permissionDecisionCard(request)
@@ -34,6 +35,7 @@ struct HostPermissionDecisionCard: View {
                 permissionInstruction = ""
                 showDetails = false
                 showGuidance = false
+                copiedTarget = false
             }
     }
 
@@ -41,14 +43,17 @@ struct HostPermissionDecisionCard: View {
         let isMcp = request.originKind == "mcp"
         let isHost = request.hostId?.isEmpty == false || request.nonce?.isEmpty == false
         let toolLower = request.toolName.lowercased()
-        let msgLower = permissionMessage(for: request).lowercased()
+        let rawReasonLower = (request.message.isEmpty ? request.reason : request.message).lowercased()
         let isHighRisk = toolLower == "delete_file"
             || toolLower == "messaging_manage"
-            || msgLower.contains("sensitive")
-            || msgLower.contains("credential")
-            || msgLower.contains("secret")
-            || msgLower.contains(".env")
-            || msgLower.contains("outbound")
+            || rawReasonLower.contains("sensitive")
+            || rawReasonLower.contains("credential")
+            || rawReasonLower.contains("secret")
+            || rawReasonLower.contains(".env")
+            || rawReasonLower.contains("outbound")
+            || rawReasonLower.contains("dangerous shell")
+            || rawReasonLower.contains("destructive git")
+            || rawReasonLower.contains("protected workspace metadata")
         let tint = isHighRisk ? DesignTokens.dangerColor : DesignTokens.warningColor
         let locationLabel: String = isMcp
             ? String(localized: "mcp.permission.http_server")
@@ -66,7 +71,7 @@ struct HostPermissionDecisionCard: View {
         }()
 
         return VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(tint)
@@ -79,7 +84,17 @@ struct HostPermissionDecisionCard: View {
                     .foregroundStyle(DesignTokens.contentColor)
                     .lineLimit(1)
 
-                Spacer(minLength: 6)
+                if isHighRisk {
+                    Text(NSLocalizedString("chat.permission.high_risk", value: "High Risk", comment: "High risk permission badge"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DesignTokens.dangerColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(DesignTokens.dangerColor.opacity(0.14), in: Capsule())
+                        .accessibilityIdentifier("chat.permission.high_risk_badge")
+                }
+
+                Spacer(minLength: 4)
 
                 Text(locationLabel)
                     .font(.caption2.weight(.medium))
@@ -93,23 +108,53 @@ struct HostPermissionDecisionCard: View {
                 Text(String(localized: "host.permission.review_missing")).foregroundStyle(.secondary)
             }
             if let targetPreview {
-                HStack(alignment: .top, spacing: 6) {
-                    Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
-                        .font(.caption.monospaced().weight(.medium))
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                    Text(targetPreview)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ZStack(alignment: .topTrailing) {
+                    ScrollView {
+                        HStack(alignment: .top, spacing: 6) {
+                            Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
+                                .font(.caption.monospaced().weight(.medium))
+                                .foregroundStyle(isHighRisk ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
+                            Text(targetPreview)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.trailing, 30)
+                    }
+                    .frame(maxHeight: 112)
+                    .scrollBounceBehavior(.basedOnSize)
+
+                    Button {
+                        UIPasteboard.general.string = targetPreview
+                        NolaHaptics.selection()
+                        copiedTarget = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedTarget = false
+                        }
+                    } label: {
+                        Image(systemName: copiedTarget ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(copiedTarget ? DesignTokens.successColor : DesignTokens.secondaryContentColor)
+                            .frame(width: 24, height: 24)
+                            .background(DesignTokens.surfaceColor.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        copiedTarget
+                            ? NSLocalizedString("chat.permission.copied", value: "Copied", comment: "Copied target preview")
+                            : NSLocalizedString("chat.permission.copy", value: "Copy", comment: "Copy target preview")
+                    )
+                    .accessibilityIdentifier("chat.permission.copy_target")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(DesignTokens.borderColor, lineWidth: 0.75)
+                        .stroke(isHighRisk ? DesignTokens.dangerColor.opacity(0.26) : DesignTokens.borderColor, lineWidth: 0.75)
                 )
             }
 
@@ -185,6 +230,39 @@ struct HostPermissionDecisionCard: View {
                 if showAllowConv {
                     Button {
                         NolaHaptics.success()
+                        onPermissionDecision(request.id, .allowConversation)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.shield")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Text(NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.contentColor)
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(DesignTokens.choiceFillColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.nolaTactileControl)
+                    .disabled(!request.canApprove)
+                    .accessibilityIdentifier("chat.permission.allow_conversation")
+
+                    Button {
+                        NolaHaptics.success()
                         onPermissionDecision(request.id, .allowAlways)
                     } label: {
                         HStack(spacing: 10) {
@@ -202,7 +280,7 @@ struct HostPermissionDecisionCard: View {
                                 .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 11)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -217,39 +295,6 @@ struct HostPermissionDecisionCard: View {
                     .buttonStyle(.nolaTactileControl)
                     .disabled(!request.canApprove)
                     .accessibilityIdentifier("chat.permission.allow_always")
-
-                    Button {
-                        NolaHaptics.success()
-                        onPermissionDecision(request.id, .allowConversation)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.shield")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                            Text(NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DesignTokens.contentColor)
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(DesignTokens.choiceFillColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.nolaTactileControl)
-                    .disabled(!request.canApprove)
-                    .accessibilityIdentifier("chat.permission.allow_conversation")
                 }
 
                 Button(role: .cancel) {
@@ -485,8 +530,13 @@ struct HostPermissionDecisionCard: View {
     }
 
     private func permissionMessage(for request: HostAgentPermissionRequest) -> String {
-        [
-            HostAgentToolEvent.redactSensitiveContent(request.message.isEmpty ? request.reason : request.message),
+        let rawReason = HostAgentToolEvent.redactSensitiveContent(request.message.isEmpty ? request.reason : request.message)
+        let localizedReason = IOSPermissionReasonLocalizer.localized(
+            rawReason,
+            fallbackTool: localizedHostToolDisplayName(request.toolName)
+        )
+        return [
+            localizedReason,
             (request.permissionInstructions ?? []).isEmpty ? nil :
                 NSLocalizedString("chat.permission.guidance", value: "Guidance recorded. Tool arguments are unchanged; explicit approval is still required.", comment: "Permission guidance is not authorization") + "\n" + (request.permissionInstructions ?? []).map(\.instruction).joined(separator: "\n"),
         ]
@@ -495,5 +545,139 @@ struct HostPermissionDecisionCard: View {
             .joined(separator: "\n\n")
     }
 
+}
+
+nonisolated enum IOSPermissionReasonLocalizer {
+    private static func localizedString(_ key: String, fallback: String, bundle: Bundle) -> String {
+        let value = bundle.localizedString(forKey: key, value: fallback, table: nil)
+        return value == key ? fallback : value
+    }
+
+    private static func format(_ key: String, fallback: String, _ arg: String, bundle: Bundle) -> String {
+        let template = localizedString(key, fallback: fallback, bundle: bundle)
+        return String(format: template, arg)
+    }
+
+    private static func localizedTool(_ rawTool: String, fallback: String, bundle: Bundle) -> String {
+        let trimmed = rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallback }
+        if bundle == .main {
+            return localizedHostToolDisplayName(trimmed)
+        }
+        return trimmed
+    }
+
+    static func localized(_ rawReason: String, fallbackTool: String, bundle: Bundle = .main) -> String {
+        let raw = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "" }
+        let lower = raw.lowercased()
+
+        if lower == "computer control requires approval"
+            || lower == "workspace_auto profile requires approval for desktop control via computer" {
+            return localizedString(
+                "policy.reason.computer_control",
+                fallback: "Desktop control requires your explicit approval.",
+                bundle: bundle
+            )
+        }
+        if lower == "workspace_auto profile requires approval for delete_file" {
+            return localizedString(
+                "policy.reason.delete_file",
+                fallback: "Deleting files requires your explicit approval.",
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("cautious profile requires approval to overwrite existing file via ") {
+            let tool = String(raw.dropFirst("cautious profile requires approval to overwrite existing file via ".count))
+            return format(
+                "policy.reason.cautious_overwrite",
+                fallback: "Cautious mode requires your approval to overwrite an existing file via %@.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("cautious profile requires approval for ") {
+            let tool = String(raw.dropFirst("cautious profile requires approval for ".count))
+            return format(
+                "policy.reason.cautious_tool",
+                fallback: "Cautious mode requires your approval before running %@.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("approval required for ") {
+            let tool = String(raw.dropFirst("approval required for ".count))
+            return format(
+                "policy.reason.cautious_tool",
+                fallback: "Cautious mode requires your approval before running %@.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for ") && lower.hasSuffix(" outside workspace") {
+            let inner = String(raw.dropFirst("workspace_auto profile requires approval for ".count).dropLast(" outside workspace".count))
+            return format(
+                "policy.reason.outside_workspace",
+                fallback: "Running %@ outside the current workspace requires your approval.",
+                localizedTool(inner, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for mutating mcp tool ") {
+            let tool = String(raw.dropFirst("workspace_auto profile requires approval for mutating mcp tool ".count))
+            return format(
+                "policy.reason.mutating_mcp",
+                fallback: "Running the external MCP tool %@ requires your approval.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for network tool ") {
+            let tool = String(raw.dropFirst("workspace_auto profile requires approval for network tool ".count))
+            return format(
+                "policy.reason.network_tool",
+                fallback: "Network access via %@ requires your approval.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for destructive git action '") && raw.hasSuffix("'") {
+            let action = String(raw.dropFirst("workspace_auto profile requires approval for destructive git action '".count).dropLast())
+            return format(
+                "policy.reason.destructive_git",
+                fallback: "Destructive Git action (%@) requires your approval.",
+                action,
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("workspace_auto profile requires approval for ") {
+            let tool = String(raw.dropFirst("workspace_auto profile requires approval for ".count))
+            return format(
+                "policy.reason.cautious_tool",
+                fallback: "Cautious mode requires your approval before running %@.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("dangerous shell command (") && lower.hasSuffix(") requires approval") {
+            let detail = String(raw.dropFirst("dangerous shell command (".count).dropLast(") requires approval".count))
+            return format(
+                "policy.reason.dangerous_shell",
+                fallback: "Potentially dangerous shell command (%@) requires your approval.",
+                detail,
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("modifying protected workspace metadata '") && lower.hasSuffix("' requires approval") {
+            let detail = String(raw.dropFirst("modifying protected workspace metadata '".count).dropLast("' requires approval".count))
+            return format(
+                "policy.reason.protected_metadata",
+                fallback: "Modifying protected workspace metadata (%@) requires your approval.",
+                detail,
+                bundle: bundle
+            )
+        }
+        return raw
+    }
 }
 

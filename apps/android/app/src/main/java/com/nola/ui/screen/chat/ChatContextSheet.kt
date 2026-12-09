@@ -7,8 +7,16 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
@@ -513,41 +521,11 @@ fun ChatContextScreen(
                 if (contextUsage != null) {
                     NolaSectionTitle(title = stringResource(R.string.chat_context_usage_section))
                     NolaCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "${contextUsage.usagePercent.toInt().coerceIn(0, 100)}%",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (contextUsage.usagePercent >= 80) NolaColors.warning else NolaColors.primary
-                            )
-                            Text(
-                                "${contextUsage.totalTokens} / ${contextUsage.maxTokens}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.height(NolaSpacing.sm))
+                        ContextStructureDonutSection(contextUsage = contextUsage)
 
-                        // Progress bar
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(10.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth((contextUsage.usagePercent / 100f).coerceIn(0f, 1f))
-                                    .height(10.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(
-                                        if (contextUsage.usagePercent >= 80) NolaColors.warning
-                                        else NolaColors.primary
-                                    )
-                            )
-                        }
+                        Spacer(Modifier.height(NolaSpacing.md))
+
+                        PromptCacheHitRateBanner(contextUsage = contextUsage)
 
                         Spacer(Modifier.height(NolaSpacing.md))
 
@@ -559,11 +537,6 @@ fun ChatContextScreen(
                             Text(stringResource(R.string.chat_cache_request_identity, request),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(stringResource(R.string.chat_cache_conversation_rate) + ": " +
-                            (contextUsage.cacheHitRateBps?.let { java.text.NumberFormat.getPercentInstance().apply {
-                                minimumFractionDigits = 1; maximumFractionDigits = 1
-                            }.format(it / 10_000.0) } ?: stringResource(R.string.chat_cache_unknown)),
-                            style = MaterialTheme.typography.bodySmall)
                         contextUsage.cacheReportedRequests?.let { reported ->
                             Text(stringResource(R.string.chat_cache_coverage, reported, contextUsage.cacheUnreportedRequests ?: 0L),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1443,4 +1416,253 @@ internal fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteAr
         remaining -= read
     }
     return out.toByteArray()
+}
+
+internal data class ContextDonutBreakdown(
+    val systemTokens: Int,
+    val toolsTokens: Int,
+    val memoryTokens: Int,
+    val historyTokens: Int,
+    val remainingTokens: Int,
+    val denominatorTokens: Int,
+)
+
+internal fun computeContextDonutBreakdown(usage: ContextUsage): ContextDonutBreakdown {
+    val b = usage.breakdown
+    val rawSystem = (b.scaffold + b.userPreferences).coerceAtLeast(0)
+    val rawTools = (b.mcpTools + b.uploadedSkills + b.dataSources).coerceAtLeast(0)
+    val rawMemory = (b.sessionMemory + b.longTermMemory + b.uploadedDocuments).coerceAtLeast(0)
+    val rawHistory = b.messages.coerceAtLeast(0)
+    val breakdownSum = rawSystem + rawTools + rawMemory + rawHistory
+    val historyTokens = if (breakdownSum == 0 && usage.totalTokens > 0) usage.totalTokens else rawHistory
+    val usedTotal = maxOf(usage.totalTokens, rawSystem + rawTools + rawMemory + historyTokens)
+    val denominator = maxOf(usage.maxTokens, usedTotal, 1)
+    val remaining = (usage.maxTokens - usedTotal).coerceAtLeast(0)
+    return ContextDonutBreakdown(
+        systemTokens = rawSystem,
+        toolsTokens = rawTools,
+        memoryTokens = rawMemory,
+        historyTokens = historyTokens,
+        remainingTokens = remaining,
+        denominatorTokens = denominator,
+    )
+}
+
+internal fun compactContextTokenCount(tokens: Int): String {
+    val safe = tokens.coerceAtLeast(0)
+    return when {
+        safe >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", safe / 1_000_000.0)
+        safe >= 10_000 -> "${safe / 1_000}k"
+        safe >= 1_000 -> String.format(java.util.Locale.US, "%.1fk", safe / 1_000.0)
+        else -> safe.toString()
+    }
+}
+
+internal fun resolvePromptCacheHitRatePercent(usage: ContextUsage): Double? {
+    val cached = usage.cachedInputTokens
+    val input = usage.totalTokens
+    usage.cacheHitRateBps?.let { bps ->
+        val reported = usage.cacheReportedRequests
+        val hasReported = reported == null || reported > 0L
+        val isUnreportedZero = bps <= 0 && (!hasReported || ((cached == null || cached <= 0) && input <= 0))
+        if (!isUnreportedZero) {
+            return (bps / 100.0).coerceIn(0.0, 100.0)
+        }
+    }
+    val cacheRead = cached ?: return null
+    if (cacheRead <= 0 && input <= 0) return null
+    if (input <= 0) return null
+    return ((cacheRead.coerceAtLeast(0).toDouble() / input.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+}
+
+private val ContextSegmentSystemColor = Color(0xFF6366F1)
+private val ContextSegmentToolsColor = Color(0xFF0EA5E9)
+private val ContextSegmentMemoryColor = Color(0xFF10B981)
+private val ContextSegmentHistoryColor = Color(0xFFF59E0B)
+
+@Composable
+private fun ContextStructureDonutSection(contextUsage: ContextUsage) {
+    val breakdown = remember(contextUsage) { computeContextDonutBreakdown(contextUsage) }
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val usagePercentInt = contextUsage.usagePercent.toInt().coerceIn(0, 100)
+    val segments = listOf(
+        Triple(stringResource(R.string.context_segment_system), breakdown.systemTokens, ContextSegmentSystemColor),
+        Triple(stringResource(R.string.context_segment_tools), breakdown.toolsTokens, ContextSegmentToolsColor),
+        Triple(stringResource(R.string.context_segment_memory), breakdown.memoryTokens, ContextSegmentMemoryColor),
+        Triple(stringResource(R.string.context_segment_history), breakdown.historyTokens, ContextSegmentHistoryColor),
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+    ) {
+        Box(
+            modifier = Modifier.size(144.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                val strokeWidth = 14.dp.toPx()
+                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
+                val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+
+                // Subtle full-circle Remaining track
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = stroke,
+                )
+
+                val denom = breakdown.denominatorTokens.toFloat().coerceAtLeast(1f)
+                val activeSegments = segments.filter { it.second > 0 }
+                val gapDegrees = if (activeSegments.size > 1) 4f else 0f
+                var startAngle = -90f
+                activeSegments.forEach { (_, count, color) ->
+                    val rawSweep = (count.toFloat() / denom) * 360f
+                    val sweep = (rawSweep - gapDegrees).coerceAtLeast(if (rawSweep > 0f) 2f else 0f)
+                    drawArc(
+                        color = color,
+                        startAngle = startAngle,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = stroke,
+                    )
+                    startAngle += rawSweep
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "$usagePercentInt%",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (usagePercentInt >= 80) NolaColors.warning else MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${compactContextTokenCount(contextUsage.totalTokens)} / ${compactContextTokenCount(contextUsage.maxTokens)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Compact 2-column colored legend (System, Tools, Memory, History, Remaining)
+        val legendItems = segments + Triple(
+            stringResource(R.string.context_segment_remaining),
+            breakdown.remainingTokens,
+            trackColor,
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            legendItems.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                ) {
+                    pair.forEach { (label, count, color) ->
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(color),
+                            )
+                            Text(
+                                text = label,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = compactContextTokenCount(count),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    repeat(2 - pair.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PromptCacheHitRateBanner(contextUsage: ContextUsage) {
+    val hitRatePercent = remember(contextUsage) { resolvePromptCacheHitRatePercent(contextUsage) }
+    val accentColor = when {
+        hitRatePercent == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        hitRatePercent >= 60.0 -> NolaColors.success
+        hitRatePercent >= 25.0 -> NolaColors.warning
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val rateLabel = hitRatePercent?.let {
+        String.format(java.util.Locale.getDefault(), "%.1f%%", it)
+    } ?: "—"
+    val detailLabel = when {
+        contextUsage.cachedInputTokens != null && contextUsage.totalTokens > 0 -> stringResource(
+            R.string.chat_cache_hit_ratio_format,
+            compactContextTokenCount(contextUsage.cachedInputTokens),
+            compactContextTokenCount(contextUsage.totalTokens),
+        )
+        hitRatePercent != null -> stringResource(R.string.chat_cache_conversation_rate)
+        else -> stringResource(R.string.chat_cache_no_data)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(accentColor.copy(alpha = 0.10f))
+            .border(0.75.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.chat_cache_hit_rate_title),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = detailLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = rateLabel,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = accentColor,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(accentColor.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
 }

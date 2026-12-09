@@ -33,6 +33,7 @@ pub(crate) struct LiveJournalPublisher {
     next_ordinal: u64,
     text_seq: u64,
     reasoning_seq: u64,
+    compaction_seq: u64,
     active_text_part: Option<(String, u64, String)>,
     active_reasoning_part: Option<(String, u64, String)>,
     last_published_text_part_id: Option<String>,
@@ -63,6 +64,7 @@ impl LiveJournalPublisher {
             next_ordinal: starting_ordinal,
             text_seq: 0,
             reasoning_seq: 0,
+            compaction_seq: 0,
             active_text_part: None,
             active_reasoning_part: None,
             last_published_text_part_id: None,
@@ -492,9 +494,105 @@ impl LiveJournalPublisher {
                     }
                 }
             }
+            AgentEvent::Compacted {
+                tokens_before,
+                tokens_after,
+                ..
+            } => {
+                frames.push(self.record_compaction(store, *tokens_before, *tokens_after));
+            }
             _ => {}
         }
         frames
+    }
+
+    /// Commit a completed tool-like process entry recording context compaction
+    /// into the live execution journal so compaction is visible in the timeline.
+    pub(crate) fn record_compaction(
+        &mut self,
+        store: &Store,
+        tokens_before: usize,
+        tokens_after: usize,
+    ) -> Value {
+        if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
+            let _ = publish_journal_part(
+                store,
+                &mut self.run_state,
+                &t_pid,
+                t_ord,
+                "text",
+                json!({"visibility": "public", "is_final": true}),
+                &[("markdown", t_text)],
+            );
+            self.last_published_text_part_id = Some(t_pid);
+        }
+        if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
+            let _ = publish_journal_part(
+                store,
+                &mut self.run_state,
+                &r_pid,
+                r_ord,
+                "reasoning",
+                json!({
+                    "state": "completed",
+                    "title": {"kind": "inline", "value": "Thinking"}
+                }),
+                &[("reasoning_summary", r_text)],
+            );
+        }
+        let ord = self.alloc_ordinal();
+        self.compaction_seq += 1;
+        let call_id = format!("compaction:{}", self.compaction_seq);
+        let summary = format!("{tokens_before} -> {tokens_after} tokens");
+        let input_body = json!({
+            "protocol_version": 1,
+            "value": {
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after
+            }
+        })
+        .to_string();
+        let output_body = json!({
+            "protocol_version": 1,
+            "value": {
+                "summary": summary,
+                "is_error": false,
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after
+            }
+        })
+        .to_string();
+        let artifacts_body = json!({"protocol_version": 1, "artifacts": []}).to_string();
+        let mut tool_data = json!({
+            "tool_call_id": call_id,
+            "capability_id": "context.compacted",
+            "state": "completed",
+            "execution_source": {"kind": "model"},
+            "title": {"kind": "inline", "value": "context.compacted"},
+            "summary": {"kind": "inline", "value": summary},
+            "origin": {"kind": "builtin"},
+            "artifacts": "tool_artifacts",
+            "affected_resources": {"kind": "inline", "value": []}
+        });
+        let tool_meta = nola_types::tool_presentation_meta("context.compacted");
+        tool_data["display_category"] =
+            json!({"kind": "inline", "value": tool_meta.display_category});
+        tool_data["is_plumbing"] = json!({"kind": "inline", "value": tool_meta.is_plumbing});
+        let cursor = publish_journal_part(
+            store,
+            &mut self.run_state,
+            &format!("tool:{call_id}"),
+            ord,
+            "tool",
+            tool_data,
+            &[
+                ("tool_input", input_body),
+                ("tool_output", output_body),
+                ("tool_output_text", summary),
+                ("tool_artifacts", artifacts_body),
+            ],
+        );
+        self.committed_frame(cursor)
     }
 
     /// Finalize any open reasoning/text parts, publish deliverable attachments
@@ -1017,5 +1115,59 @@ mod tests {
             publisher.last_published_text_part_id.as_deref(),
             Some("asst-throttle:text")
         );
+    }
+
+    #[test]
+    fn record_compaction_and_compacted_event_commit_tool_journal_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("journal-compact.db")).unwrap();
+        let run = json!({
+            "conversation_id": "conv-compact",
+            "session_id": "conv-compact",
+            "run_id": "run-compact",
+            "assistant_message_id": "asst-compact",
+            "journal_identity": {
+                "source_store_epoch": "epoch-1",
+                "conversation_id": "conv-compact",
+                "run_id": "run-compact",
+                "assistant_message_id": "asst-compact"
+            }
+        });
+        let mut publisher = LiveJournalPublisher::new(run, "host-1".to_string(), 1, None);
+
+        let frames = publisher.on_agent_event(
+            &store,
+            &AgentEvent::Compacted {
+                tokens_before: 180_000,
+                tokens_after: 42_000,
+                micro_tools: 3,
+                summary_messages: 12,
+            },
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["type"], "assistant_journal_committed_v1");
+
+        let part: Value = store
+            .get_module_record(
+                "assistant_journal_part",
+                "conv-compact:run-compact:tool:compaction:1",
+            )
+            .unwrap()
+            .expect("compaction tool part should be persisted in live journal");
+        assert_eq!(part["metadata"]["kind"], "tool");
+        assert_eq!(
+            part["metadata"]["data"]["capability_id"],
+            "context.compacted"
+        );
+        assert_eq!(part["metadata"]["data"]["state"], "completed");
+        assert_eq!(
+            part["metadata"]["data"]["title"]["value"],
+            "context.compacted"
+        );
+        assert_eq!(
+            part["metadata"]["data"]["summary"]["value"],
+            "180000 -> 42000 tokens"
+        );
+        assert_eq!(part["metadata"]["data"]["execution_source"]["kind"], "model");
     }
 }

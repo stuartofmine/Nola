@@ -18,6 +18,7 @@ const REVOKE: &str = "https://auth.openai.com/api/accounts/oauth/revoke";
 const JWKS: &str = "https://auth.openai.com/.well-known/jwks.json";
 const ISSUER: &str = "https://auth.openai.com";
 pub(crate) const RESOURCE: &str = "https://api.openai.com/v1";
+const SIWC_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex";
 pub(crate) const SOURCE_PREFIX: &str = "chatgpt-plan:";
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
@@ -70,6 +71,173 @@ fn account_lock(store: &Store) -> Result<std::fs::File> {
     file.try_lock().map_err(|_| "chatgpt_plan_busy")?;
     Ok(file)
 }
+#[derive(Clone, Debug)]
+pub(crate) struct BridgedPlanAccountSummary {
+    pub account_id: String,
+    pub label: String,
+    pub models: Vec<(String, String)>,
+}
+
+struct BridgedSiwcAccount {
+    source: String,
+    label: String,
+    access: String,
+    models: Vec<CatalogModel>,
+}
+
+fn parse_siwc_catalog_models(arr: &[Value]) -> Vec<CatalogModel> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(slug) = item
+            .get("model_id")
+            .or_else(|| item.get("slug"))
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| model_slug(s))
+        else {
+            continue;
+        };
+        if !seen.insert(slug.to_string()) {
+            continue;
+        }
+        let display_name = item
+            .get("display_name")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .unwrap_or(slug);
+        out.push(CatalogModel {
+            slug: slug.to_string(),
+            display_name: display_name.to_string(),
+        });
+        if out.len() >= 128 {
+            break;
+        }
+    }
+    out
+}
+
+/// Non-destructive read-through from `cli::model_siwc` (KV `siwc_account` / `model_account` +
+/// main vault `siwc_access_token`) when the side-vault `.chatgpt-plan.json` has no active account.
+/// Raw tokens stay in memory only and are never copied into `.chatgpt-plan.json` or JSON projections.
+fn read_siwc_fallback(store: &Store) -> Option<BridgedSiwcAccount> {
+    let vault_path = crate::config::resolve_vault_path_for_store(store);
+    if !vault_path.is_file() {
+        return None;
+    }
+    let siwc_kv = store.get_kv("siwc_account").ok().flatten();
+    if let Some(ref kv) = siwc_kv {
+        if kv.get("authenticated").and_then(Value::as_bool) == Some(false) {
+            return None;
+        }
+    }
+    let meta = siwc_kv.filter(|v| v.is_object()).or_else(|| {
+        store
+            .list_module_records::<Value>("model_account")
+            .ok()?
+            .into_iter()
+            .find(|rec| {
+                rec.get("source").and_then(Value::as_str) == Some("nola_chatgpt")
+                    && rec.get("state").and_then(Value::as_str) == Some("ready")
+            })
+    });
+    let account_id = meta
+        .as_ref()
+        .and_then(|m| {
+            m.get("account_id")
+                .or_else(|| m.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("siwc-default")
+        .to_string();
+    let main_vault = Vault::open(vault_path).ok()?;
+    let access = main_vault
+        .get_secret(&format!("siwc_access_token:{account_id}"))
+        .ok()
+        .flatten()
+        .or_else(|| main_vault.get_secret("siwc_access_token").ok().flatten())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let label = meta
+        .as_ref()
+        .and_then(|m| {
+            m.get("email")
+                .or_else(|| m.get("display_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+        })
+        .unwrap_or("ChatGPT")
+        .to_string();
+    let source = format!(
+        "{SOURCE_PREFIX}{}",
+        hex::encode(Sha256::digest(format!("siwc\0{account_id}").as_bytes()))
+    );
+    let models = store
+        .get_kv(&format!("siwc_connection:{account_id}"))
+        .ok()
+        .flatten()
+        .and_then(|snap| {
+            snap.pointer("/document/catalog/models")
+                .and_then(Value::as_array)
+                .map(|arr| parse_siwc_catalog_models(arr))
+        })
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            store
+                .get_module_record::<Value>("model_connection", &format!("siwc-{account_id}"))
+                .ok()
+                .flatten()
+                .and_then(|rec| {
+                    rec.pointer("/catalog/models")
+                        .and_then(Value::as_array)
+                        .map(|arr| parse_siwc_catalog_models(arr))
+                })
+                .filter(|m| !m.is_empty())
+        })
+        .unwrap_or_else(|| {
+            let snap = crate::cli::model_siwc::siwc_default_connection_snapshot(&account_id, 1);
+            snap.pointer("/document/catalog/models")
+                .and_then(Value::as_array)
+                .map(|arr| parse_siwc_catalog_models(arr))
+                .unwrap_or_default()
+        });
+    Some(BridgedSiwcAccount {
+        source,
+        label,
+        access,
+        models,
+    })
+}
+
+/// Non-destructive, token-free summary of an active `.chatgpt-plan.json` account
+/// for read-through by `cli::model_siwc` status & model discovery.
+pub(crate) fn read_bridged_account_summary(store: &Store) -> Option<BridgedPlanAccountSummary> {
+    let account = read_if_present(store).ok()?;
+    if !account.plan_enabled() {
+        return None;
+    }
+    let label = if account.label.trim().is_empty() {
+        "ChatGPT".to_string()
+    } else {
+        account.label.clone()
+    };
+    Some(BridgedPlanAccountSummary {
+        account_id: account.source(),
+        label,
+        models: account
+            .models
+            .iter()
+            .map(|m| (m.slug.clone(), m.display_name.clone()))
+            .collect(),
+    })
+}
+
 fn read_if_present(store: &Store) -> Result<Account> {
     if plan_vault_path(store).is_file() {
         read(&vault(store)?)
@@ -344,6 +512,17 @@ fn status(store: &Store) -> Result<Value> {
     let path = plan_vault_path(store);
     let a = ATTEMPT.lock().map_err(|_| "session_unavailable")?;
     let a = a.as_ref().filter(|a| a.vault_path == path);
+    if !a.is_some_and(|a| a.pending) && !account.plan_enabled() && !account.signed_in() {
+        if let Some(siwc) = read_siwc_fallback(store) {
+            return Ok(json!({
+                "state": "connected",
+                "attemptId": Value::Null,
+                "error": a.and_then(|a| a.error),
+                "account": siwc.label,
+                "models": siwc.models.iter().map(|m| json!({"id": profile_id(&siwc.source, &m.slug), "name": m.display_name})).collect::<Vec<_>>()
+            }));
+        }
+    }
     let state = if a.is_some_and(|a| a.pending) { "pending" }
         else if account.plan_enabled() { "connected" }
         else if account.signed_in() && !account.label.is_empty() { "plan_disabled" }
@@ -405,17 +584,30 @@ pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) 
 }
 fn profile_id(source: &str, model: &str) -> String { format!("{source}/{model}") }
 pub(crate) fn add_profiles(store: &Store, payload: &mut Value) {
-    let Ok(account) = read_if_present(store) else { return; };
-    if !account.plan_enabled() { return; }
     let Some(profiles) = payload["profiles"].as_array_mut() else { return; };
-    let source = account.source();
-    for (index, model) in account.models.iter().enumerate() {
-        profiles.push(json!({
-            "id":profile_id(&source,&model.slug), "provider":"chatgpt-plan", "connectionId":source,
-            "displayName":format!("{} · ChatGPT", model.display_name),"modelName":model.slug,"revision":0,"enabled":true,
-            "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
-            "endpoint":{"id":source,"name":"ChatGPT","baseURL":RESOURCE,"wireProtocol":"responses","enabled":true,"order":999}
-        }));
+    if let Ok(account) = read_if_present(store) {
+        if account.plan_enabled() {
+            let source = account.source();
+            for (index, model) in account.models.iter().enumerate() {
+                profiles.push(json!({
+                    "id":profile_id(&source,&model.slug), "provider":"chatgpt-plan", "connectionId":source,
+                    "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
+                    "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
+                    "endpoint":{"id":source,"name":"ChatGPT","baseURL":RESOURCE,"wireProtocol":"responses","enabled":true,"order":999}
+                }));
+            }
+            return;
+        }
+    }
+    if let Some(siwc) = read_siwc_fallback(store) {
+        for (index, model) in siwc.models.iter().enumerate() {
+            profiles.push(json!({
+                "id":profile_id(&siwc.source,&model.slug), "provider":"chatgpt-plan", "connectionId":siwc.source,
+                "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
+                "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
+                "endpoint":{"id":siwc.source,"name":"ChatGPT","baseURL":SIWC_ENDPOINT,"wireProtocol":"siwc_responses","enabled":true,"order":999}
+            }));
+        }
     }
 }
 pub(crate) fn is_loopback_host(host: &str) -> bool {
@@ -427,19 +619,63 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
 pub(crate) fn is_plan_reference(s: &str) -> bool { s.starts_with(SOURCE_PREFIX) }
 pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
     let _guard = SESSION.lock().map_err(|_| "session_unavailable")?;
-    let _account = account_lock(store)?;
-    let vault = vault(store)?;
-    let mut account = read(&vault)?;
-    if !account.plan_enabled() || account.source() != source { return Err("chatgpt_plan_reauthorization_required"); }
-    let model = account.models.iter().find(|m| profile_id(source,&m.slug) == selection || m.slug == selection)
-        .map(|m| m.slug.clone()).ok_or("chatgpt_model_unavailable")?;
-    refresh(&vault, &mut account, &http()?)?;
-    Ok(ModelRouteConfig {
-        connection_id:source.to_owned(), endpoint:RESOURCE.into(), protocol:ModelProtocol::OpenAiResponses,
-        model, api_key:account.access, context_window:32768, compact_threshold_tokens:None,
-        max_output_tokens:None, temperature:None, top_p:None, top_k:None,
-        capabilities:ModelCapabilities::default(), reasoning_effort:None, prompt_cache_key:None,
-    })
+    if plan_vault_path(store).is_file() {
+        let _account = account_lock(store)?;
+        let vault = vault(store)?;
+        let mut account = read(&vault)?;
+        if account.plan_enabled() && account.source() == source {
+            let model = account.models.iter().find(|m| profile_id(source,&m.slug) == selection || m.slug == selection)
+                .map(|m| m.slug.clone()).ok_or("chatgpt_model_unavailable")?;
+            refresh(&vault, &mut account, &http()?)?;
+            let context_window = crate::model_catalog::resolve_model_context_window(
+                None,
+                RESOURCE,
+                &model,
+                false,
+            );
+            let cache_key = profile_id(source, &model);
+            let mut capabilities = ModelCapabilities::default();
+            capabilities.reasoning = true;
+            return Ok(ModelRouteConfig {
+                connection_id:source.to_owned(), endpoint:RESOURCE.into(), protocol:ModelProtocol::OpenAiResponses,
+                model, api_key:account.access, context_window, compact_threshold_tokens:None,
+                max_output_tokens:None, temperature:None, top_p:None, top_k:None,
+                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key),
+            });
+        }
+    }
+    if let Some(siwc) = read_siwc_fallback(store) {
+        if siwc.source == source && !siwc.access.is_empty() {
+            let model = siwc.models.iter().find(|m| profile_id(source, &m.slug) == selection || m.slug == selection)
+                .map(|m| m.slug.clone()).ok_or("chatgpt_model_unavailable")?;
+            let context_window = crate::model_catalog::resolve_model_context_window(
+                None,
+                SIWC_ENDPOINT,
+                &model,
+                false,
+            );
+            let cache_key = profile_id(source, &model);
+            let mut capabilities = ModelCapabilities::default();
+            capabilities.reasoning = true;
+            return Ok(ModelRouteConfig {
+                connection_id: source.to_owned(),
+                endpoint: SIWC_ENDPOINT.into(),
+                protocol: ModelProtocol::SiwcResponses,
+                model,
+                api_key: siwc.access,
+                context_window,
+                compact_threshold_tokens: None,
+                max_output_tokens: None,
+                temperature: None,
+                top_p: None,
+                top_k: None,
+                capabilities,
+                reasoning_effort: None,
+                prompt_cache_key: Some(cache_key),
+            });
+        }
+    }
+    Err("chatgpt_plan_reauthorization_required")
 }
 #[cfg(test)]
 mod tests {
@@ -465,6 +701,10 @@ mod tests {
         let mut output = json!({"profiles":[]});
         add_profiles(&store, &mut output);
         assert_eq!(output["profiles"][0]["endpoint"]["id"], source);
+        assert_eq!(
+            output["profiles"][0]["displayName"], "Fixture",
+            "chatgpt_plan profile displayName must not append redundant ' · ChatGPT' suffix"
+        );
         assert!(!output.to_string().contains("fixture-access-only"));
         assert!(!output.to_string().contains("fixture-refresh-only"));
         let selection = profile_id(&source, "gpt-fixture");
@@ -473,6 +713,20 @@ mod tests {
         let bound = route(&store, &source, &selection).unwrap();
         assert_eq!(bound.endpoint, RESOURCE);
         assert_eq!(bound.api_key, account.access);
+        assert!(
+            bound.context_window >= 128_000,
+            "chatgpt-plan route must not hardcode 32k window, got {}",
+            bound.context_window
+        );
+        assert!(bound.capabilities.reasoning, "chatgpt-plan route must enable reasoning");
+        assert!(
+            bound
+                .prompt_cache_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(SOURCE_PREFIX) && !k.is_empty()),
+            "chatgpt-plan route must set non-empty prompt_cache_key, got {:?}",
+            bound.prompt_cache_key
+        );
         assert!(is_loopback_host("127.0.0.1:1234"));
         assert!(!is_loopback_host("untrusted.example"));
         assert!(!is_loopback_host("untrusted.example@127.0.0.1"));
@@ -493,5 +747,116 @@ mod tests {
         assert!(callback_client(&p,"oaiapp_other").is_err());
         assert_eq!(callback_client(&p,"").unwrap(),"oaiapp_registered");
         assert!(!scope_granted(&json!({"scope":"openid profile"})));
+    }
+
+    #[test]
+    fn siwc_and_chatgpt_plan_bridge_read_through_without_token_leakage() {
+        // Direction A: SIWC signed in (KV + main vault), no `.chatgpt-plan.json` side-vault.
+        let dir_a = tempfile::tempdir().unwrap();
+        let store_a = Store::open(&dir_a.path().join("siwc.db")).unwrap();
+        let vault_path_a = dir_a.path().join("vault.json");
+        crate::config::bind_store_vault_path(&store_a, &vault_path_a).unwrap();
+        let main_vault_a = Vault::open(vault_path_a).unwrap();
+        let siwc_secret = "siwc-secret-access-token-xyz";
+        main_vault_a
+            .set_secret("siwc_access_token:acct-siwc-1", siwc_secret)
+            .unwrap();
+        store_a
+            .set_kv(
+                "siwc_account",
+                &json!({
+                    "account_id": "acct-siwc-1",
+                    "email": "siwc-user@example.com",
+                    "display_name": "siwc-user@example.com",
+                    "authenticated": true
+                }),
+            )
+            .unwrap();
+        store_a
+            .set_kv(
+                "siwc_connection:acct-siwc-1",
+                &json!({
+                    "revision": 1,
+                    "document": {
+                        "catalog": {
+                            "models": [
+                                {"model_id": "gpt-5.4-codex", "display_name": "GPT-5.4 Codex"}
+                            ]
+                        }
+                    }
+                }),
+            )
+            .unwrap();
+
+        let (code, status_json) = handle(&store_a, "status", &json!({}));
+        assert_eq!(code, 200);
+        assert_eq!(status_json["state"], "connected");
+        assert_eq!(status_json["account"], "siwc-user@example.com");
+        assert_eq!(status_json["models"].as_array().unwrap().len(), 1);
+        assert!(!status_json.to_string().contains(siwc_secret));
+        assert!(
+            !plan_vault_path(&store_a).exists(),
+            "read-through from SIWC must not create or copy tokens into .chatgpt-plan.json"
+        );
+
+        let mut profiles_payload = json!({"profiles": []});
+        add_profiles(&store_a, &mut profiles_payload);
+        let prof = &profiles_payload["profiles"][0];
+        assert_eq!(prof["modelName"], "gpt-5.4-codex");
+        assert_eq!(prof["endpoint"]["wireProtocol"], "siwc_responses");
+        assert!(!profiles_payload.to_string().contains(siwc_secret));
+
+        let source = prof["connectionId"].as_str().unwrap();
+        let selection = prof["id"].as_str().unwrap();
+        let routed = route(&store_a, source, selection).unwrap();
+        assert_eq!(routed.protocol, ModelProtocol::SiwcResponses);
+        assert_eq!(routed.endpoint, SIWC_ENDPOINT);
+        assert_eq!(routed.model, "gpt-5.4-codex");
+        assert_eq!(routed.api_key, siwc_secret);
+        assert!(!plan_vault_path(&store_a).exists());
+
+        // Direction B: `chatgpt_plan` signed in (`.chatgpt-plan.json`), no `siwc_account` or `siwc_access_token`.
+        let dir_b = tempfile::tempdir().unwrap();
+        let store_b = Store::open(&dir_b.path().join("plan.db")).unwrap();
+        let vault_path_b = dir_b.path().join("vault.json");
+        crate::config::bind_store_vault_path(&store_b, &vault_path_b).unwrap();
+        let plan_access = "plan-secret-access-token-abc";
+        let plan_refresh = "plan-secret-refresh-token-def";
+        let plan_account = Account {
+            client_id: "oaiapp_bridge".into(),
+            subject: "sub-bridge-1".into(),
+            label: "plan-user@example.com".into(),
+            access: plan_access.into(),
+            refresh: plan_refresh.into(),
+            expires_at: now() + 3600,
+            models: vec![CatalogModel {
+                slug: "gpt-5.4".into(),
+                display_name: "GPT-5.4".into(),
+            }],
+        };
+        save(&vault(&store_b).unwrap(), &plan_account).unwrap();
+        let main_vault_b = Vault::open(vault_path_b).unwrap();
+
+        let siwc_status = crate::cli::model_siwc::query_siwc_status(&store_b, &main_vault_b);
+        assert_eq!(siwc_status["status"], "connected");
+        assert_eq!(siwc_status["authenticated"], true);
+        assert_eq!(siwc_status["account"]["email"], "plan-user@example.com");
+        assert_eq!(siwc_status["account"]["source"], "chatgpt_plan");
+        assert!(!siwc_status.to_string().contains(plan_access));
+        assert!(!siwc_status.to_string().contains(plan_refresh));
+
+        let summary = read_bridged_account_summary(&store_b).unwrap();
+        let conn_snap =
+            crate::cli::model_siwc::bridged_chatgpt_plan_connection_snapshot(&summary, 1);
+        assert_eq!(
+            conn_snap["document"]["catalog"]["models"][0]["model_id"],
+            "gpt-5.4"
+        );
+        assert!(!conn_snap.to_string().contains(plan_access));
+        assert!(!conn_snap.to_string().contains(plan_refresh));
+        assert!(
+            main_vault_b.get_secret("siwc_access_token").unwrap().is_none(),
+            "read-through from chatgpt_plan must not copy raw tokens into main vault"
+        );
     }
 }

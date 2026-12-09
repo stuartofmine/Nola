@@ -142,6 +142,7 @@ data class ChatUiState(
     val contextTokens: Int = 0,
     val contextMaxTokens: Int = 32000,
     val agentMode: Boolean = false,
+    val planMode: Boolean = false,
     val permissionMode: com.nola.core.AndroidAgentPermissionMode = com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto,
     val permissionSaving: Boolean = false,
     val permissionSaveFailed: Boolean = false,

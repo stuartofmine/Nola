@@ -560,6 +560,10 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
         if (cdp) cdp.close();
         nolaProc.kill('SIGKILL');
         chromeProc.kill('SIGKILL');
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        } catch {
+            // Chrome helper processes may still be flushing profile files briefly after SIGKILL.
+        }
     }
 });

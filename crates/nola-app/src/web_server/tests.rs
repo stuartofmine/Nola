@@ -6250,3 +6250,127 @@ fn local_model_selection_fails_closed_when_stopped_and_scopes_download_paths() {
     assert_eq!(entry.top_p, Some(0.85));
     assert_eq!(entry.top_k, Some(32));
 }
+
+#[test]
+fn web_memory_retrieval_defaults_and_agent_settings_stay_in_sync_with_security_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let suite = Arc::new(ModulesSuite::new(
+        store.clone(),
+        dir.path().to_path_buf(),
+        None,
+    ));
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let state = test_web_server_state(
+        dir.path(),
+        &store,
+        &suite,
+        "nola-host-policy-sync".into(),
+        "test-policy-sync-tok".into(),
+        port,
+        false,
+    );
+
+    let srv_stop = Arc::new(AtomicBool::new(false));
+    let srv_stop_bg = Arc::clone(&srv_stop);
+    let srv_handle = std::thread::spawn(move || {
+        std::thread::scope(|scope| {
+            while !srv_stop_bg.load(Ordering::Acquire) {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(25)) {
+                    let state = Arc::clone(&state);
+                    scope.spawn(move || handle_http_request(req, state));
+                }
+            }
+        });
+    });
+
+    let client = reqwest::blocking::Client::new();
+    let base = format!("http://127.0.0.1:{port}");
+
+    // 1. PUT /api/assistant/memory-default -> syncs assistant_memory_default, agent_settings.auto_recall_memory, and security_policy_v1
+    let r1 = client
+        .put(format!("{base}/api/assistant/memory-default"))
+        .header("Origin", &base)
+        .json(&json!({"enabled": false}))
+        .send()
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+    let settings1: Value = client
+        .get(format!("{base}/api/agent/settings"))
+        .header("Origin", &base)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(settings1["auto_recall_memory"], json!(false));
+    let sec1: Value = client
+        .get(format!("{base}/api/security/policy"))
+        .header("Origin", &base)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(sec1["data_boundary"]["auto_recall_memory_default"], json!(false));
+    assert!(store.get_kv(crate::security_policy::KV_SECURITY_POLICY).unwrap().is_some());
+
+    // 2. PUT /api/assistant/retrieval-default -> syncs assistant_retrieval_default and security_policy
+    let r2 = client
+        .put(format!("{base}/api/assistant/retrieval-default"))
+        .header("Origin", &base)
+        .json(&json!({"mode": "manual", "enabled": false}))
+        .send()
+        .unwrap();
+    assert_eq!(r2.status().as_u16(), 200);
+    let sec2: Value = client
+        .get(format!("{base}/api/security/policy"))
+        .header("Origin", &base)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(
+        sec2["data_boundary"]["retrieval_default"],
+        json!({"mode": "manual", "enabled": false})
+    );
+
+    // 3. POST /api/agent/settings -> syncs back to assistant_memory_default, assistant_retrieval_default, and security_policy
+    let r3 = client
+        .post(format!("{base}/api/agent/settings"))
+        .header("Origin", &base)
+        .json(&json!({
+            "auto_recall_memory": true,
+            "retrieval_enabled": true
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(r3.status().as_u16(), 200);
+    let mem_def: Value = client
+        .get(format!("{base}/api/assistant/memory-default"))
+        .header("Origin", &base)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(mem_def["enabled"], json!(true));
+    let ret_def: Value = client
+        .get(format!("{base}/api/assistant/retrieval-default"))
+        .header("Origin", &base)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(ret_def["enabled"], json!(true));
+    let sec3: Value = client
+        .get(format!("{base}/api/security/policy"))
+        .header("Origin", &base)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(sec3["data_boundary"]["auto_recall_memory_default"], json!(true));
+    assert_eq!(sec3["data_boundary"]["retrieval_default"], json!({"enabled": true}));
+
+    srv_stop.store(true, Ordering::Release);
+    srv_handle.join().unwrap();
+}

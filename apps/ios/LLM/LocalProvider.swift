@@ -240,10 +240,6 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
         }
         
         let inferenceDuration = Date().timeIntervalSince(inferenceStart)
-        Logger.shared.log("Generated response preview: \(response.prefix(200))...", level: .debug)
-        // Also log the full response at debug level to aid debugging of parsing issues
-        Logger.shared.log("Generated response (full): \(response)", level: .debug)
-        
         // Parse response
         let output = try parseResponse(response)
         
@@ -431,7 +427,6 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
         guard let jsonStart = cleanedResponse.firstIndex(of: "{"),
               let jsonEnd = cleanedResponse.lastIndex(of: "}") else {
             Logger.shared.log("No JSON found in response", level: .warn)
-            Logger.shared.log("Response was: \(response)", level: .debug)
             return ModelOutput.empty
         }
         
@@ -449,7 +444,6 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
             return output
         } catch {
             Logger.shared.log("Failed to parse JSON: \(error.localizedDescription)", level: .error)
-            Logger.shared.log("Extracted JSON was: \(jsonSubstring)", level: .debug)
             throw NolaError.invalidResponse(reason: "Failed to decode ModelOutput: \(error.localizedDescription)")
         }
     }

@@ -1,7 +1,104 @@
 // SPDX-License-Identifier: Apache-2.0
-import { resolveLocale, t } from './i18n';
+import { resolveLocale, t } from './i18n.ts';
 export type LocalEngine = 'llama.cpp' | 'vllm';
-export type EngineStatus = {engine:LocalEngine; ready:boolean; canInstall:boolean; guideUrl?:string | null; reason:string};
+export type EngineVariant = {
+    id: string;
+    label: string;
+    backend?: string;
+    architecture?: string;
+    recommended?: boolean;
+};
+export type EngineStatus = {
+    engine: LocalEngine;
+    ready: boolean;
+    canInstall: boolean;
+    guideUrl?: string | null;
+    reason: string;
+    availableVariants?: EngineVariant[];
+    recommendedVariant?: string | null;
+    installedVariant?: string | null;
+    releaseTag?: string | null;
+    managed?: boolean;
+};
+
+function parseEngineVariant(raw: unknown): EngineVariant | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const record = raw as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    const label =
+        typeof record.label === 'string' && record.label.trim()
+            ? record.label.trim()
+            : typeof record.name === 'string' && record.name.trim()
+              ? record.name.trim()
+              : id;
+    if (!id) return undefined;
+    const backend = typeof record.backend === 'string' && record.backend.trim() ? record.backend.trim() : undefined;
+    const architecture =
+        typeof record.architecture === 'string' && record.architecture.trim()
+            ? record.architecture.trim()
+            : typeof record.arch === 'string' && record.arch.trim()
+              ? record.arch.trim()
+              : undefined;
+    const recommended = typeof record.recommended === 'boolean' ? record.recommended : undefined;
+    return {
+        id,
+        label,
+        ...(backend ? { backend } : {}),
+        ...(architecture ? { architecture } : {}),
+        ...(recommended !== undefined ? { recommended } : {}),
+    };
+}
+
+export function normalizeEngineStatus(raw: unknown): EngineStatus | undefined {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const record = raw as Record<string, unknown>;
+    const engine = record.engine;
+    if (engine !== 'llama.cpp' && engine !== 'vllm') return undefined;
+    const ready = record.ready;
+    const canInstall =
+        typeof record.canInstall === 'boolean'
+            ? record.canInstall
+            : typeof record.can_install === 'boolean'
+              ? record.can_install
+              : undefined;
+    if (typeof ready !== 'boolean' || typeof canInstall !== 'boolean') return undefined;
+
+    const guideUrlRaw = record.guideUrl ?? record.guide_url;
+    const guideUrl = typeof guideUrlRaw === 'string' ? guideUrlRaw : guideUrlRaw === null ? null : undefined;
+    const reason = typeof record.reason === 'string' ? record.reason : '';
+
+    const rawVariants = record.availableVariants ?? record.available_variants;
+    const availableVariants = Array.isArray(rawVariants)
+        ? rawVariants.map(parseEngineVariant).filter((item): item is EngineVariant => Boolean(item))
+        : undefined;
+
+    const recRaw = record.recommendedVariant ?? record.recommended_variant;
+    const recommendedVariant =
+        typeof recRaw === 'string' && recRaw.trim() ? recRaw.trim() : recRaw === null ? null : undefined;
+
+    const instRaw = record.installedVariant ?? record.installed_variant;
+    const installedVariant =
+        typeof instRaw === 'string' && instRaw.trim() ? instRaw.trim() : instRaw === null ? null : undefined;
+
+    const tagRaw = record.releaseTag ?? record.release_tag;
+    const releaseTag =
+        typeof tagRaw === 'string' && tagRaw.trim() ? tagRaw.trim() : tagRaw === null ? null : undefined;
+
+    const managed = typeof record.managed === 'boolean' ? record.managed : undefined;
+
+    return {
+        engine,
+        ready,
+        canInstall,
+        guideUrl,
+        reason,
+        ...(availableVariants !== undefined ? { availableVariants } : {}),
+        ...(recommendedVariant !== undefined ? { recommendedVariant } : {}),
+        ...(installedVariant !== undefined ? { installedVariant } : {}),
+        ...(releaseTag !== undefined ? { releaseTag } : {}),
+        ...(managed !== undefined ? { managed } : {}),
+    };
+}
 export function engineGuideUrl(raw?: string | null): string | undefined {
     if (!raw) return;
     try {
@@ -166,6 +263,7 @@ export function formatUnifiedGb(bytes: number, locale: string): string {
 
 export function friendlyRuntimeLabel(backend: string, architecture: string, locale: string): string {
     const b = backend.trim().toLowerCase();
+    if (b === 'on_demand') return '';
     const lang = resolveLocale(locale, []);
     if (b === 'vulkan') return t(lang, 'local.runtimeVulkan');
     if (b === 'cuda') return t(lang, 'local.runtimeCuda');

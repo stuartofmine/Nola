@@ -2,6 +2,7 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.util.DiagnosticLog as Log
 import com.nola.core.NolaJson
 import com.nola.ui.components.dismissImeOnBlankTap
 import kotlinx.serialization.json.contentOrNull
@@ -391,6 +392,7 @@ internal fun ChatScreen(
     var showIMSearch by rememberSaveable { mutableStateOf(false) }
     var imSearch by rememberSaveable { mutableStateOf("") }
     var pendingScrollToMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
+    var scrollToBottomNonce by remember(state.conversationId) { mutableIntStateOf(0) }
     var showActions by remember { mutableStateOf(false) }
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
@@ -1044,9 +1046,6 @@ internal fun ChatScreen(
                     pairedHostIdentity = state.pairedHostIdentity,
                     autoCompactTriggerPercent = state.autoCompactTriggerPercent,
                     responseStyleOverride = state.responseStyleOverride,
-                    sessionMemory = state.sessionMemory,
-                    longTermMemory = state.longTermMemory,
-                    userPreferences = state.userPreferences,
                     uploadedSkills = state.uploadedSkills,
                     hostUploadedSkills = state.hostUploadedSkills,
                     hostUploadedDocuments = state.hostUploadedDocuments,
@@ -1066,14 +1065,9 @@ internal fun ChatScreen(
                     onForgetHostPairing = { viewModel.forgetHostPairing() },
                     onAutoCompactPercentChange = { viewModel.setAutoCompactPercent(it) },
                     onResponseStyleChange = { viewModel.saveResponseStyle(it) },
-                    onSessionMemoryChange = { viewModel.updateSessionMemory(it) },
-                    onLongTermMemoryChange = { viewModel.updateLongTermMemory(it) },
-                    onUserPreferencesChange = { viewModel.updateUserPreferences(it) },
-                    onSkillToggle = { skill, enabled -> viewModel.toggleSkill(skill, enabled) },
                     onSaveParameters = { viewModel.saveModelParameters(it) },
                     onSaveGenerationOverride = { viewModel.saveGenerationOverride(it) },
                     onReloadParameters = viewModel::beginParameterEditing,
-                    onSaveMemoryProfile = { viewModel.saveMemoryProfile() },
                     onOpenContextSettings = {
                         viewModel.refreshDataSourceCatalog()
                         showContextSheet = ContextDisplayMode.Context
@@ -1714,6 +1708,7 @@ internal fun ChatScreen(
             onSendTaskGuidance = { taskId, message -> viewModel.sendAgentTaskGuidance(viewModel.composerDrafts.ownerKey(state.conversationId), taskId, message).await() },
             scrollToMessageId = pendingScrollToMessageId,
             onScrollToMessageConsumed = { pendingScrollToMessageId = null },
+            scrollToBottomNonce = scrollToBottomNonce,
         )
             }
             }
@@ -2590,8 +2585,7 @@ internal fun ChatScreen(
                     // Stopping an exact active owner must remain available even
                     // when a separate draft cannot currently be persisted.
                     if ((!state.processingState.isGenerating || isValidSlashCommand) && !canMutateDraft()) return@sendOrStop
-                    if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
-                        android.util.Log.d("NolaAgentProtocol", "ui_send_tapped conversation=${state.conversationId} processing=${state.processingState} " +
+                    Log.d("NolaAgentProtocol", "ui_send_tapped processing=${state.processingState} " +
                             "permission_saving=${state.permissionSaving} permission_failed=${state.permissionSaveFailed} importing=$isImportingAttachments")
                     if (executeCommand()) { /* Local command consumed before any admission. */ }
                     else if (state.processingState.isGenerating) {
@@ -2603,6 +2597,7 @@ internal fun ChatScreen(
                     } else if (!state.processingState.blocksInput && !state.permissionSaving) {
                         val trimmed = if (inlineMentions.isEmpty()) inputText.trim() else inputText
                         if (!isImportingAttachments && (trimmed.isNotBlank() || attachments.isNotEmpty())) {
+                            scrollToBottomNonce += 1
                             viewModel.sendMessage(
                                 composeAttachmentPrompt(trimmed, attachments),
                                 expertParticipantAgentIds = selectedExpertIds, inlineMentions = inlineMentions,
@@ -2780,6 +2775,7 @@ internal fun ChatTranscript(
     onExpertMention: ((InlineExpertMention) -> Unit)? = null,
     scrollToMessageId: String? = null,
     onScrollToMessageConsumed: () -> Unit = {},
+    scrollToBottomNonce: Int = 0,
 ) {
     val uiEntryUnavailable = stringResource(R.string.chat_ui_entry_unavailable)
     val effectiveOnUiSubmit: suspend (com.nola.data.local.UiSubmission) -> com.nola.ui.generative.UiSubmissionOutcome =
@@ -2835,6 +2831,16 @@ internal fun ChatTranscript(
         (if (state.compactionSourceStatus != CompactionSourceStatus.Idle) 1 else 0) +
         (if (state.rejectedQueuedUiAction?.takeIf { it.identity.conversationId == state.conversationId } != null) 1 else 0) +
         (if (uiSurfaceFailure != null) 1 else 0)
+
+    LaunchedEffect(scrollToBottomNonce) {
+        if (scrollToBottomNonce > 0) {
+            followsLatest = true
+            userScrollSession = false
+            reviewingPermission = false
+            followRequests.trySend(Unit)
+            scrollToLatestContent(animated = !currentReduceMotion)
+        }
+    }
 
     // Drag events cannot be conflated with a layout snapshot. Stop following
     // as soon as the pointer takes ownership, before its first scroll delta.
@@ -4112,6 +4118,12 @@ private fun HostPermissionCard(
         message = listOf(request.safeReviewText.orEmpty(), request.message, if (request.permissionInstructions.isEmpty()) "" else
             stringResource(R.string.permission_guidance_recorded) + "\n" + request.permissionInstructions.joinToString("\n") { it.instruction }
         ).filter { it.isNotBlank() }.joinToString("\n\n"),
+        reason = request.message.takeIf { it.isNotBlank() },
+        commandPreview = listOf(
+            request.safeReviewText.orEmpty(),
+            if (request.permissionInstructions.isEmpty()) "" else
+                stringResource(R.string.permission_guidance_recorded) + "\n" + request.permissionInstructions.joinToString("\n") { it.instruction },
+        ).filter { it.isNotBlank() }.joinToString("\n\n").takeIf { it.isNotBlank() },
         executionLocation = if (request.deviceBridge) stringResource(R.string.permission_location_device)
             else stringResource(R.string.permission_location_host, stringResource(R.string.permission_connected_host)),
         dataBoundary = stringResource(if (request.deviceBridge) R.string.permission_data_device else R.string.permission_data_host),
@@ -4372,6 +4384,12 @@ private fun LocalPermissionCard(request: com.nola.core.AndroidAgentPermissionReq
         message = listOf(message, if (request.permissionInstructions.isEmpty()) "" else
             stringResource(R.string.permission_guidance_recorded) + "\n" + request.permissionInstructions.joinToString("\n") { it.instruction }
         ).filter { it.isNotBlank() }.joinToString("\n\n"),
+        reason = if (packageUrl != null) message else request.rationale.takeIf { it.isNotBlank() },
+        commandPreview = listOf(
+            if (packageUrl != null) "" else request.scope.orEmpty(),
+            if (request.permissionInstructions.isEmpty()) "" else
+                stringResource(R.string.permission_guidance_recorded) + "\n" + request.permissionInstructions.joinToString("\n") { it.instruction },
+        ).filter { it.isNotBlank() }.joinToString("\n\n").takeIf { it.isNotBlank() },
         executionLocation = stringResource(if(request.originKind=="mcp") R.string.mcp_permission_http_server else R.string.permission_location_device),
         dataBoundary = stringResource(if(request.originKind=="mcp") R.string.mcp_permission_server_and_model else R.string.permission_data_device),
         validity = stringResource(R.string.permission_valid_choice), allowLabel = permissionAllowLabel(request.toolName),
@@ -4684,6 +4702,11 @@ fun MessageBubble(
                 }
                 if (message.canonicalParts.isNotEmpty()) {
                     val blocks = canonicalMessageBlocks(message.canonicalParts.filterNot { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation })
+                    val hasStreamingText = isStreaming && blocks.any {
+                        it is CanonicalMessageBlock.Part &&
+                            it.part is ConversationProjectionV1.Part.Text &&
+                            it.part.disclosedMarkdown.isNotBlank()
+                    }
                     blocks.forEach { block ->
                         val blockIsLive = block is CanonicalMessageBlock.Activity && isActivityBlockLive(block, blocks, isStreaming)
                         if (block is CanonicalMessageBlock.Activity && block.parts.none { part ->
@@ -4692,7 +4715,15 @@ fun MessageBubble(
                         }) return@forEach
                         key(block.key) {
                         Column(Modifier.testTag("chat.part.${block.key}")) { when (block) {
-                            is CanonicalMessageBlock.Activity -> CanonicalActivityCards(block.parts, blockIsLive, activityChoices, { activityChoices = it }, onReadText, thinkingEnabled)
+                            is CanonicalMessageBlock.Activity -> CanonicalActivityCards(
+                                block.parts,
+                                blockIsLive,
+                                activityChoices,
+                                { activityChoices = it },
+                                onReadText,
+                                thinkingEnabled,
+                                hasStreamingText = hasStreamingText,
+                            )
                             is CanonicalMessageBlock.Part -> when (val part = block.part) {
                                 is ConversationProjectionV1.Part.Text -> if (part.disclosedMarkdown.isNotEmpty()) StreamingText(
                                     text = part.disclosedMarkdown, isStreaming = isStreaming, revealOnFirstComposition = revealOnFirstComposition,

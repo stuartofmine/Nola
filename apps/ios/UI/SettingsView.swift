@@ -19,16 +19,6 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showingClearDataAlert = false
-    @State private var showingExportSheet = false
-    @State private var exportedFileURL: URL?
-    @State private var exportCompleted = false
-    @State private var exportCompletionError: String?
-    @State private var isExporting = false
-    @State private var isClearingData = false
-    @State private var localDataSize = "—"
-    @State private var operationMessage: String?
-    @State private var operationIsError = false
     @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var isUpdatingNotificationAuthorization = false
     @State private var shouldEnableNotificationsAfterSettings = false
@@ -53,7 +43,6 @@ struct SettingsView: View {
             }
         }
         .task {
-            refreshLocalDataSize()
             await refreshNotificationAuthorization()
         }
         .onChange(of: enableNotifications) { _, enabled in
@@ -66,7 +55,7 @@ struct SettingsView: View {
     }
 
     private enum Category: String, CaseIterable {
-        case general, providers, agents, agent, privacy
+        case general, providers, agents, agent, permissionsAndData
         var titleKey: String {
             switch self {
             case .agents: "experts.manage"
@@ -78,7 +67,7 @@ struct SettingsView: View {
     }
 
     private var categoryGroups: [[Category]] {
-        [[.general], [.providers, .agents, .agent], [.privacy]]
+        [[.general], [.providers, .agents, .agent], [.permissionsAndData]]
     }
 
     private var content: some View {
@@ -144,8 +133,8 @@ struct SettingsView: View {
         let iconTint = categoryIconTint(category)
         return HStack(spacing: 12) {
             Group {
-                if category == .privacy {
-                    Image(systemName: "lock.shield")
+                if category == .permissionsAndData {
+                    Image(systemName: "checkmark.shield")
                         .font(.system(size: 16, weight: .semibold))
                 } else {
                     Image(categoryIcon(category)).renderingMode(.template).resizable().scaledToFit()
@@ -175,7 +164,7 @@ struct SettingsView: View {
         case .providers: return Color(red: 0.06, green: 0.58, blue: 0.53)
         case .agents: return Color(red: 0.42, green: 0.35, blue: 0.88)
         case .agent: return Color(red: 0.82, green: 0.48, blue: 0.12)
-        case .privacy: return Color(red: 0.12, green: 0.58, blue: 0.36)
+        case .permissionsAndData: return Color(red: 0.16, green: 0.45, blue: 0.84)
         }
     }
 
@@ -185,7 +174,7 @@ struct SettingsView: View {
         case .providers: "nola-models"
         case .agents: "nola-person"
         case .agent: "nola-execution"
-        case .privacy: "nola-review"
+        case .permissionsAndData: "nola-review"
         }
     }
 
@@ -242,8 +231,8 @@ struct SettingsView: View {
             IOSAgentRoomsView(embeddedInNavigationStack: true).environmentObject(container)
         case .agent:
             PersonalCapabilitiesLibraryView().environmentObject(container)
-        case .privacy:
-            privacyPage
+        case .permissionsAndData:
+            IOSPermissionsAndDataView().environmentObject(container)
         }
     }
 
@@ -330,92 +319,6 @@ struct SettingsView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: notificationsAreUsable)
     }
 
-    private var privacyPage: some View {
-        settingsPage(title: NSLocalizedString("settings.navigation.privacy", comment: "Privacy and data settings"), showsHeading: false) {
-            if let operationMessage, !operationMessage.isEmpty {
-                NolaSettingsStatusBanner(
-                    message: operationMessage,
-                    isError: operationIsError,
-                    onDismiss: {
-                        withAnimation(reduceMotion ? nil : DesignTokens.responsiveAnimation) {
-                            self.operationMessage = nil
-                        }
-                    }
-                )
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-            settingsSectionTitle(L10n.settingsSectionDataManagement)
-            NolaSettingsCard {
-                NolaSettingsValueRow(
-                    icon: "internaldrive",
-                    tint: DesignTokens.secondaryContentColor,
-                    title: L10n.settingsLocalDataSize,
-                    value: localDataSize
-                )
-                NolaSettingsDivider()
-                Button { beginExport() } label: {
-                    NolaSettingsLinkLabel(
-                        icon: isExporting ? "arrow.triangle.2.circlepath" : "square.and.arrow.up",
-                        tint: DesignTokens.actionColor,
-                        title: isExporting
-                            ? NSLocalizedString("settings.data.exporting", value: "Preparing export…", comment: "Export in progress")
-                            : L10n.settingsExportData,
-                        trailingIcon: nil,
-                        isBusy: isExporting
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(isExporting || isClearingData)
-            }
-            settingsSectionTitle(NSLocalizedString("settings.section.privacy", comment: "Privacy section"))
-            NolaSettingsCard {
-                NavigationLink {
-                    PrivacyDisclosureView()
-                } label: {
-                    NolaSettingsLinkLabel(
-                        icon: "hand.raised.fill",
-                        tint: DesignTokens.actionColor,
-                        title: NSLocalizedString("privacy.disclosure.nav.title", value: "Privacy", comment: "Privacy disclosure title")
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-            settingsSectionTitle(NSLocalizedString("settings.section.reset", comment: "Reset section"))
-            NolaSettingsCard(tint: DesignTokens.dangerColor) {
-                Button(role: .destructive) {
-                    showingClearDataAlert = true
-                } label: {
-                    NolaSettingsActionLabel(
-                        icon: "trash",
-                        title: isClearingData
-                            ? NSLocalizedString("settings.data.clearing", value: "Clearing data…", comment: "Clear data in progress")
-                            : L10n.settingsClearAllData,
-                        detail: NSLocalizedString("settings.data.clear.detail", value: "Remove conversations, memories, and connected data", comment: "Clear data detail")
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(isExporting || isClearingData)
-                .accessibilityIdentifier("settings.privacy.clear")
-            }
-        }
-        .navigationTitle(LocalizedStringKey("settings.navigation.privacy"))
-        .navigationBarTitleDisplayMode(.inline)
-        .alert(L10n.settingsClearAllData, isPresented: $showingClearDataAlert) {
-            Button(L10n.cancel, role: .cancel) {}
-            Button(L10n.settingsClearAllData, role: .destructive) { beginClearAllData() }
-        } message: {
-            Text(L10n.settingsClearAllDataWarning)
-        }
-        .sheet(isPresented: $showingExportSheet, onDismiss: finishExportPresentation) {
-            if let exportedFileURL {
-                ShareSheet(items: [exportedFileURL]) { completed, error in
-                    exportCompleted = completed
-                    exportCompletionError = error?.localizedDescription
-                }
-            }
-        }
-    }
-
     private var notificationsAreUsable: Bool {
         enableNotifications && (
             notificationAuthorizationStatus == .authorized
@@ -463,42 +366,6 @@ struct SettingsView: View {
             .tracking(0.5)
             .padding(.horizontal, 4)
             .padding(.bottom, compactSpacing ? 0 : -12)
-    }
-
-    private func beginExport() {
-        guard !isExporting, !isClearingData else { return }
-        operationMessage = nil
-        operationIsError = false
-        isExporting = true
-        Task { @MainActor in
-            defer { isExporting = false }
-            await Task.yield()
-            do {
-                guard let data = await container.dataManager.exportDataAsync() else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                let url: URL = try await Task.detached(priority: .userInitiated) {
-                    let directory = FileManager.default.temporaryDirectory
-                    let formatter = DateFormatter()
-                    formatter.locale = Locale(identifier: "en_US_POSIX")
-                    formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-                    let targetURL = directory.appendingPathComponent("Nola-Export-\(formatter.string(from: Date())).json")
-                    try data.write(to: targetURL, options: .atomic)
-                    return targetURL
-                }.value
-                exportedFileURL = url
-                exportCompleted = false
-                exportCompletionError = nil
-                showingExportSheet = true
-                refreshLocalDataSize()
-            } catch {
-                operationIsError = true
-                operationMessage = String(
-                    format: NSLocalizedString("settings.data.export_failed", value: "Could not create the export: %@", comment: "Export failed"),
-                    error.localizedDescription
-                )
-            }
-        }
     }
 
     @MainActor
@@ -553,28 +420,6 @@ struct SettingsView: View {
                 error.localizedDescription
             )
         }
-    }
-
-    private func beginClearAllData() {
-        guard !isClearingData, !isExporting else { return }
-        operationMessage = nil
-        operationIsError = false
-        isClearingData = true
-        Task { @MainActor in
-            defer { isClearingData = false }
-            await Task.yield()
-            let completelyCleared = await clearAllData()
-            refreshLocalDataSize()
-            operationIsError = !completelyCleared
-            operationMessage = completelyCleared
-                ? NSLocalizedString("settings.data.clear_complete", value: "Local data was cleared.", comment: "Clear data completed")
-                : NSLocalizedString("settings.data.clear_partial", value: "Some local data could not be removed. Review the remaining conversations and data sources.", comment: "Clear data partially completed")
-        }
-    }
-
-    @discardableResult
-    private func clearAllData() async -> Bool {
-        await Self.clearLocalData(container: container)
     }
 
     @MainActor
@@ -823,48 +668,12 @@ struct SettingsView: View {
         return completelyCleared
     }
 
-    private func refreshLocalDataSize() {
-        let databaseURL = container.applicationRuntime.databaseURL
-        Task.detached(priority: .utility) {
-            let size = DataManager.computeDataSize(databaseURL: databaseURL)
-            await MainActor.run {
-                localDataSize = size
-            }
-        }
-    }
-
     private func openApplicationSettings() {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         shouldEnableNotificationsAfterSettings = true
         UIApplication.shared.open(url) { opened in
             if !opened { shouldEnableNotificationsAfterSettings = false }
         }
-    }
-
-    private func finishExportPresentation() {
-        if let exportedFileURL {
-            try? FileManager.default.removeItem(at: exportedFileURL)
-            self.exportedFileURL = nil
-        }
-        if let exportCompletionError {
-            operationIsError = true
-            operationMessage = String(
-                format: NSLocalizedString("settings.data.export_failed", value: "Could not create the export: %@", comment: "Export failed"),
-                exportCompletionError
-            )
-        } else if exportCompleted {
-            operationIsError = false
-            operationMessage = NSLocalizedString(
-                "settings.data.export_complete",
-                value: "Export prepared successfully.",
-                comment: "Export completed"
-            )
-        } else {
-            operationIsError = false
-            operationMessage = nil
-        }
-        exportCompleted = false
-        exportCompletionError = nil
     }
 }
 
@@ -1119,31 +928,6 @@ private struct NolaSettingsValueRow: View {
         .frame(minHeight: 58)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-}
-
-private struct NolaSettingsActionLabel: View {
-    let icon: String
-    let title: String
-    let detail: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            NolaSettingsIconTile(icon: icon, tint: DesignTokens.dangerColor)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(DesignTokens.dangerColor)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-        }
-        .frame(minHeight: 62)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
     }
 }
 

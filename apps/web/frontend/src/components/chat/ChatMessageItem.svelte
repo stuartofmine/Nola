@@ -7,7 +7,7 @@
     import { extractMessageSources } from '../../lib/messageSources';
     import { resolveReplyAttribution } from '../../lib/replyAttribution';
     import type { UiInteraction, UiSubmissionOutcome } from '../../lib/generativeUi';
-    import type { V2Attachment, V2Message } from '../../lib/v2Chat';
+    import type { V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
     import Surface from '../../vendor/a2ui-svelte/render/Surface.svelte';
     import ChatMessageToolCalls from './ChatMessageToolCalls.svelte';
@@ -17,6 +17,7 @@
         msg,
         isLast,
         streaming,
+        liveTurn = null,
         sending,
         copied,
         activeError = '',
@@ -36,6 +37,7 @@
         msg: V2Message;
         isLast: boolean;
         streaming: boolean;
+        liveTurn?: V2LiveTurnSnapshot | null;
         sending: boolean;
         copied: boolean;
         activeError?: string;
@@ -317,8 +319,16 @@
             <pre class="reasoning-scroll" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>{msg.reasoning}</pre>
         </details>
     {/if}
-    {#if msg.toolCalls?.length}
-        <ChatMessageToolCalls toolCalls={msg.toolCalls} />
+    {#if msg.toolCalls?.length || (isStreamingMessage && liveTurn?.stage)}
+        <ChatMessageToolCalls
+            toolCalls={msg.toolCalls ?? []}
+            isLive={isStreamingMessage}
+            hasContent={Boolean(msg.content?.trim())}
+            stage={isStreamingMessage ? (liveTurn?.stage ?? msg.stage ?? null) : (msg.stage ?? null)}
+            stepCount={isStreamingMessage ? (liveTurn?.step_count ?? msg.stepCount ?? null) : (msg.stepCount ?? null)}
+            startedAtMs={isStreamingMessage ? (liveTurn?.started_at_ms ?? msg.startedAtMs ?? msg.createdAtMs ?? null) : (msg.startedAtMs ?? msg.createdAtMs ?? null)}
+            updatedAtMs={isStreamingMessage ? (liveTurn?.updated_at_ms ?? null) : (msg.finishedAtMs ?? null)}
+        />
     {/if}
 
     {#if msg.uiSurfaces?.length}

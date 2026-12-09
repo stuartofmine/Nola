@@ -94,6 +94,203 @@ struct ConversationKnowledgeSaveSnapshot: Equatable, Sendable {
     let wiki: String
 }
 
+nonisolated struct IOSContextRingSegment: Identifiable, Equatable, Sendable {
+    enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case system
+        case tools
+        case memory
+        case history
+
+        var id: String { rawValue }
+
+        var titleKey: String {
+            "chat.context.ring.segment.\(rawValue)"
+        }
+
+        var defaultTitle: String {
+            switch self {
+            case .system: return "System"
+            case .tools: return "Tools"
+            case .memory: return "Memory"
+            case .history: return "History"
+            }
+        }
+    }
+
+    let kind: Kind
+    let tokens: Int
+    let startFraction: Double
+    let endFraction: Double
+
+    var id: String { kind.id }
+}
+
+nonisolated struct IOSContextRingModel: Equatable, Sendable {
+    let totalTokens: Int
+    let tokenLimit: Int
+    let percentage: Int
+    let segments: [IOSContextRingSegment]
+    let remainingTokens: Int
+
+    static func compactTokens(_ value: Int) -> String {
+        let safe = max(0, value)
+        if safe >= 1_000_000 {
+            let scaled = Double(safe) / 1_000_000.0
+            return scaled >= 10 ? String(format: "%.0fM", scaled) : String(format: "%.1fM", scaled)
+        }
+        if safe >= 1_000 {
+            let scaled = Double(safe) / 1_000.0
+            return scaled >= 10 ? String(format: "%.0fk", scaled) : String(format: "%.1fk", scaled)
+        }
+        return String(safe)
+    }
+
+    static func build(from usage: ConversationContextUsage) -> IOSContextRingModel {
+        let limit = max(usage.estimatedTokenLimit, 1)
+        let total = max(usage.totalTokens, 0)
+        let pct = min(max(usage.percentage, 0), 100)
+
+        let rawSystem = max(0, usage.userPreferencesTokens + usage.uploadedDocumentsTokens + usage.supplementalTokens)
+        let rawTools = max(0, usage.mcpServersTokens + usage.uploadedSkillsTokens)
+        let rawMemory = max(0, usage.sessionMemoryTokens + usage.longTermMemoryTokens)
+        let rawHistory = max(0, usage.activeMessageTokens)
+        let rawSum = rawSystem + rawTools + rawMemory + rawHistory
+
+        let systemTokens: Int
+        let toolsTokens: Int
+        let memoryTokens: Int
+        let historyTokens: Int
+
+        if usage.hasEstimatedBreakdown && rawSum > 0 {
+            if total > 0 && rawSum != total {
+                let scale = Double(total) / Double(rawSum)
+                systemTokens = Int((Double(rawSystem) * scale).rounded())
+                toolsTokens = Int((Double(rawTools) * scale).rounded())
+                memoryTokens = Int((Double(rawMemory) * scale).rounded())
+                historyTokens = max(0, total - systemTokens - toolsTokens - memoryTokens)
+            } else {
+                systemTokens = rawSystem
+                toolsTokens = rawTools
+                memoryTokens = rawMemory
+                historyTokens = rawHistory
+            }
+        } else if total > 0 {
+            // Deterministic fallback breakdown so the donut ring always renders cleanly.
+            systemTokens = Int((Double(total) * 0.15).rounded())
+            toolsTokens = Int((Double(total) * 0.15).rounded())
+            memoryTokens = Int((Double(total) * 0.10).rounded())
+            historyTokens = max(0, total - systemTokens - toolsTokens - memoryTokens)
+        } else {
+            systemTokens = 0
+            toolsTokens = 0
+            memoryTokens = 0
+            historyTokens = 0
+        }
+
+        let effectiveTotal = max(total, systemTokens + toolsTokens + memoryTokens + historyTokens)
+        let denom = Double(max(limit, effectiveTotal, 1))
+        let pairs: [(IOSContextRingSegment.Kind, Int)] = [
+            (.system, systemTokens),
+            (.tools, toolsTokens),
+            (.memory, memoryTokens),
+            (.history, historyTokens),
+        ]
+
+        var cursor = 0.0
+        var built: [IOSContextRingSegment] = []
+        for (kind, count) in pairs {
+            let fraction = count > 0 ? min(Double(count) / denom, max(0.0, 1.0 - cursor)) : 0.0
+            let start = cursor
+            let end = min(1.0, cursor + fraction)
+            built.append(IOSContextRingSegment(kind: kind, tokens: count, startFraction: start, endFraction: end))
+            cursor = end
+        }
+
+        return IOSContextRingModel(
+            totalTokens: effectiveTotal,
+            tokenLimit: usage.estimatedTokenLimit,
+            percentage: pct,
+            segments: built,
+            remainingTokens: max(0, usage.estimatedTokenLimit - effectiveTotal)
+        )
+    }
+}
+
+nonisolated struct IOSPromptCacheRatePresentation: Equatable, Sendable {
+    enum Tier: Equatable, Sendable {
+        case high      // >= 60% (green)
+        case medium    // 25%..<60% (amber)
+        case low       // < 25% (gray)
+        case empty     // no data yet (gray)
+    }
+
+    let hitRatePercent: Double?
+    let cachedInputTokens: Int?
+    let totalInputTokens: Int?
+    let tier: Tier
+
+    static func build(from usage: ConversationContextUsage) -> IOSPromptCacheRatePresentation {
+        let usageReported: Bool = {
+            if let reported = usage.cacheReportedRequests {
+                return reported > 0
+            }
+            if let unreported = usage.cacheUnreportedRequests, unreported > 0 {
+                return false
+            }
+            return true
+        }()
+
+        let inputTotal: Int? = if let cacheInput = usage.cacheInputTokens, cacheInput > 0 {
+            cacheInput
+        } else if let cached = usage.cachedInputTokens, usage.totalTokens > 0 {
+            max(usage.totalTokens, cached)
+        } else if usage.totalTokens > 0 {
+            usage.totalTokens
+        } else {
+            nil
+        }
+
+        let effectiveRead = max(0, usage.cachedInputTokens ?? 0)
+        let effectiveInput = max(0, inputTotal ?? 0)
+
+        let rate: Double?
+        if !usageReported || (effectiveRead == 0 && effectiveInput == 0) {
+            rate = nil
+        } else if let bps = usage.cacheHitRateBps {
+            rate = min(100.0, max(0.0, Double(bps) / 100.0))
+        } else if let cached = usage.cachedInputTokens, effectiveInput > 0 {
+            rate = min(100.0, max(0.0, Double(max(0, cached)) / Double(effectiveInput) * 100.0))
+        } else {
+            rate = nil
+        }
+
+        let tier: Tier
+        if let rate {
+            if rate >= 60.0 {
+                tier = .high
+            } else if rate >= 25.0 {
+                tier = .medium
+            } else {
+                tier = .low
+            }
+        } else {
+            tier = .empty
+        }
+
+        return IOSPromptCacheRatePresentation(
+            hitRatePercent: rate,
+            cachedInputTokens: usageReported ? usage.cachedInputTokens : nil,
+            totalInputTokens: usageReported ? inputTotal : nil,
+            tier: tier
+        )
+    }
+
+    var formattedRate: String {
+        guard let hitRatePercent else { return "—" }
+        return String(format: "%.0f%%", hitRatePercent.rounded())
+    }
+}
+
 struct ChatConversationScopeSummary: View {
     let symbol: String
     let title: String
@@ -329,33 +526,11 @@ struct ChatContextSheet: View {
                 focusAndDelegationOverviewSection
                 Section {
                     if let contextUsage {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if contextUsage.hasCommittedTokenTotals {
-                                HStack {
-                                    Text("\(contextUsage.percentage)%")
-                                        .font(.title3.weight(.semibold))
-                                        .foregroundStyle(contextUsage.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.primaryColor)
-                                    Spacer()
-                                    Text("\(formattedTokenCount(contextUsage.totalTokens)) / \(formattedTokenCount(contextUsage.estimatedTokenLimit))")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-
-                                GeometryReader { proxy in
-                                    ZStack(alignment: .leading) {
-                                        Capsule()
-                                            .fill(Color.secondary.opacity(0.14))
-                                        Capsule()
-                                            .fill(contextUsage.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.primaryColor)
-                                            .frame(width: proxy.size.width * CGFloat(contextUsage.percentage) / 100.0)
-                                    }
-                                }
-                                .frame(height: 10)
-                            } else {
-                                Label(String(localized: "chat.context.metric.occupancy_unknown"), systemImage: "info.circle")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
+                        let ring = IOSContextRingModel.build(from: contextUsage)
+                        let cachePresentation = IOSPromptCacheRatePresentation.build(from: contextUsage)
+                        VStack(alignment: .leading, spacing: 14) {
+                            contextStructureRingCard(ring: ring, hasCommittedTotals: contextUsage.hasCommittedTokenTotals)
+                            promptCacheHitRateCard(cachePresentation, promptCacheStatus: contextUsage.promptCacheStatus)
 
                             DisclosureGroup(isExpanded: $showContextDiagnostics) {
                                 LazyVGrid(
@@ -389,7 +564,7 @@ struct ChatContextSheet: View {
                                     }
                                     contextMetric(
                                         title: String(localized: "chat.context.metric.cache_hit_rate"),
-                                        value: contextUsage.cacheHitRateBps.map { (Double($0) / 10_000).formatted(.percent.precision(.fractionLength(1))) }
+                                        value: cachePresentation.hitRatePercent.map { ($0 / 100.0).formatted(.percent.precision(.fractionLength(1))) }
                                             ?? String(localized: "chat.context.metric.cache_unknown")
                                     )
                                     if let value = contextUsage.cacheReportedRequests {
@@ -1050,6 +1225,153 @@ struct ChatContextSheet: View {
             }
             isSearchingMemory = false
         }
+    }
+
+    private func ringSegmentColor(_ kind: IOSContextRingSegment.Kind) -> Color {
+        switch kind {
+        case .system: return Color(red: 0.24, green: 0.52, blue: 0.94)
+        case .tools: return Color(red: 0.58, green: 0.38, blue: 0.92)
+        case .memory: return Color(red: 0.16, green: 0.68, blue: 0.56)
+        case .history: return Color(red: 0.92, green: 0.56, blue: 0.20)
+        }
+    }
+
+    private func cacheTierTint(_ tier: IOSPromptCacheRatePresentation.Tier) -> Color {
+        switch tier {
+        case .high: return DesignTokens.successColor
+        case .medium: return DesignTokens.warningColor
+        case .low, .empty: return .secondary
+        }
+    }
+
+    @ViewBuilder
+    private func contextStructureRingCard(ring: IOSContextRingModel, hasCommittedTotals: Bool) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            ZStack {
+                Circle()
+                    .stroke(Color.secondary.opacity(0.14), lineWidth: 12)
+                ForEach(ring.segments) { segment in
+                    let span = segment.endFraction - segment.startFraction
+                    if span > 0.002 {
+                        Circle()
+                            .trim(from: segment.startFraction, to: segment.endFraction)
+                            .stroke(
+                                ringSegmentColor(segment.kind),
+                                style: StrokeStyle(lineWidth: 12, lineCap: .round)
+                            )
+                            .rotationEffect(.degrees(-90))
+                    }
+                }
+                VStack(spacing: 2) {
+                    Text("\(ring.percentage)%")
+                        .font(.title3.weight(.bold).monospacedDigit())
+                        .foregroundStyle(ring.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.contentColor)
+                    Text("\(IOSContextRingModel.compactTokens(ring.totalTokens)) / \(IOSContextRingModel.compactTokens(ring.tokenLimit))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 8)
+            }
+            .frame(width: 112, height: 112)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat.context.ring")
+
+            VStack(alignment: .leading, spacing: 8) {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), alignment: .leading),
+                        GridItem(.flexible(), alignment: .leading),
+                    ],
+                    alignment: .leading,
+                    spacing: 8
+                ) {
+                    ForEach(ring.segments) { segment in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Circle()
+                                .fill(ringSegmentColor(segment.kind))
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(NSLocalizedString(segment.kind.titleKey, value: segment.kind.defaultTitle, comment: "Context ring legend segment"))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Text(IOSContextRingModel.compactTokens(segment.tokens))
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+
+                if !hasCommittedTotals {
+                    Label(String(localized: "chat.context.metric.occupancy_unknown"), systemImage: "info.circle")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func promptCacheHitRateCard(
+        _ cache: IOSPromptCacheRatePresentation,
+        promptCacheStatus: String?
+    ) -> some View {
+        let tint = cacheTierTint(cache.tier)
+        HStack(spacing: 12) {
+            Image(systemName: cache.tier == .empty ? "bolt.slash" : "bolt.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(NSLocalizedString("chat.context.cache.card_title", value: "Prompt Cache Hit Rate", comment: "Prompt cache hit rate card title"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if cache.hitRatePercent != nil {
+                    if let cached = cache.cachedInputTokens, let total = cache.totalInputTokens {
+                        Text(String(
+                            format: NSLocalizedString("chat.context.cache.hit_ratio_format", value: "Hit %@ / Input %@", comment: "Prompt cache hit over input tokens"),
+                            IOSContextRingModel.compactTokens(cached),
+                            IOSContextRingModel.compactTokens(total)
+                        ))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    } else if let status = promptCacheStatus {
+                        Text(promptCacheStatusLabel(status))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(NSLocalizedString("chat.context.cache.no_data", value: "No cache data yet", comment: "No prompt cache data yet"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Text(cache.formattedRate)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(tint)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(tint.opacity(0.12), in: Capsule())
+        }
+        .padding(12)
+        .background(tint.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(tint.opacity(0.22), lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.context.cache_hit_card")
     }
 
     private func contextMetric(title: String, value: String) -> some View {

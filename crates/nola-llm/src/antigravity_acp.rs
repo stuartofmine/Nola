@@ -470,17 +470,10 @@ fn build_acp_payload(req: &StructuredModelRequest) -> (String, Vec<Value>) {
     let mut prompt_blocks: Vec<Value> = Vec::new();
     let mut transcript_lines: Vec<String> = Vec::new();
 
-    for (idx, msg) in req.history.iter().enumerate() {
-        let is_last = idx + 1 == req.history.len();
+    for msg in &req.history {
         match msg {
             HistoryMessage::User { content, media } => {
-                if req.history.len() == 1 {
-                    transcript_lines.push(content.clone());
-                } else if is_last {
-                    transcript_lines.push(format!("User:\n{content}"));
-                } else {
-                    transcript_lines.push(format!("User: {content}"));
-                }
+                transcript_lines.push(format!("User: {content}"));
                 for m in media {
                     if m.mime_type.starts_with("image/") {
                         prompt_blocks.push(json!({
@@ -896,6 +889,54 @@ mod tests {
             .expect("build_request should succeed");
         assert_eq!(built.url, DEFAULT_AGY_ENDPOINT);
         assert_eq!(built.body["protocol"], "antigravity_acp");
+    }
+
+    #[test]
+    fn build_acp_payload_preserves_consistent_user_prefix_across_turn_1_and_turn_2() {
+        let req1 = StructuredModelRequest {
+            frozen_system_prefix: Vec::new(),
+            prefix_stable_tools: Vec::new(),
+            history: vec![HistoryMessage::User {
+                content: "Hello world".into(),
+                media: Vec::new(),
+            }],
+            ephemeral_tail_reminders: Vec::new(),
+            max_output_tokens: 128,
+            json_schema: None,
+        };
+        let req2 = StructuredModelRequest {
+            frozen_system_prefix: Vec::new(),
+            prefix_stable_tools: Vec::new(),
+            history: vec![
+                HistoryMessage::User {
+                    content: "Hello world".into(),
+                    media: Vec::new(),
+                },
+                HistoryMessage::Assistant {
+                    content: "Hi there".into(),
+                    tool_calls: Vec::new(),
+                    reasoning: None,
+                    continuation: None,
+                },
+                HistoryMessage::User {
+                    content: "Follow up".into(),
+                    media: Vec::new(),
+                },
+            ],
+            ephemeral_tail_reminders: Vec::new(),
+            max_output_tokens: 128,
+            json_schema: None,
+        };
+        let (_, blocks1) = build_acp_payload(&req1);
+        let (_, blocks2) = build_acp_payload(&req2);
+        let text1 = blocks1[0]["text"].as_str().unwrap();
+        let text2 = blocks2[0]["text"].as_str().unwrap();
+        assert_eq!(text1, "User: Hello world");
+        assert!(
+            text2.starts_with(text1),
+            "Turn 2 prompt must start with exact Turn 1 prefix for cache hits; got:\nt1={text1:?}\nt2={text2:?}"
+        );
+        assert!(text2.ends_with("User: Follow up"));
     }
 
     #[cfg(target_os = "macos")]

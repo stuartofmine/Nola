@@ -215,6 +215,24 @@ struct ChatMoreSettingsSheet: View {
 
     private var globalSection: some View {
         Section {
+            NavigationLink {
+                IOSPermissionsAndDataView()
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tr("settings.navigation.permissionsAndData", "Permissions & Data", comment: "Permissions and data settings entry"))
+                            .foregroundStyle(.primary)
+                        Text(tr("chat.more_settings.permissions_and_data.hint", "Manage global trust tiers, PII redaction, tool policies, and saved rules.", comment: "Permissions and data redirect hint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: "checkmark.shield")
+                        .foregroundStyle(DesignTokens.primaryColor)
+                }
+            }
+            .accessibilityIdentifier("chat.more_settings.permissions_and_data")
+
             Button {
                 if let onDismissSheet {
                     onDismissSheet()
@@ -225,6 +243,10 @@ struct ChatMoreSettingsSheet: View {
             } label: {
                 Label(tr("chat.more_settings.scope.global", "Global app settings", comment: "Global app settings entry"), systemImage: "gearshape")
             }
+        } header: {
+            Text(tr("chat.more_settings.global.header", "Security & global settings", comment: "Global security and settings section header"))
+        } footer: {
+            Text(tr("chat.more_settings.global.footer", "Global security, privacy, and data boundary rules are managed in Settings → Permissions & Data.", comment: "Global security settings redirect footer"))
         }
     }
 
@@ -326,10 +348,9 @@ struct ChatMoreSettingsSheet: View {
 
     private var executionSection: some View {
         Section {
-            Text(selectedModel?.isWebBackend == true ? String(localized: "execution.scope.host") : String(localized: "execution.scope.local"))
-                .font(.callout).foregroundStyle(.secondary)
-            Text(String(localized: "execution.scope.child")).font(.callout).foregroundStyle(.secondary)
             if selectedModel?.isWebBackend == true {
+                Text(String(localized: "execution.scope.host"))
+                    .font(.callout).foregroundStyle(.secondary)
                 if let executionBackendPicker {
                     executionBackendPicker
                 }

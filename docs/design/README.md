@@ -4,7 +4,9 @@
 
 ## 按平台核对界面
 
-静态 HTML 原型已归档退役；当前各端界面与交互契约见[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)及[平台目录](../platforms/README.md)。
+[HTML 交互原型](prototype/README.md)：[iOS](prototype/mobile.html?platform=ios) · [Android](prototype/mobile.html?platform=android) · [桌面](prototype/index.html) · [跨端业务场景](prototype/scenarios.html)。启动本地预览的方式见下文。
+
+当前各端界面与交互契约见[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)及[平台目录](../platforms/README.md)。
 
 
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
@@ -42,11 +44,15 @@
 
 手机当前以会话列表进入聊天，主导航为对话、活动、资料、设置；Today 不再是现行默认入口。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
 
-历史静态原型（目录、演示交互、视觉参数与能力矩阵）已退役；当前以共享设计文档和生产源码为准。
+## 本地预览 HTML 原型
 
-## 历史全业务原型说明（已退役）
+在仓库根目录启动静态服务：
 
-历史 68 业务场景、220 状态静态原型已随仓库清理退役；当前各端实现与验证范围见[质量目录](../quality/VALIDATION_SCOPE.md)。
+```sh
+python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
+```
+
+打开 [移动端预览](http://127.0.0.1:8071/mobile.html)，在底部导航切换「活动」和「资料」；也可打开[桌面预览](http://127.0.0.1:8071/)或[业务场景](http://127.0.0.1:8071/scenarios.html)。恢复的 HTML 是退役前的版本，可能与较新的原型图或客户端不同；现行行为以共享设计文档和生产源码为准。各端已验证范围见[质量目录](../quality/VALIDATION_SCOPE.md)。
 
 这是浏览器中的设计状态演示，适用平台不表示实现或验收完成；原型不执行模型、Host、OAuth、系统授权或数据操作。逐状态回放与原生、真实模型验收分开记录。
 
@@ -56,6 +62,7 @@
 - [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：对话身份、参与者、配置快照及逐目标执行的架构/行为契约；原型所示导航是演示，不能证明领域实现已完成。
 - [会话右侧检查面板](shared/CONVERSATION_INSPECTOR.md)：检查器数据所有权和状态语义；桌面入口和展示分区以当前原型交互规范为准。
 
+- [权限与数据访问控制中心设计](shared/PERMISSIONS_AND_DATA_ACCESS_CONTROL.md)：统一模型数据边界（3 档信任级别 + PII 脱敏 + 数据源云端放行）、6 大工具能力域权限矩阵、已授权规则审计撤销与会话级临时覆盖。
 - [权限配置与恢复交互](shared/权限配置与恢复交互_20261016.md)：仅谨慎/全部允许，配置提交和当前生效分开，恢复入口按真实确定性显示。
 
 - [会话交互契约](shared/CONVERSATION_UI_CONTRACT_20261015.md)

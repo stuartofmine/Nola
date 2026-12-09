@@ -15,7 +15,6 @@
     import RefreshButton from '../components/RefreshButton.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
-    import Automations from './Automations.svelte';
     import MemoryCenter from '../components/MemoryCenter.svelte';
     import InformationKnowledge from '../components/InformationKnowledge.svelte';
     let viewportWidth = $state(window.innerWidth);
@@ -23,21 +22,20 @@
     let dialog: HTMLDialogElement;
     let sources = $state<DataSource[]>([]);
     let usage = $state<SourceUsage[]>([]);
-    type InformationTab = 'overview' | 'knowledge' | 'sources' | 'memory' | 'plans' | 'activity' | 'usage';
-    const desktopTabs: InformationTab[] = ['knowledge', 'sources', 'memory', 'plans', 'usage'];
+    type InformationTab = 'overview' | 'knowledge' | 'sources' | 'memory' | 'usage';
+    const desktopTabs: InformationTab[] = ['knowledge', 'sources', 'memory', 'usage'];
     const tabs = $derived<readonly InformationTab[]>(viewportWidth <= 760 ? mobileInformationTabs : desktopTabs);
     function tabAt(url: URL, width: number): InformationTab {
         const requested = url.searchParams.get('tab');
         const compact = width <= 760;
         const available: readonly InformationTab[] = compact ? mobileInformationTabs : desktopTabs;
-        if (requested === 'activity' || requested === 'usage') return compact ? 'activity' : 'usage';
+        if (requested === 'activity' || requested === 'usage') return 'usage';
         return available.find(item => item === requested) ?? (compact ? 'overview' : 'sources');
     }
     const initialTab = tabAt(pageLocation.read(), window.innerWidth);
     let memoryVisited = $state(initialTab === 'memory');
     let tab = $state<InformationTab>(initialTab);
     let knowledgeVisited = $state(initialTab === 'knowledge');
-    let activityVisited = $state(initialTab === 'activity');
     function selectTab(next: InformationTab, updateLocation = true) {
         if (next !== tab && !editorId) {
             notice = '';
@@ -46,9 +44,7 @@
         tab = next;
         readSection(next);
         if (next === 'memory') memoryVisited = true;
-        if (next === 'plans') plansVisited = true;
         if (next === 'knowledge') knowledgeVisited = true;
-        if (next === 'activity') activityVisited = true;
         if (updateLocation && pageLocation.active()) {
             const target = pageLocation.read();
             if (next === 'overview') target.searchParams.delete('tab'); else target.searchParams.set('tab', next);
@@ -62,7 +58,6 @@
         if (crossed) selectTab(tabAt(pageLocation.read(), width), false);
     }
     const tabLabel = (item: InformationTab) => item === 'knowledge' ? 'chatKnowledge.knowledgePoints'
-        : item === 'activity' ? 'shell.informationActivity'
         : item === 'memory' && viewportWidth <= 760 ? 'memoryCenter.title' : `data_sources.tab.${item}`;
     const tabHint = (item: InformationTab) => item === 'overview' ? 'shell.informationOverviewHint'
         : item === 'usage' ? 'data_sources.section.usage_hint' : `shell.informationRow.${item}.hint`;
@@ -70,10 +65,9 @@
         knowledge: 'M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6',
         sources: 'M3 6h7l2 2h9v12H3z',
         memory: 'M8 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0 M4 22v-4a8 8 0 0 1 16 0v4',
-        plans: 'M4 5h16v16H4z M8 2v6 M16 2v6 M4 10h16',
-        activity: 'M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0 M12 6v6l4 2',
+        usage: 'M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0 M12 6v6l4 2',
     };
-    const overviewLabel = (item: InformationTab) => ['knowledge', 'sources', 'activity'].includes(item) ? `shell.informationRow.${item}.title` : tabLabel(item);
+    const overviewLabel = (item: InformationTab) => ['knowledge', 'sources'].includes(item) ? `shell.informationRow.${item}.title` : tabLabel(item);
     let heading: HTMLHeadingElement;
     let directory = $state<HTMLElement>();
     function focusSection(previous: InformationTab) {
@@ -122,7 +116,6 @@
         focusSection('overview');
         if (!pageLocation.key) window.scrollTo(0, 0);
     }
-    let plansVisited = $state(initialTab === 'plans');
     function tabKey(event: KeyboardEvent, index: number) {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
@@ -176,7 +169,7 @@
     function readSection(section: InformationTab) {
         if (busy) return;
         if (section === 'sources' && !sourcesLoaded && !sourcesLoading) void loadSources();
-        if ((section === 'usage' || section === 'activity') && !usageLoaded && !usageLoading) void loadUsage();
+        if (section === 'usage' && !usageLoaded && !usageLoading) void loadUsage();
     }
     onMount(() => { readSection(tab); return () => { disposed = true; ++editorVersion; cancelReads(); }; });
     let editorOpener: HTMLElement | undefined;
@@ -240,7 +233,7 @@
             if (!disposed) {
                 // Failure may have persisted a draft before validation. Never reset the editor.
                 operation = 'refresh';
-                await Promise.all([loadSources(), usageLoaded || tab === 'usage' || tab === 'activity' ? loadUsage() : undefined]);
+                await Promise.all([loadSources(), usageLoaded || tab === 'usage' ? loadUsage() : undefined]);
                 operation = '';
                 readSection(tab);
             }
@@ -269,7 +262,6 @@
         {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={event => tabKey(event, index)}>{t($locale, tabLabel(item))}</button>{/each}
     </div>{/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-knowledge" hidden={tab !== 'knowledge'}>{#if knowledgeVisited}<InformationKnowledge />{/if}</div>
-    {#if activityVisited}<div class="data-panel" id="data-panel-activity" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-activity" hidden={tab !== 'activity'}><section class="card"><h2>{t($locale, 'chatInspector.list.activity')}</h2><p class="muted">{t($locale, 'activity.results_hint')}</p><a class="button" href="/activity">{t($locale, 'chatInspector.list.activity')}</a></section></div>{/if}
     <div class="card data-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError}{message(formError)}{/if}</p>{/if}
         <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
@@ -288,9 +280,8 @@
             {:else}<h2>{t($locale, 'data_sources.empty.title')}</h2><p class="muted">{t($locale, 'data_sources.empty.body')}</p>{/each}
         {/if}
     </div>
-    <div class="data-panel" id="data-panel-plans" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-plans" hidden={tab !== 'plans'}>{#if plansVisited}<Automations embedded />{/if}</div>
     <div class="data-panel" id="data-panel-memory" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-memory" hidden={tab !== 'memory'}>{#if memoryVisited}<MemoryCenter />{/if}</div>
-    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? "region" : "tabpanel"} aria-labelledby={viewportWidth <= 760 ? "data-usage-heading" : "data-tab-usage"} hidden={tab !== 'usage' && tab !== 'activity'} aria-busy={usageLoading}>
+    <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? "region" : "tabpanel"} aria-labelledby={viewportWidth <= 760 ? "data-usage-heading" : "data-tab-usage"} hidden={tab !== 'usage'} aria-busy={usageLoading}>
         <div class="row between"><h2 id="data-usage-heading">{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
         <p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>
         {#if usageError}<div class="error" role="alert">{t($locale, 'data_sources.usage.load_failed')}: {message(usageError)}{#if usageLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}

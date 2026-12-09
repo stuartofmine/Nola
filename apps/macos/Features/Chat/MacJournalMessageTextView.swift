@@ -657,6 +657,7 @@ nonisolated enum MacJournalPartFlow {
 /// Activity order is the committed journal order, including tool boundaries.
 nonisolated struct MacJournalProcessProjection {
     let activities: [MacAssistantJournalPart]
+    let hasStreamingText: Bool
     var toolCount: Int { activities.reduce(0) { total, part in
         if case .tool = part.metadata { return total + 1 }; return total
     } }
@@ -699,10 +700,79 @@ nonisolated struct MacJournalProcessProjection {
         default: return nil
         }
     }
+    var activeStageNarrative: String {
+        if let activeTool = activities.last(where: { part in
+            if case .tool(let tool) = part.metadata {
+                return ["running", "pending"].contains(tool.state)
+            }
+            return false
+        }), case .tool(let tool) = activeTool.metadata {
+            return MacExecutionStage.from(capabilityID: tool.capability_id).runningNarrative
+        }
+        if hasStreamingText {
+            return MacExecutionStage.draftingReplyNarrative
+        }
+        if let lastTool = activities.last(where: { part in
+            if case .tool = part.metadata { return true }
+            return false
+        }), case .tool(let tool) = lastTool.metadata {
+            return MacExecutionStage.from(capabilityID: tool.capability_id).runningNarrative
+        }
+        if hasReasoning {
+            return String(localized: "Thinking")
+        }
+        return MacExecutionStage.analyzing.runningNarrative
+    }
+    var activeTargetChip: String? {
+        if let activeTool = activities.last(where: { part in
+            if case .tool(let tool) = part.metadata {
+                return ["running", "pending"].contains(tool.state)
+            }
+            return false
+        }), case .tool(let tool) = activeTool.metadata {
+            if case .inline(let resources) = tool.affected_resources,
+               let firstURI = resources.first?.uri {
+                return MacExecutionStage.conciseTarget(from: firstURI)
+            }
+            return nil
+        }
+        guard !hasStreamingText else { return nil }
+        if let lastTool = activities.last(where: { part in
+            if case .tool = part.metadata { return true }
+            return false
+        }), case .tool(let tool) = lastTool.metadata,
+           case .inline(let resources) = tool.affected_resources,
+           let firstURI = resources.first?.uri {
+            return MacExecutionStage.conciseTarget(from: firstURI)
+        }
+        return nil
+    }
+    var completedStageSummary: String? {
+        let stages: [MacExecutionStage] = activities.compactMap { part in
+            guard case .tool(let tool) = part.metadata else { return nil }
+            return MacExecutionStage.from(capabilityID: tool.capability_id)
+        }
+        return MacExecutionStage.completedSummary(stages: stages)
+    }
+    var elapsedText: String? {
+        var earliestMs: Int64?
+        var latestMs: Int64?
+        for part in activities {
+            guard case .tool(let tool) = part.metadata else { continue }
+            if let rawStart = tool.started_at_ms, let start = Int64(rawStart) {
+                earliestMs = earliestMs.map { min($0, start) } ?? start
+            }
+            if let rawEnd = tool.finished_at_ms, let end = Int64(rawEnd) {
+                latestMs = latestMs.map { max($0, end) } ?? end
+            }
+        }
+        guard let start = earliestMs, let end = latestMs, end > start else { return nil }
+        return MacExecutionStage.formattedDuration(seconds: Int((end - start) / 1_000))
+    }
     var requiresAttention: Bool {
         attentionState != nil
     }
-    init(_ parts: [MacAssistantJournalPart]) {
+    init(_ parts: [MacAssistantJournalPart], hasStreamingText: Bool = false) {
         var activities: [MacAssistantJournalPart] = []
         for part in parts {
             switch part.metadata {
@@ -711,7 +781,7 @@ nonisolated struct MacJournalProcessProjection {
             }
         }
         self.activities = activities
-
+        self.hasStreamingText = hasStreamingText
     }
 }
 
@@ -762,28 +832,45 @@ nonisolated enum MacJournalRunStatus {
 
 nonisolated struct MacJournalCompletedToolGrouping {
     var groups: [String: [MacAssistantJournalPart]] = [:]
+    var stages: [String: MacExecutionStage] = [:]
     var hiddenIDs: Set<String> = []
 
     init(_ parts: [MacAssistantJournalPart]) {
         var run: [MacAssistantJournalPart] = []
+        var runStage: MacExecutionStage?
         func flush() {
-            defer { run.removeAll(keepingCapacity: true) }
-            guard run.count >= 3, let first = run.first else { return }
+            defer {
+                run.removeAll(keepingCapacity: true)
+                runStage = nil
+            }
+            guard run.count >= 2, let first = run.first else { return }
             groups[first.part_id] = run
+            if let stage = runStage {
+                stages[first.part_id] = stage
+            }
             hiddenIDs.formUnion(run.dropFirst().map(\.part_id))
         }
         for part in parts {
             if case .tool(let tool) = part.metadata, tool.state == "completed" {
-                // Contiguous completion is not ownership: never fold a cell's
-                // children together with another cell or a model-owned call.
-                if let previous = run.last, case .tool(let prior) = previous.metadata,
-                   prior.execution_source != tool.execution_source {
+                let stage = MacExecutionStage.from(capabilityID: tool.capability_id)
+                if stage == .compacting {
                     flush()
+                    continue
+                }
+                // Contiguous completion is not ownership: never fold a cell's
+                // children together with another cell or a model-owned call,
+                // and keep semantic stages cleanly separated.
+                if let previous = run.last, case .tool(let prior) = previous.metadata,
+                   prior.execution_source != tool.execution_source || runStage != stage {
+                    flush()
+                }
+                if runStage == nil {
+                    runStage = stage
                 }
                 run.append(part)
             } else if case .reasoning(let activity) = part.metadata, !activity.isRunning {
                 // Interleaved completed reasoning rounds between completed tool
-                // calls should not prevent 3+ completed tools from collapsing.
+                // calls should not prevent same-stage completed tools from collapsing.
                 continue
             } else {
                 flush()
@@ -1068,7 +1155,7 @@ struct MacJournalMessageTextView: View {
         }()
         ForEach(visibleParts, id: \.part_id) { part in
             if let group = grouping.groups[part.part_id] {
-                MacJournalCompletedToolsView(reference: loadedReference, parts: group)
+                MacJournalCompletedToolsView(reference: loadedReference, parts: group, stage: grouping.stages[part.part_id])
             } else if grouping.hiddenIDs.contains(part.part_id) {
                 EmptyView()
             } else if case .reasoning(let activity) = part.metadata {
@@ -1081,7 +1168,11 @@ struct MacJournalMessageTextView: View {
             } else if case .step(let activity) = part.metadata {
                 MacJournalActivityView(reference: loadedReference, part: part, activity: activity, isReasoning: false)
             } else if case .tool(let tool) = part.metadata {
-                MacJournalToolView(reference: loadedReference, part: part, tool: tool)
+                if MacExecutionStage.from(capabilityID: tool.capability_id) == .compacting {
+                    MacJournalCompactionRow(tool: tool)
+                } else {
+                    MacJournalToolView(reference: loadedReference, part: part, tool: tool)
+                }
             } else if case .error(let failure) = part.metadata {
                 MacJournalFailureView(reference: loadedReference, part: part, failure: failure)
             } else if case .skill(let skill) = part.metadata {
@@ -1148,9 +1239,15 @@ struct MacJournalMessageTextView: View {
                     return true
                 }
                 let flow = MacJournalPartFlow.segments(renderable)
+                let hasStreamingPublicText = effectiveDelivery == .running && ordered.contains {
+                    MacJournalPartFlow.rendersPublicTextPart($0, runDelivery: effectiveDelivery)
+                }
                 ForEach(flow) { segment in
                     if segment.kind == .process {
-                        let process = MacJournalProcessProjection(segment.parts)
+                        let process = MacJournalProcessProjection(
+                            segment.parts,
+                            hasStreamingText: hasStreamingPublicText
+                        )
                         let processDelivery = MacJournalPartFlow.processDelivery(run: effectiveDelivery,
                             segment: segment, in: flow)
                         MacJournalProcessView(partIDs: segment.parts.map(\.part_id), delivery: processDelivery,
@@ -1160,7 +1257,11 @@ struct MacJournalMessageTextView: View {
                             hasReasoning: process.hasReasoning,
                             hasLiveReasoning: MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
                             hasTasks: Self.segmentHasTasks(segment.parts),
-                            currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil) {
+                            currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil,
+                            activeStageNarrative: processDelivery == .running ? process.activeStageNarrative : nil,
+                            completedSummary: processDelivery == .running ? nil : process.completedStageSummary,
+                            activeTargetChip: processDelivery == .running ? process.activeTargetChip : nil,
+                            elapsedText: process.elapsedText) {
                             journalParts(segment.parts, allParts: ordered,
                                 reference: loadedReference, inlineReasoning: true,
                                 runningProcess: processDelivery == .running)
@@ -1775,6 +1876,7 @@ private struct MacJournalCompletedToolsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let reference: MacJournalMessageReference
     let parts: [MacAssistantJournalPart]
+    var stage: MacExecutionStage? = nil
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.journalProcessPartIDs) private var processPartIDs
     @State private var localExpanded = false
@@ -1794,13 +1896,17 @@ private struct MacJournalCompletedToolsView: View {
                     Image(systemName: "chevron.right")
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Label {
-                        Text("\(parts.count) completed tools", tableName: "Chat")
+                        if let stage {
+                            Text(verbatim: "\(stage.groupTitle) · \(parts.count)")
+                        } else {
+                            Text("\(parts.count) completed tools", tableName: "Chat")
+                        }
                     } icon: {
-                        Image(systemName: "checkmark.circle")
+                        Image(systemName: stage?.symbolName ?? "checkmark.circle")
                     }
                     Spacer(minLength: 0)
                 }
-                .font(.caption)
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .contentShape(Rectangle())
@@ -1826,6 +1932,70 @@ private struct MacJournalCompletedToolsView: View {
 nonisolated enum MacJournalToolFieldPresentation {
     static func isResult(_ field: String) -> Bool {
         field == "tool_summary" || field == "tool_artifacts"
+    }
+}
+
+@MainActor
+private struct MacJournalCompactionRow: View {
+    let tool: MacAssistantJournalMetadata.Tool
+
+    private var isRunning: Bool {
+        ["running", "pending"].contains(tool.state)
+    }
+
+    private var labelText: String {
+        if isRunning {
+            return MacExecutionStage.compacting.runningNarrative
+        }
+        return MacExecutionStage.compacting.completedFragment(count: 1)
+    }
+
+    private var detailText: String? {
+        if case .inline(let summary) = tool.summary {
+            let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if case .inline(let title) = tool.title {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               trimmed.caseInsensitiveCompare("context.compacted") != .orderedSame,
+               trimmed.caseInsensitiveCompare("compacted") != .orderedSame,
+               trimmed.caseInsensitiveCompare("Context compacted") != .orderedSame {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: MacExecutionStage.compacting.symbolName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 14, height: 14)
+                .accessibilityHidden(true)
+            Text(verbatim: labelText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if let detailText {
+                Text(verbatim: detailText)
+                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.journal.compactionRow")
     }
 }
 
@@ -2055,6 +2225,10 @@ struct MacJournalProcessView<Content: View>: View {
     let hasLiveReasoning: Bool
     var hasTasks: Bool = false
     var currentActivityTitle: String? = nil
+    var activeStageNarrative: String? = nil
+    var completedSummary: String? = nil
+    var activeTargetChip: String? = nil
+    var elapsedText: String? = nil
     @ViewBuilder var content: () -> Content
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.colorSchemeContrast) private var contrast
@@ -2070,17 +2244,35 @@ struct MacJournalProcessView<Content: View>: View {
 
     private var heading: String {
         if delivery == .running {
+            let narrative = activeStageNarrative?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !narrative.isEmpty {
+                return narrative
+            }
             let trimmed = currentActivityTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if trimmed.isEmpty {
-                return (reasoningOnly || hasReasoning) ? String(localized: "Thinking") : String(localized: "Processing")
+            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Processing") == .orderedSame {
+                if toolCount > 0 {
+                    return MacExecutionStage.betweenToolsNarrative(completedSteps: toolCount)
+                }
+                return (reasoningOnly || hasReasoning)
+                    ? String(localized: "Thinking")
+                    : MacExecutionStage.analyzing.runningNarrative
             }
             if trimmed.caseInsensitiveCompare("Thinking") == .orderedSame {
-                return String(localized: "Thinking")
-            }
-            if trimmed.caseInsensitiveCompare("Processing") == .orderedSame {
-                return (reasoningOnly || hasReasoning) ? String(localized: "Thinking") : String(localized: "Processing")
+                return toolCount > 0
+                    ? MacExecutionStage.betweenToolsNarrative(completedSteps: toolCount)
+                    : String(localized: "Thinking")
             }
             return trimmed
+        }
+        let summary = completedSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !summary.isEmpty {
+            return summary
+        }
+        if toolCount > 0 {
+            return String(
+                format: String(localized: "process.stage.done.summary_steps", defaultValue: "Execution · %lld steps"),
+                Int64(toolCount)
+            )
         }
         return (reasoningOnly || hasReasoning)
             ? String(localized: "Thinking Process")
@@ -2126,10 +2318,28 @@ struct MacJournalProcessView<Content: View>: View {
                             } else {
                                 Text(verbatim: heading)
                                     .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
                             }
-                        }.fixedSize(horizontal: false, vertical: true)
+                        }
+                        if delivery == .running, let targetChip = activeTargetChip {
+                            Text(verbatim: targetChip)
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.primary.opacity(0.05), in: Capsule())
+                        }
+                        if let elapsedText {
+                            Text(verbatim: "· \(elapsedText)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                         Spacer(minLength: 8)
-                        if expanded, toolCount > 0 {
+                        if toolCount > 0 {
                             HStack(spacing: 4) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11, weight: .medium))
@@ -2153,7 +2363,7 @@ struct MacJournalProcessView<Content: View>: View {
                     }
                 }
                 .font(.body)
-                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())

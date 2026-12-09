@@ -15,11 +15,15 @@ nonisolated struct MacExternalLocalModelLaunch {
         let variable = engine == .llamaCpp ? "NOLA_LLAMA_SERVER" : "NOLA_VLLM_BIN"
         let binaries = engine == .llamaCpp ? ["llama-server", "llama"] : ["vllm"]
         let candidate: String?
-        if let configured = environment[variable], engine == .vllm || (configured.hasPrefix("/") && Self.isExecutable(configured)) {
+        if let configured = environment[variable]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !configured.isEmpty,
+           engine == .vllm || (configured.hasPrefix("/") && Self.isExecutable(configured)) {
             candidate = configured
+        } else if engine == .llamaCpp, let managed = Self.findManagedLlamaServer(environment: environment) {
+            candidate = managed
         } else {
             let paths = MacAppEnvironment.buildLaunchAgentPath(inheritedPath: environment["PATH"],
-                userHome: FileManager.default.homeDirectoryForCurrentUser)
+                userHome: MacAppEnvironment.realUserHomeDirectory)
             candidate = paths.split(separator: ":").flatMap { directory in
                 binaries.map { URL(fileURLWithPath: String(directory)).appendingPathComponent($0).path }
             }.first(where: Self.isExecutable)
@@ -41,6 +45,72 @@ nonisolated struct MacExternalLocalModelLaunch {
         } else {
             arguments = ["serve", directory.path, "--served-model-name", profile.id, "--max-model-len", String(context)] + network
         }
+    }
+
+    private static func findManagedLlamaServer(environment: [String: String]) -> String? {
+        let binaryName = "llama-server"
+        for runtimeDir in managedLlamaRuntimeDirectories(environment: environment) {
+            let directCandidates = [
+                runtimeDir.appendingPathComponent(binaryName, isDirectory: false),
+                runtimeDir.appendingPathComponent("bin", isDirectory: true).appendingPathComponent(binaryName, isDirectory: false),
+                runtimeDir.appendingPathComponent("build/bin", isDirectory: true).appendingPathComponent(binaryName, isDirectory: false),
+            ]
+            if let match = directCandidates.map(\.path).first(where: isExecutable) {
+                return match
+            }
+            guard let children = try? FileManager.default.contentsOfDirectory(
+                at: runtimeDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let isDirectory = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDirectory else { continue }
+                let nestedCandidates = [
+                    child.appendingPathComponent(binaryName, isDirectory: false),
+                    child.appendingPathComponent("bin", isDirectory: true).appendingPathComponent(binaryName, isDirectory: false),
+                ]
+                if let match = nestedCandidates.map(\.path).first(where: isExecutable) {
+                    return match
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func managedLlamaRuntimeDirectories(environment: [String: String]) -> [URL] {
+        var directories: [URL] = []
+        func appendUnique(_ url: URL) {
+            let standardized = url.standardizedFileURL
+            if !directories.contains(standardized) {
+                directories.append(standardized)
+            }
+        }
+        if let runtimesDir = environment["NOLA_RUNTIMES_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !runtimesDir.isEmpty {
+            appendUnique(URL(fileURLWithPath: runtimesDir, isDirectory: true)
+                .appendingPathComponent("llama.cpp", isDirectory: true))
+            return directories
+        }
+        if let nolaHome = environment["NOLA_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !nolaHome.isEmpty {
+            appendUnique(URL(fileURLWithPath: nolaHome, isDirectory: true)
+                .appendingPathComponent("runtimes", isDirectory: true)
+                .appendingPathComponent("llama.cpp", isDirectory: true))
+        }
+        if let realHome = environment["NOLA_REAL_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !realHome.isEmpty {
+            appendUnique(URL(fileURLWithPath: realHome, isDirectory: true)
+                .appendingPathComponent(".nola/runtimes/llama.cpp", isDirectory: true))
+        }
+        if let envHome = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !envHome.isEmpty {
+            appendUnique(URL(fileURLWithPath: envHome, isDirectory: true)
+                .appendingPathComponent(".nola/runtimes/llama.cpp", isDirectory: true))
+        }
+        appendUnique(MacAppEnvironment.realUserHomeDirectory
+            .appendingPathComponent(".nola/runtimes/llama.cpp", isDirectory: true))
+        return directories
     }
 
     private static func isExecutable(_ path: String) -> Bool {

@@ -32,7 +32,10 @@ pub use antigravity_acp::{
     AgyProbeStatus, DEFAULT_AGY_ENDPOINT, DEFAULT_AGY_MODEL,
 };
 pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
-pub use privacy::{is_local_or_lan_endpoint, should_redact_pii, PrivacyRedactor, RedactionOptions};
+pub use privacy::{
+    is_local_or_lan_endpoint, pii_redaction_mode_override, set_pii_redaction_mode_override,
+    should_redact_pii, PiiRedactionModeOverride, PrivacyRedactor, RedactionOptions,
+};
 pub use sse::{
     should_stop_repetitive_output, ReasoningProgressGuard, SseEvent, SseReader, MAX_SSE_LINE_BYTES,
     REPETITIVE_REASONING_CODE,

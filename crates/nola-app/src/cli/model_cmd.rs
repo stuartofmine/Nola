@@ -737,13 +737,27 @@ pub(super) fn emit_compact_json_line(value: &Value) {
 }
 
 pub(super) fn normalize_engine_status_event(requested_engine: &str, raw_status: &Value) -> Value {
-    json!({
+    let mut out = json!({
         "engine": requested_engine,
         "ready": raw_status.bool_any(&["ready"]).unwrap_or(false),
         "canInstall": raw_status.bool_any(&["canInstall"]).unwrap_or(false),
         "guideUrl": raw_status.get("guideUrl").cloned().unwrap_or(Value::Null),
         "reason": raw_status.str_or(&["reason", "message"], "")
-    })
+    });
+    if let Some(obj) = out.as_object_mut() {
+        for key in [
+            "managed",
+            "availableVariants",
+            "recommendedVariant",
+            "installedVariant",
+            "releaseTag",
+        ] {
+            if let Some(val) = raw_status.get(key) {
+                obj.insert(key.to_string(), val.clone());
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn build_hub_download_url(source: &str, repo: &str, rev: &str, filename: &str) -> String {
@@ -894,11 +908,52 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
             Ok(0)
         }
         Some("setup-engine") => {
-            let engine = args
-                .get(1)
-                .map(String::as_str)
-                .ok_or("usage: nola model acquire setup-engine <engine>")?;
-            let setup = run_engine_setup(engine);
+            let mut engine: Option<&str> = None;
+            let mut variant: Option<String> = None;
+            let mut install_flag = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--variant" => {
+                        i += 1;
+                        variant = Some(
+                            args.get(i)
+                                .ok_or("--variant requires a runtime variant id")?
+                                .clone(),
+                        );
+                    }
+                    "--install" => {
+                        install_flag = true;
+                    }
+                    other if other.starts_with("--variant=") => {
+                        let val = other.trim_start_matches("--variant=");
+                        if val.is_empty() {
+                            return Err("--variant requires a runtime variant id".to_string());
+                        }
+                        variant = Some(val.to_string());
+                    }
+                    other if !other.starts_with('-') && engine.is_none() => {
+                        engine = Some(other);
+                    }
+                    other => {
+                        return Err(format!(
+                            "unknown setup-engine option '{other}' (usage: nola model acquire setup-engine <engine> [--variant <id>] [--install])"
+                        ));
+                    }
+                }
+                i += 1;
+            }
+            let engine = engine.ok_or(
+                "usage: nola model acquire setup-engine <engine> [--variant <id>] [--install]",
+            )?;
+            let env_opt_in = std::env::var("NOLA_ALLOW_ENGINE_AUTO_INSTALL")
+                .ok()
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let setup = run_engine_setup_with_opt_in_and_variant(
+                engine,
+                install_flag || env_opt_in,
+                variant.as_deref(),
+            );
             let inner_status = setup
                 .get("status")
                 .cloned()
@@ -907,6 +962,21 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
             emit_compact_json_line(&json!({
                 "engineStatus": status,
                 "setup": setup
+            }));
+            Ok(0)
+        }
+        Some("remove-engine") => {
+            let engine = args
+                .get(1)
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("usage: nola model acquire remove-engine <engine>")?;
+            let updated = remove_managed_engine_runtime(engine)?;
+            let status = normalize_engine_status_event(engine, &updated);
+            emit_compact_json_line(&json!({
+                "removed": true,
+                "engine": updated.get("engine").cloned().unwrap_or_else(|| json!(engine)),
+                "engineStatus": status
             }));
             Ok(0)
         }
