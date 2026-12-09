@@ -538,6 +538,7 @@ pub fn probe_engine_status(engine: &str) -> Value {
         _ => (engine.trim(), None, &[], None, "unknown"),
     };
 
+    let managed_dir = managed_engine_runtime_dir(canonical_engine);
     let managed_path = find_managed_engine_binary(canonical_engine);
     let binary_path = env_override
         .as_deref()
@@ -546,9 +547,21 @@ pub fn probe_engine_status(engine: &str) -> Value {
         .and_then(find_binary_on_path)
         .or_else(|| managed_path.clone())
         .or_else(|| bin_candidates.iter().find_map(|c| find_binary_on_path(c)));
-    let managed_installed = managed_path.is_some();
+    let managed_installed = binary_path
+        .as_ref()
+        .is_some_and(|p| p.starts_with(&managed_dir));
     let runtime_dir = matches!(canonical_engine, "llama.cpp" | "vllm" | "mlx")
-        .then(|| managed_engine_runtime_dir(canonical_engine).display().to_string());
+        .then(|| managed_dir.display().to_string());
+    let llama_variants = if canonical_engine == "llama.cpp" {
+        available_llama_cpp_variants()
+    } else {
+        Vec::new()
+    };
+    let llama_meta = if canonical_engine == "llama.cpp" {
+        read_managed_runtime_meta("llama.cpp")
+    } else {
+        None
+    };
 
     let mut lmstudio_endpoint: Option<String> = None;
     let mut lmstudio_reachable = false;
@@ -573,7 +586,9 @@ pub fn probe_engine_status(engine: &str) -> Value {
 
     let ready = binary_path.is_some() || lmstudio_reachable;
     let backend = if canonical_engine == "llama.cpp" {
-        backend_env.unwrap_or_else(|| default_backend.to_string())
+        backend_env
+            .or_else(|| llama_meta.as_ref().map(|m| m.backend.clone()))
+            .unwrap_or_else(|| default_backend.to_string())
     } else {
         default_backend.to_string()
     };
@@ -586,12 +601,7 @@ pub fn probe_engine_status(engine: &str) -> Value {
         // llama.cpp can be independently downloaded on demand from official ggml-org releases
         // into `~/.nola/runtimes/llama.cpp` across macOS, Windows, and Linux.
         "llama.cpp" => {
-            if matches!(
-                (std::env::consts::OS, std::env::consts::ARCH),
-                ("macos", "aarch64" | "x86_64")
-                    | ("windows", "x86_64" | "aarch64")
-                    | ("linux", "x86_64")
-            ) {
+            if !llama_variants.is_empty() {
                 (true, "installable")
             } else {
                 (false, "manual")
@@ -659,7 +669,7 @@ pub fn probe_engine_status(engine: &str) -> Value {
         not_ready_reason
     };
 
-    json!({
+    let mut status = json!({
         "engine": canonical_engine,
         "ready": ready,
         "binaryPath": binary_path.map(|p| p.display().to_string()),
@@ -672,7 +682,27 @@ pub fn probe_engine_status(engine: &str) -> Value {
         "guideUrl": guide_url,
         "reason": reason,
         "message": message
-    })
+    });
+    if canonical_engine == "llama.cpp" {
+        if let Some(obj) = status.as_object_mut() {
+            let recommended_variant = llama_variants
+                .iter()
+                .find(|v| v.recommended)
+                .or_else(|| llama_variants.first())
+                .map(|v| v.id.clone());
+            obj.insert(
+                "availableVariants".to_string(),
+                serde_json::to_value(&llama_variants).unwrap_or_else(|_| json!([])),
+            );
+            obj.insert("recommendedVariant".to_string(), json!(recommended_variant));
+            obj.insert(
+                "installedVariant".to_string(),
+                json!(llama_meta.as_ref().map(|m| m.variant.clone())),
+            );
+            obj.insert("releaseTag".to_string(), json!(llama_cpp_release_tag()));
+        }
+    }
+    status
 }
 
 struct RunningLocalModel {
@@ -2469,6 +2499,169 @@ pub fn run_engine_setup(engine: &str) -> Value {
 const LLAMA_CPP_RELEASE_TAG: &str = "b9631";
 const LLAMA_CPP_CUDA_VERSION: &str = "13.3";
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlamaRuntimeVariant {
+    pub id: String,
+    pub label: String,
+    pub os: String,
+    pub arch: String,
+    pub backend: String,
+    pub recommended: bool,
+    pub assets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ManagedRuntimeMeta {
+    variant: String,
+    backend: String,
+    #[serde(rename = "releaseTag")]
+    release_tag: String,
+    #[serde(rename = "installedAt")]
+    installed_at: i64,
+}
+
+fn llama_cpp_release_tag() -> String {
+    env_non_empty("NOLA_LLAMA_RELEASE_TAG").unwrap_or_else(|| LLAMA_CPP_RELEASE_TAG.to_string())
+}
+
+fn llama_cpp_cuda_version() -> String {
+    env_non_empty("NOLA_LLAMA_CUDA_VERSION").unwrap_or_else(|| LLAMA_CPP_CUDA_VERSION.to_string())
+}
+
+fn detect_gpu_vendor_flags(hardware: &Value) -> (bool, bool) {
+    let gpu = hardware
+        .get("gpu")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let has_nvidia = gpu.contains("nvidia")
+        || gpu.contains("geforce")
+        || gpu.contains("rtx")
+        || gpu.contains("quadro")
+        || gpu.contains("tesla");
+    let has_amd_or_intel = gpu.contains("radeon") || gpu.contains("amd") || gpu.contains("intel");
+    (has_nvidia, has_amd_or_intel)
+}
+
+fn read_managed_runtime_meta(engine: &str) -> Option<ManagedRuntimeMeta> {
+    let meta_path = managed_engine_runtime_dir(engine).join("runtime-meta.json");
+    let raw = fs::read_to_string(meta_path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn available_llama_cpp_variants_for(
+    os: &str,
+    arch: &str,
+    has_nvidia: bool,
+    has_amd_or_intel_gpu: bool,
+) -> Vec<LlamaRuntimeVariant> {
+    let tag = llama_cpp_release_tag();
+    let cuda_ver = llama_cpp_cuda_version();
+    match (os, arch) {
+        ("macos", "aarch64") => vec![LlamaRuntimeVariant {
+            id: "macos-arm64-metal".to_string(),
+            label: "macOS Apple Silicon (Metal)".to_string(),
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            backend: "metal".to_string(),
+            recommended: true,
+            assets: vec![format!("llama-{tag}-bin-macos-arm64.tar.gz")],
+        }],
+        ("macos", "x86_64") => vec![LlamaRuntimeVariant {
+            id: "macos-x64-cpu".to_string(),
+            label: "macOS Intel x64 (CPU)".to_string(),
+            os: "macos".to_string(),
+            arch: "x86_64".to_string(),
+            backend: "cpu".to_string(),
+            recommended: true,
+            assets: vec![format!("llama-{tag}-bin-macos-x64.tar.gz")],
+        }],
+        ("windows", "x86_64") => vec![
+            LlamaRuntimeVariant {
+                id: "win-x64-cuda".to_string(),
+                label: format!("Windows x64 (NVIDIA CUDA {cuda_ver})"),
+                os: "windows".to_string(),
+                arch: "x86_64".to_string(),
+                backend: "cuda".to_string(),
+                recommended: has_nvidia,
+                assets: vec![
+                    format!("llama-{tag}-bin-win-cuda-{cuda_ver}-x64.zip"),
+                    format!("cudart-llama-bin-win-cuda-{cuda_ver}-x64.zip"),
+                ],
+            },
+            LlamaRuntimeVariant {
+                id: "win-x64-vulkan".to_string(),
+                label: "Windows x64 (Vulkan GPU)".to_string(),
+                os: "windows".to_string(),
+                arch: "x86_64".to_string(),
+                backend: "vulkan".to_string(),
+                recommended: !has_nvidia && has_amd_or_intel_gpu,
+                assets: vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")],
+            },
+            LlamaRuntimeVariant {
+                id: "win-x64-cpu".to_string(),
+                label: "Windows x64 (CPU)".to_string(),
+                os: "windows".to_string(),
+                arch: "x86_64".to_string(),
+                backend: "cpu".to_string(),
+                recommended: !has_nvidia && !has_amd_or_intel_gpu,
+                assets: vec![format!("llama-{tag}-bin-win-cpu-x64.zip")],
+            },
+        ],
+        ("windows", "aarch64") => vec![LlamaRuntimeVariant {
+            id: "win-arm64-cpu".to_string(),
+            label: "Windows ARM64 (CPU)".to_string(),
+            os: "windows".to_string(),
+            arch: "aarch64".to_string(),
+            backend: "cpu".to_string(),
+            recommended: true,
+            assets: vec![format!("llama-{tag}-bin-win-cpu-arm64.zip")],
+        }],
+        ("linux", "x86_64") => vec![
+            LlamaRuntimeVariant {
+                id: "linux-x64-vulkan".to_string(),
+                label: "Linux x64 (Vulkan)".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                backend: "vulkan".to_string(),
+                recommended: has_nvidia || has_amd_or_intel_gpu,
+                assets: vec![format!("llama-{tag}-bin-ubuntu-vulkan-x64.tar.gz")],
+            },
+            LlamaRuntimeVariant {
+                id: "linux-x64-cpu".to_string(),
+                label: "Linux x64 (CPU)".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                backend: "cpu".to_string(),
+                recommended: !(has_nvidia || has_amd_or_intel_gpu),
+                assets: vec![format!("llama-{tag}-bin-ubuntu-x64.tar.gz")],
+            },
+        ],
+        ("linux", "aarch64") => vec![LlamaRuntimeVariant {
+            id: "linux-arm64-cpu".to_string(),
+            label: "Linux ARM64 (CPU)".to_string(),
+            os: "linux".to_string(),
+            arch: "aarch64".to_string(),
+            backend: "cpu".to_string(),
+            recommended: true,
+            assets: vec![format!("llama-{tag}-bin-ubuntu-arm64.tar.gz")],
+        }],
+        _ => Vec::new(),
+    }
+}
+
+pub fn available_llama_cpp_variants() -> Vec<LlamaRuntimeVariant> {
+    let hw = probe_hardware();
+    let (has_nvidia, has_amd_or_intel) = detect_gpu_vendor_flags(&hw);
+    available_llama_cpp_variants_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        has_nvidia,
+        has_amd_or_intel,
+    )
+}
+
+#[cfg(test)]
 fn official_llama_cpp_release_assets_for(
     os: &str,
     arch: &str,
@@ -2477,114 +2670,160 @@ fn official_llama_cpp_release_assets_for(
 ) -> Option<(&'static str, Vec<String>)> {
     let base = env_non_empty("NOLA_LLAMA_RELEASE_BASE")
         .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".to_string());
-    let tag = env_non_empty("NOLA_LLAMA_RELEASE_TAG")
-        .unwrap_or_else(|| LLAMA_CPP_RELEASE_TAG.to_string());
-    let cuda_ver = env_non_empty("NOLA_LLAMA_CUDA_VERSION")
-        .unwrap_or_else(|| LLAMA_CPP_CUDA_VERSION.to_string());
-    let gpu = hardware
-        .get("gpu")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let tag = llama_cpp_release_tag();
+    let (has_nvidia, has_amd_or_intel) = detect_gpu_vendor_flags(hardware);
+    let variants = available_llama_cpp_variants_for(os, arch, has_nvidia, has_amd_or_intel);
+    if variants.is_empty() {
+        return None;
+    }
     let backend_pref = backend_override
         .map(|s| s.trim().to_ascii_lowercase())
         .or_else(|| env_non_empty("NOLA_LLAMA_BACKEND").map(|s| s.to_ascii_lowercase()))
         .unwrap_or_default();
-    let is_nvidia = gpu.contains("nvidia")
-        || gpu.contains("geforce")
-        || gpu.contains("rtx")
-        || gpu.contains("quadro")
-        || gpu.contains("tesla");
-    let is_other_gpu = gpu.contains("radeon") || gpu.contains("amd") || gpu.contains("intel");
-
-    let (kind, filenames): (&'static str, Vec<String>) = match (os, arch) {
-        ("macos", "aarch64") => ("tar.gz", vec![format!("llama-{tag}-bin-macos-arm64.tar.gz")]),
-        ("macos", "x86_64") => ("tar.gz", vec![format!("llama-{tag}-bin-macos-x64.tar.gz")]),
-        ("linux", "x86_64") => ("tar.gz", vec![format!("llama-{tag}-bin-ubuntu-x64.tar.gz")]),
-        ("windows", "x86_64") => {
-            if backend_pref == "cuda" || (backend_pref.is_empty() && is_nvidia) {
-                (
-                    "zip",
-                    vec![
-                        format!("llama-{tag}-bin-win-cuda-{cuda_ver}-x64.zip"),
-                        format!("cudart-llama-bin-win-cuda-{cuda_ver}-x64.zip"),
-                    ],
-                )
-            } else if backend_pref == "vulkan" || (backend_pref.is_empty() && is_other_gpu) {
-                ("zip", vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")])
-            } else {
-                ("zip", vec![format!("llama-{tag}-bin-win-cpu-x64.zip")])
-            }
-        }
-        ("windows", "aarch64") => ("zip", vec![format!("llama-{tag}-bin-win-cpu-arm64.zip")]),
-        _ => return None,
+    let chosen = if !backend_pref.is_empty() {
+        variants
+            .iter()
+            .find(|v| v.backend.eq_ignore_ascii_case(&backend_pref))
+            .or_else(|| variants.iter().find(|v| v.recommended))
+            .or_else(|| variants.first())?
+    } else {
+        variants
+            .iter()
+            .find(|v| v.recommended)
+            .or_else(|| variants.first())?
     };
-    let urls = filenames
-        .into_iter()
+    let kind = if chosen.assets.first().is_some_and(|a| a.ends_with(".zip")) {
+        "zip"
+    } else {
+        "tar.gz"
+    };
+    let urls = chosen
+        .assets
+        .iter()
         .map(|f| format!("{}/{}/{}", base.trim_end_matches('/'), tag, f))
         .collect();
     Some((kind, urls))
 }
 
-fn install_managed_llama_cpp_runtime() -> Result<PathBuf, String> {
-    let hw = probe_hardware();
-    let (archive_kind, urls) =
-        official_llama_cpp_release_assets_for(std::env::consts::OS, std::env::consts::ARCH, &hw, None)
-            .ok_or_else(|| "unsupported_platform_for_llama_cpp_download".to_string())?;
+fn install_managed_llama_cpp_runtime_variant(
+    variant_id: Option<&str>,
+) -> Result<(PathBuf, LlamaRuntimeVariant), String> {
+    let available = available_llama_cpp_variants();
+    if available.is_empty() {
+        return Err("unsupported_platform_for_llama_cpp_download".to_string());
+    }
+    let requested = variant_id.map(str::trim).filter(|s| !s.is_empty());
+    let variant = match requested {
+        Some(req_id) => available
+            .iter()
+            .find(|v| v.id.eq_ignore_ascii_case(req_id))
+            .cloned()
+            .ok_or_else(|| {
+                let ids: Vec<&str> = available.iter().map(|v| v.id.as_str()).collect();
+                format!(
+                    "unknown llama.cpp runtime variant '{req_id}'; available variants: {}",
+                    ids.join(", ")
+                )
+            })?,
+        None => available
+            .iter()
+            .find(|v| v.recommended)
+            .or_else(|| available.first())
+            .cloned()
+            .ok_or_else(|| "unsupported_platform_for_llama_cpp_download".to_string())?,
+    };
+
+    let base = env_non_empty("NOLA_LLAMA_RELEASE_BASE")
+        .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".to_string());
+    let tag = llama_cpp_release_tag();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
         .user_agent("Nola/2.0")
         .build()
         .map_err(|e| format!("http client build failed: {e}"))?;
-    let runtime_dir = managed_engine_runtime_dir("llama.cpp");
-    fs::create_dir_all(&runtime_dir)
-        .map_err(|e| format!("failed to create runtime dir {}: {e}", runtime_dir.display()))?;
 
-    for (idx, url) in urls.iter().enumerate() {
-        let parsed = Url::parse(url).map_err(|e| format!("invalid release url: {e}"))?;
-        let resp = client
-            .get(parsed)
-            .send()
-            .map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
-        if !resp.status().is_success() {
+    let runtime_dir = managed_engine_runtime_dir("llama.cpp");
+    if let Some(parent) = runtime_dir.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create runtime parent dir {}: {e}", parent.display()))?;
+    }
+    let staging_dir = runtime_dir.with_file_name(format!("llama.cpp.staging-{}", new_id()));
+    fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("failed to create staging dir {}: {e}", staging_dir.display()))?;
+
+    let mut staged_archives: Vec<(PathBuf, bool)> = Vec::new();
+    let download_res: Result<(), String> = (|| {
+        for (idx, asset) in variant.assets.iter().enumerate() {
+            let url = format!("{}/{}/{}", base.trim_end_matches('/'), tag, asset);
+            let parsed = Url::parse(&url).map_err(|e| format!("invalid release url: {e}"))?;
+            let resp = client
+                .get(parsed)
+                .send()
+                .map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "llama.cpp release HTTP {} for {url}",
+                    resp.status().as_u16()
+                ));
+            }
+            let is_zip = asset.ends_with(".zip");
+            let archive_path = staging_dir.join(if is_zip {
+                format!("llama-release-{idx}.zip")
+            } else {
+                format!("llama-release-{idx}.tar.gz")
+            });
+            {
+                let mut out = fs::File::create(&archive_path)
+                    .map_err(|e| format!("failed to write archive: {e}"))?;
+                let mut limited = resp.take(1024 * 1024 * 1024);
+                std::io::copy(&mut limited, &mut out)
+                    .map_err(|e| format!("failed to save archive: {e}"))?;
+            }
+            staged_archives.push((archive_path, is_zip));
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = download_res {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    // Clean any previous managed runtime files before extracting the new variant so
+    // switching CPU <-> CUDA <-> Vulkan never leaves stale DLLs or shared libraries.
+    if runtime_dir.exists() {
+        if let Err(e) = fs::remove_dir_all(&runtime_dir) {
+            let _ = fs::remove_dir_all(&staging_dir);
             return Err(format!(
-                "llama.cpp release HTTP {} for {url}",
-                resp.status().as_u16()
+                "failed to clean previous runtime dir {}: {e}",
+                runtime_dir.display()
             ));
         }
-        let archive_path = runtime_dir.join(if archive_kind == "zip" {
-            format!("llama-release-{idx}.zip")
-        } else {
-            format!("llama-release-{idx}.tar.gz")
-        });
-        {
-            let mut out = fs::File::create(&archive_path)
-                .map_err(|e| format!("failed to write archive: {e}"))?;
-            let mut limited = resp.take(1024 * 1024 * 1024);
-            std::io::copy(&mut limited, &mut out)
-                .map_err(|e| format!("failed to save archive: {e}"))?;
-        }
-        let extract_status = if archive_kind == "zip" {
+    }
+    if let Err(e) = fs::create_dir_all(&runtime_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err(format!(
+            "failed to create runtime dir {}: {e}",
+            runtime_dir.display()
+        ));
+    }
+
+    for (archive_path, is_zip) in &staged_archives {
+        let extract_status = if *is_zip {
             #[cfg(windows)]
             {
-                Command::new("powershell.exe")
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        &format!(
-                            "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
-                            archive_path.display(),
-                            runtime_dir.display()
-                        ),
-                    ])
+                Command::new("tar.exe")
+                    .args(["-xf"])
+                    .arg(archive_path)
+                    .arg("-C")
+                    .arg(&runtime_dir)
                     .status()
             }
             #[cfg(not(windows))]
             {
                 Command::new("unzip")
                     .args(["-o", "-q"])
-                    .arg(&archive_path)
+                    .arg(archive_path)
                     .arg("-d")
                     .arg(&runtime_dir)
                     .status()
@@ -2592,25 +2831,71 @@ fn install_managed_llama_cpp_runtime() -> Result<PathBuf, String> {
         } else {
             Command::new("tar")
                 .args(["-xzf"])
-                .arg(&archive_path)
+                .arg(archive_path)
                 .arg("-C")
                 .arg(&runtime_dir)
                 .status()
         };
-        let _ = fs::remove_file(&archive_path);
         match extract_status {
             Ok(st) if st.success() => {}
-            Ok(st) => return Err(format!("extract exited with status {:?}", st.code())),
-            Err(e) => return Err(format!("failed to extract archive: {e}")),
+            Ok(st) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(format!("extract exited with status {:?}", st.code()));
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(format!("failed to extract archive: {e}"));
+            }
         }
     }
+    let _ = fs::remove_dir_all(&staging_dir);
+
     #[cfg(unix)]
     if let Some(bin) = find_managed_engine_binary("llama.cpp") {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&bin, fs::Permissions::from_mode(0o755));
     }
-    find_managed_engine_binary("llama.cpp")
-        .ok_or_else(|| "llama-server binary not found after extracting release".to_string())
+    let bin_path = find_managed_engine_binary("llama.cpp")
+        .ok_or_else(|| "llama-server binary not found after extracting release".to_string())?;
+
+    let meta = ManagedRuntimeMeta {
+        variant: variant.id.clone(),
+        backend: variant.backend.clone(),
+        release_tag: tag,
+        installed_at: now_ms(),
+    };
+    let meta_path = runtime_dir.join("runtime-meta.json");
+    let meta_bytes = serde_json::to_vec_pretty(&meta)
+        .map_err(|e| format!("failed to serialize runtime-meta.json: {e}"))?;
+    fs::write(&meta_path, meta_bytes)
+        .map_err(|e| format!("failed to write {}: {e}", meta_path.display()))?;
+
+    Ok((bin_path, variant))
+}
+
+/// Remove a managed engine runtime directory cleanly and return updated engine status.
+pub fn remove_managed_engine_runtime(engine: &str) -> Result<Value, String> {
+    let lower = engine.trim().to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "llama.cpp" | "llama-server" | "llama" => "llama.cpp",
+        "vllm" => "vllm",
+        "mlx" | "mlx_lm" | "mlx_lm.server" => "mlx",
+        _ => {
+            return Err(format!(
+                "engine '{engine}' does not have a managed runtime directory"
+            ));
+        }
+    };
+    let runtime_dir = managed_engine_runtime_dir(canonical);
+    if runtime_dir.exists() {
+        fs::remove_dir_all(&runtime_dir).map_err(|e| {
+            format!(
+                "failed to remove managed runtime {}: {e}",
+                runtime_dir.display()
+            )
+        })?;
+    }
+    Ok(probe_engine_status(canonical))
 }
 
 fn install_managed_python_venv_engine(
@@ -2671,6 +2956,14 @@ fn install_managed_python_venv_engine(
 }
 
 pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value {
+    run_engine_setup_with_opt_in_and_variant(engine, opt_in_install, None)
+}
+
+pub fn run_engine_setup_with_opt_in_and_variant(
+    engine: &str,
+    opt_in_install: bool,
+    variant: Option<&str>,
+) -> Value {
     let probed = probe_engine_status(engine);
     let canonical = probed
         .get("engine")
@@ -2678,7 +2971,17 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
         .unwrap_or(engine)
         .to_string();
     let ready = probed.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-    if ready {
+    let managed = probed.get("managed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let requested_variant = variant.map(str::trim).filter(|s| !s.is_empty());
+    let installed_variant = probed.get("installedVariant").and_then(|v| v.as_str());
+    let wants_variant_switch = canonical == "llama.cpp"
+        && opt_in_install
+        && requested_variant.is_some()
+        && (!managed
+            || installed_variant
+                .map(|cur| !cur.eq_ignore_ascii_case(requested_variant.unwrap_or("")))
+                .unwrap_or(true));
+    if ready && !wants_variant_switch {
         return json!({
             "engine": canonical,
             "ready": true,
@@ -2759,8 +3062,8 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
 
     if opt_in_install {
         if canonical == "llama.cpp" {
-            match install_managed_llama_cpp_runtime() {
-                Ok(bin_path) => {
+            match install_managed_llama_cpp_runtime_variant(requested_variant) {
+                Ok((bin_path, installed_var)) => {
                     let post = probe_engine_status(&canonical);
                     let post_ready =
                         post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2769,6 +3072,7 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
                         "ready": post_ready,
                         "installed": post_ready,
                         "attemptedInstall": true,
+                        "variant": installed_var.id,
                         "binaryPath": bin_path.display().to_string(),
                         "runtimeDir": runtime_dir.display().to_string(),
                         "status": post,
@@ -3784,9 +4088,10 @@ impl ToolHandler for LocalModelManageTool {
                 ok_json(st, msg)
             }
             "setup" => {
-                let res = run_engine_setup_with_opt_in(
+                let res = run_engine_setup_with_opt_in_and_variant(
                     a.str_or("engine", "llama.cpp"),
                     a.bool("opt_in_install", false),
+                    a.str("variant"),
                 );
                 let msg = Args(&res).str_or("message", "Engine setup evaluated").to_string();
                 ok_json(res, msg)
@@ -4620,5 +4925,146 @@ mod tests {
         .unwrap();
         assert_eq!(cpu_urls.len(), 1);
         assert!(cpu_urls[0].contains("win-cpu-x64.zip"));
+    }
+
+    #[test]
+    fn llama_cpp_variant_catalog_covers_all_targets_and_recommendations() {
+        // macOS arm64 -> Metal recommended
+        let mac_arm = available_llama_cpp_variants_for("macos", "aarch64", false, false);
+        assert_eq!(mac_arm.len(), 1);
+        assert_eq!(mac_arm[0].id, "macos-arm64-metal");
+        assert_eq!(mac_arm[0].backend, "metal");
+        assert!(mac_arm[0].recommended);
+        assert_eq!(
+            mac_arm[0].assets,
+            vec![format!("llama-{LLAMA_CPP_RELEASE_TAG}-bin-macos-arm64.tar.gz")]
+        );
+
+        // macOS x64 -> CPU recommended
+        let mac_x64 = available_llama_cpp_variants_for("macos", "x86_64", false, false);
+        assert_eq!(mac_x64.len(), 1);
+        assert_eq!(mac_x64[0].id, "macos-x64-cpu");
+        assert_eq!(mac_x64[0].backend, "cpu");
+        assert!(mac_x64[0].recommended);
+
+        // Windows x64 with NVIDIA GPU -> CUDA recommended (with both llama + cudart zips)
+        let win_nv = available_llama_cpp_variants_for("windows", "x86_64", true, false);
+        assert_eq!(win_nv.len(), 3);
+        let rec_nv = win_nv.iter().find(|v| v.recommended).unwrap();
+        assert_eq!(rec_nv.id, "win-x64-cuda");
+        assert_eq!(rec_nv.backend, "cuda");
+        assert_eq!(rec_nv.assets.len(), 2);
+        assert!(rec_nv.assets[0].contains("win-cuda-") && rec_nv.assets[0].ends_with("-x64.zip"));
+        assert!(rec_nv.assets[1].contains("cudart-llama-bin-win-cuda-"));
+
+        // Windows x64 with AMD/Intel GPU -> Vulkan recommended
+        let win_vk = available_llama_cpp_variants_for("windows", "x86_64", false, true);
+        assert_eq!(win_vk.len(), 3);
+        let rec_vk = win_vk.iter().find(|v| v.recommended).unwrap();
+        assert_eq!(rec_vk.id, "win-x64-vulkan");
+        assert_eq!(rec_vk.backend, "vulkan");
+
+        // Windows x64 without GPU -> CPU recommended
+        let win_cpu = available_llama_cpp_variants_for("windows", "x86_64", false, false);
+        assert_eq!(win_cpu.len(), 3);
+        let rec_cpu = win_cpu.iter().find(|v| v.recommended).unwrap();
+        assert_eq!(rec_cpu.id, "win-x64-cpu");
+        assert_eq!(rec_cpu.backend, "cpu");
+
+        // Windows ARM64 -> CPU recommended
+        let win_arm = available_llama_cpp_variants_for("windows", "aarch64", false, false);
+        assert_eq!(win_arm.len(), 1);
+        assert_eq!(win_arm[0].id, "win-arm64-cpu");
+        assert!(win_arm[0].recommended);
+
+        // Linux x64 without GPU -> CPU recommended; with GPU -> Vulkan recommended
+        let lin_x64_cpu = available_llama_cpp_variants_for("linux", "x86_64", false, false);
+        assert_eq!(lin_x64_cpu.len(), 2);
+        assert_eq!(
+            lin_x64_cpu.iter().find(|v| v.recommended).unwrap().id,
+            "linux-x64-cpu"
+        );
+        let lin_x64_gpu = available_llama_cpp_variants_for("linux", "x86_64", false, true);
+        assert_eq!(
+            lin_x64_gpu.iter().find(|v| v.recommended).unwrap().id,
+            "linux-x64-vulkan"
+        );
+
+        // Linux ARM64 -> CPU recommended
+        let lin_arm = available_llama_cpp_variants_for("linux", "aarch64", false, false);
+        assert_eq!(lin_arm.len(), 1);
+        assert_eq!(lin_arm[0].id, "linux-arm64-cpu");
+        assert!(lin_arm[0].recommended);
+    }
+
+    #[test]
+    fn probe_engine_status_llama_variants_and_remove_managed_runtime_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtimes_root = tmp.path().join("runtimes");
+        let llama_dir = runtimes_root.join("llama.cpp");
+        fs::create_dir_all(&llama_dir).unwrap();
+
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let fake_bin = llama_dir.join(bin_name);
+        fs::write(&fake_bin, b"#!/bin/sh\necho fake\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(
+            llama_dir.join("runtime-meta.json"),
+            json!({
+                "variant": "macos-arm64-metal",
+                "backend": "metal",
+                "releaseTag": LLAMA_CPP_RELEASE_TAG,
+                "installedAt": 1234567890
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        with_env_override("NOLA_RUNTIMES_DIR", &runtimes_root.display().to_string(), || {
+            let st = probe_engine_status("llama.cpp");
+            assert_eq!(st["engine"], "llama.cpp");
+            assert_eq!(st["releaseTag"], LLAMA_CPP_RELEASE_TAG);
+            let variants = st["availableVariants"]
+                .as_array()
+                .expect("availableVariants must be an array");
+            assert!(!variants.is_empty());
+            assert!(st["recommendedVariant"].as_str().is_some());
+            assert_eq!(st["installedVariant"], "macos-arm64-metal");
+            assert_eq!(st["managed"], true);
+
+            // Unknown variant returns a clean error when opted in
+            let bad_setup = run_engine_setup_with_opt_in_and_variant(
+                "llama.cpp",
+                true,
+                Some("nonexistent-variant-xyz"),
+            );
+            assert_eq!(bad_setup["attemptedInstall"], true);
+            assert_eq!(bad_setup["ready"], false);
+            assert!(
+                bad_setup["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("unknown llama.cpp runtime variant"),
+                "got: {bad_setup}"
+            );
+
+            // Removing managed runtime deletes the directory and clears installedVariant
+            let after_remove = remove_managed_engine_runtime("llama.cpp").unwrap();
+            assert!(!llama_dir.exists(), "managed runtime dir must be deleted");
+            assert_eq!(after_remove["engine"], "llama.cpp");
+            assert_eq!(after_remove["managed"], false);
+            assert!(after_remove["installedVariant"].is_null());
+
+            // Non-managed engine returns a clean error
+            assert!(remove_managed_engine_runtime("ollama").is_err());
+        });
     }
 }

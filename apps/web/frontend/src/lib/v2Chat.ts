@@ -73,6 +73,13 @@ export interface V2ToolCall {
     arguments?: unknown;
     status: 'running' | 'completed' | 'failed' | 'unknown';
     summary?: string;
+    startedAtMs?: number;
+    finishedAtMs?: number;
+}
+
+function readOptionalMs(raw: unknown): number | undefined {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw);
+    return undefined;
 }
 
 function reconcileToolCall(previous: V2ToolCall | undefined, incoming: V2ToolCall): V2ToolCall {
@@ -84,6 +91,8 @@ function reconcileToolCall(previous: V2ToolCall | undefined, incoming: V2ToolCal
         ...previous, ...incoming, status: keepStatus ? previous.status : incoming.status,
         arguments: incoming.arguments ?? previous.arguments,
         summary: incoming.summary || previous.summary,
+        startedAtMs: incoming.startedAtMs ?? previous.startedAtMs,
+        finishedAtMs: incoming.finishedAtMs ?? previous.finishedAtMs,
     };
 }
 
@@ -110,6 +119,8 @@ export function parseV2ToolCalls(raw: unknown, prefix: string): V2ToolCall[] {
             callId,
             name: String(item.name ?? 'tool'), arguments: item.arguments,
             status, summary: typeof item.summary === 'string' ? item.summary : undefined,
+            startedAtMs: readOptionalMs(item.started_at_ms ?? item.startedAtMs),
+            finishedAtMs: readOptionalMs(item.finished_at_ms ?? item.finishedAtMs),
         }));
     });
     return [...calls.values()];
@@ -153,6 +164,83 @@ export interface V2TokenUsage {
     cache_read_tokens: number;
     cache_write_tokens: number;
     cache_hit_rate: number;
+    usage_reported?: boolean;
+}
+
+export interface V2ContextBreakdown {
+    system_tokens: number;
+    tools_tokens: number;
+    memory_tokens: number;
+    history_tokens: number;
+    output_reserved_tokens: number;
+    remaining_tokens: number;
+    context_window_tokens: number;
+    estimated?: boolean;
+}
+
+export interface V2StageTimelineEntry {
+    stage: string;
+    started_at_ms?: number;
+    finished_at_ms?: number;
+    step_count?: number;
+}
+
+export function parseV2ContextBreakdown(raw: unknown): V2ContextBreakdown | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const o = raw as Record<string, unknown>;
+    const contextWindow = Number(
+        o.context_window_tokens ?? o.contextWindowTokens ?? o.context_window ?? 0,
+    );
+    if (!Number.isFinite(contextWindow) || contextWindow <= 0) return null;
+    const readInt = (...keys: string[]) => {
+        for (const key of keys) {
+            const val = Number(o[key]);
+            if (Number.isFinite(val) && val >= 0) return Math.round(val);
+        }
+        return 0;
+    };
+    const system = readInt('system_tokens', 'systemTokens');
+    const tools = readInt('tools_tokens', 'toolsTokens');
+    const memory = readInt('memory_tokens', 'memoryTokens');
+    const history = readInt('history_tokens', 'historyTokens');
+    const outputReserved = readInt('output_reserved_tokens', 'outputReservedTokens');
+    const explicitRemaining = o.remaining_tokens ?? o.remainingTokens;
+    const remaining =
+        typeof explicitRemaining === 'number' && Number.isFinite(explicitRemaining)
+            ? Math.max(0, Math.round(explicitRemaining))
+            : Math.max(0, Math.round(contextWindow) - system - tools - memory - history - outputReserved);
+    return {
+        system_tokens: system,
+        tools_tokens: tools,
+        memory_tokens: memory,
+        history_tokens: history,
+        output_reserved_tokens: outputReserved,
+        remaining_tokens: remaining,
+        context_window_tokens: Math.round(contextWindow),
+        estimated: o.estimated === true,
+    };
+}
+
+export function parseV2StageTimeline(raw: unknown): V2StageTimelineEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const items: V2StageTimelineEntry[] = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object') continue;
+        const o = entry as Record<string, unknown>;
+        const stage = typeof o.stage === 'string' ? o.stage.trim() : '';
+        if (!stage) continue;
+        items.push({
+            stage,
+            started_at_ms: readOptionalMs(o.started_at_ms ?? o.startedAtMs),
+            finished_at_ms: readOptionalMs(o.finished_at_ms ?? o.finishedAtMs),
+            step_count:
+                typeof (o.step_count ?? o.stepCount) === 'number' &&
+                Number.isFinite(Number(o.step_count ?? o.stepCount))
+                    ? Math.max(0, Math.round(Number(o.step_count ?? o.stepCount)))
+                    : undefined,
+        });
+    }
+    return items;
 }
 
 export function emptyV2TokenUsage(): V2TokenUsage {
@@ -162,18 +250,23 @@ export function emptyV2TokenUsage(): V2TokenUsage {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         cache_hit_rate: 0,
+        usage_reported: false,
     };
 }
 
 export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
-    if (o.usage_reported === false) return null;
     const input = Number(o.input_tokens ?? o.inputTokens ?? 0);
     const output = Number(o.output_tokens ?? o.outputTokens ?? 0);
     const cacheRead = Number(o.cache_read_tokens ?? o.cacheReadTokens ?? 0);
     const cacheWrite = Number(o.cache_write_tokens ?? o.cacheWriteTokens ?? 0);
     if (![input, output, cacheRead, cacheWrite].every(Number.isFinite)) return null;
+    const explicitlyUnreported = o.usage_reported === false || o.usageReported === false;
+    if (explicitlyUnreported && cacheRead <= 0) return null;
+    const usageReported =
+        !explicitlyUnreported ||
+        cacheRead > 0;
     const explicitRate = typeof o.cache_hit_rate === 'number' && Number.isFinite(o.cache_hit_rate)
         ? o.cache_hit_rate
         : typeof o.cache_hit_rate_bps === 'number' && Number.isFinite(o.cache_hit_rate_bps)
@@ -187,6 +280,7 @@ export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
         cache_read_tokens: Math.max(0, Math.round(cacheRead)),
         cache_write_tokens: Math.max(0, Math.round(cacheWrite)),
         cache_hit_rate: Math.max(0, Math.min(100, explicitRate)),
+        usage_reported: usageReported && (input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0 || o.usage_reported === true || o.usageReported === true),
     };
 }
 
@@ -196,12 +290,21 @@ export function mergeV2TokenUsage(prev: V2TokenUsage, delta: V2TokenUsage): V2To
     const cacheRead = prev.cache_read_tokens + delta.cache_read_tokens;
     const cacheWrite = prev.cache_write_tokens + delta.cache_write_tokens;
     const cacheHitRate = input > 0 ? Math.min(100, (cacheRead / input) * 100) : 0;
+    const usageReported = Boolean(
+        prev.usage_reported ||
+            delta.usage_reported ||
+            input > 0 ||
+            output > 0 ||
+            cacheRead > 0 ||
+            cacheWrite > 0,
+    );
     return {
         input_tokens: input,
         output_tokens: output,
         cache_read_tokens: cacheRead,
         cache_write_tokens: cacheWrite,
         cache_hit_rate: cacheHitRate,
+        usage_reported: usageReported,
     };
 }
 
@@ -459,6 +562,11 @@ export interface V2Message {
     expertReplies?: V2ExpertReply[];
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[];
     createdAtMs?: number;
+    startedAtMs?: number;
+    finishedAtMs?: number;
+    stage?: string;
+    stepCount?: number;
+    stageTimeline?: V2StageTimelineEntry[];
     streaming?: boolean;
 }
 
@@ -847,8 +955,18 @@ export async function loadV2MessagesWithUsage(
     id: string,
     signal?: AbortSignal,
     limit = 200,
-): Promise<{ messages: V2Message[]; usage: V2TokenUsage }> {
-    const res = await api<{ messages?: unknown[]; events?: unknown[]; usage?: unknown }>(
+): Promise<{
+    messages: V2Message[];
+    usage: V2TokenUsage;
+    contextBreakdown?: V2ContextBreakdown | null;
+}> {
+    const res = await api<{
+        messages?: unknown[];
+        events?: unknown[];
+        usage?: unknown;
+        context_breakdown?: unknown;
+        contextBreakdown?: unknown;
+    }>(
         `${conversationUrl(id)}/messages?limit=${Math.max(1, Math.trunc(limit))}`,
         { signal },
     );
@@ -909,13 +1027,26 @@ export async function loadV2MessagesWithUsage(
                   modelId,
                   replyAttribution,
                   expertReplies: expertReplies.length ? expertReplies : undefined,
-                  createdAtMs: typeof m.createdAtMs === 'number' ? m.createdAtMs : undefined,
+                  createdAtMs: typeof m.createdAtMs === 'number' ? m.createdAtMs : typeof m.created_at_ms === 'number' ? m.created_at_ms : undefined,
+                  startedAtMs: readOptionalMs(m.startedAtMs ?? m.started_at_ms),
+                  finishedAtMs: readOptionalMs(m.finishedAtMs ?? m.finished_at_ms),
+                  stage: typeof m.stage === 'string' && m.stage.trim() ? m.stage.trim() : undefined,
+                  stepCount:
+                      typeof (m.stepCount ?? m.step_count) === 'number' &&
+                      Number.isFinite(Number(m.stepCount ?? m.step_count))
+                          ? Math.max(0, Math.round(Number(m.stepCount ?? m.step_count)))
+                          : undefined,
+                  stageTimeline: (() => {
+                      const timeline = parseV2StageTimeline(m.stageTimeline ?? m.stage_timeline);
+                      return timeline.length ? timeline : undefined;
+                  })(),
               };
           })
         : [];
     const directUsage = parseV2TokenUsage(res.usage);
     const usage = directUsage ?? (Array.isArray(res.events) ? extractUsageFromEvents(res.events) : emptyV2TokenUsage());
-    return { messages, usage };
+    const contextBreakdown = parseV2ContextBreakdown(res.context_breakdown ?? res.contextBreakdown);
+    return { messages, usage, contextBreakdown };
 }
 
 export async function loadV2Messages(id: string, signal?: AbortSignal, limit = 200): Promise<V2Message[]> {
@@ -1467,7 +1598,7 @@ export function dispatchV2StreamFrame(
         case 'turn_completed':
             callbacks.onTurnCompleted?.(
                 typeof ev.final_text === 'string' ? ev.final_text : undefined,
-                parseV2TokenUsage(ev.usage) ?? undefined,
+                parseV2TokenUsage(ev.usage ?? ev.token_usage) ?? undefined,
                 parseTurnOutcome(ev),
             );
             break;
@@ -3004,6 +3135,8 @@ export interface V2LiveTurnSnapshot {
         status: 'running' | 'completed' | 'failed';
         is_error?: boolean;
         summary?: string;
+        started_at_ms?: number;
+        finished_at_ms?: number;
     }>;
     ui_surfaces: unknown[];
     expert_replies: unknown[];
@@ -3012,6 +3145,10 @@ export interface V2LiveTurnSnapshot {
     replyAttribution?: ReplyAttribution | null;
     compaction_notice?: string | null;
     usage?: V2TokenUsage;
+    stage?: string | null;
+    step_count?: number | null;
+    stage_timeline?: V2StageTimelineEntry[];
+    context_breakdown?: V2ContextBreakdown | null;
     started_at_ms: number;
     updated_at_ms: number;
 }
@@ -3042,6 +3179,9 @@ export interface V2ConversationRuntimeSnapshot {
     pending_interactions: V2RuntimePendingInteraction[];
     control: V2ConversationControlState;
     background_tasks: BackgroundTaskSummary[];
+    context_breakdown?: V2ContextBreakdown | null;
+    conversation_cache_usage?: V2TokenUsage | null;
+    cache_hit_rate?: number | null;
     last_error?: string | null;
     last_error_detail?: CanonicalError | null;
     updated_at_ms: number;
@@ -3241,6 +3381,32 @@ export function parseRuntimeSnapshot(
         });
     }
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
+    const contextBreakdown = parseV2ContextBreakdown(
+        raw.context_breakdown ?? raw.contextBreakdown,
+    );
+    const rawCacheUsageObj =
+        (raw.conversation_cache_usage ?? raw.conversationCacheUsage) as Record<string, unknown> | null | undefined;
+    const rawUsageExplicitlyUnreported = Boolean(
+        rawCacheUsageObj &&
+            typeof rawCacheUsageObj === 'object' &&
+            (rawCacheUsageObj.usage_reported === false || rawCacheUsageObj.usageReported === false),
+    );
+    const conversationCacheUsage = parseV2TokenUsage(rawCacheUsageObj);
+    const rawCacheHitRate = raw.cache_hit_rate ?? raw.cacheHitRate;
+    const cacheHitRate =
+        rawUsageExplicitlyUnreported && !conversationCacheUsage
+            ? null
+            : typeof rawCacheHitRate === 'number' && Number.isFinite(rawCacheHitRate)
+              ? conversationCacheUsage && conversationCacheUsage.usage_reported !== false && (conversationCacheUsage.input_tokens > 0 || conversationCacheUsage.cache_read_tokens > 0)
+                  ? Math.max(0, Math.min(100, rawCacheHitRate))
+                  : rawCacheHitRate > 0
+                    ? Math.max(0, Math.min(100, rawCacheHitRate))
+                    : null
+              : conversationCacheUsage &&
+                  conversationCacheUsage.usage_reported !== false &&
+                  conversationCacheUsage.input_tokens > 0
+                ? conversationCacheUsage.cache_hit_rate
+                : null;
     return {
         schema_version: Number(raw.schema_version ?? 1),
         conversation_id: String(raw.conversation_id ?? fallbackConversationId),
@@ -3254,9 +3420,23 @@ export function parseRuntimeSnapshot(
                       const parsedAttr = parseReplyAttribution(
                           lt.reply_attribution ?? lt.replyAttribution,
                       );
+                      const parsedStageTimeline = parseV2StageTimeline(
+                          lt.stage_timeline ?? lt.stageTimeline,
+                      );
+                      const parsedLtBreakdown = parseV2ContextBreakdown(
+                          lt.context_breakdown ?? lt.contextBreakdown,
+                      );
+                      const rawStepCount = lt.step_count ?? lt.stepCount;
                       return {
                           ...(lt as unknown as V2LiveTurnSnapshot),
                           reply_attribution: parsedAttr ?? null,
+                          stage: typeof lt.stage === 'string' && lt.stage.trim() ? lt.stage.trim() : null,
+                          step_count:
+                              typeof rawStepCount === 'number' && Number.isFinite(rawStepCount)
+                                  ? Math.max(0, Math.round(rawStepCount))
+                                  : null,
+                          stage_timeline: parsedStageTimeline.length ? parsedStageTimeline : undefined,
+                          context_breakdown: parsedLtBreakdown ?? null,
                       };
                   })()
                 : null,
@@ -3273,6 +3453,9 @@ export function parseRuntimeSnapshot(
             updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
         },
         background_tasks,
+        context_breakdown: contextBreakdown,
+        conversation_cache_usage: conversationCacheUsage,
+        cache_hit_rate: cacheHitRate,
         last_error: typeof raw.last_error === 'string' ? raw.last_error : lastErrorDetail?.user_message ?? null,
         last_error_detail: lastErrorDetail,
         updated_at_ms: Number(raw.updated_at_ms ?? 0),

@@ -6,6 +6,11 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor @Observable
+private final class MacTranscriptScrollTrigger {
+    var token: Int = 0
+}
+
 struct MacConversationCanvas: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: MacWorkspaceModel
@@ -44,6 +49,7 @@ struct MacConversationCanvas: View {
     var quotedMessage: MacComposerQuotedMessage? = nil
     var onDismissQuote: (() -> Void)? = nil
     @State private var viewportStore = MacTranscriptViewportStore()
+    @State private var scrollTrigger: MacTranscriptScrollTrigger
     @State private var commandError: String?
     @State private var highlightedCommand: String?
     @State private var dismissedCommand: String?
@@ -81,6 +87,8 @@ struct MacConversationCanvas: View {
         self.composerFocusRequest = composerFocusRequest
         self.showsComposer = showsComposer
         self.expertWorkspace = expertWorkspace
+        let scrollTrigger = MacTranscriptScrollTrigger()
+        _scrollTrigger = State(initialValue: scrollTrigger)
         _composerActions = State(initialValue: MacComposerActionSink { action in
             switch action {
             case .updateDraft(let conversationID, let draft):
@@ -101,9 +109,11 @@ struct MacConversationCanvas: View {
                 }
                 if !model.draftMentions(conversationID).isEmpty {
                     guard let sendToExperts else { return false }
+                    scrollTrigger.token &+= 1
                     sendToExperts()
                     return true
                 }
+                scrollTrigger.token &+= 1
                 model.send()
                 return true
             case .stop(let conversationID):
@@ -203,6 +213,7 @@ struct MacConversationCanvas: View {
                             bottomClearance: 24,
                             viewportStore: viewportStore,
                             terminalRevision: model.selectedTerminalTranscriptRevision,
+                            scrollToLatestToken: scrollTrigger.token,
                             onSendTaskGuidance: { taskID, parentRunID, message in
                                 model.sendTaskGuidance(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, message: message)
                             },

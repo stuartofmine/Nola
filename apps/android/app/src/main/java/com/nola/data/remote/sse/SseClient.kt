@@ -1,5 +1,6 @@
 package com.nola.data.remote.sse
 
+import com.nola.util.DiagnosticLog as Log
 import com.nola.agent.trace.AgentTraceEvent
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.CoreRemoteHostClient
@@ -217,7 +218,7 @@ class SseClient @Inject constructor(
         } catch (e: IllegalStateException) {
             throw e
         } catch (e: Exception) {
-            runCatching { android.util.Log.w("SseClient", "Skipping undecodable $label frame: ${e.message}") }
+            runCatching { Log.w("SseClient", "Skipping undecodable $label frame") }
         }
     }
 
@@ -291,7 +292,7 @@ internal fun decodeSsePayload(
         decodeLegacyHostEvent(eventObject, json)
     } catch (e: Exception) {
         val source = if (isEncrypted) "Web host" else "Agent Host"
-        runCatching { android.util.Log.w("SseClient", "Skipping unknown $source SSE event: ${e.message}") }
+        runCatching { Log.w("SseClient", "Skipping unknown $source SSE event") }
         null
     }
 }

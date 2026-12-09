@@ -1739,4 +1739,168 @@ final class MacRichRenderingVisualAuditTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 8. Real-Behavior Regression Tests (Cache Hit Rate, Compaction, Concrete Stages, Scroll Follow, Zero Y-Shift)
+
+    func testCacheHitRateUpdatesAcrossSameRevisionTurnsWithoutStaleZeroMasking() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nola-mac-cache-regression-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("nola-v2.db"))
+        let configStore = MacAppleChatConfigurationStore(applicationPort: port)
+        let repository = MacCanonicalConversationRepository(store: port)
+        let agentRuntime = MacAgentHostRuntime(credentialStore: configStore)
+        let suiteName = "com.gaojc.Nola.mac-cache-regression.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let model = MacWorkspaceModel(
+            canonicalRepository: repository,
+            localAgentRuntime: agentRuntime,
+            remoteHost: E2ENoOpRemoteHost(),
+            modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: defaults),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")),
+            completionNotifier: { _, _, _ in },
+            readinessIssue: { _ in nil }
+        )
+        defer { model.presentationDidDetach() }
+
+        let convID = "conv-cache-regression-\(UUID().uuidString)"
+        let conv = MacConversation(
+            id: convID,
+            title: "Cache Test",
+            preview: "",
+            updatedAt: .now,
+            isPinned: false,
+            isPersisted: true
+        )
+        model.conversations = [conv]
+        model.selectedConversationID = convID
+
+        // 1. Pre-turn snapshot with 0 reported requests must NOT mask cacheHitRateValue with 0.0
+        let emptyJSON = """
+        {
+            "used_tokens": 3840,
+            "context_window_tokens": 256000,
+            "prompt_token_limit": 240000,
+            "estimated": true,
+            "measured_at_revision": 2,
+            "cache_hit_rate": null,
+            "conversation_cache_usage": {
+                "input_tokens": 0,
+                "read_tokens": 0,
+                "write_tokens": 0,
+                "hit_rate_bps": null,
+                "reported_requests": 0,
+                "unreported_requests": 0
+            }
+        }
+        """.data(using: .utf8)!
+        let emptyUsage = try JSONDecoder().decode(MacCanonicalConversationProjectionV1.ContextUsage.self, from: emptyJSON)
+        model.applyCanonicalContextUsage(emptyUsage, conversationID: convID)
+        XCTAssertNil(model.cacheHitRateValue, "Pre-turn unreported usage must leave cacheHitRateValue nil")
+
+        // 2. Real turn completes at the EXACT SAME measured_at_revision == 2 with 82.2% hit rate
+        let realTurnJSON = """
+        {
+            "used_tokens": 48000,
+            "context_window_tokens": 256000,
+            "prompt_token_limit": 240000,
+            "estimated": false,
+            "measured_at_revision": 2,
+            "cache_hit_rate": 82.16,
+            "conversation_cache_usage": {
+                "input_tokens": 636236,
+                "read_tokens": 522752,
+                "write_tokens": 0,
+                "hit_rate_bps": 8216,
+                "reported_requests": 1,
+                "unreported_requests": 0
+            }
+        }
+        """.data(using: .utf8)!
+        let realUsage = try JSONDecoder().decode(MacCanonicalConversationProjectionV1.ContextUsage.self, from: realTurnJSON)
+        model.applyCanonicalContextUsage(realUsage, conversationID: convID)
+
+        let rate: Double = try XCTUnwrap(model.cacheHitRateValue, "Cache hit rate must update immediately even when measured_at_revision is unchanged")
+        XCTAssertEqual(rate, 0.8216, accuracy: 0.005)
+        XCTAssertEqual(model.cacheReadTokensSummary, 522_752)
+        XCTAssertEqual(model.cacheInputTokensSummary, 636_236)
+    }
+
+    func testExecutionStageCompactionAndConcreteInterToolAnchoring() {
+        XCTAssertEqual(MacExecutionStage.from(capabilityID: "context.compacted"), .compacting)
+        XCTAssertEqual(MacExecutionStage.from(capabilityID: "read_file"), .reading)
+        XCTAssertEqual(MacExecutionStage.from(capabilityID: "grep"), .searching)
+        XCTAssertEqual(MacExecutionStage.from(capabilityID: "git"), .git)
+        XCTAssertEqual(MacExecutionStage.from(capabilityID: "edit_file"), .editing)
+        XCTAssertEqual(MacExecutionStage.from(capabilityID: "bash"), .running)
+
+        // Completed summary must preserve compaction even alongside other stages
+        let summary = MacExecutionStage.completedSummary(stages: [.reading, .reading, .editing, .compacting])
+        XCTAssertNotNil(summary)
+        XCTAssertTrue(
+            summary?.contains(MacExecutionStage.compacting.completedFragment(count: 1)) == true,
+            "Completed summary must include compaction notice: \(summary ?? "nil")"
+        )
+
+        // Inter-tool gap (all tools completed, still streaming) must stay anchored on last concrete stage (reading), NOT generic analyzing
+        let completedRead = MacAssistantTrace(
+            kind: .tool,
+            title: "read_file",
+            detail: "MacWorkspaceModel.swift",
+            state: .completed
+        )
+        let interToolTitle = MacAssistantProcessTitlePolicy.title(traces: [completedRead], isStreaming: true)
+        XCTAssertEqual(
+            interToolTitle,
+            MacExecutionStage.reading.runningNarrative,
+            "Inter-tool gap must anchor on last concrete stage instead of generic analyzing narrative"
+        )
+    }
+
+    func testTranscriptScrollControllerAutoFollowsOnSendAndSurvivesStreamingGrowth() {
+        final class FlippedDocumentView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        let documentView = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: 640, height: 1200))
+        let anchorView = NSView(frame: NSRect(x: 0, y: 1196, width: 640, height: 4))
+        documentView.addSubview(anchorView)
+        scrollView.documentView = documentView
+
+        let controller = MacTranscriptScrollController()
+        controller.attach(scrollView)
+        controller.registerLatestAnchor(anchorView)
+
+        // 1. User scrolls up away from bottom -> intent becomes .reading
+        controller.userBeganScrolling()
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 200))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        controller.userEndedScrolling(distanceFromBottom: controller.distanceFromLatest())
+        XCTAssertEqual(controller.intent, .reading)
+
+        // 2. User presses Enter to send -> returnToLatest() must restore .latest and pin to bottom
+        controller.returnToLatest()
+        XCTAssertEqual(controller.intent, .latest)
+        controller.reconcileLayout()
+        XCTAssertLessThanOrEqual(controller.distanceFromLatest(), 2.0)
+
+        // 3. Simulate streaming document growth (+160pt) triggering viewportChanged before reconcileLayout
+        documentView.setFrameSize(NSSize(width: 640, height: 1360))
+        anchorView.setFrameOrigin(NSPoint(x: 0, y: 1356))
+        controller.viewportChanged()
+
+        XCTAssertEqual(
+            controller.intent,
+            .latest,
+            "Document height growth during streaming must NEVER flip scroll intent from .latest back to .reading"
+        )
+        controller.reconcileLayout()
+        XCTAssertLessThanOrEqual(controller.distanceFromLatest(), 2.0)
+    }
 }

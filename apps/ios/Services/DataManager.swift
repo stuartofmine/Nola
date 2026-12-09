@@ -103,9 +103,6 @@ public final class DataManager {
         settings["enableStepReminders"] = defaults.object(forKey: "enableStepReminders") as? Bool ?? true
         settings["aggregateCalendarNotifications"] = defaults.object(forKey: "aggregateCalendarNotifications") as? Bool ?? true
         
-        // Logger level (enum as int)
-        settings["loggerMinLevel"] = defaults.integer(forKey: "logger.minLevel")
-        
         exportData["settings"] = settings
         
         // Export canonical data sources, conversations, memories, templates, skills, and MCP servers (excluding secrets)

@@ -58,6 +58,9 @@
                     ? summary.headline
                     : t($locale, 'chatPermission.title')}
             </strong>
+            {#if isHighRiskPermission}
+                <span class="permission-risk-badge">{t($locale, 'chatPermission.highRisk')}</span>
+            {/if}
             <span class="permission-tool-badge" title={prompt.tool}>{localizedToolName($locale, prompt.tool)}</span>
             {#if queueCount > 1}
                 <span class="queue-count-badge" aria-label={`1 / ${queueCount}`}>
@@ -185,6 +188,16 @@
         line-height: 20px;
         color: var(--content);
         letter-spacing: -0.15px;
+    }
+    .permission-risk-badge {
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--danger) 12%, transparent);
+        border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--danger);
+        white-space: nowrap;
     }
     .permission-tool-badge {
         padding: 2px 7px;

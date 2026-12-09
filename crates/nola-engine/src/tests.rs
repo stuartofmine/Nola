@@ -2737,6 +2737,37 @@ fn prompt_cache_key_is_session_scoped_and_vision_media_avoids_thrashing() {
     assert_eq!(k0, k1, "same session must keep identical prompt_cache_key");
     assert_ne!(k0, k2, "distinct sessions/subagents must not collide on prompt_cache_key");
     assert!(k0.starts_with("nola-v2-openai:") && k0.len() <= 64);
+    drop(keys);
+
+    // 1b. Even when route.prompt_cache_key starts as None, loop_runner derives a stable session-scoped key
+    seen_keys.lock().unwrap().clear();
+    for sid in ["sess_none_a", "sess_none_a", "sess_none_b"] {
+        let mut cfg = default_run_config(Some(sid));
+        cfg.route.prompt_cache_key = None;
+        engine.run(&ToolContext::new(env.path()), "hi", cfg, |_| {}).unwrap();
+    }
+    {
+        let keys = seen_keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        let a0 = keys[0].as_deref().expect("must derive prompt_cache_key when None");
+        let a1 = keys[1].as_deref().expect("must derive prompt_cache_key when None");
+        let b0 = keys[2].as_deref().expect("must derive prompt_cache_key when None");
+        assert_eq!(a0, a1, "same session must derive identical key");
+        assert_ne!(a0, b0, "distinct sessions must derive distinct keys");
+        assert!(a0.starts_with("nola:"));
+    }
+
+    // 1c. tool_output is in Core tier so Turn 0 exposes it without mid-session tools mutation
+    let reg = nola_tools::ToolRegistry::with_builtin_tools();
+    let mut cat = crate::ToolCatalog::build_initial(&reg, HostCapabilities::default(), ForceToolSet::Auto);
+    assert!(
+        cat.active_names().iter().any(|n| n == "tool_output"),
+        "tool_output must be in ToolTier::Core from Turn 0"
+    );
+    assert!(
+        cat.activate_tail(&["tool_output".to_string()], &reg).is_empty(),
+        "activating tool_output after spill must be a no-op (zero KV prefix mutation)"
+    );
 
     // 2. LoopGuard allows cross-referencing distinct image views without false investigation_stall termination,
     //    while exact identical image repeats still trip the circuit breaker.

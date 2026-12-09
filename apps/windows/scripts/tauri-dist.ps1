@@ -1,6 +1,7 @@
 param(
     [ValidateSet("x64","arm64")][string]$Architecture = "x64",
-    [ValidateSet("cpu","vulkan","cuda")][string]$Backend = "cpu"
+    [ValidateSet("cpu","vulkan","cuda")][string]$Backend = "cpu",
+    [switch]$BundleLlama
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -8,7 +9,11 @@ Push-Location $root
 try {
     & npm.cmd run build:web
     if ($LASTEXITCODE) { throw 'Web build failed' }
-    & "$PSScriptRoot/build-native.ps1" -Architecture $Architecture -Backend $Backend
+    if ($BundleLlama) {
+        & "$PSScriptRoot/build-native.ps1" -Architecture $Architecture -Backend $Backend -BundleLlama
+    } else {
+        & "$PSScriptRoot/build-native.ps1" -Architecture $Architecture -Backend $Backend
+    }
     if ($LASTEXITCODE) { throw 'Native build failed' }
     $target = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     & npx.cmd --no-install tauri build --target $target --bundles nsis -- --locked

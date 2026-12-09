@@ -3,12 +3,25 @@ import Foundation
 import Combine
 
 nonisolated struct MacModelAcquisitionEvent: Decodable, Sendable {
+    struct EngineVariant: Decodable, Equatable, Hashable, Identifiable, Sendable {
+        let id: String
+        let label: String
+        let os: String?
+        let arch: String?
+        let backend: String?
+        let recommended: Bool?
+    }
     struct EngineStatus: Decodable, Equatable, Sendable {
         let engine: String
         let ready: Bool
         let canInstall: Bool
         let guideUrl: String?
         let reason: String
+        let availableVariants: [EngineVariant]?
+        let recommendedVariant: String?
+        let installedVariant: String?
+        let releaseTag: String?
+        let managed: Bool?
     }
     let engineStatus: EngineStatus?
     struct Hardware: Decodable, Sendable {
@@ -103,8 +116,9 @@ nonisolated struct MacModelAcquisitionClient: Sendable {
             engineEnvironment = environment
         } else {
             var user = isolated
-            user["HOME"] = FileManager.default.homeDirectoryForCurrentUser.path
-            for key in ["NOLA_LLAMA_SERVER", "NOLA_VLLM_BIN", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
+            user["HOME"] = MacAppEnvironment.realUserHomeDirectory.path
+            user.removeValue(forKey: "NOLA_HOME")
+            for key in ["NOLA_LLAMA_SERVER", "NOLA_VLLM_BIN", "NOLA_RUNTIMES_DIR", "NOLA_HOME", "NOLA_LLAMA_BACKEND", "NOLA_LLAMA_VARIANT", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"] {
                 user[key] = ProcessInfo.processInfo.environment[key]
             }
             for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
@@ -115,9 +129,35 @@ nonisolated struct MacModelAcquisitionClient: Sendable {
     }
 
     func engineStatus(_ engine: MacLocalInferenceEngine, install: Bool = false) async throws -> MacModelAcquisitionEvent.EngineStatus {
-        let result = try await run(arguments: [install ? "setup-engine" : "engine-status", engine.rawValue], environment: engineEnvironment)
+        if install {
+            return try await setupEngine(engine)
+        }
+        let result = try await run(arguments: ["engine-status", engine.rawValue], environment: engineEnvironment)
         guard let status = result.engineStatus, status.engine == engine.rawValue else { throw CocoaError(.fileReadCorruptFile) }
         return status
+    }
+
+    func setupEngine(_ engine: MacLocalInferenceEngine, variant: String? = nil) async throws -> MacModelAcquisitionEvent.EngineStatus {
+        var arguments = ["setup-engine", engine.rawValue, "--install"]
+        if let variant = variant?.trimmingCharacters(in: .whitespacesAndNewlines), !variant.isEmpty {
+            arguments.append(contentsOf: ["--variant", variant])
+        }
+        var env = engineEnvironment
+        env["NOLA_ALLOW_ENGINE_AUTO_INSTALL"] = "1"
+        let result = try await run(arguments: arguments, environment: env)
+        guard let status = result.engineStatus, status.engine == engine.rawValue else { throw CocoaError(.fileReadCorruptFile) }
+        return status
+    }
+
+    func removeEngineRuntime(_ engine: MacLocalInferenceEngine) async throws -> MacModelAcquisitionEvent.EngineStatus {
+        let result = try await run(arguments: ["remove-engine", engine.rawValue], environment: engineEnvironment)
+        if let status = result.engineStatus, status.engine == engine.rawValue {
+            return status
+        }
+        if result.removed == true {
+            return try await engineStatus(engine)
+        }
+        throw CocoaError(.fileReadCorruptFile)
     }
 
     func hardware() async throws -> MacModelAcquisitionEvent {
@@ -190,7 +230,7 @@ nonisolated struct MacModelAcquisitionClient: Sendable {
 @MainActor
 final class MacLocalModelAcquisition: ObservableObject {
     enum EngineState: Equatable {
-        case checking, installing
+        case checking, installing, removing
         case detected(MacModelAcquisitionEvent.EngineStatus)
         case failed(MacModelAcquisitionEvent.EngineStatus?, String)
 
@@ -305,13 +345,17 @@ final class MacLocalModelAcquisition: ObservableObject {
     init(client: MacModelAcquisitionClient = .init()) { self.client = client }
 
     func checkEngine(_ engine: MacLocalInferenceEngine, install: Bool = false, force: Bool = false) {
+        if install {
+            setupEngine(engine)
+            return
+        }
         guard !engineOperations.contains(engine) else { return }
         let previous: MacModelAcquisitionEvent.EngineStatus?
         switch engines[engine] {
-        case .checking, .installing: return
+        case .checking, .installing, .removing: return
         case .detected(let status):
             previous = status
-            if !install && !force,
+            if !force,
                let checkedAt = engineCheckedAt[engine],
                Date().timeIntervalSince(checkedAt) < engineCacheTTL {
                 return
@@ -321,16 +365,70 @@ final class MacLocalModelAcquisition: ObservableObject {
         default:
             previous = nil
         }
-        guard !install || (previous?.canInstall == true && previous?.ready == false) else { return }
         engineOperations.insert(engine)
-        if install { engines[engine] = .installing }
-        else if previous == nil { engines[engine] = .checking }
+        if previous == nil { engines[engine] = .checking }
         Task {
             defer { engineOperations.remove(engine) }
             do {
-                let status = try await client.engineStatus(engine, install: install)
+                let status = try await client.engineStatus(engine)
                 engines[engine] = .detected(status)
                 engineCheckedAt[engine] = Date()
+            } catch {
+                engines[engine] = .failed(previous, error.localizedDescription)
+            }
+        }
+    }
+
+    func setupEngine(_ engine: MacLocalInferenceEngine, variant: String? = nil) {
+        guard !engineOperations.contains(engine) else { return }
+        let previous: MacModelAcquisitionEvent.EngineStatus?
+        switch engines[engine] {
+        case .checking, .installing, .removing: return
+        case .detected(let status):
+            previous = status
+        case .failed(.some(let status), _):
+            previous = status
+        default:
+            previous = nil
+        }
+        engineOperations.insert(engine)
+        engines[engine] = .installing
+        Task {
+            defer { engineOperations.remove(engine) }
+            do {
+                let status = try await client.setupEngine(engine, variant: variant)
+                engines[engine] = .detected(status)
+                engineCheckedAt[engine] = Date()
+                MacLocalModelConfigurationStore.shared.invalidateReadinessCache()
+                NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+            } catch {
+                engines[engine] = .failed(previous, error.localizedDescription)
+            }
+        }
+    }
+
+    func removeEngineRuntime(_ engine: MacLocalInferenceEngine) {
+        guard !engineOperations.contains(engine) else { return }
+        let previous: MacModelAcquisitionEvent.EngineStatus?
+        switch engines[engine] {
+        case .checking, .installing, .removing: return
+        case .detected(let status):
+            previous = status
+        case .failed(.some(let status), _):
+            previous = status
+        default:
+            previous = nil
+        }
+        engineOperations.insert(engine)
+        engines[engine] = .removing
+        Task {
+            defer { engineOperations.remove(engine) }
+            do {
+                let status = try await client.removeEngineRuntime(engine)
+                engines[engine] = .detected(status)
+                engineCheckedAt[engine] = Date()
+                MacLocalModelConfigurationStore.shared.invalidateReadinessCache()
+                NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
             } catch {
                 engines[engine] = .failed(previous, error.localizedDescription)
             }

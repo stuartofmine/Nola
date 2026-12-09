@@ -38,7 +38,8 @@ use nola_modules::{
     built_in_role_templates, check_for_update, index_data_source,
     install_plugin_package, list_data_source_usage,
     list_harness_plugins, parse_inbound_webhook_payload, probe_engine_status, probe_hardware,
-    reconcile_enabled_plugins, run_engine_setup_with_opt_in,
+    reconcile_enabled_plugins, remove_managed_engine_runtime,
+    run_engine_setup_with_opt_in_and_variant,
     search_hub_models, spawn_background_goal_worker, verify_inbound_webhook_token,
     AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager,
     ModulesSuite, RoomRuntime,
@@ -3117,6 +3118,46 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Get, p)
+            if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") =>
+        {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/chat/conversations/")
+                    .trim_end_matches("/access"),
+            );
+            match crate::daemon::conversation_access::command(
+                &store,
+                &json!({"conversation_id": id}),
+                false,
+            ) {
+                Ok(val) => reply_ok(req, &val, crypto_tok),
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
+        }
+        (Method::Patch, p) | (Method::Post, p)
+            if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") =>
+        {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/chat/conversations/")
+                    .trim_end_matches("/access"),
+            );
+            let mut merged = body.clone();
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("conversation_id".into(), json!(id));
+            } else {
+                merged = json!({"conversation_id": id});
+            }
+            match crate::daemon::conversation_access::command(&store, &merged, true) {
+                Ok(val) => reply_ok(req, &val, crypto_tok),
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
+        }
+        (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") =>
         {
             let id = percent_decode_path(
@@ -4762,7 +4803,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or("llama.cpp");
             let opt_in = body.bool_any(&["opt_in_install", "optInInstall", "autoInstall"])
                 .unwrap_or(true);
-            let setup = run_engine_setup_with_opt_in(eng, opt_in);
+            let variant = body
+                .str_non_empty(&["variant", "runtimeVariant", "runtime_variant"])
+                .map(ToString::to_string);
+            let setup = run_engine_setup_with_opt_in_and_variant(eng, opt_in, variant.as_deref());
             let ready = setup.bool_any(&["ready"])
                 .unwrap_or(false);
             let _ = respond_api_json(
@@ -4779,6 +4823,49 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }),
                 crypto_tok,
             );
+        }
+        (Method::Delete, "/api/local-models/engine-runtime") => {
+            if !local_trust {
+                let _ = respond_api_json(
+                    req,
+                    403,
+                    &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}),
+                    crypto_tok,
+                );
+                return;
+            }
+            let eng = parse_query_str(query, "engine")
+                .or_else(|| body.str_non_empty(&["engine"]).map(ToString::to_string))
+                .unwrap_or_else(|| "llama.cpp".into());
+            match remove_managed_engine_runtime(&eng) {
+                Ok(status) => {
+                    let ready = status.bool_any(&["ready"]).unwrap_or(false);
+                    let _ = respond_api_json(
+                        req,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "removed": true,
+                            "engine": status.get("engine").cloned().unwrap_or_else(|| json!(eng)),
+                            "ready": ready,
+                            "engineStatus": status
+                        }),
+                        crypto_tok,
+                    );
+                }
+                Err(err) => {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({
+                            "ok": false,
+                            "removed": false,
+                            "error": err
+                        }),
+                        crypto_tok,
+                    );
+                }
+            }
         }
         (Method::Post, "/api/local-models/install-plan") => {
             match crate::model_control::local::start_local_model_install_plan(&store, &suite, &body) {
@@ -5614,6 +5701,31 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         )?;
                     }
                 }
+                let auto_recall_sync = body
+                    .bool_any(&[
+                        "auto_recall_memory",
+                        "auto_recall_memory_default",
+                        "memory_auto_recall",
+                    ]);
+                if let Some(enabled) = auto_recall_sync {
+                    merged["auto_recall_memory"] = json!(enabled);
+                    tx.set_kv("assistant_memory_default", &json!({"enabled": enabled}))?;
+                }
+                if let Some(ret_val) = body
+                    .get("retrieval_default")
+                    .or_else(|| body.get("retrieval_enabled"))
+                {
+                    if let Some(enabled) = ret_val.as_bool() {
+                        tx.set_kv("assistant_retrieval_default", &json!({"enabled": enabled}))?;
+                    } else if ret_val.is_object() {
+                        tx.set_kv("assistant_retrieval_default", ret_val)?;
+                    }
+                }
+                if body.get("enable_local_dev_tools").is_none() {
+                    if let Some(enabled) = body.bool_any(&["local_dev_tools_enabled"]) {
+                        merged["enable_local_dev_tools"] = json!(enabled);
+                    }
+                }
                 tx.set_kv("agent_settings", &merged)?;
                 Ok(None)
             });
@@ -5642,6 +5754,49 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &build_agent_settings_snapshot(&store, &suite),
                 crypto_tok,
             );
+        }
+        (Method::Get, "/api/security/policy") => {
+            let cfg = load_active_config(&store);
+            let snap = crate::security_policy::load_security_policy(&store, &cfg);
+            let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+            reply_ok(req, &val, crypto_tok);
+        }
+        (Method::Patch, "/api/security/policy") | (Method::Post, "/api/security/policy") => {
+            match crate::security_policy::patch_security_policy(&store, &body) {
+                Ok(snap) => {
+                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+                    reply_ok(req, &val, crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
+        }
+        (Method::Delete, "/api/security/policy/rules") => {
+            match crate::security_policy::revoke_permission_rule(&store, None) {
+                Ok(snap) => {
+                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+                    reply_ok(req, &val, crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
+        }
+        (Method::Delete, p) if p.starts_with("/api/security/policy/rules/") => {
+            let rule_id = percent_decode_path(p.trim_start_matches("/api/security/policy/rules/"));
+            match crate::security_policy::revoke_permission_rule(&store, Some(&rule_id)) {
+                Ok(snap) => {
+                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+                    reply_ok(req, &val, crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
         }
         (Method::Get, "/api/agent/permission_rules") => {
             let rules = store
@@ -5699,9 +5854,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Put, "/api/assistant/memory-default") => {
             let enabled = body.bool_any(&["enabled"])
                 .unwrap_or(true);
-            let saved = json!({"enabled": enabled, "hostAllowed": true});
-            let _ = store.set_kv("assistant_memory_default", &saved);
-            reply_ok(req, &saved, crypto_tok);
+            match crate::security_policy::patch_security_policy(
+                &store,
+                &json!({"data_boundary": {"auto_recall_memory_default": enabled}}),
+            ) {
+                Ok(_) => {
+                    let saved = json!({"enabled": enabled, "hostAllowed": true});
+                    reply_ok(req, &saved, crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
         }
         (Method::Get, "/api/assistant/retrieval-default") => {
             let val = store
@@ -5712,8 +5877,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply_ok(req, &val, crypto_tok);
         }
         (Method::Put, "/api/assistant/retrieval-default") => {
-            let _ = store.set_kv("assistant_retrieval_default", &body);
-            reply_ok(req, &body, crypto_tok);
+            match crate::security_policy::patch_security_policy(
+                &store,
+                &json!({"data_boundary": {"retrieval_default": body}}),
+            ) {
+                Ok(snap) => {
+                    reply_ok(req, &snap.data_boundary.retrieval_default, crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = if code == "storage_error" { 500 } else { 400 };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                }
+            }
         }
 
         // --- Business Modules (Skills, Memory, Goals, Rooms, Experts, Automations, DataSources, MCP) ---

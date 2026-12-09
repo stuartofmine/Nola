@@ -743,6 +743,50 @@ pub enum ConversationPhase {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnActivityStage {
+    #[default]
+    Starting,
+    Thinking,
+    Exploring,
+    Editing,
+    RunningCommand,
+    SearchingWeb,
+    ConsultingMemory,
+    Delegating,
+    WaitingForUser,
+    Responding,
+}
+
+impl TurnActivityStage {
+    /// Derive the authoritative activity stage strictly from Core's tool presentation
+    /// category (`tool_presentation_meta(name).display_category`) — never from prompt keywords.
+    pub fn from_tool_name(tool_name: &str) -> Self {
+        match nola_types::tool_presentation_meta(tool_name).display_category {
+            "read_file" | "workspace" | "changes" | "search_tools" | "read_output" => {
+                Self::Exploring
+            }
+            "edit_file" => Self::Editing,
+            "shell" => Self::RunningCommand,
+            "web_search" | "web_read" => Self::SearchingWeb,
+            "memory" | "skill" | "sop" => Self::ConsultingMemory,
+            "subtask" => Self::Delegating,
+            "ask_user" => Self::WaitingForUser,
+            "ui_surface" | "goal_complete" => Self::Responding,
+            _ => Self::Thinking,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageSummary {
+    pub stage: TurnActivityStage,
+    pub count: u32,
+    pub started_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallStatus {
@@ -772,8 +816,12 @@ impl ToolCallRecord {
             "name": self.name,
             "arguments": self.arguments,
             "status": self.status,
-            "summary": self.summary
+            "summary": self.summary,
+            "started_at_ms": self.started_at_ms
         });
+        if let Some(finished_at_ms) = self.finished_at_ms {
+            record["finished_at_ms"] = json!(finished_at_ms);
+        }
         if self.status != ToolCallStatus::Running {
             record["ok"] = json!(self.status == ToolCallStatus::Completed && !self.is_error);
         }
@@ -793,8 +841,49 @@ pub struct LiveTurnSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_notice: Option<String>,
     pub usage: TokenUsage,
+    #[serde(default)]
+    pub stage: TurnActivityStage,
+    #[serde(default)]
+    pub step_count: u32,
+    #[serde(default)]
+    pub stage_timeline: Vec<StageSummary>,
     pub started_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+impl LiveTurnSnapshot {
+    fn record_stage(&mut self, stage: TurnActivityStage, now: i64) {
+        self.stage = stage;
+        if let Some(last) = self.stage_timeline.last_mut() {
+            if last.stage == stage {
+                last.updated_at_ms = now;
+                return;
+            }
+        }
+        self.stage_timeline.push(StageSummary {
+            stage,
+            count: 1,
+            started_at_ms: now,
+            updated_at_ms: now,
+        });
+    }
+
+    fn record_stage_action(&mut self, stage: TurnActivityStage, now: i64) {
+        self.stage = stage;
+        if let Some(last) = self.stage_timeline.last_mut() {
+            if last.stage == stage {
+                last.count = last.count.saturating_add(1);
+                last.updated_at_ms = now;
+                return;
+            }
+        }
+        self.stage_timeline.push(StageSummary {
+            stage,
+            count: 1,
+            started_at_ms: now,
+            updated_at_ms: now,
+        });
+    }
 }
 
 fn default_permission_profile() -> String {
@@ -1032,6 +1121,14 @@ impl ConversationRuntime {
             expert_replies: Vec::new(),
             compaction_notice: None,
             usage: TokenUsage::default(),
+            stage: TurnActivityStage::Starting,
+            step_count: 0,
+            stage_timeline: vec![StageSummary {
+                stage: TurnActivityStage::Starting,
+                count: 1,
+                started_at_ms: now,
+                updated_at_ms: now,
+            }],
             started_at_ms: now,
             updated_at_ms: now,
         });
@@ -1067,18 +1164,27 @@ impl ConversationRuntime {
                     let keep_reasoning = entry.committed_reasoning_len.min(turn.reasoning.len());
                     turn.text.truncate(keep_text);
                     turn.reasoning.truncate(keep_reasoning);
+                    if !turn.tool_calls.iter().any(|t| t.status == ToolCallStatus::Running) {
+                        turn.record_stage(TurnActivityStage::Thinking, now);
+                    }
                     turn.updated_at_ms = now;
                 }
             }
             AgentEvent::TextDelta { delta } => {
                 if let Some(ref mut turn) = entry.live_turn {
                     turn.text.push_str(delta);
+                    if !delta.is_empty() {
+                        turn.record_stage(TurnActivityStage::Responding, now);
+                    }
                     turn.updated_at_ms = now;
                 }
             }
             AgentEvent::ReasoningDelta { delta } => {
                 if let Some(ref mut turn) = entry.live_turn {
                     turn.reasoning.push_str(delta);
+                    if !delta.is_empty() {
+                        turn.record_stage(TurnActivityStage::Thinking, now);
+                    }
                     turn.updated_at_ms = now;
                 }
             }
@@ -1108,6 +1214,8 @@ impl ConversationRuntime {
                             started_at_ms: now,
                             finished_at_ms: None,
                         });
+                        turn.step_count = turn.step_count.saturating_add(1);
+                        turn.record_stage_action(TurnActivityStage::from_tool_name(name), now);
                     }
                     entry.committed_text_len = turn.text.len();
                     entry.committed_reasoning_len = turn.reasoning.len();
@@ -1147,6 +1255,18 @@ impl ConversationRuntime {
                             started_at_ms: now,
                             finished_at_ms: Some(now),
                         });
+                        turn.step_count = turn.step_count.saturating_add(1);
+                    }
+                    if let Some(running) = turn
+                        .tool_calls
+                        .iter()
+                        .rev()
+                        .find(|t| t.status == ToolCallStatus::Running)
+                    {
+                        let next_stage = TurnActivityStage::from_tool_name(&running.name);
+                        turn.record_stage(next_stage, now);
+                    } else {
+                        turn.record_stage(TurnActivityStage::Thinking, now);
                     }
                     entry.committed_text_len = turn.text.len();
                     entry.committed_reasoning_len = turn.reasoning.len();
@@ -1405,13 +1525,19 @@ impl ConversationRuntime {
             } else {
                 entry.phase
             };
+            let mut live_turn = entry.live_turn.clone();
+            if phase == ConversationPhase::WaitingInteraction {
+                if let Some(ref mut turn) = live_turn {
+                    turn.record_stage(TurnActivityStage::WaitingForUser, now_ms());
+                }
+            }
             ConversationSnapshot {
                 schema_version: RUNTIME_SNAPSHOT_SCHEMA_VERSION,
                 conversation_id: conversation_id.to_string(),
                 revision: entry.revision,
                 phase,
                 active_run_id: entry.active_run_id.clone(),
-                live_turn: entry.live_turn.clone(),
+                live_turn,
                 pending_interactions: pending,
                 control: entry.control.clone(),
                 background_tasks: Vec::new(),
@@ -1792,5 +1918,100 @@ mod tests {
         let remaining = hub.pending_for_conversation(conv);
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].request_id(), "q-1");
+    }
+
+    #[test]
+    fn turn_activity_stage_transitions_timeline_grouping_and_legacy_timestamps() {
+        let rt = ConversationRuntime::new();
+        let conv = "conv-stage-test";
+        let cancel = Arc::new(AtomicBool::new(false));
+        rt.begin_turn(conv, "run-1".into(), "gpt-5".into(), cancel);
+
+        let s0 = rt.snapshot(conv);
+        let t0 = s0.live_turn.unwrap();
+        assert_eq!(t0.stage, TurnActivityStage::Starting);
+        assert_eq!(t0.step_count, 0);
+        assert_eq!(t0.stage_timeline.len(), 1);
+
+        // Reasoning -> Thinking (multiple deltas collapse into 1 summary with count=1)
+        rt.apply_event(conv, &AgentEvent::ReasoningDelta { delta: "step 1".into() });
+        rt.apply_event(conv, &AgentEvent::ReasoningDelta { delta: " step 2".into() });
+        let t1 = rt.snapshot(conv).live_turn.unwrap();
+        assert_eq!(t1.stage, TurnActivityStage::Thinking);
+        assert_eq!(t1.stage_timeline.last().unwrap().count, 1);
+
+        // Consecutive Exploring tools (read_file + grep) group into count=2
+        rt.apply_event(
+            conv,
+            &AgentEvent::ToolStarted {
+                call_id: "c1".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "a.rs"}),
+            },
+        );
+        rt.apply_event(
+            conv,
+            &AgentEvent::ToolStarted {
+                call_id: "c2".into(),
+                name: "grep".into(),
+                arguments: json!({"pattern": "foo"}),
+            },
+        );
+        let t2 = rt.snapshot(conv).live_turn.unwrap();
+        assert_eq!(t2.stage, TurnActivityStage::Exploring);
+        assert_eq!(t2.step_count, 2);
+        assert_eq!(t2.stage_timeline.last().unwrap().stage, TurnActivityStage::Exploring);
+        assert_eq!(t2.stage_timeline.last().unwrap().count, 2);
+
+        // Finish both tools -> returns to Thinking; verify legacy JSON preserves timestamps
+        rt.apply_event(
+            conv,
+            &AgentEvent::ToolFinished {
+                call_id: "c1".into(),
+                name: "read_file".into(),
+                is_error: false,
+                summary: "ok".into(),
+                effects: vec![],
+                full_output_ref: None,
+            },
+        );
+        rt.apply_event(
+            conv,
+            &AgentEvent::ToolFinished {
+                call_id: "c2".into(),
+                name: "grep".into(),
+                is_error: false,
+                summary: "ok".into(),
+                effects: vec![],
+                full_output_ref: None,
+            },
+        );
+        let t3 = rt.snapshot(conv).live_turn.unwrap();
+        assert_eq!(t3.stage, TurnActivityStage::Thinking);
+        let legacy = t3.tool_calls[0].to_legacy_web_json();
+        assert!(legacy["started_at_ms"].as_i64().is_some());
+        assert!(legacy["finished_at_ms"].as_i64().is_some());
+
+        // Pending interaction overrides live_turn.stage to WaitingForUser
+        let _rx = reg_approval(
+            &rt.interactions,
+            "req-wait",
+            conv,
+            Some("run-1"),
+            "bash",
+            "cargo test",
+            "needs approval",
+            json!({"command": "cargo test"}),
+            now_ms() + 30_000,
+        );
+        let s_wait = rt.snapshot(conv);
+        assert_eq!(s_wait.phase, ConversationPhase::WaitingInteraction);
+        assert_eq!(s_wait.live_turn.unwrap().stage, TurnActivityStage::WaitingForUser);
+
+        // TextDelta -> Responding
+        rt.interactions.resolve_approval(conv, "req-wait", ApprovalResolution::AllowOnce);
+        rt.apply_event(conv, &AgentEvent::TextDelta { delta: "Done!".into() });
+        let t4 = rt.snapshot(conv).live_turn.unwrap();
+        assert_eq!(t4.stage, TurnActivityStage::Responding);
     }
 }

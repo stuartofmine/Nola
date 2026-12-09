@@ -20,11 +20,10 @@
     import { visibleTabScrollLeft } from '../lib/settingsTabVisibility.ts';
     import type { SettingsSession } from '../lib/settingsSession';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
-    import AgentAccessSettings from '../components/AgentAccessSettings.svelte';
+    import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
     import MessagingSettings from '../components/MessagingSettings.svelte';
     import HostDiagnostics from '../components/HostDiagnostics.svelte';
     import ProviderSettings from '../components/ProviderSettings.svelte';
-    import AssistantDefaultToggleSettings from '../components/AssistantDefaultToggleSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
     import { readWebPreferences, writeWebPreferences, type ResponseStylePreference, type SendShortcutMode } from '../lib/webPreferences';
     import type { V2ReasoningEffort } from '../lib/v2Chat';
@@ -112,7 +111,8 @@
     }
     onMount(() => {
         narrow = window.innerWidth <= 760;
-        const section = pageLocation.read().searchParams.get('section');
+        const currentUrl = pageLocation.read();
+        const section = currentUrl.searchParams.get('section') || currentUrl.hash.replace(/^#/, '') || null;
         const destination = resolveSettingsCategory(section);
         if (destination) select(destination);
         if (section === 'notifications' || section === 'updates') void tick().then(() => {
@@ -219,35 +219,22 @@
                     </select>
                 </label>
             </section>
-            <AssistantDefaultToggleSettings
-                endpoint="/api/assistant/memory-default"
-                titleId="memory-default-title"
-                titleKey="settings.memory.title"
-                scopeKeys={['settings.memory.scope']}
-                enabledKey="settings.memory.enabled"
-                deniedKey="settings.memory.denied"
-                requireHostAllowed
-            />
-            <AssistantDefaultToggleSettings
-                endpoint="/api/assistant/retrieval-default"
-                titleId="retrieval-default-title"
-                titleKey="chatSession.retrieval"
-                scopeKeys={['settings.retrieval.scope', 'chatSession.retrievalScope']}
-                enabledKey="settings.retrieval.enabled"
-            />
-            <div id="agent-access"><AgentAccessSettings /></div>
+            <section class="card permissions-redirect-card">
+                <h2>{t($locale, 'settings.agentPermissionsLink.title')}</h2>
+                <p class="muted">{t($locale, 'settings.agentPermissionsLink.body')}</p>
+                <div class="actions">
+                    <button type="button" class="primary" onclick={() => select('permissions')}>
+                        {t($locale, 'settings.agentPermissionsLink.open')}
+                    </button>
+                </div>
+            </section>
         {/if}
+    </div>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-permissions" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-permissions"} hidden={selected !== 'permissions'}>
+        {#if visited.has('permissions')}<PermissionsAndDataSettings />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}
-    </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-data" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-data"} hidden={selected !== 'data'}>
-        <section class="card">
-            <h2>{t($locale, 'settings.category.data')}</h2>
-            <p class="muted">{t($locale, 'settings.data.detail')}</p>
-            <a class="button" href="/data-sources">{t($locale, 'settings.data.open')}</a>
-            <p class="muted">{t($locale, 'settings.data.managementUnavailable')}</p>
-        </section>
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-connections" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-connections"} hidden={selected !== 'connections'}>
     <section class="card host-session" id="host-session" aria-busy={loading || busy}>

@@ -2417,7 +2417,7 @@ private struct IOSChatGPTAccountCard: View {
                                 let sourcePrefix = item.id.split(separator: "/", maxSplits: 1).first.map(String.init) ?? item.id
                                 let info = ModelInfo(
                                     id: item.id,
-                                    name: "\(item.name) · ChatGPT",
+                                    name: item.name,
                                     source: "ChatGPT",
                                     isLocal: false,
                                     baseURL: sourcePrefix,

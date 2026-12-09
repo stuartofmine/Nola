@@ -722,19 +722,27 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
     case general
     case providers
     case agent
+    case permissions
     case connections
     case notifications
     case data
     case diagnostics
 
     var id: String { rawValue }
-    var navigationCategory: Self { self == .notifications ? .general : self }
+    var navigationCategory: Self {
+        switch self {
+        case .notifications: return .general
+        case .data: return .permissions
+        default: return self
+        }
+    }
 
     var title: String {
         switch self {
         case .general: return macSettingsText("mac.settings.category.general", "General")
         case .providers: return macSettingsText("mac.settings.category.providers", "Providers")
         case .agent: return macSettingsText("mac.settings.category.agent", "Agent")
+        case .permissions: return macSettingsText("mac.settings.category.permissions", "Permissions & Data")
         case .connections: return macSettingsText("mac.settings.category.connections", "Connections")
         case .data: return macSettingsText("mac.settings.category.data", "Data")
         case .diagnostics: return macSettingsText("mac.settings.category.diagnostics", "Diagnostics")
@@ -747,6 +755,7 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .general: Image("nola-settings")
         case .providers: Image("nola-models")
         case .agent: Image("nola-person")
+        case .permissions: Image(systemName: "lock.shield")
         case .data: Image("nola-folder")
         case .connections: Image("nola-host")
         case .notifications: Image("nola-bell")
@@ -759,6 +768,7 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .providers: return "server.rack"
         case .agent: return "brain"
+        case .permissions: return "lock.shield"
         case .connections: return "network"
         case .data: return "square.stack.3d.up"
         case .diagnostics: return "stethoscope"
@@ -788,7 +798,7 @@ private enum MacSettingsGroup: String, CaseIterable, Identifiable {
         switch self {
         case .application: return [.general]
         case .intelligence: return [.providers, .agent]
-        case .workspace: return [.connections, .data]
+        case .workspace: return [.permissions, .connections]
         case .system: return [.diagnostics]
         }
     }
@@ -822,11 +832,9 @@ struct MacSettingsView: View {
     @State private var sendShortcut = MacAssistantPreferences.sendShortcut
     @State private var initialSection = MacAssistantPreferences.initialSection
     @State private var defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
-    @State private var defaultPermissionProfile = MacAssistantPreferences.defaultPermissionProfile
     @State private var defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
     @State private var defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
     @State private var autoCompactTriggerPercent = MacAssistantPreferences.autoCompactTriggerPercent
-    @State private var defaultWorkspacePath = MacAssistantPreferences.defaultWorkspacePath
     @State private var hostURL = ""
     @State private var hostToken = ""
     @State private var savedHostURL: URL?
@@ -886,8 +894,6 @@ struct MacSettingsView: View {
     @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var notificationFeedback: String?
     @State private var userPreferences = MacAssistantPreferences.userPreferences
-    @State private var retrievalEnabled = MacAssistantPreferences.retrievalEnabled
-    @State private var memoryEnabled = MacAssistantPreferences.memoryEnabled
     @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = false
     @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
@@ -945,16 +951,25 @@ struct MacSettingsView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                Form {
-                    settingsSections(for: selectedCategory)
+                if selectedCategory.navigationCategory == .permissions {
+                    MacPermissionsAndDataSettingsView()
+                        .id(selectedCategory.navigationCategory)
+                        .transition(.opacity)
+                        .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: selectedCategory)
+                        .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                } else {
+                    Form {
+                        settingsSections(for: selectedCategory)
+                    }
+                    .id(selectedCategory)
+                    .transition(.opacity)
+                    .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: selectedCategory)
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .id(selectedCategory)
-                .transition(.opacity)
-                .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: selectedCategory)
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
-                .frame(maxWidth: .infinity, alignment: .top)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(MacPageBackground())
@@ -3227,18 +3242,15 @@ struct MacSettingsView: View {
                     Text(verbatim: "Antigravity").tag("antigravity")
                     Text(verbatim: "OpenCode").tag("opencode")
                 }
-                Picker(
-                    macSettingsText("mac.settings.agent.default_permission", "Default permission mode"),
-                    selection: Binding(
-                        get: { defaultPermissionProfile },
-                        set: { value in
-                            defaultPermissionProfile = value
-                            MacAssistantPreferences.setDefaultPermissionProfile(value)
+                LabeledContent(macSettingsText("mac.settings.agent.default_permission", "Default permission mode")) {
+                    Button(macSettingsText("mac.settings.agent.manage_permissions_button", "Manage in Permissions & Data →")) {
+                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.responsive) {
+                            selectedCategory = .permissions
                         }
-                    )
-                ) {
-                    Text(String(localized: "Cautious")).tag("cautious")
-                    Text(String(localized: "Allow All")).tag("allow_all")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("settings.agent.open_permissions_tab")
                 }
                 Picker(
                     macSettingsText("mac.settings.agent.default_reasoning", "Default reasoning effort"),
@@ -3286,58 +3298,6 @@ struct MacSettingsView: View {
                         Text(verbatim: "\(pct)%").tag(pct)
                     }
                 }
-                LabeledContent(macSettingsText("mac.settings.agent.default_workspace", "Default workspace")) {
-                    HStack(spacing: 8) {
-                        Text(defaultWorkspacePath.isEmpty ? String(localized: "None") : defaultWorkspacePath)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: 220, alignment: .trailing)
-                        Button(String(localized: "Choose…")) {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.allowsMultipleSelection = false
-                            if panel.runModal() == .OK, let url = panel.url {
-                                defaultWorkspacePath = url.path
-                                MacAssistantPreferences.setDefaultWorkspacePath(url.path)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        if !defaultWorkspacePath.isEmpty {
-                            Button(String(localized: "Clear")) {
-                                defaultWorkspacePath = ""
-                                MacAssistantPreferences.setDefaultWorkspacePath("")
-                            }
-                            .buttonStyle(.borderless)
-                            .controlSize(.small)
-                        }
-                    }
-                }
-                Toggle(
-                    macSettingsText("mac.settings.agent.memory_default", "Use long-term memory by default"),
-                    isOn: Binding(
-                        get: { memoryEnabled },
-                        set: { enabled in
-                            memoryEnabled = enabled
-                            MacAssistantPreferences.setMemoryEnabled(enabled)
-                        }
-                    )
-                )
-                .toggleStyle(.macSwitch)
-                Toggle(
-                    macSettingsText("mac.settings.agent.retrieval_default", "Use retrieval by default"),
-                    isOn: Binding(
-                        get: { retrievalEnabled },
-                        set: { enabled in
-                            retrievalEnabled = enabled
-                            MacAssistantPreferences.setRetrievalEnabled(enabled)
-                        }
-                    )
-                )
-                .toggleStyle(.macSwitch)
             }
             Section(macSettingsText("mac.settings.section.long_term_memory", "Long-term Memory")) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -3584,31 +3544,8 @@ struct MacSettingsView: View {
                 .foregroundStyle(.secondary)
             }
 
-        case .data:
-            Section(macSettingsText("mac.settings.section.data_sources", "Data Sources")) {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 220), spacing: 12)],
-                    alignment: .leading,
-                    spacing: 12
-                ) {
-                    MacSettingsDestinationCard(
-                        title: macSettingsText("mac.settings.data.open_center", "Open Data Center"),
-                        symbol: "square.stack.3d.up",
-                        tint: .cyan
-                    ) { openWindow(id: "data-center") }
-                    MacSettingsDestinationCard(
-                        title: macSettingsText("mac.settings.data.management", "Data Management"),
-                        symbol: "externaldrive",
-                        tint: .orange
-                    ) { openWindow(id: "data-management") }
-                    MacSettingsDestinationCard(
-                        title: String(localized: "System Access"),
-                        symbol: "wrench.and.screwdriver",
-                        tint: .green
-                    ) { openWindow(id: "capability-center") }
-                }
-                .padding(.vertical, 4)
-            }
+        case .permissions, .data:
+            EmptyView()
 
         case .diagnostics:
             Section(macSettingsText("mac.settings.section.logging", "Logging")) {

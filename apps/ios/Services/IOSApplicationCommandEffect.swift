@@ -19,7 +19,7 @@ extension IOSApplicationRuntime {
             let kind = (arguments["command"] as? [String: Any])?["type"] as? String
             return ["get", "list", "get_conversation_override", "resolve_for_conversation", "resolve_sources", "list_usage"].contains(kind ?? "")
         case "health", "sessions_list", "events_after", "projection_snapshot",
-             "conversation_runtime_snapshot", "conversation_control_get", "execution_backends_list", "execution_backends_usage", "chatgpt_plan_status", "notifications_list", "notifications_preferences_get", "orchestration_list", "orchestration_diff",
+             "conversation_runtime_snapshot", "conversation_control_get", "security_policy_get", "execution_backends_list", "execution_backends_usage", "chatgpt_plan_status", "notifications_list", "notifications_preferences_get", "orchestration_list", "orchestration_diff",
              "projection_event_suffix", "projection_cursor_wait", "module_list", "memory_search",
              "list_activity", "load_activity_detail", "preview_ui_surface",
              "read_expert_exchange_capability", "read_ui_authority", "read_ui_capability", "read_ui_surface", "read_ui_surface_revision", "read_ui_surface_changes", "list_ui_surfaces", "command_receipt",

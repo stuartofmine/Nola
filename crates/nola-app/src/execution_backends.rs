@@ -1004,15 +1004,142 @@ pub(crate) enum ExternalAgentStreamEvent {
     ReasoningDelta(String),
     SessionStarted(String),
     ModelReported(String),
+    Usage(nola_types::TokenUsage),
     FinalFallback(String),
     Error(String),
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExternalAgentRunResult {
-    pub(crate) final_text: String,
-    pub(crate) reported_model: Option<String>,
-    pub(crate) cancelled: bool,
+    pub final_text: String,
+    pub reported_model: Option<String>,
+    pub session_id: Option<String>,
+    pub usage: nola_types::TokenUsage,
+    pub cancelled: bool,
+}
+
+fn json_u64_any(v: &Value, keys: &[&str]) -> u64 {
+    keys.iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
+fn parse_usage_object(
+    u: &Value,
+    input_keys: &[&str],
+    output_keys: &[&str],
+    cache_read_keys: &[&str],
+    cache_write_keys: &[&str],
+    reasoning_keys: &[&str],
+) -> Option<nola_types::TokenUsage> {
+    if !u.is_object() {
+        return None;
+    }
+    let input_tokens = json_u64_any(u, input_keys);
+    let output_tokens = json_u64_any(u, output_keys);
+    let cache_read_tokens = json_u64_any(u, cache_read_keys);
+    let cache_write_tokens = json_u64_any(u, cache_write_keys);
+    let reasoning_tokens = json_u64_any(u, reasoning_keys);
+    if input_tokens == 0
+        && output_tokens == 0
+        && cache_read_tokens == 0
+        && cache_write_tokens == 0
+        && reasoning_tokens == 0
+    {
+        return None;
+    }
+    Some(nola_types::TokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        reasoning_tokens,
+        usage_reported: true,
+    })
+}
+
+pub(crate) fn external_session_kv_key(conv_id: &str, backend_id: &str) -> String {
+    let canonical = ExternalAgentId::parse(backend_id)
+        .map(|a| a.as_str())
+        .unwrap_or(backend_id);
+    format!("conv_ext_session:{conv_id}:{canonical}")
+}
+
+pub(crate) fn load_persisted_external_session_id(
+    store: &nola_store::Store,
+    conv_id: &str,
+    backend_id: &str,
+) -> Option<String> {
+    let key = external_session_kv_key(conv_id, backend_id);
+    store
+        .get_kv(&key)
+        .ok()
+        .flatten()
+        .and_then(|v| {
+            v.as_str()
+                .map(ToString::to_string)
+                .or_else(|| v.get("session_id").and_then(Value::as_str).map(ToString::to_string))
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn persist_external_session_id(
+    store: &nola_store::Store,
+    conv_id: &str,
+    backend_id: &str,
+    session_id: &str,
+) {
+    let sid = session_id.trim();
+    if sid.is_empty() {
+        return;
+    }
+    let key = external_session_kv_key(conv_id, backend_id);
+    let _ = store.set_kv(&key, &json!(sid));
+}
+
+pub(crate) fn persist_external_turn_usage(
+    store: &nola_store::Store,
+    conv_id: &str,
+    turn_usage: &nola_types::TokenUsage,
+) {
+    if !turn_usage.usage_reported
+        && turn_usage.input_tokens == 0
+        && turn_usage.output_tokens == 0
+        && turn_usage.cache_read_tokens == 0
+        && turn_usage.cache_write_tokens == 0
+        && turn_usage.reasoning_tokens == 0
+    {
+        return;
+    }
+    let state_key = format!("session_state:{conv_id}");
+    let _ = store.with_write_tx(|tx| {
+        let mut state = tx.get_kv(&state_key)?.unwrap_or_else(|| json!({}));
+        if !state.is_object() {
+            state = json!({});
+        }
+        let mut cumulative: nola_types::TokenUsage = state
+            .get("usage")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        cumulative.input_tokens = cumulative.input_tokens.saturating_add(turn_usage.input_tokens);
+        cumulative.output_tokens = cumulative.output_tokens.saturating_add(turn_usage.output_tokens);
+        cumulative.cache_read_tokens = cumulative
+            .cache_read_tokens
+            .saturating_add(turn_usage.cache_read_tokens);
+        cumulative.cache_write_tokens = cumulative
+            .cache_write_tokens
+            .saturating_add(turn_usage.cache_write_tokens);
+        cumulative.reasoning_tokens = cumulative
+            .reasoning_tokens
+            .saturating_add(turn_usage.reasoning_tokens);
+        cumulative.usage_reported |= turn_usage.usage_reported;
+        if let Some(obj) = state.as_object_mut() {
+            obj.insert("usage".into(), serde_json::to_value(&cumulative)?);
+        }
+        tx.set_kv(&state_key, &state)
+    });
 }
 
 pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<ExternalAgentStreamEvent> {
@@ -1046,6 +1173,18 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                     if let Some(td) = su["text_delta"].as_str().filter(|s| !s.is_empty()) {
                         events.push(ExternalAgentStreamEvent::TextDelta(td.to_string()));
                     }
+                    if let Some(u_val) = su.get("usage").or_else(|| v.get("usage")) {
+                        if let Some(usage) = parse_usage_object(
+                            u_val,
+                            &["inputTokens", "input_tokens"],
+                            &["outputTokens", "output_tokens"],
+                            &["cachedReadTokens", "cache_read_tokens"],
+                            &["cachedWriteTokens", "cache_write_tokens"],
+                            &["thoughtTokens", "reasoning_tokens"],
+                        ) {
+                            events.push(ExternalAgentStreamEvent::Usage(usage));
+                        }
+                    }
                 }
                 "result" => {
                     let r = &v["result"];
@@ -1054,6 +1193,18 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                     }
                     if let Some(resp) = r["response"].as_str().filter(|s| !s.is_empty()) {
                         events.push(ExternalAgentStreamEvent::FinalFallback(resp.to_string()));
+                    }
+                    if let Some(u_val) = r.get("usage").or_else(|| v.get("usage")) {
+                        if let Some(usage) = parse_usage_object(
+                            u_val,
+                            &["inputTokens", "input_tokens"],
+                            &["outputTokens", "output_tokens"],
+                            &["cachedReadTokens", "cache_read_tokens"],
+                            &["cachedWriteTokens", "cache_write_tokens"],
+                            &["thoughtTokens", "reasoning_tokens"],
+                        ) {
+                            events.push(ExternalAgentStreamEvent::Usage(usage));
+                        }
                     }
                     if let Some(st) = r["status"].as_str() {
                         if !st.eq_ignore_ascii_case("SUCCESS") && !st.is_empty() {
@@ -1098,8 +1249,32 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                             }
                         }
                     }
+                    if let Some(u_val) = v.pointer("/message/usage").or_else(|| v.get("usage")) {
+                        if let Some(usage) = parse_usage_object(
+                            u_val,
+                            &["input_tokens"],
+                            &["output_tokens"],
+                            &["cache_read_input_tokens", "cache_read_tokens"],
+                            &["cache_creation_input_tokens", "cache_write_tokens"],
+                            &["reasoning_tokens"],
+                        ) {
+                            events.push(ExternalAgentStreamEvent::Usage(usage));
+                        }
+                    }
                 }
                 "result" => {
+                    if let Some(u_val) = v.get("usage").or_else(|| v.pointer("/message/usage")) {
+                        if let Some(usage) = parse_usage_object(
+                            u_val,
+                            &["input_tokens"],
+                            &["output_tokens"],
+                            &["cache_read_input_tokens", "cache_read_tokens"],
+                            &["cache_creation_input_tokens", "cache_write_tokens"],
+                            &["reasoning_tokens"],
+                        ) {
+                            events.push(ExternalAgentStreamEvent::Usage(usage));
+                        }
+                    }
                     if v["is_error"].as_bool() == Some(true) {
                         let msg = v["result"].as_str().unwrap_or("Claude Code execution failed");
                         events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
@@ -1133,6 +1308,20 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                         _ => {}
                     }
                 }
+                "turn.completed" => {
+                    if let Some(u_val) = v.get("usage") {
+                        if let Some(usage) = parse_usage_object(
+                            u_val,
+                            &["input_tokens"],
+                            &["output_tokens"],
+                            &["cached_input_tokens", "cache_read_tokens"],
+                            &["cache_write_tokens"],
+                            &["reasoning_output_tokens", "reasoning_tokens"],
+                        ) {
+                            events.push(ExternalAgentStreamEvent::Usage(usage));
+                        }
+                    }
+                }
                 "error" | "turn.failed" => {
                     let msg = v["message"]
                         .as_str()
@@ -1163,6 +1352,42 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                 .filter(|s| !s.is_empty())
             {
                 events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+            }
+            let ev_type = v["type"].as_str().unwrap_or("");
+            if matches!(ev_type, "step_finish" | "result")
+                || v.pointer("/part/tokens").is_some()
+                || v.get("tokens").is_some()
+            {
+                if let Some(tok) = v.pointer("/part/tokens").or_else(|| v.get("tokens")) {
+                    if tok.is_object() {
+                        let input_tokens = json_u64_any(tok, &["input", "input_tokens"]);
+                        let output_tokens = json_u64_any(tok, &["output", "output_tokens"]);
+                        let reasoning_tokens = json_u64_any(tok, &["reasoning", "reasoning_tokens"]);
+                        let cache_read_tokens = tok
+                            .pointer("/cache/read")
+                            .and_then(Value::as_u64)
+                            .unwrap_or_else(|| json_u64_any(tok, &["cache_read_tokens"]));
+                        let cache_write_tokens = tok
+                            .pointer("/cache/write")
+                            .and_then(Value::as_u64)
+                            .unwrap_or_else(|| json_u64_any(tok, &["cache_write_tokens"]));
+                        if input_tokens > 0
+                            || output_tokens > 0
+                            || reasoning_tokens > 0
+                            || cache_read_tokens > 0
+                            || cache_write_tokens > 0
+                        {
+                            events.push(ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
+                                input_tokens,
+                                output_tokens,
+                                cache_read_tokens,
+                                cache_write_tokens,
+                                reasoning_tokens,
+                                usage_reported: true,
+                            }));
+                        }
+                    }
+                }
             }
         }
     }
@@ -1347,6 +1572,11 @@ where
     let mut acc_text = String::new();
     let mut fallback_text: Option<String> = None;
     let mut reported_model: Option<String> = clean_model.map(ToString::to_string);
+    let mut session_id: Option<String> = external_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let mut acc_usage = nola_types::TokenUsage::default();
     let mut stream_error: Option<String> = None;
 
     let reader = BufReader::new(stdout);
@@ -1364,14 +1594,31 @@ where
                         reported_model = Some(m.clone());
                     }
                 }
+                ExternalAgentStreamEvent::SessionStarted(sid) => {
+                    session_id = Some(sid.clone());
+                }
+                ExternalAgentStreamEvent::Usage(u) => {
+                    acc_usage.input_tokens = acc_usage.input_tokens.saturating_add(u.input_tokens);
+                    acc_usage.output_tokens =
+                        acc_usage.output_tokens.saturating_add(u.output_tokens);
+                    acc_usage.cache_read_tokens = acc_usage
+                        .cache_read_tokens
+                        .saturating_add(u.cache_read_tokens);
+                    acc_usage.cache_write_tokens = acc_usage
+                        .cache_write_tokens
+                        .saturating_add(u.cache_write_tokens);
+                    acc_usage.reasoning_tokens = acc_usage
+                        .reasoning_tokens
+                        .saturating_add(u.reasoning_tokens);
+                    acc_usage.usage_reported |= u.usage_reported;
+                }
                 ExternalAgentStreamEvent::FinalFallback(f) => {
                     fallback_text = Some(f.clone());
                 }
                 ExternalAgentStreamEvent::Error(e) => {
                     stream_error = Some(e.clone());
                 }
-                ExternalAgentStreamEvent::ReasoningDelta(_)
-                | ExternalAgentStreamEvent::SessionStarted(_) => {}
+                ExternalAgentStreamEvent::ReasoningDelta(_) => {}
             }
             on_event(ev);
         }
@@ -1412,6 +1659,8 @@ where
     Ok(ExternalAgentRunResult {
         final_text,
         reported_model,
+        session_id,
+        usage: acc_usage,
         cancelled: was_cancelled,
     })
 }
@@ -1444,6 +1693,102 @@ mod tests {
             parse_external_stream_line("codex", codex_msg),
             vec![ExternalAgentStreamEvent::TextDelta("Done".into())]
         );
+    }
+
+    #[test]
+    fn parse_external_stream_line_extracts_usage_from_all_four_clis() {
+        // 1. Codex turn.completed
+        let codex_done = r#"{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":900,"output_tokens":150,"reasoning_output_tokens":40}}"#;
+        let codex_evs = parse_external_stream_line("codex", codex_done);
+        assert_eq!(
+            codex_evs,
+            vec![ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
+                input_tokens: 1200,
+                output_tokens: 150,
+                cache_read_tokens: 900,
+                cache_write_tokens: 0,
+                reasoning_tokens: 40,
+                usage_reported: true,
+            })]
+        );
+
+        // 2. Claude Code assistant + result
+        let claude_asst = r#"{"type":"assistant","session_id":"c-1","message":{"model":"claude-sonnet","usage":{"input_tokens":500,"output_tokens":80,"cache_read_input_tokens":400,"cache_creation_input_tokens":50},"content":[{"type":"text","text":"ok"}]}}"#;
+        let claude_evs = parse_external_stream_line("claude_code", claude_asst);
+        assert!(claude_evs.contains(&ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
+            input_tokens: 500,
+            output_tokens: 80,
+            cache_read_tokens: 400,
+            cache_write_tokens: 50,
+            reasoning_tokens: 0,
+            usage_reported: true,
+        })));
+        let claude_res = r#"{"type":"result","result":"done","usage":{"input_tokens":600,"output_tokens":100,"cache_read_input_tokens":450,"cache_creation_input_tokens":20}}"#;
+        let claude_res_evs = parse_external_stream_line("claude_code", claude_res);
+        assert!(claude_res_evs.contains(&ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
+            input_tokens: 600,
+            output_tokens: 100,
+            cache_read_tokens: 450,
+            cache_write_tokens: 20,
+            reasoning_tokens: 0,
+            usage_reported: true,
+        })));
+
+        // 3. Antigravity result + step_update
+        let agy_res = r#"{"event":"result","result":{"conversation_id":"agy-9","status":"SUCCESS","response":"hi","usage":{"inputTokens":2000,"outputTokens":300,"cachedReadTokens":1500,"cachedWriteTokens":100,"thoughtTokens":75}}}"#;
+        let agy_evs = parse_external_stream_line("antigravity", agy_res);
+        assert!(agy_evs.contains(&ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
+            input_tokens: 2000,
+            output_tokens: 300,
+            cache_read_tokens: 1500,
+            cache_write_tokens: 100,
+            reasoning_tokens: 75,
+            usage_reported: true,
+        })));
+
+        // 4. OpenCode step_finish
+        let oc_finish = r#"{"type":"step_finish","sessionID":"oc-7","part":{"tokens":{"input":800,"output":120,"reasoning":30,"cache":{"read":600,"write":40}}}}"#;
+        let oc_evs = parse_external_stream_line("opencode", oc_finish);
+        assert!(oc_evs.contains(&ExternalAgentStreamEvent::SessionStarted("oc-7".into())));
+        assert!(oc_evs.contains(&ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
+            input_tokens: 800,
+            output_tokens: 120,
+            cache_read_tokens: 600,
+            cache_write_tokens: 40,
+            reasoning_tokens: 30,
+            usage_reported: true,
+        })));
+    }
+
+    #[test]
+    fn external_session_id_and_usage_persist_to_store() {
+        let store = nola_store::Store::open_in_memory().unwrap();
+        assert_eq!(load_persisted_external_session_id(&store, "conv-1", "codex"), None);
+        persist_external_session_id(&store, "conv-1", "codex", "thread-abc");
+        assert_eq!(
+            load_persisted_external_session_id(&store, "conv-1", "codex").as_deref(),
+            Some("thread-abc")
+        );
+
+        persist_external_turn_usage(
+            &store,
+            "conv-1",
+            &nola_types::TokenUsage {
+                input_tokens: 1000,
+                output_tokens: 200,
+                cache_read_tokens: 750,
+                cache_write_tokens: 50,
+                reasoning_tokens: 25,
+                usage_reported: true,
+            },
+        );
+        let loaded = nola_engine::load_session_usage(&store, "conv-1");
+        assert_eq!(loaded.input_tokens, 1000);
+        assert_eq!(loaded.output_tokens, 200);
+        assert_eq!(loaded.cache_read_tokens, 750);
+        assert_eq!(loaded.cache_write_tokens, 50);
+        assert_eq!(loaded.reasoning_tokens, 25);
+        assert!(loaded.usage_reported);
     }
 
     #[test]

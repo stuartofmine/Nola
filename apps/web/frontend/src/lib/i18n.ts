@@ -37,6 +37,7 @@ import { recoveryMessages } from './locales/recovery.ts';
 import { chatKnowledgeMessages } from './locales/chatKnowledge.ts';
 import { memoryCenterMessages } from './locales/memoryCenter.ts';
 import { workspaceWorkflowMessages } from './locales/workspaceWorkflow.ts';
+import { securityPolicyMessages } from './locales/securityPolicy.ts';
 
 export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru';
 const toolAliases = new Map(Object.entries<string>(toolNames.aliases));
@@ -77,7 +78,7 @@ export const messageCatalogs: readonly Record<string, Record<string, string>>[] 
     chatBrowserMessages,
     modelTestMessages,
     localModelCenterMessages,
-    recoveryMessages, executionScopeMessages, workspaceWorkflowMessages,
+    recoveryMessages, executionScopeMessages, workspaceWorkflowMessages, securityPolicyMessages,
 ];
 const messages = Object.fromEntries(supportedLocales.map(language => [language,
     Object.assign({}, ...messageCatalogs.map(catalog => catalog[language] ?? {})) as Record<string, string>,

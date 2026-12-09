@@ -1,5 +1,6 @@
 package com.nola.data.local
 
+import com.nola.util.DiagnosticLog as Log
 import android.content.Context
 import com.nola.core.AgentCoreNative
 import com.nola.core.CoreAgentTurnClient
@@ -545,7 +546,7 @@ class AndroidApplicationRuntime(
             AgentCoreNative.nativeApplicationSubmit(handle, request.toString().encodeToByteArray())
         } catch (error: Exception) {
             if (readOnly) {
-                runCatching { android.util.Log.e("AndroidApplicationRuntime", "Read-only JNI submit failed", error) }
+                runCatching { Log.e("AndroidApplicationRuntime", "Read-only JNI submit failed", error) }
                 throw error
             }
             throw PendingMutation(request.reqStr("request_id"))

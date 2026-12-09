@@ -3,22 +3,20 @@ param(
     [string]$Architecture = "x64",
 
     [ValidateSet("cpu", "vulkan", "cuda")]
-    [string]$Backend = "cpu"
+    [string]$Backend = "cpu",
+
+    [switch]$BundleLlama
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-if ($Architecture -eq "arm64" -and $Backend -ne "cpu") {
+if ($BundleLlama -and $Architecture -eq "arm64" -and $Backend -ne "cpu") {
     throw "The packaged ARM64 baseline supports the CPU backend. Build a custom llama.cpp runtime for other ARM64 backends."
 }
 
 $WindowsRoot = Split-Path -Parent $PSScriptRoot
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $WindowsRoot)
-$NativeLock = Get-Content (Join-Path $WindowsRoot "native-lock.json") -Raw | ConvertFrom-Json
-$LlamaRepository = [string]$NativeLock.llamaCpp.repository
-$LlamaVersion = [string]$NativeLock.llamaCpp.release
-$LlamaCommitPrefix = [string]$NativeLock.llamaCpp.commitPrefix
 $RustTarget = if ($Architecture -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 $CMakeArchitecture = if ($Architecture -eq "arm64") { "ARM64" } else { "x64" }
 
@@ -41,6 +39,20 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$CargoMetadata.
     throw "Could not resolve the Cargo workspace target directory"
 }
 $CargoTargetDirectory = [string]$CargoMetadata.target_directory
+$env:NOLA_WINDOWS_CLI_PATH = Join-Path $CargoTargetDirectory "$RustTarget\release\nola.exe"
+
+if (-not $BundleLlama) {
+    Remove-Item Env:NOLA_LLAMA_SERVER, Env:NOLA_LLAMA_CPP_SOURCE, Env:NOLA_LLAMA_BACKEND, Env:NOLA_LLAMA_COMMIT -ErrorAction SilentlyContinue
+    Write-Host "Skipping build-time llama.cpp bundling (on-demand runtime mode). Pass -BundleLlama to embed llama.cpp."
+    Invoke-Checked node (Join-Path $PSScriptRoot "stage-native.mjs") --arch $Architecture
+    Write-Host "Native runtime staged for Tauri packaging (lean on-demand mode)."
+    exit 0
+}
+
+$NativeLock = Get-Content (Join-Path $WindowsRoot "native-lock.json") -Raw | ConvertFrom-Json
+$LlamaRepository = [string]$NativeLock.llamaCpp.repository
+$LlamaVersion = [string]$NativeLock.llamaCpp.release
+$LlamaCommitPrefix = [string]$NativeLock.llamaCpp.commitPrefix
 
 $ConfiguredLlamaSource = $env:NOLA_LLAMA_CPP_SOURCE
 $LlamaSource = if ([string]::IsNullOrWhiteSpace($ConfiguredLlamaSource)) {

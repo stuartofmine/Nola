@@ -1753,6 +1753,7 @@
       }
     },
     "Cache hit rate (conversation)" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

@@ -5,7 +5,7 @@ use crate::json_args::{JsonValueExt, StorageErrExt, pick_i64, pick_str, pick_u64
 use nola_engine::load_session_usage;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
-use nola_types::{new_id, now_ms, sha256_hex, PermissionProfile, Session};
+use nola_types::{new_id, now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -525,16 +525,14 @@ pub(super) fn dispatch_context_command(
 
 pub(super) fn read_permission_state(store: &Store, conv_id: Option<&str>) -> (String, i64) {
     let Some(id) = conv_id.filter(|s| !s.trim().is_empty()) else {
-        return ("workspace_auto".into(), 1);
+        return (
+            crate::web_api::global_default_permission_profile(store)
+                .as_canonical_str()
+                .into(),
+            1,
+        );
     };
-    let perm = store
-        .get_kv(&format!("conv_perm:{id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(ToString::to_string))
-        .and_then(|s| PermissionProfile::parse_strict(&s).ok())
-        .map(|p| p.as_canonical_str().to_string())
-        .unwrap_or_else(|| "workspace_auto".into());
+    let control = crate::runtime_state::load_conversation_control_state(store, id);
     let rev = store
         .get_kv(&crate::web_api::session_meta_key(id))
         .ok()
@@ -542,7 +540,7 @@ pub(super) fn read_permission_state(store: &Store, conv_id: Option<&str>) -> (St
         .and_then(|v| v.i64_any(&["configurationRevision"]))
         .unwrap_or(1)
         .max(1);
-    (perm, rev)
+    (control.permission_profile, rev)
 }
 
 pub(super) fn load_conversation_settings_str(store: &Store, id: &str) -> Option<String> {
@@ -557,7 +555,63 @@ pub(super) fn load_conversation_settings_str(store: &Store, id: &str) -> Option<
         })
 }
 
-pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -> Value {
+fn estimate_json_tokens(val: &Value) -> u64 {
+    match val {
+        Value::Null | Value::Bool(_) => 1,
+        Value::Number(_) => 2,
+        Value::String(s) => (s.len() as u64).div_ceil(4),
+        Value::Array(items) => items.iter().map(estimate_json_tokens).sum(),
+        Value::Object(map) => map
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "bytes_base64" | "continuation"))
+            .map(|(k, v)| (k.len() as u64).div_ceil(4) + estimate_json_tokens(v))
+            .sum(),
+    }
+}
+
+/// Compute normalized prompt-cache hit rate (0.0..=100.0, or `None` when no
+/// provider usage has been reported and no cache read tokens exist) and
+/// canonical `conversation_cache_usage` payload (compatible with both Web/TS
+/// and macOS `MacConversationCacheUsage` decoders).
+pub(crate) fn compute_cache_usage_metrics(
+    usage: &nola_types::TokenUsage,
+    input_excludes_cache: bool,
+) -> (Option<f64>, Value) {
+    let excludes_cache = input_excludes_cache
+        || usage.cache_write_tokens > 0
+        || usage.cache_read_tokens > usage.input_tokens;
+    let denom = if excludes_cache {
+        usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_write_tokens)
+    } else {
+        usage.input_tokens
+    };
+    let hit_rate_bps: Option<u16> = if denom > 0 && (usage.usage_reported || usage.cache_read_tokens > 0) {
+        Some(((usage.cache_read_tokens.saturating_mul(10_000)) / denom).min(10_000) as u16)
+    } else {
+        None
+    };
+    let hit_rate: Option<f64> = hit_rate_bps.map(|bps| (bps as f64) / 10_000.0);
+    let hit_rate_percent: Option<f64> = hit_rate.map(|r| (r * 100.0).min(100.0));
+    let reported_requests = if usage.usage_reported { 1u64 } else { 0u64 };
+    let payload = json!({
+        "input_tokens": denom,
+        "read_tokens": usage.cache_read_tokens,
+        "write_tokens": usage.cache_write_tokens,
+        "cache_read_tokens": usage.cache_read_tokens,
+        "cache_write_tokens": usage.cache_write_tokens,
+        "hit_rate": hit_rate,
+        "hit_rate_percent": hit_rate_percent,
+        "hit_rate_bps": hit_rate_bps,
+        "reported_requests": reported_requests,
+        "unreported_requests": 0u64,
+    });
+    (hit_rate_percent, payload)
+}
+
+pub(crate) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -> Value {
     let usage = load_session_usage(store, conv_id);
     let mut cfg = crate::config::load_active_config(store);
     if let Ok(Some(sess)) = store.get_session(conv_id) {
@@ -575,11 +629,13 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         .as_ref()
         .map(|r| nola_types::resolve_context_window((r.context_window >= 512).then_some(r.context_window)))
         .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS);
-    // Honor dynamically halved effective_context_window if persisted for this conversation & model
-    let effective_window = store
+    let session_state = store
         .get_kv(&format!("session_state:{conv_id}"))
         .ok()
-        .flatten()
+        .flatten();
+    // Honor dynamically halved effective_context_window if persisted for this conversation & model
+    let effective_window = session_state
+        .as_ref()
         .and_then(|state| {
             let saved_win = state.u64_any(&["effective_context_window"])
                 .map(|v| v as usize)?;
@@ -603,15 +659,94 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
     let context_window_tokens = (budget.context_window_tokens as u64).max(1);
     let prompt_token_limit = (budget.prompt_token_limit() as u64).max(1);
     let auto_compact_threshold = budget.auto_compact_threshold() as u64;
-    let used_tokens = usage.input_tokens;
+    let output_reserved_tokens = budget.reserved_output_tokens as u64;
+
+    let token_calibration = session_state
+        .as_ref()
+        .and_then(|s| s.get("token_calibration").and_then(Value::as_f64))
+        .unwrap_or(1.0)
+        .clamp(1.0, 2.5);
+    let settings_tokens = load_conversation_settings_str(store, conv_id)
+        .map(|s| (s.len() as u64).div_ceil(4))
+        .unwrap_or(0);
+    let system_tokens = 1_200u64.saturating_add(settings_tokens);
+    let active_tool_count = session_state
+        .as_ref()
+        .and_then(|s| s.get("activated_tools").and_then(Value::as_array))
+        .map(|a| a.len())
+        .unwrap_or(12)
+        .max(12) as u64;
+    let tools_tokens = active_tool_count.saturating_mul(220);
+    let memory_tokens = store
+        .get_kv(&format!("conv_memory:{conv_id}"))
+        .ok()
+        .flatten()
+        .map(|v| estimate_json_tokens(&v))
+        .unwrap_or(0);
+    let raw_history_tokens = session_state
+        .as_ref()
+        .and_then(|s| s.get("history").and_then(Value::as_array))
+        .filter(|arr| !arr.is_empty())
+        .map(|arr| {
+            let sum: u64 = arr.iter().map(estimate_json_tokens).sum();
+            ((sum as f64) * token_calibration).round() as u64
+        })
+        .unwrap_or_else(|| {
+            let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
+            let sum: u64 = msgs.iter().map(estimate_json_tokens).sum();
+            ((sum as f64) * token_calibration).round() as u64
+        });
+
+    let baseline_tokens = system_tokens
+        .saturating_add(tools_tokens)
+        .saturating_add(memory_tokens);
+    let estimated_active_prompt = baseline_tokens.saturating_add(raw_history_tokens);
+    let (used_tokens, history_tokens) = if usage.input_tokens == 0 {
+        if raw_history_tokens > 0 {
+            (estimated_active_prompt.min(context_window_tokens), raw_history_tokens)
+        } else {
+            (0, 0)
+        }
+    } else if usage.input_tokens <= prompt_token_limit {
+        let adjusted_history = if raw_history_tokens == 0 {
+            usage.input_tokens.saturating_sub(baseline_tokens)
+        } else {
+            raw_history_tokens
+        };
+        (usage.input_tokens, adjusted_history)
+    } else {
+        // Multi-step cumulative `usage.input_tokens` exceeds the prompt window:
+        // project active window fill from the current persisted context structure.
+        let active = estimated_active_prompt.min(context_window_tokens);
+        (active, raw_history_tokens)
+    };
+    let remaining_tokens = context_window_tokens
+        .saturating_sub(used_tokens.saturating_add(output_reserved_tokens));
     let usage_percent = ((used_tokens as f64 / context_window_tokens as f64) * 100.0).min(100.0);
     let estimated = !usage.usage_reported;
+
+    let input_excludes_cache = route
+        .as_ref()
+        .is_some_and(|r| r.protocol == nola_types::ModelProtocol::AnthropicMessages);
+    let (cache_hit_rate, conversation_cache_usage) =
+        compute_cache_usage_metrics(&usage, input_excludes_cache);
+    let context_breakdown = json!({
+        "system_tokens": system_tokens,
+        "tools_tokens": tools_tokens,
+        "memory_tokens": memory_tokens,
+        "history_tokens": history_tokens,
+        "output_reserved_tokens": output_reserved_tokens,
+        "remaining_tokens": remaining_tokens,
+        "context_window_tokens": context_window_tokens,
+    });
+
     let usage_val = serde_json::to_value(&usage).unwrap_or_else(|_| json!({}));
     let mut val = usage_val.clone();
     if let Some(obj) = val.as_object_mut() {
         obj.insert("conversation_id".into(), json!(conv_id));
         obj.insert("usage".into(), usage_val);
         obj.insert("used_tokens".into(), json!(used_tokens));
+        obj.insert("cumulative_input_tokens".into(), json!(usage.input_tokens));
         obj.insert("context_window_tokens".into(), json!(context_window_tokens));
         obj.insert("prompt_token_limit".into(), json!(prompt_token_limit));
         obj.insert("auto_compact_threshold".into(), json!(auto_compact_threshold));
@@ -622,6 +757,9 @@ pub(super) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         obj.insert("usage_is_estimated".into(), json!(estimated));
         obj.insert("estimated".into(), json!(estimated));
         obj.insert("measured_at_revision".into(), json!(rev.max(1)));
+        obj.insert("cache_hit_rate".into(), json!(cache_hit_rate));
+        obj.insert("conversation_cache_usage".into(), conversation_cache_usage);
+        obj.insert("context_breakdown".into(), context_breakdown);
     }
     val
 }
@@ -1135,4 +1273,118 @@ pub(super) fn resolve_remote_model_profile(
         "not_found",
         format!("remote model profile '{profile_id}' not found"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_context_usage_json_emits_cache_usage_and_context_breakdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("ctx.db")).unwrap();
+        let conv_id = "conv-ctx-breakdown";
+        let big_text = "alpha beta gamma delta ".repeat(200);
+        store
+            .set_kv(
+                &format!("session_state:{conv_id}"),
+                &json!({
+                    "history": [
+                        {"role": "user", "content": big_text},
+                        {"role": "assistant", "content": "working on it"}
+                    ],
+                    "activated_tools": ["read_file", "edit_file", "bash", "tool_output"],
+                    "usage": {
+                        "input_tokens": 500_000,
+                        "output_tokens": 12_000,
+                        "cache_read_tokens": 400_000,
+                        "cache_write_tokens": 0,
+                        "reasoning_tokens": 4_000,
+                        "usage_reported": true
+                    },
+                    "token_calibration": 1.0
+                }),
+            )
+            .unwrap();
+
+        let out = build_context_usage_json(&store, conv_id, 3);
+        let hit_rate = out["cache_hit_rate"].as_f64().unwrap();
+        assert!((hit_rate - 80.0).abs() < 0.01, "expected 80% cache hit rate, got {hit_rate}");
+        assert_eq!(out["conversation_cache_usage"]["cache_read_tokens"], 400_000);
+        assert_eq!(out["conversation_cache_usage"]["read_tokens"], 400_000);
+        assert_eq!(out["conversation_cache_usage"]["input_tokens"], 500_000);
+        assert_eq!(out["conversation_cache_usage"]["hit_rate_bps"], 8000);
+        assert_eq!(out["conversation_cache_usage"]["reported_requests"], 1);
+        assert_eq!(out["cumulative_input_tokens"], 500_000);
+        // Active used_tokens must reflect active window fill, not cumulative 500k > 256k window
+        let used = out["used_tokens"].as_u64().unwrap();
+        let window = out["context_window_tokens"].as_u64().unwrap();
+        assert!(used > 0 && used < window, "used_tokens={used} should be < window={window}");
+
+        let bd = &out["context_breakdown"];
+        assert!(bd["system_tokens"].as_u64().unwrap() >= 1_200);
+        assert!(bd["tools_tokens"].as_u64().unwrap() >= 12 * 220);
+        assert!(bd["history_tokens"].as_u64().unwrap() > 0);
+        assert!(bd["output_reserved_tokens"].as_u64().unwrap() > 0);
+        assert_eq!(bd["context_window_tokens"].as_u64().unwrap(), window);
+        assert!(bd["remaining_tokens"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn build_context_usage_json_distinguishes_unreported_null_from_real_zero_cache_hit_rate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("ctx-null.db")).unwrap();
+
+        // 1. Fresh/unreported conversation: usage_reported == false && cache_read_tokens == 0 => null
+        let conv_unreported = "conv-cache-unreported";
+        store
+            .set_kv(
+                &format!("session_state:{conv_unreported}"),
+                &json!({
+                    "history": [{"role": "user", "content": "hello"}],
+                    "usage": {
+                        "input_tokens": 1_200,
+                        "output_tokens": 200,
+                        "cache_read_tokens": 0,
+                        "cache_write_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "usage_reported": false
+                    }
+                }),
+            )
+            .unwrap();
+        let out_unreported = build_context_usage_json(&store, conv_unreported, 1);
+        assert!(
+            out_unreported["cache_hit_rate"].is_null(),
+            "expected cache_hit_rate to be null when usage_reported=false and cache_read_tokens=0, got {:?}",
+            out_unreported["cache_hit_rate"]
+        );
+        assert!(out_unreported["conversation_cache_usage"]["hit_rate_bps"].is_null());
+        assert!(out_unreported["conversation_cache_usage"]["hit_rate"].is_null());
+        assert!(out_unreported["conversation_cache_usage"]["hit_rate_percent"].is_null());
+        assert_eq!(out_unreported["conversation_cache_usage"]["reported_requests"], 0);
+
+        // 2. Reported turn with zero cache hits: usage_reported == true && cache_read_tokens == 0 => 0.0
+        let conv_zero = "conv-cache-zero";
+        store
+            .set_kv(
+                &format!("session_state:{conv_zero}"),
+                &json!({
+                    "history": [{"role": "user", "content": "hello"}],
+                    "usage": {
+                        "input_tokens": 1_200,
+                        "output_tokens": 200,
+                        "cache_read_tokens": 0,
+                        "cache_write_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "usage_reported": true
+                    }
+                }),
+            )
+            .unwrap();
+        let out_zero = build_context_usage_json(&store, conv_zero, 2);
+        assert_eq!(out_zero["cache_hit_rate"].as_f64(), Some(0.0));
+        assert_eq!(out_zero["conversation_cache_usage"]["hit_rate_bps"], 0);
+        assert_eq!(out_zero["conversation_cache_usage"]["reported_requests"], 1);
+    }
 }

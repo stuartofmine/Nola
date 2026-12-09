@@ -25,8 +25,7 @@ use nola_tools::{
     ToolRegistry,
 };
 use nola_types::{
-    new_id, now_ms, FrozenSystemBlock, HostCapabilities, MediaAttachment, PermissionAction,
-    PermissionProfile, PermissionRule, RuleScope,
+    new_id, now_ms, FrozenSystemBlock, HostCapabilities, MediaAttachment, PermissionProfile,
 };
 use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, StatusCode};
@@ -358,13 +357,21 @@ pub(super) fn handle_sse_chat_turn(
             return;
         }
     };
-    let profile = match crate::runtime_state::permission_profile_for_turn(&store, &conversation_id, initial_profile) {
+    let _seeded_profile = match crate::runtime_state::permission_profile_for_turn(&store, &conversation_id, initial_profile) {
         Ok(profile) => profile,
         Err(error) => {
             let _ = respond_api_json(req, 500, &json!({"error":"storage_error","message":error.to_string()}), crypto_tok.as_deref());
             return;
         }
     };
+    let turn_policy = crate::turn_context::resolve_turn_policy(
+        &store,
+        &cfg,
+        Some(&conversation_id),
+        None,
+        None,
+    );
+    let profile = turn_policy.effective_permission_profile;
 
     let turn_execution_backend = body
         .str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
@@ -378,6 +385,27 @@ pub(super) fn handle_sse_chat_turn(
         .map(ToString::to_string);
     let is_external_turn =
         crate::execution_backends::is_external_backend(turn_execution_backend.as_deref());
+    if is_external_turn {
+        if let Err(err) = crate::turn_context::ensure_external_agent_allowed(&turn_policy) {
+            drop(cancel_guard);
+            let message = err
+                .strip_prefix("external_agents_denied:")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&err);
+            let _ = respond_api_json(
+                req,
+                403,
+                &json!({
+                    "error": "external_agents_denied",
+                    "code": "external_agents_denied",
+                    "message": message
+                }),
+                crypto_tok.as_deref(),
+            );
+            return;
+        }
+    }
 
     let plan_selection = chatgpt_plan_selection(sess.as_ref(), &body);
     let using_plan = !is_external_turn && plan_selection.is_some();
@@ -554,60 +582,27 @@ pub(super) fn handle_sse_chat_turn(
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| suite.workspace_root.clone());
 
+    let network_allowed = turn_policy.network_allowed;
     let workspace_trusted = profile == PermissionProfile::AllowAll;
     let mut policy = EffectivePolicy::load(
         &effective_workspace_root,
         suite.user_home.as_deref(),
         workspace_trusted,
         Some(profile),
-        true,
+        network_allowed,
     );
     crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
-    let enable_local_dev_tools = settings.bool_any(&["enable_local_dev_tools"])
-        .unwrap_or(true);
-    if !enable_local_dev_tools {
-        for tool_pat in [
-            "bash",
-            "bash_control",
-            "pty_exec",
-            "code_exec",
-            "write_file",
-            "append_file",
-            "edit_file",
-            "apply_patch",
-            "delete_file",
-            "multi_edit_file",
-            "move_file",
-            "set_workspace",
-            "git",
-            "notebook",
-            "workspace_checkpoint",
-            "lsp",
-        ] {
-            policy.rules.push(PermissionRule {
-                scope: RuleScope::CliOverride,
-                action: PermissionAction::Deny,
-                tool_pattern: tool_pat.into(),
-                resource_pattern: None,
-            });
-        }
-    }
+    crate::turn_context::apply_local_dev_tools_policy(
+        &mut policy,
+        turn_policy.enable_local_dev_tools,
+    );
     let hooks = HookRunner::load(
         &effective_workspace_root,
         suite.user_home.as_deref(),
         workspace_trusted,
     );
 
-    // Respect user `assistant_memory_default` KV setting (default true) instead of hardcoding!
-    let auto_recall_memory = store
-        .get_kv("assistant_memory_default")
-        .ok()
-        .flatten()
-        .and_then(|v| {
-            v.bool_any(&["enabled"])
-                .or_else(|| v.as_bool())
-        })
-        .unwrap_or(true);
+    let auto_recall_memory = turn_policy.auto_recall_memory;
 
     // Resolve manual `@ExpertName` mentions in prompt when `selectedExperts` was not explicitly passed.
     let mut selected_expert_ids = selected_expert_ids;
@@ -1225,7 +1220,7 @@ pub(super) fn handle_sse_chat_turn(
             frozen_system_blocks: frozen_blocks,
             host_capabilities: HostCapabilities {
                 interactive_user_input: true,
-                network_allowed: true,
+                network_allowed,
             },
             policy,
             hooks,
@@ -1302,13 +1297,20 @@ pub(super) fn handle_sse_chat_turn(
         let mut external_reported_model = turn_execution_model.clone();
         let run_res = if is_external_turn {
             let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
+            let effective_ext_session_id = turn_external_session_id.clone().or_else(|| {
+                crate::execution_backends::load_persisted_external_session_id(
+                    &store_persist,
+                    &conv_id_c,
+                    ext_backend,
+                )
+            });
             match crate::execution_backends::run_external_agent_turn(
                 ext_backend,
                 &prompt,
                 &effective_workspace_root,
                 turn_execution_model.as_deref(),
                 turn_reasoning_effort.as_deref(),
-                turn_external_session_id.as_deref(),
+                effective_ext_session_id.as_deref(),
                 &cancel,
                 |ev| match ev {
                     crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
@@ -1321,12 +1323,28 @@ pub(super) fn handle_sse_chat_turn(
                             on_sse_event(AgentEvent::ReasoningDelta { delta });
                         }
                     }
+                    crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
+                        crate::execution_backends::persist_external_session_id(
+                            &store_persist,
+                            &conv_id_c,
+                            ext_backend,
+                            &sid,
+                        );
+                        let frame = json!({
+                            "type": "status",
+                            "title": ext_backend,
+                            "detail": "external_session_started",
+                            "text": sid,
+                            "session_id": conv_id_c
+                        });
+                        let _ = tx.send(encode_sse_frame(&frame, crypto_for_stream.as_deref()));
+                    }
                     crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
                         if external_reported_model.is_none() {
                             external_reported_model = Some(m);
                         }
                     }
-                    crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(_)
+                    crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
                     | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
                     | crate::execution_backends::ExternalAgentStreamEvent::Error(_) => {}
                 },
@@ -1335,11 +1353,31 @@ pub(super) fn handle_sse_chat_turn(
                     if let Some(m) = er.reported_model {
                         external_reported_model = Some(m);
                     }
+                    if let Some(ref sid) = er.session_id {
+                        crate::execution_backends::persist_external_session_id(
+                            &store_persist,
+                            &conv_id_c,
+                            ext_backend,
+                            sid,
+                        );
+                    }
+                    crate::execution_backends::persist_external_turn_usage(
+                        &store_persist,
+                        &conv_id_c,
+                        &er.usage,
+                    );
+                    on_sse_event(AgentEvent::TurnCompleted {
+                        session_id: conv_id_c.clone(),
+                        steps: 1,
+                        usage: er.usage.clone(),
+                        final_text: er.final_text.clone(),
+                        stop_reason: None,
+                    });
                     Ok(nola_engine::AgentRunResult {
                         session_id: conv_id_c.clone(),
                         final_text: er.final_text,
                         steps: 1,
-                        usage: nola_types::TokenUsage::default(),
+                        usage: er.usage,
                         effects: Vec::new(),
                         cancelled: er.cancelled,
                         stop_reason: None,

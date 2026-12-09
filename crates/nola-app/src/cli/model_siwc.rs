@@ -393,7 +393,7 @@ fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Va
     let _ = crate::config::save_applied_config(store, &cfg);
 }
 
-pub(super) fn siwc_default_connection_snapshot(account_id: &str, revision: i64) -> Value {
+pub(crate) fn siwc_default_connection_snapshot(account_id: &str, revision: i64) -> Value {
     let conn_id = format!("siwc-{account_id}");
     json!({
         "revision": revision,
@@ -401,7 +401,7 @@ pub(super) fn siwc_default_connection_snapshot(account_id: &str, revision: i64) 
             "format_version": 1,
             "connection": {
                 "id": conn_id,
-                "display_name": "ChatGPT (Sign in with ChatGPT)",
+                "display_name": "ChatGPT",
                 "base_url": "https://chatgpt.com/backend-api/codex",
                 "protocols": ["siwc_responses"],
                 "account_id": account_id,
@@ -472,6 +472,109 @@ pub(super) fn siwc_default_connection_snapshot(account_id: &str, revision: i64) 
             },
             "capability_assessments": []
         }
+    })
+}
+
+/// Token-free connection snapshot built from an active `chatgpt_plan` side-vault account
+/// so `model_siwc` model discovery can surface ChatGPT models without copying or exposing tokens.
+pub(crate) fn bridged_chatgpt_plan_connection_snapshot(
+    plan: &crate::model_control::chatgpt_plan::BridgedPlanAccountSummary,
+    revision: i64,
+) -> Value {
+    let models: Vec<Value> = if plan.models.is_empty() {
+        siwc_default_connection_snapshot(&plan.account_id, revision)
+            .pointer("/document/catalog/models")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        plan.models
+            .iter()
+            .map(|(slug, display_name)| {
+                let context_window = crate::model_catalog::resolve_model_context_window(
+                    None,
+                    crate::model_control::chatgpt_plan::RESOURCE,
+                    slug,
+                    false,
+                );
+                json!({
+                    "model_id": slug,
+                    "display_name": display_name,
+                    "protocol": "responses",
+                    "context_window": context_window,
+                    "output_limit": 32_768,
+                    "modalities": ["text", "image"],
+                    "reasoning_levels": ["low", "medium", "high"],
+                    "summary_supported": true,
+                    "execution_capabilities": Value::Null
+                })
+            })
+            .collect()
+    };
+    json!({
+        "revision": revision,
+        "document": {
+            "format_version": 1,
+            "connection": {
+                "id": plan.account_id,
+                "display_name": "ChatGPT",
+                "base_url": crate::model_control::chatgpt_plan::RESOURCE,
+                "protocols": ["responses"],
+                "account_id": plan.account_id,
+                "source": "chatgpt_plan",
+                "source_id": plan.account_id,
+                "enabled": true
+            },
+            "catalog": {
+                "observed_at_ms": now_ms(),
+                "source": "chatgpt_plan",
+                "models": models
+            },
+            "capability_assessments": []
+        }
+    })
+}
+
+/// Token-free status query for `nola model-siwc-bridge status`, reading through to an active
+/// `chatgpt_plan` side-vault account when no `siwc_account` / `siwc_access_token` is present.
+pub(crate) fn query_siwc_status(store: &Store, vault: &Vault) -> Value {
+    let has_token = vault
+        .get_secret("siwc_access_token")
+        .ok()
+        .flatten()
+        .is_some_and(|s| !s.trim().is_empty());
+    let account = store
+        .get_kv("siwc_account")
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_null());
+    if !has_token && account.is_none() {
+        if let Some(plan) = crate::model_control::chatgpt_plan::read_bridged_account_summary(store) {
+            let bridged = json!({
+                "account_id": plan.account_id,
+                "email": plan.label,
+                "display_name": plan.label,
+                "source": "chatgpt_plan",
+                "revision": 1,
+                "session_revision": 1,
+                "authenticated": true
+            });
+            return json!({
+                "ok": true,
+                "status": "connected",
+                "authenticated": true,
+                "account": bridged.clone(),
+                "accounts": [bridged]
+            });
+        }
+    }
+    let accounts: Vec<Value> = account.iter().cloned().collect();
+    json!({
+        "ok": true,
+        "status": if has_token { "connected" } else { "disconnected" },
+        "authenticated": has_token,
+        "account": account,
+        "accounts": accounts
     })
 }
 
@@ -561,26 +664,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                     "cleared": true
                 }))
             }
-            _ => {
-                let has_token = vault
-                    .get_secret("siwc_access_token")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|s| !s.trim().is_empty());
-                let account = store
-                    .get_kv("siwc_account")
-                    .ok()
-                    .flatten()
-                    .filter(|v| !v.is_null());
-                let accounts: Vec<Value> = account.iter().cloned().collect();
-                Ok(json!({
-                    "ok": true,
-                    "status": if has_token { "connected" } else { "disconnected" },
-                    "authenticated": has_token,
-                    "account": account,
-                    "accounts": accounts
-                }))
-            }
+            _ => Ok(query_siwc_status(store, &vault)),
         }
     };
 
@@ -1071,75 +1155,165 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                         })
                     }
                     "models" | "discovermodels" => {
-                        let token_str = vault
-                            .get_secret(&format!("siwc_access_token:{account_id}"))
-                            .ok()
-                            .flatten()
-                            .or_else(|| vault.get_secret("siwc_access_token").ok().flatten());
-                        let mut conn_snap = siwc_default_connection_snapshot(&account_id, stored_rev);
-                        if let Some(live_models) = token_str
-                            .as_deref()
-                            .and_then(fetch_siwc_live_models)
-                        {
-                            if let Some(cat) = conn_snap
-                                .pointer_mut("/document/catalog")
-                                .and_then(Value::as_object_mut)
+                        if !has_token && stored_meta.is_none() {
+                            if let Some(plan) = crate::model_control::chatgpt_plan::read_bridged_account_summary(store) {
+                                let conn_snap = bridged_chatgpt_plan_connection_snapshot(&plan, stored_rev);
+                                json!({
+                                    "type": "account",
+                                    "request_id": request_id,
+                                    "result": {
+                                        "owner_id": owner_id,
+                                        "account_id": plan.account_id,
+                                        "account": siwc_account_snapshot(&plan.account_id, &plan.label, stored_rev, true),
+                                        "session": {
+                                            "account_id": plan.account_id,
+                                            "session_revision": session_rev,
+                                            "signed_in": true,
+                                            "plan_usage_authorized": true,
+                                            "reauthorization_required": false,
+                                            "revocation_unconfirmed": false
+                                        },
+                                        "connection": conn_snap,
+                                        "inference_performed": false
+                                    }
+                                })
+                            } else {
+                                let conn_snap = siwc_default_connection_snapshot(&account_id, stored_rev);
+                                json!({
+                                    "type": "account",
+                                    "request_id": request_id,
+                                    "result": {
+                                        "owner_id": owner_id,
+                                        "account_id": account_id,
+                                        "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, false),
+                                        "session": {
+                                            "account_id": account_id,
+                                            "session_revision": session_rev,
+                                            "signed_in": false,
+                                            "plan_usage_authorized": false,
+                                            "reauthorization_required": true,
+                                            "revocation_unconfirmed": false
+                                        },
+                                        "connection": conn_snap,
+                                        "inference_performed": false
+                                    }
+                                })
+                            }
+                        } else {
+                            let token_str = vault
+                                .get_secret(&format!("siwc_access_token:{account_id}"))
+                                .ok()
+                                .flatten()
+                                .or_else(|| vault.get_secret("siwc_access_token").ok().flatten());
+                            let mut conn_snap = siwc_default_connection_snapshot(&account_id, stored_rev);
+                            if let Some(live_models) = token_str
+                                .as_deref()
+                                .and_then(fetch_siwc_live_models)
                             {
-                                cat.insert("models".into(), Value::Array(live_models));
-                                cat.insert("source".into(), json!("nola_chatgpt_live"));
+                                if let Some(cat) = conn_snap
+                                    .pointer_mut("/document/catalog")
+                                    .and_then(Value::as_object_mut)
+                                {
+                                    cat.insert("models".into(), Value::Array(live_models));
+                                    cat.insert("source".into(), json!("nola_chatgpt_live"));
+                                }
                             }
-                        }
-                        let _ = store.set_kv(&format!("siwc_connection:{account_id}"), &conn_snap);
-                        upsert_siwc_model_account_record(
-                            store,
-                            &account_id,
-                            &display_name,
-                            stored_rev,
-                            has_token,
-                        );
-                        upsert_siwc_model_connection_record(store, &conn_snap);
-                        sync_siwc_into_applied_config(store, &account_id, &conn_snap, token_str.as_deref());
-                        json!({
-                            "type": "account",
-                            "request_id": request_id,
-                            "result": {
-                                "owner_id": owner_id,
-                                "account_id": account_id,
-                                "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, has_token),
-                                "session": {
+                            let _ = store.set_kv(&format!("siwc_connection:{account_id}"), &conn_snap);
+                            upsert_siwc_model_account_record(
+                                store,
+                                &account_id,
+                                &display_name,
+                                stored_rev,
+                                has_token,
+                            );
+                            upsert_siwc_model_connection_record(store, &conn_snap);
+                            sync_siwc_into_applied_config(store, &account_id, &conn_snap, token_str.as_deref());
+                            json!({
+                                "type": "account",
+                                "request_id": request_id,
+                                "result": {
+                                    "owner_id": owner_id,
                                     "account_id": account_id,
-                                    "session_revision": session_rev,
-                                    "signed_in": has_token,
-                                    "plan_usage_authorized": has_token,
-                                    "reauthorization_required": !has_token,
-                                    "revocation_unconfirmed": false
-                                },
-                                "connection": conn_snap,
-                                "inference_performed": false
-                            }
-                        })
+                                    "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, has_token),
+                                    "session": {
+                                        "account_id": account_id,
+                                        "session_revision": session_rev,
+                                        "signed_in": has_token,
+                                        "plan_usage_authorized": has_token,
+                                        "reauthorization_required": !has_token,
+                                        "revocation_unconfirmed": false
+                                    },
+                                    "connection": conn_snap,
+                                    "inference_performed": false
+                                }
+                            })
+                        }
                     }
                     _ => {
                         // account_status
-                        json!({
-                            "type": "account",
-                            "request_id": request_id,
-                            "result": {
-                                "owner_id": owner_id,
-                                "account_id": account_id,
-                                "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, has_token),
-                                "session": {
-                                    "account_id": account_id,
-                                    "session_revision": session_rev,
-                                    "signed_in": has_token,
-                                    "plan_usage_authorized": has_token,
-                                    "reauthorization_required": !has_token,
-                                    "revocation_unconfirmed": false
-                                },
-                                "connection": Value::Null,
-                                "inference_performed": false
+                        if !has_token && stored_meta.is_none() {
+                            if let Some(plan) = crate::model_control::chatgpt_plan::read_bridged_account_summary(store) {
+                                json!({
+                                    "type": "account",
+                                    "request_id": request_id,
+                                    "result": {
+                                        "owner_id": owner_id,
+                                        "account_id": plan.account_id,
+                                        "account": siwc_account_snapshot(&plan.account_id, &plan.label, stored_rev, true),
+                                        "session": {
+                                            "account_id": plan.account_id,
+                                            "session_revision": session_rev,
+                                            "signed_in": true,
+                                            "plan_usage_authorized": true,
+                                            "reauthorization_required": false,
+                                            "revocation_unconfirmed": false
+                                        },
+                                        "connection": Value::Null,
+                                        "inference_performed": false
+                                    }
+                                })
+                            } else {
+                                json!({
+                                    "type": "account",
+                                    "request_id": request_id,
+                                    "result": {
+                                        "owner_id": owner_id,
+                                        "account_id": account_id,
+                                        "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, false),
+                                        "session": {
+                                            "account_id": account_id,
+                                            "session_revision": session_rev,
+                                            "signed_in": false,
+                                            "plan_usage_authorized": false,
+                                            "reauthorization_required": true,
+                                            "revocation_unconfirmed": false
+                                        },
+                                        "connection": Value::Null,
+                                        "inference_performed": false
+                                    }
+                                })
                             }
-                        })
+                        } else {
+                            json!({
+                                "type": "account",
+                                "request_id": request_id,
+                                "result": {
+                                    "owner_id": owner_id,
+                                    "account_id": account_id,
+                                    "account": siwc_account_snapshot(&account_id, &display_name, stored_rev, has_token),
+                                    "session": {
+                                        "account_id": account_id,
+                                        "session_revision": session_rev,
+                                        "signed_in": has_token,
+                                        "plan_usage_authorized": has_token,
+                                        "reauthorization_required": !has_token,
+                                        "revocation_unconfirmed": false
+                                    },
+                                    "connection": Value::Null,
+                                    "inference_performed": false
+                                }
+                            })
+                        }
                     }
                 }
             }

@@ -223,6 +223,31 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
             }
         }
 
+        // Attach a durable message-level cache breakpoint on the last cacheable
+        // non-ephemeral user/tool_result content block BEFORE appending ephemeral
+        // tail reminders or JSON schema suffixes, so draining reminders on the
+        // next step does NOT invalidate the history KV cache.
+        let mut durable_breakpoint_placed = false;
+        if let Some(last_user) = messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+        {
+            if let Some(blocks) = last_user.get_mut("content").and_then(|v| v.as_array_mut()) {
+                if let Some(block) = blocks.iter_mut().rev().find(|b| {
+                    matches!(
+                        b.get("type").and_then(|t| t.as_str()),
+                        Some("text" | "tool_result" | "image" | "document")
+                    )
+                }) {
+                    if let Some(obj) = block.as_object_mut() {
+                        obj.insert("cache_control".into(), cache_ctrl.clone());
+                        durable_breakpoint_placed = true;
+                    }
+                }
+            }
+        }
+
         // Ephemeral tail reminders stay strictly in the trailing `user` message (merged cleanly).
         if let Some(tail) = format_tail_reminders(&req.ephemeral_tail_reminders) {
             push_or_merge_user(&mut messages, vec![json!({"type": "text", "text": tail})]);
@@ -246,22 +271,23 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
             );
         }
 
-        // Attach a message-level ephemeral cache breakpoint on the last cacheable
-        // user/tool_result content block (in addition to system & tools breakpoints).
-        if let Some(last_user) = messages
-            .iter_mut()
-            .rev()
-            .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
-        {
-            if let Some(blocks) = last_user.get_mut("content").and_then(|v| v.as_array_mut()) {
-                if let Some(block) = blocks.iter_mut().rev().find(|b| {
-                    matches!(
-                        b.get("type").and_then(|t| t.as_str()),
-                        Some("text" | "tool_result" | "image" | "document")
-                    )
-                }) {
-                    if let Some(obj) = block.as_object_mut() {
-                        obj.insert("cache_control".into(), cache_ctrl.clone());
+        // Fallback breakpoint if history had no durable user message before reminders/synthesis.
+        if !durable_breakpoint_placed {
+            if let Some(last_user) = messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+            {
+                if let Some(blocks) = last_user.get_mut("content").and_then(|v| v.as_array_mut()) {
+                    if let Some(block) = blocks.iter_mut().rev().find(|b| {
+                        matches!(
+                            b.get("type").and_then(|t| t.as_str()),
+                            Some("text" | "tool_result" | "image" | "document")
+                        )
+                    }) {
+                        if let Some(obj) = block.as_object_mut() {
+                            obj.insert("cache_control".into(), cache_ctrl.clone());
+                        }
                     }
                 }
             }

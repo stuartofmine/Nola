@@ -265,7 +265,7 @@ class ModelsViewModel @Inject constructor(
         selectModel(
             ModelInfo(
                 id = modelId,
-                name = "$modelName · ChatGPT",
+                name = modelName,
                 source = ModelInfo.ModelSource.Cloud,
                 profileId = modelId,
             )

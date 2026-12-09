@@ -19,7 +19,14 @@ struct LogViewerView: View {
     @State private var fileSizeBytes: Int64 = 0
     @State private var isLoading: Bool = true
     @State private var hasLoaded: Bool = false
-    @State private var showingShareSheet: Bool = false
+    @State private var sharedLog: SharedLog?
+    @State private var shareError = false
+    @State private var effectiveLevel = Logger.diagnostics.effectiveLevel()
+
+    private struct SharedLog: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
     @State private var confirmsClear = false
     @State private var searchText = ""
 
@@ -34,6 +41,24 @@ struct LogViewerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Picker(selection: Binding(get: { effectiveLevel }, set: { level in
+                    Logger.diagnostics.select(level)
+                    effectiveLevel = Logger.diagnostics.effectiveLevel()
+                })) {
+                    Text("settings.logs.level.error").tag(Logger.Level.error)
+                    Text("settings.logs.level.warn").tag(Logger.Level.warn)
+                    Text("settings.logs.level.info").tag(Logger.Level.info)
+                    Text("settings.logs.level.debug").tag(Logger.Level.debug)
+                } label: {
+                    Text("settings.logs.level")
+                }
+                Text("settings.logs.level.scope")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            Divider()
             if !hasLoaded && isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -74,11 +99,11 @@ struct LogViewerView: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button {
-                    showingShareSheet = true
+                    sharePreview()
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .disabled(!LogFileStore.sharedFileExists)
+                .disabled(displayedLogText.isEmpty)
                 .accessibilityLabel(NSLocalizedString("settings.logs.share", value: "Share logs", comment: "Share logs action"))
 
                 Button(role: .destructive) {
@@ -120,9 +145,20 @@ struct LogViewerView: View {
         .task {
             await reload()
         }
-        .sheet(isPresented: $showingShareSheet) {
-            let url = LogFileStore.shared.logFileURL()
-            ShareSheet(items: [url])
+        .task {
+            while !Task.isCancelled {
+                effectiveLevel = Logger.diagnostics.effectiveLevel()
+                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            }
+        }
+        .sheet(item: $sharedLog) { snapshot in
+            ShareSheet(items: [snapshot.url]) { _, error in
+                if error != nil { shareError = true }
+            }
+            .onDisappear { try? FileManager.default.removeItem(at: snapshot.url.deletingLastPathComponent()) }
+        }
+        .alert(Text("settings.logs.share_failed"), isPresented: $shareError) {
+            Button(L10n.cancel, role: .cancel) {}
         }
         .confirmationDialog(
             NSLocalizedString("settings.logs.clear.confirm.title", value: "Clear all logs?", comment: "Clear logs confirmation title"),
@@ -154,11 +190,17 @@ struct LogViewerView: View {
         }
     }
 
-}
-
-private extension LogFileStore {
-    static var sharedFileExists: Bool {
-        FileManager.default.fileExists(atPath: LogFileStore.shared.logFileURL().path)
+    private func sharePreview() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NolaLogs-\(UUID())")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            let url = directory.appendingPathComponent("Nola-Diagnostics.txt")
+            try displayedLogText.write(to: url, atomically: true, encoding: .utf8)
+            sharedLog = SharedLog(url: url)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            shareError = true
+        }
     }
 }
 

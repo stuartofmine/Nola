@@ -485,7 +485,7 @@ final class MacWorkspaceModel {
         if case .found = outcome, let projection = window.window?.projection {
             publishCanonicalMessages(window.messages, conversationID: id, projectionCursor: window.projectionMeasurementCursor)
             if !isRunning || activeConversationID != id {
-                applyContextSnapshot(ContextDisplaySnapshot(canonical: projection.contextUsage), conversationID: id)
+                applyCanonicalContextUsage(projection.contextUsage, conversationID: id)
             }
             markConversationResident(id)
         }
@@ -501,7 +501,7 @@ final class MacWorkspaceModel {
             guard selectedConversationID == id, let projection = window.window?.projection else { return }
             publishCanonicalMessages(window.messages, conversationID: id, projectionCursor: window.projectionMeasurementCursor)
             if !isRunning || activeConversationID != id {
-                applyContextSnapshot(ContextDisplaySnapshot(canonical: projection.contextUsage), conversationID: id)
+                applyCanonicalContextUsage(projection.contextUsage, conversationID: id)
             }
             markConversationResident(id)
         } catch is CancellationError {
@@ -2170,8 +2170,25 @@ final class MacWorkspaceModel {
 
     typealias ContextDisplaySnapshot = MacConversationContextSnapshot
 
+    struct MacInspectorContextBreakdown: Equatable {
+        let systemTokens: Int
+        let toolsTokens: Int
+        let memoryTokens: Int
+        let historyTokens: Int
+        let outputReservedTokens: Int
+        let remainingTokens: Int
+        let contextWindowTokens: Int
+        let isEstimated: Bool
+
+        var usedTokens: Int {
+            systemTokens + toolsTokens + memoryTokens + historyTokens
+        }
+    }
+
     private var contextSnapshotsByConversation: [String: ContextDisplaySnapshot] = [:]
     private var conversationCacheUsageByConversation: [String: MacConversationCacheUsage] = [:]
+    private var contextBreakdownByConversation: [String: MacCanonicalConversationProjectionV1.ContextUsage.ContextBreakdown] = [:]
+    private var cacheHitRateByConversation: [String: Double] = [:]
 
     var contextUsed: Int {
         guard let selectedConversationID else { return 0 }
@@ -2258,6 +2275,122 @@ final class MacWorkspaceModel {
 
     var promptCacheFragmentChanges: [MacPromptCacheFragmentChange] {
         selectedContextSnapshot?.promptCacheDiagnostic?.fragmentChanges ?? []
+    }
+
+    var contextStructureBreakdown: MacInspectorContextBreakdown {
+        let window = max(contextWindowTokens, 1)
+        if let selectedConversationID,
+           let breakdown = contextBreakdownByConversation[selectedConversationID],
+           breakdown.contextWindowTokens > 0 {
+            return MacInspectorContextBreakdown(
+                systemTokens: Int(clamping: breakdown.systemTokens),
+                toolsTokens: Int(clamping: breakdown.toolsTokens),
+                memoryTokens: Int(clamping: breakdown.memoryTokens),
+                historyTokens: Int(clamping: breakdown.historyTokens),
+                outputReservedTokens: Int(clamping: breakdown.outputReservedTokens),
+                remainingTokens: Int(clamping: breakdown.remainingTokens),
+                contextWindowTokens: Int(clamping: breakdown.contextWindowTokens),
+                isEstimated: contextUsageIsEstimated
+            )
+        }
+
+        let outputReserved = max(0, window - contextPromptLimit)
+        let used = max(0, min(contextUsed, window))
+        guard used > 0 else {
+            return MacInspectorContextBreakdown(
+                systemTokens: 0,
+                toolsTokens: 0,
+                memoryTokens: 0,
+                historyTokens: 0,
+                outputReservedTokens: outputReserved,
+                remainingTokens: max(0, window - outputReserved),
+                contextWindowTokens: window,
+                isEstimated: true
+            )
+        }
+
+        let messages = selectedConversationID.map { renderedMessages(conversationID: $0) } ?? []
+        let rawHistory = messages.reduce(0) { partial, message in
+            let textBytes = message.text.utf8.count
+            let thinkingBytes = (message.presentation?.traceItems ?? []).reduce(0) { $0 + $1.detail.utf8.count }
+            return partial + max(4, (textBytes + thinkingBytes) / 4)
+        }
+        let hasMemory = memoryEnabled
+        let baselineSystem = min(used, max(256, min(1_600, used / 5)))
+        let baselineTools = min(max(0, used - baselineSystem), max(320, min(2_400, used / 4)))
+        let baselineMemory = hasMemory ? min(max(0, used - baselineSystem - baselineTools), max(128, min(900, used / 10))) : 0
+        let remainingForHistory = max(0, used - baselineSystem - baselineTools - baselineMemory)
+
+        let historyTokens: Int
+        let systemTokens: Int
+        let toolsTokens: Int
+        let memoryTokens: Int
+        if rawHistory > 0 && remainingForHistory > 0 {
+            historyTokens = remainingForHistory
+            systemTokens = baselineSystem
+            toolsTokens = baselineTools
+            memoryTokens = baselineMemory
+        } else if rawHistory > 0 {
+            // Small total budget: split proportionally so every active category stays visible.
+            let sysShare = max(1, used * 22 / 100)
+            let toolShare = max(1, used * 24 / 100)
+            let memShare = hasMemory ? max(1, used * 8 / 100) : 0
+            systemTokens = min(used, sysShare)
+            toolsTokens = min(max(0, used - systemTokens), toolShare)
+            memoryTokens = min(max(0, used - systemTokens - toolsTokens), memShare)
+            historyTokens = max(0, used - systemTokens - toolsTokens - memoryTokens)
+        } else {
+            systemTokens = baselineSystem
+            toolsTokens = baselineTools
+            memoryTokens = baselineMemory
+            historyTokens = max(0, used - systemTokens - toolsTokens - memoryTokens)
+        }
+
+        return MacInspectorContextBreakdown(
+            systemTokens: systemTokens,
+            toolsTokens: toolsTokens,
+            memoryTokens: memoryTokens,
+            historyTokens: historyTokens,
+            outputReservedTokens: outputReserved,
+            remainingTokens: max(0, window - used),
+            contextWindowTokens: window,
+            isEstimated: true
+        )
+    }
+
+    var cacheHitRateValue: Double? {
+        if let selectedConversationID, let rate = cacheHitRateByConversation[selectedConversationID], rate.isFinite, rate >= 0 {
+            let normalized = rate > 1.0 && rate <= 100.0 ? rate / 100.0 : rate
+            return min(1.0, max(0.0, normalized))
+        }
+        if let usage = promptCacheUsage,
+           let bps = usage.hit_rate_bps,
+           bps <= 10_000,
+           usage.reported_requests > 0 || (usage.read_tokens ?? 0) > 0 || bps > 0 {
+            return Double(bps) / 10_000.0
+        }
+        if let bps = selectedContextSnapshot?.cacheUsage?.hit_rate_bps, bps <= 10_000 {
+            return Double(bps) / 10_000.0
+        }
+        if let read = cacheReadTokensSummary, let input = cacheInputTokensSummary, input > 0 {
+            return min(1.0, max(0.0, Double(read) / Double(input)))
+        }
+        return nil
+    }
+
+    var cacheReadTokensSummary: UInt64? {
+        promptCacheUsage?.read_tokens
+            ?? selectedContextSnapshot?.cacheUsage?.read_tokens
+            ?? promptCacheReadTokens.map { UInt64(max(0, $0)) }
+    }
+
+    var cacheInputTokensSummary: UInt64? {
+        promptCacheUsage?.input_tokens
+            ?? selectedContextSnapshot?.cacheUsage?.input_tokens
+    }
+
+    func formattedCompactTokens(_ value: Int) -> String {
+        compactContextValue(max(0, value))
     }
 
     private func compactContextValue(_ value: Int) -> String {
@@ -3059,6 +3192,48 @@ final class MacWorkspaceModel {
         )
     }
 
+    func applyCanonicalContextUsage(
+        _ usage: MacCanonicalConversationProjectionV1.ContextUsage,
+        conversationID: String
+    ) {
+        if let breakdown = usage.contextBreakdown {
+            contextBreakdownByConversation[conversationID] = breakdown
+        }
+        if let totals = usage.conversationCacheUsage {
+            conversationCacheUsageByConversation[conversationID] = totals
+        }
+        let hasReportedCacheEvidence =
+            (usage.conversationCacheUsage?.reported_requests ?? 0) > 0
+            || (usage.conversationCacheUsage?.read_tokens ?? 0) > 0
+            || (usage.cacheHitRate ?? 0) > 0
+        if hasReportedCacheEvidence {
+            if let hitRate = usage.cacheHitRate, hitRate.isFinite, hitRate >= 0 {
+                cacheHitRateByConversation[conversationID] = hitRate
+            } else if let bps = usage.conversationCacheUsage?.hit_rate_bps, bps <= 10_000 {
+                cacheHitRateByConversation[conversationID] = Double(bps) / 10_000.0
+            } else if let read = usage.conversationCacheUsage?.read_tokens,
+                      let input = usage.conversationCacheUsage?.input_tokens,
+                      input > 0 {
+                cacheHitRateByConversation[conversationID] = min(1.0, max(0.0, Double(read) / Double(input)))
+            }
+        }
+        applyContextSnapshot(ContextDisplaySnapshot(canonical: usage), conversationID: conversationID)
+    }
+
+    @discardableResult
+    func refreshCanonicalContextUsage(conversationID: String) -> Bool {
+        guard let canonicalRepository,
+              let usage = try? canonicalRepository.conversationContextUsage(conversationID: conversationID),
+              usage.windowTokens > 0
+                || usage.conversationCacheUsage != nil
+                || usage.cacheHitRate != nil
+                || usage.contextBreakdown != nil else {
+            return false
+        }
+        applyCanonicalContextUsage(usage, conversationID: conversationID)
+        return true
+    }
+
     func applyContextSnapshot(_ snapshot: ContextDisplaySnapshot, conversationID: String) {
         guard conversations.contains(where: { $0.id == conversationID }) else { return }
         // The cumulative physical ledger is independent of the next-request
@@ -3116,10 +3291,7 @@ final class MacWorkspaceModel {
             guard let canonicalRepository else { return }
             do {
                 let usage = try canonicalRepository.conversationContextUsage(conversationID: conversationID)
-                applyContextSnapshot(
-                    ContextDisplaySnapshot(canonical: usage),
-                    conversationID: conversationID
-                )
+                applyCanonicalContextUsage(usage, conversationID: conversationID)
             } catch {
                 logger.log("Canonical context usage unavailable", level: .warn,
                            category: "MacChatContext",
@@ -3889,8 +4061,8 @@ final class MacWorkspaceModel {
                 )
                 if let projectionUsage,
                    projectionUsage.usedTokens > 0 {
-                    applyContextSnapshot(
-                        ContextDisplaySnapshot(canonical: projectionUsage),
+                    applyCanonicalContextUsage(
+                        projectionUsage,
                         conversationID: selectedConversationID
                     )
                 } else {
@@ -3977,8 +4149,8 @@ final class MacWorkspaceModel {
         }
         if let projectionUsage = archive.contextUsage,
            projectionUsage.windowTokens > 0 {
-            applyContextSnapshot(
-                ContextDisplaySnapshot(canonical: projectionUsage),
+            applyCanonicalContextUsage(
+                projectionUsage,
                 conversationID: selectedConversationID
             )
         } else if let estimatedUsedTokens = archive.estimatedUsedTokens,
@@ -4037,8 +4209,8 @@ final class MacWorkspaceModel {
             permissionProjectionsByConversation[selectedConversationID] = permissionProjection
             if let projectionUsage,
                projectionUsage.usedTokens > 0 || selectedMessages.isEmpty {
-                applyContextSnapshot(
-                    ContextDisplaySnapshot(canonical: projectionUsage),
+                applyCanonicalContextUsage(
+                    projectionUsage,
                     conversationID: selectedConversationID
                 )
             } else if !selectedMessages.isEmpty,
@@ -8905,6 +9077,7 @@ final class MacWorkspaceModel {
             activeRunExecutionLocation = nil
         }
         terminalTranscriptRevisions[conversationID, default: 0] &+= 1
+        refreshCanonicalContextUsage(conversationID: conversationID)
         persistArchiveNow(conversationID: conversationID)
         runCoordinator.completeFinish(generationID: generationID)
         return .completed
@@ -8958,8 +9131,10 @@ final class MacWorkspaceModel {
             contextSnapshotsByConversation[conversationID] = latest
         }
         if let usage {
-            applyContextSnapshot(ContextDisplaySnapshot(canonical: usage), conversationID: conversationID)
-        } else if latestContextSnapshotsByConversation[conversationID] == nil {
+            applyCanonicalContextUsage(usage, conversationID: conversationID)
+        }
+        if !refreshCanonicalContextUsage(conversationID: conversationID),
+           latestContextSnapshotsByConversation[conversationID] == nil {
             refreshEstimatedContextSnapshot(conversationID: conversationID)
         }
     }
@@ -9922,8 +10097,8 @@ final class MacWorkspaceModel {
                     conversations[index].title = projection.title
                 }
                 if projection.contextUsage.windowTokens > 0 {
-                    applyContextSnapshot(
-                        ContextDisplaySnapshot(canonical: projection.contextUsage),
+                    applyCanonicalContextUsage(
+                        projection.contextUsage,
                         conversationID: conversationID
                     )
                 }
@@ -10333,14 +10508,10 @@ final class MacWorkspaceModel {
 
     @discardableResult
     private func consumeContextUsage(_ event: MacLocalAgentEvent, conversationID: String) -> Bool {
-        guard event.contextUsedTokens != nil || event.detail == "context_usage_committed",
-              let usage = try? canonicalRepository?.conversationContextUsage(conversationID: conversationID),
-              usage.windowTokens > 0 else { return false }
-        applyContextSnapshot(
-            ContextDisplaySnapshot(canonical: usage),
-            conversationID: conversationID
-        )
-        return true
+        guard event.contextUsedTokens != nil || event.detail == "context_usage_committed" else {
+            return false
+        }
+        return refreshCanonicalContextUsage(conversationID: conversationID)
     }
 
     private func restoreLocalSessions() async {

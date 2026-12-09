@@ -2059,3 +2059,52 @@ fn responses_sse_premature_eof_and_transient_server_error_retry_cleanly() {
     let err_p = parse_sse_collect(ModelProtocol::OpenAiResponses, sse_policy).unwrap_err();
     assert!(matches!(err_p, LlmError::Wire(_)), "policy error must remain non-retryable Wire, got {err_p:?}");
 }
+
+#[test]
+fn siwc_codex_backend_sends_session_id_header_from_prompt_cache_key() {
+    let siwc = adapter_for(ModelProtocol::SiwcResponses);
+    let mut route = sample_route(ModelProtocol::SiwcResponses);
+    route.endpoint = "https://chatgpt.com/backend-api/codex".into();
+    route.prompt_cache_key = Some("chatgpt-plan:sess-abc123".into());
+    let req = sample_request(false);
+    let built = siwc.build_request(&route, &req, true).unwrap();
+    assert_eq!(built.headers.get("originator").map(String::as_str), Some("codex_cli_rs"));
+    assert_eq!(
+        built.headers.get("session_id").map(String::as_str),
+        Some("chatgpt-plan:sess-abc123"),
+        "Codex SIWC backend must receive sticky session_id header matching prompt_cache_key"
+    );
+    assert_eq!(built.body["prompt_cache_key"], "chatgpt-plan:sess-abc123");
+    assert_eq!(built.body["include"], json!(["reasoning.encrypted_content"]));
+}
+
+#[test]
+fn anthropic_places_durable_cache_breakpoint_before_ephemeral_reminders() {
+    let anth = adapter_for(ModelProtocol::AnthropicMessages);
+    let route = sample_route(ModelProtocol::AnthropicMessages);
+    let req = sample_request(true); // includes ephemeral_tail_reminders
+    let built = anth.build_request(&route, &req, true).unwrap();
+    let msgs = built.body["messages"].as_array().unwrap();
+    let last_user = msgs
+        .iter()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .expect("must have user message");
+    let blocks = last_user["content"].as_array().unwrap();
+    assert!(
+        blocks.len() >= 2,
+        "expected durable user/tool block followed by ephemeral reminder block, got {blocks:?}"
+    );
+    // The trailing ephemeral reminder block must NOT carry cache_control.
+    assert!(
+        blocks.last().unwrap().get("cache_control").is_none(),
+        "ephemeral reminder block must not carry cache_control"
+    );
+    // The preceding durable block MUST carry the ephemeral cache_control breakpoint.
+    let durable_block = &blocks[blocks.len() - 2];
+    assert_eq!(
+        durable_block.get("cache_control"),
+        Some(&json!({"type": "ephemeral"})),
+        "durable block before ephemeral reminders must carry cache_control"
+    );
+}

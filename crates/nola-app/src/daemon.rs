@@ -41,11 +41,11 @@ use std::time::{Duration, Instant};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 mod compaction_aux;
-mod context;
-mod conversation_access;
+pub(crate) mod context;
+pub(crate) mod conversation_access;
 pub(crate) mod live_journal;
 pub(crate) use conversation_access::conversation_system_source_allowed;
-mod domain;
+pub(crate) mod domain;
 mod projection;
 pub(crate) mod rooms;
 pub(crate) use nola_modules::source_access::{conversation_source_allowed, SourceAccess};
@@ -1066,6 +1066,8 @@ fn is_mutating_command(cmd_type: &str, cmd_args: &Value) -> bool {
         | "delete_product_setting"
         | "set_conversation_system_source"
         | "set_conversation_access"
+        | "security_policy_patch"
+        | "security_policy_revoke_rule"
         | "set_conversation_permission"
         | "select_conversation_execution"
         | "step_goal"
@@ -2965,29 +2967,25 @@ pub fn dispatch_command(
                     .or_else(|| inner.get("plan_mode"))
                     .or_else(|| inner.get("enabled"))
                     .and_then(|v| v.as_bool());
-                crate::runtime_state::sync_control_state_after_legacy_write(
-                    store,
-                    &crate::shared_conversation_runtime(),
-                    id,
-                    None,
-                    None,
-                    None,
-                    plan_mode_opt,
-                );
+                if let Some(enabled) = plan_mode_opt {
+                    let _ = crate::runtime_state::patch_conversation_control_state(
+                        store,
+                        &crate::shared_conversation_runtime(),
+                        id,
+                        &json!({ "plan_mode": enabled }),
+                    );
+                }
                 return Ok(record);
             }
             if op == "clear" || op == "delete" {
                 store
                     .set_kv(&format!("plan:{id}"), &Value::Null)
                     .storage_err()?;
-                crate::runtime_state::sync_control_state_after_legacy_write(
+                let _ = crate::runtime_state::patch_conversation_control_state(
                     store,
                     &crate::shared_conversation_runtime(),
                     id,
-                    None,
-                    None,
-                    None,
-                    Some(false),
+                    &json!({ "plan_mode": false }),
                 );
                 return Ok(json!({"ok": true, "conversation_id": id, "plan": Value::Null}));
             }
@@ -3786,7 +3784,7 @@ pub fn dispatch_command(
             {
                 sess.model_connection = (!src.is_empty()).then(|| src.to_string());
             }
-            let model_override: Option<Option<&str>> = effective.str_any(&["selected_model_id", "selectedModelId", "model_id"])
+            let mut model_override: Option<Option<&str>> = effective.str_any(&["selected_model_id", "selectedModelId", "model_id"])
                 .map(|mid| (!mid.is_empty()).then_some(mid));
             if let Some(mid) = effective.str_any(&["selected_model_id", "selectedModelId", "model_id"])
             {
@@ -3853,21 +3851,7 @@ pub fn dispatch_command(
             }
             let reasoning_effort: Option<Option<&str>> = effective.str_any(&["reasoning_effort", "reasoningEffort"])
                 .map(|eff| (!eff.is_empty()).then_some(eff));
-            if let Some(eff) = effective.str_any(&["reasoning_effort", "reasoningEffort"])
-            {
-                meta["reasoningEffort"] = json!(eff);
-            }
-            match validated_perm {
-                Some(Some(canonical)) => {
-                    meta["permissionProfile"] = json!(canonical);
-                    let _ = store.set_kv(&format!("conv_perm:{id}"), &json!(canonical));
-                }
-                Some(None) => {
-                    meta["permissionProfile"] = json!("workspace_auto");
-                    let _ = store.set_kv(&format!("conv_perm:{id}"), &Value::Null);
-                }
-                None => {}
-            }
+            let plan_mode_opt = effective.bool_any(&["plan_mode", "planMode"]);
             let next_cfg = current_cfg + 1;
             meta["configurationRevision"] = json!(next_cfg);
             let _ = store.set_kv(&key, &meta);
@@ -3938,6 +3922,8 @@ pub fn dispatch_command(
                     }
                     Some("inherit") => {
                         settings_map.remove("modelSelectionID");
+                        model_override = Some(None);
+                        sess.model_id = None;
                     }
                     Some("location") => {
                         if let Some(host) =
@@ -4014,20 +4000,31 @@ pub fn dispatch_command(
             store
                 .upsert_session(&sess)
                 .storage_err()?;
-            let perm_override = match validated_perm {
-                Some(Some(canonical)) => Some(canonical),
-                Some(None) => Some("workspace_auto"),
-                None => None,
-            };
-            crate::runtime_state::sync_control_state_after_legacy_write(
-                store,
-                &crate::shared_conversation_runtime(),
-                id,
-                model_override,
-                reasoning_effort,
-                perm_override,
-                None,
-            );
+            let rt = crate::shared_conversation_runtime();
+            if matches!(validated_perm, Some(None)) {
+                crate::runtime_state::clear_conversation_permission_override(store, &rt, id)?;
+            }
+            let mut control_patch = serde_json::Map::new();
+            if let Some(Some(canonical)) = validated_perm {
+                control_patch.insert("permission_profile".into(), json!(canonical));
+            }
+            if let Some(opt_mid) = model_override {
+                control_patch.insert("model_override".into(), json!(opt_mid.unwrap_or("")));
+            }
+            if let Some(opt_eff) = reasoning_effort {
+                control_patch.insert("reasoning_effort".into(), json!(opt_eff.unwrap_or("")));
+            }
+            if let Some(enabled) = plan_mode_opt {
+                control_patch.insert("plan_mode".into(), json!(enabled));
+            }
+            if !control_patch.is_empty() {
+                crate::runtime_state::patch_conversation_control_state(
+                    store,
+                    &rt,
+                    id,
+                    &Value::Object(control_patch),
+                )?;
+            }
             append_projection_event(
                 store,
                 id,
@@ -4145,6 +4142,22 @@ pub fn dispatch_command(
         "get_conversation_access" | "set_conversation_access" => {
             conversation_access::command(store, args, cmd_type == "set_conversation_access")
         }
+        "security_policy_get" => {
+            let cfg = crate::config::load_active_config(store);
+            let snap = crate::security_policy::load_security_policy(store, &cfg);
+            serde_json::to_value(&snap).map_err(|e| ("internal_error", e.to_string()))
+        }
+        "security_policy_patch" => {
+            let input = args.get("input").unwrap_or(args);
+            let snap = crate::security_policy::patch_security_policy(store, input)?;
+            serde_json::to_value(&snap).map_err(|e| ("internal_error", e.to_string()))
+        }
+        "security_policy_revoke_rule" => {
+            let input = args.get("input").unwrap_or(args);
+            let rule_id = pick_str_non_empty(&[input, args], &["rule_id", "ruleId", "id"]);
+            let snap = crate::security_policy::revoke_permission_rule(store, rule_id)?;
+            serde_json::to_value(&snap).map_err(|e| ("internal_error", e.to_string()))
+        }
         "set_conversation_permission" => {
             let input = args.get("input").unwrap_or(args);
             let id = input
@@ -4185,13 +4198,9 @@ pub fn dispatch_command(
                     }));
                 }
             }
-            store
-                .set_kv(&format!("conv_perm:{id}"), &json!(canonical_mode))
-                .storage_err()?;
-            meta["permissionProfile"] = json!(canonical_mode);
             let next_cfg = cur_cfg + 1;
             meta["configurationRevision"] = json!(next_cfg);
-            let _ = store.set_kv(&meta_key, &meta);
+            store.set_kv(&meta_key, &meta).storage_err()?;
 
             // Also update conv_settings:{id} so load_conversation / settings_json reflects the new mode.
             let mut settings_map = load_conversation_settings_str(store, id)
@@ -4203,15 +4212,12 @@ pub fn dispatch_command(
             let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
                 .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
-            crate::runtime_state::sync_control_state_after_legacy_write(
+            crate::runtime_state::patch_conversation_control_state(
                 store,
                 &crate::shared_conversation_runtime(),
                 id,
-                None,
-                None,
-                Some(canonical_mode),
-                None,
-            );
+                &json!({ "permission_profile": canonical_mode }),
+            )?;
 
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
             if let Some(obj) = conv_json.as_object_mut() {

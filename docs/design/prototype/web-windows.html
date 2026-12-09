@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark"><title>Web 与 Windows · Nola 页面原型</title>
+<style>
+:root{color-scheme:light dark;--canvas:#f6f6f5;--ink:#212122;--muted:#575858;--line:#cbcbc9;--paper:#fff;background:var(--canvas);color:var(--ink);font-family:Inter,"Segoe UI Variable",system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--canvas:#171718;--ink:#f2f2f0;--muted:#b2b3b1;--line:#515253;--paper:#242425}}
+*{box-sizing:border-box}body{max-width:1530px;margin:auto;padding:20px clamp(14px,3vw,48px) 36px}header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:clamp(18px,2vw,24px);font-weight:620;margin:0;letter-spacing:-.035em}nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap}a{color:inherit;text-underline-offset:3px}a,select,summary{font-size:14px}select{color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px;min-height:40px}a:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid currentColor;outline-offset:2px}figure{margin:16px 0 12px}.frame{position:relative;background:var(--paper);border:1px solid var(--line);border-radius:10px;overflow:hidden}img{display:block;width:100%;height:auto;aspect-ratio:1360/850}.hit{position:absolute;display:block;border-radius:5px}.hit:hover,.hit:focus-visible{background:rgba(110,110,110,.14);outline:2px solid #666;outline-offset:-2px}figcaption,.notes{font-size:14px;color:var(--muted);line-height:1.65;margin-top:10px}details{margin-top:10px}summary{cursor:pointer;width:fit-content;padding:5px 0}code{overflow-wrap:anywhere}.intro a{display:inline-block;padding:10px 0}@media(max-width:700px){nav{gap:8px}body{padding-inline:10px}.frame{overflow-x:auto}.canvas{position:relative;min-width:900px}.frame .hit{min-height:0}}@media(min-width:701px){.canvas{position:relative}}
+</style>
+<script defer src="web-windows/screens.js"></script><script defer src="web-windows/preview.js"></script>
+</head><body>
+<header><h1>Web 与 Windows 工作区</h1><nav aria-label="原型导航"><a href="index.html">返回原型</a><label>页面 <select id="screen" aria-label="查看页面"></select></label></nav></header>
+<main><figure><div class="frame" tabindex="0" aria-label="桌面画面，可在窄屏横向滚动"><div class="canvas"><img id="shot" width="1360" height="850" alt=""><div id="links"></div></div></div><figcaption id="caption" aria-live="polite"></figcaption></figure>
+<details><summary>运行交互预览</summary><div class="notes">在仓库根目录运行 <code>python3 docs/design/prototype/web-windows-preview.py</code>。浏览器将打开真实工作区，可新建会话、打开设置和切换内容标签。预览使用临时数据库，关闭终端预览进程后清除。</div></details>
+<noscript>请启用 JavaScript 切换页面，或<a href="web-windows/chat.webp">查看对话截图</a>。</noscript>
+</main></body></html>

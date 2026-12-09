@@ -13,9 +13,11 @@ struct MacHostPermissionCard: View {
     let isResolving: Bool
     let provideInstruction: @MainActor (String) async throws -> Void
     var availableHeight: CGFloat? = nil
-    @State private var actionHeight: CGFloat = 72
+    var queueCount: Int = 1
+    @State private var actionHeight: CGFloat = 48
     @State private var showsDetails = false
     @State private var showsInstruction = false
+    @State private var copiedTarget = false
     @State private var instructionComposer = MacPermissionInstructionComposer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -136,6 +138,15 @@ struct MacHostPermissionCard: View {
                     .font(.system(size: 14, weight: .semibold))
                     .lineLimit(2)
 
+                    if isHighRisk {
+                        Text(String(localized: "High Risk", table: "Permissions"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(MacDesignColor.danger)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(MacDesignColor.danger.opacity(0.12), in: Capsule())
+                    }
+
                     Text(request.hostID == "local"
                          ? String(localized: "This Mac") : String(localized: "Nola Server"))
                         .font(.system(size: 11, weight: .medium))
@@ -143,6 +154,15 @@ struct MacHostPermissionCard: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(MacDesignColor.subtleFill, in: Capsule())
+
+                    if queueCount > 1 {
+                        Text("1 / \(queueCount)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(MacDesignColor.subtleFill, in: Capsule())
+                    }
 
                     if let attributionLabel {
                         Label(attributionLabel, systemImage: "arrow.triangle.branch")
@@ -188,23 +208,51 @@ struct MacHostPermissionCard: View {
                 Text(String(localized: "Authorize this exact folder. This does not approve file modifications."))
                     .font(.caption).foregroundStyle(.secondary)
             } else if let preview = primaryTargetPreview {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(preview.prefix)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    Text(preview.value)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ZStack(alignment: .topTrailing) {
+                    ScrollView {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(preview.prefix)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(isHighRisk ? MacDesignColor.danger : .secondary)
+                            Text(preview.value)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.trailing, 28)
+                    }
+                    .frame(maxHeight: 132)
+                    .scrollBounceBehavior(.basedOnSize)
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(preview.value, forType: .string)
+                        copiedTarget = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedTarget = false
+                        }
+                    } label: {
+                        Image(systemName: copiedTarget ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(copiedTarget ? MacDesignColor.success : .secondary)
+                            .frame(width: 22, height: 22)
+                            .background(MacDesignColor.panel.opacity(0.85), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "Copy"))
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
                 .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                        .strokeBorder(
+                            isHighRisk ? MacDesignColor.danger.opacity(0.24) : MacDesignColor.borderSubtle,
+                            lineWidth: 0.75
+                        )
                 }
             }
             if !request.reason.isEmpty {
@@ -286,57 +334,48 @@ struct MacHostPermissionCard: View {
                 Spacer(minLength: 0)
             }
         }
-        if requestedFolder == nil {
-            permissionOptionRow(
-                title: String(localized: "Allow Once"),
-                symbol: "checkmark.circle.fill",
-                isPrimary: true,
-                isDestructive: false,
-                action: allowOnce
-            )
-            .accessibilityIdentifier("chat.permission.allow-once")
-
-            if request.allowConversation {
-                if let allowAlways {
-                    permissionOptionRow(
-                        title: alwaysAllowTitle,
-                        symbol: "checkmark.seal",
-                        isPrimary: false,
-                        isDestructive: false,
-                        action: allowAlways
-                    )
-                    .accessibilityIdentifier("chat.permission.allow-always")
-                }
-                permissionOptionRow(
-                    title: String(localized: "Allow in Conversation"),
-                    symbol: "checkmark.shield",
-                    isPrimary: false,
-                    isDestructive: false,
-                    action: allowConversation
-                )
-                .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                denyButton
+                Spacer(minLength: 8)
+                approvalButtons
             }
-        } else if request.allowConversation {
-            permissionOptionRow(
-                title: String(localized: "Allow in Conversation"),
-                symbol: "checkmark.shield.fill",
-                isPrimary: true,
-                isDestructive: false,
-                action: allowConversation
-            )
-        } else {
-            permissionOptionRow(
-                title: String(localized: "Allow Once"),
-                symbol: "checkmark.circle.fill",
-                isPrimary: true,
-                isDestructive: false,
-                action: allowOnce
-            )
-            .accessibilityIdentifier("chat.permission.allow-once")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    denyButton
+                    Spacer(minLength: 8)
+                    primaryApproveButton
+                }
+                if requestedFolder == nil, request.allowConversation {
+                    HStack(spacing: 8) {
+                        if let allowAlways {
+                            permissionActionPill(
+                                title: alwaysAllowTitle,
+                                symbol: "checkmark.seal",
+                                isPrimary: false,
+                                isDestructive: false,
+                                action: allowAlways
+                            )
+                            .accessibilityIdentifier("chat.permission.allow-always")
+                        }
+                        permissionActionPill(
+                            title: String(localized: "Allow in Conversation"),
+                            symbol: "checkmark.shield",
+                            isPrimary: false,
+                            isDestructive: false,
+                            action: allowConversation
+                        )
+                        .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+                    }
+                }
+            }
         }
-        permissionOptionRow(
+    }
+
+    private var denyButton: some View {
+        permissionActionPill(
             title: String(localized: "Deny"),
-            symbol: "xmark.circle",
+            symbol: "xmark",
             isPrimary: false,
             isDestructive: true,
             action: deny
@@ -344,14 +383,61 @@ struct MacHostPermissionCard: View {
         .accessibilityIdentifier("chat.permission.deny")
     }
 
-    private func permissionOptionRow(
+    @ViewBuilder
+    private var primaryApproveButton: some View {
+        if requestedFolder != nil, request.allowConversation {
+            permissionActionPill(
+                title: String(localized: "Allow in Conversation"),
+                symbol: "checkmark.shield.fill",
+                isPrimary: true,
+                isDestructive: false,
+                action: allowConversation
+            )
+        } else {
+            permissionActionPill(
+                title: String(localized: "Allow Once"),
+                symbol: "checkmark",
+                isPrimary: true,
+                isDestructive: false,
+                action: allowOnce
+            )
+            .accessibilityIdentifier("chat.permission.allow-once")
+        }
+    }
+
+    @ViewBuilder
+    private var approvalButtons: some View {
+        if requestedFolder == nil, request.allowConversation {
+            if let allowAlways {
+                permissionActionPill(
+                    title: alwaysAllowTitle,
+                    symbol: "checkmark.seal",
+                    isPrimary: false,
+                    isDestructive: false,
+                    action: allowAlways
+                )
+                .accessibilityIdentifier("chat.permission.allow-always")
+            }
+            permissionActionPill(
+                title: String(localized: "Allow in Conversation"),
+                symbol: "checkmark.shield",
+                isPrimary: false,
+                isDestructive: false,
+                action: allowConversation
+            )
+            .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+        }
+        primaryApproveButton
+    }
+
+    private func permissionActionPill(
         title: String,
         symbol: String,
         isPrimary: Bool,
         isDestructive: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        MacPermissionOptionRow(
+        MacPermissionActionPill(
             title: title,
             symbol: symbol,
             isPrimary: isPrimary,
@@ -361,7 +447,7 @@ struct MacHostPermissionCard: View {
     }
 }
 
-private struct MacPermissionOptionRow: View {
+private struct MacPermissionActionPill: View {
     let title: String
     let symbol: String
     let isPrimary: Bool
@@ -375,7 +461,7 @@ private struct MacPermissionOptionRow: View {
     private var fillColor: Color {
         if isDestructive {
             return MacDesignColor.danger.opacity(
-                colorScheme == .dark ? (isHovered ? 0.17 : 0.11) : (isHovered ? 0.12 : 0.07)
+                colorScheme == .dark ? (isHovered ? 0.18 : 0.10) : (isHovered ? 0.12 : 0.06)
             )
         }
         if isPrimary {
@@ -384,20 +470,20 @@ private struct MacPermissionOptionRow: View {
                 : MacDesignColor.primaryAction
         }
         if colorScheme == .dark {
-            return isHovered ? Color.white.opacity(0.09) : Color.white.opacity(0.05)
+            return isHovered ? Color.white.opacity(0.11) : Color.white.opacity(0.06)
         }
         return isHovered ? MacDesignColor.hover : MacDesignColor.subtleFill
     }
 
     private var borderColor: Color {
         if isDestructive {
-            return MacDesignColor.danger.opacity(isHovered ? 0.42 : 0.28)
+            return MacDesignColor.danger.opacity(isHovered ? 0.45 : 0.28)
         }
         if isPrimary {
             return Color.clear
         }
         return isHovered
-            ? (colorScheme == .dark ? Color.white.opacity(0.16) : MacDesignColor.controlOutline)
+            ? (colorScheme == .dark ? Color.white.opacity(0.18) : MacDesignColor.controlOutline)
             : MacDesignColor.hairline
     }
 
@@ -407,40 +493,29 @@ private struct MacPermissionOptionRow: View {
         return Color("NolaTextPrimary")
     }
 
-    private var iconColor: Color {
-        if isDestructive { return MacDesignColor.danger }
-        if isPrimary { return MacDesignColor.onPrimaryAction }
-        return Color.secondary
-    }
-
     var body: some View {
-        let rowShape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         Button(role: isDestructive ? .destructive : nil, action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 Image(systemName: symbol)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(iconColor)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(labelColor.opacity(isPrimary || isDestructive ? 1.0 : 0.78))
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: 13.5, weight: isPrimary ? .semibold : .medium))
+                    .font(.system(size: 12.5, weight: isPrimary ? .semibold : .medium))
                     .foregroundStyle(labelColor)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isPrimary ? MacDesignColor.onPrimaryAction.opacity(0.6) : Color.secondary.opacity(0.6))
-                    .accessibilityHidden(true)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
             .background {
-                rowShape
+                shape
                     .fill(fillColor)
                     .overlay {
-                        rowShape.strokeBorder(borderColor, lineWidth: 1)
+                        shape.strokeBorder(borderColor, lineWidth: 1)
                     }
             }
-            .contentShape(rowShape)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = isEnabled && $0 }

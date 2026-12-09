@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +115,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.core.app.NotificationManagerCompat
 import com.nola.R
+import com.nola.util.DiagnosticLevel
+import com.nola.util.DiagnosticLog
 import com.nola.ui.theme.nolaSurface
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.components.NolaCard
@@ -122,7 +126,6 @@ import com.nola.ui.components.NolaPage
 import com.nola.ui.components.NolaSectionTitle
 import com.nola.ui.components.NolaSpacing
 import com.nola.ui.screen.notifications.NotificationCenterScreen
-import com.nola.ui.screen.scheduled.ScheduledActionsScreen
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,15 +157,9 @@ fun SettingsScreen(
     ) { screen ->
         when (screen) {
             "notifications" -> NotificationCenterScreen(onBack = { activeScreen = null })
-            "scheduled" -> ScheduledActionsScreen(
-                onBack = { activeScreen = null },
-                onOpenConversation = onOpenConversation,
-                onCreateInChat = onOpenChat
-            )
             else -> pageState.SaveableStateProvider("settings-main") { SettingsMain(
                 detailState = detailState,
                 onNotifications = { activeScreen = "notifications" },
-                onScheduledActions = { activeScreen = "scheduled" },
                 onOpenDataSources = onOpenDataSources,
                 onOpenModels = onOpenModels,
                 onOpenIntelligence = onOpenIntelligence,
@@ -176,7 +173,6 @@ fun SettingsScreen(
 @Composable
 fun SettingsMain(
     onNotifications: () -> Unit = {},
-    onScheduledActions: () -> Unit = {},
     onOpenDataSources: () -> Unit = {},
     onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
@@ -196,11 +192,13 @@ fun SettingsMain(
         onStartExportArchive = viewModel::startExportArchive,
         onConsumeExportResult = viewModel::consumeExportResult,
         onNotifications = onNotifications,
-        onScheduledActions = onScheduledActions,
         onOpenDataSources = onOpenDataSources,
         onOpenModels = onOpenModels,
         onOpenIntelligence = onOpenIntelligence,
         onOpenExperts = onOpenExperts,
+        onLoadSecurityPolicy = viewModel::loadSecurityPolicy,
+        onPatchSecurityPolicy = viewModel::patchSecurityPolicy,
+        onRevokeSecurityPolicyRule = viewModel::revokeSecurityPolicyRule,
         detailState = detailState,
     )
 }
@@ -217,11 +215,13 @@ internal fun SettingsContent(
     onStartExportArchive: (() -> Unit)? = null,
     onConsumeExportResult: () -> Unit = {},
     onNotifications: () -> Unit = {},
-    onScheduledActions: () -> Unit = {},
     onOpenDataSources: () -> Unit = {},
     onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
     onOpenExperts: () -> Unit = {},
+    onLoadSecurityPolicy: suspend () -> Result<AndroidSecurityPolicyState> = { Result.success(AndroidSecurityPolicyState.localFallback()) },
+    onPatchSecurityPolicy: suspend (kotlinx.serialization.json.JsonObject) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
+    onRevokeSecurityPolicyRule: suspend (String?) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
     detailState: androidx.compose.runtime.MutableState<String?> = rememberSaveable { mutableStateOf<String?>(null) }
 ) {
     val context = LocalContext.current
@@ -447,23 +447,16 @@ internal fun SettingsContent(
                 IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, Color(0xFFD17A1F), onOpenIntelligence)
             }
             MobileSettingsGroup(R.string.settings_group_security) {
-                IMSettingsRow(Icons.Outlined.Shield, R.string.settings_privacy, Color(0xFF1F945C)) { detailSection = "privacy" }
-            }
-            MobileSettingsGroup(R.string.settings_automation) {
-                IMSettingsRow(R.drawable.nola_calendar, R.string.scheduled_title, Color(0xFF2563EB), onScheduledActions)
+                IMSettingsRow(Icons.Outlined.Shield, R.string.settings_permissions_and_data, Color(0xFF1F945C)) { detailSection = "privacy" }
             }
             return@SettingsPage
         }
 
-        if (activeDetail == "general" || activeDetail == "appearance") {
+        if (activeDetail == "general") {
         NolaCard(plain = true) {
             NolaSectionTitle(title = stringResource(R.string.appearance_title))
             AppearanceChoices(appearance, onAppearanceChange)
         }
-
-        }
-
-        if (activeDetail == "general") {
             SettingsLanguageCard()
             SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
         NolaCard(plain = true) {
@@ -501,6 +494,12 @@ internal fun SettingsContent(
         }
 
         if (activeDetail == "privacy") {
+        PermissionsAndDataSection(
+            onLoadPolicy = onLoadSecurityPolicy,
+            onPatchPolicy = onPatchSecurityPolicy,
+            onRevokeRule = onRevokeSecurityPolicyRule,
+        )
+
         NolaCard(plain = true) {
             NolaSectionTitle(title = stringResource(R.string.settings_data_management))
             Row(
@@ -526,27 +525,6 @@ internal fun SettingsContent(
                 enabled = !isExportingData && !isClearingData,
                 onClick = { showExportDialog = true }
             )
-        }
-
-        NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.settings_privacy))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(top = NolaSpacing.xs, bottom = NolaSpacing.sm),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                NolaIconBadge(icon = Icons.Filled.Shield, size = 28.dp)
-                Spacer(Modifier.width(NolaSpacing.sm))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.settings_privacy_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
 
 
@@ -668,34 +646,79 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var logText by remember { mutableStateOf<String?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    var level by remember { mutableStateOf(DiagnosticLog.effectiveLevel()) }
+    var levelMenu by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) {
+        while (true) {
+            level = DiagnosticLog.effectiveLevel()
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    LaunchedEffect(refresh) {
+        failure = null
+        logText = null
         try {
-            logText = withContext(Dispatchers.IO) { readRecentDiagnosticLogs(context) }
-        } catch (error: java.io.IOException) {
-            failure = error.localizedMessage ?: context.getString(R.string.common_error)
-        } catch (error: SecurityException) {
-            failure = error.localizedMessage ?: context.getString(R.string.common_error)
+            logText = withContext(Dispatchers.IO) { DiagnosticLog.preview() }
+        } catch (_: java.io.IOException) {
+            failure = context.getString(R.string.common_error)
+        } catch (_: SecurityException) {
+            failure = context.getString(R.string.common_error)
         }
     }
     com.nola.ui.components.NolaAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_diagnostic_logs)) },
         text = {
-            Box(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 380.dp)) {
-                val content = logText
-                when {
-                    failure != null -> Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    content == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp))
-                    content.isBlank() -> Text(
-                        stringResource(R.string.settings_diagnostic_logs_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    else -> Text(
-                        text = content,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    )
+            Column {
+                Text(stringResource(R.string.settings_log_level))
+                Box {
+                    TextButton(onClick = { levelMenu = true }) { Text(stringResource(level.labelResource())) }
+                    DropdownMenu(expanded = levelMenu, onDismissRequest = { levelMenu = false }) {
+                        DiagnosticLevel.entries.forEach { choice ->
+                            DropdownMenuItem(text = { Text(stringResource(choice.labelResource())) }, onClick = {
+                                DiagnosticLog.select(choice)
+                                level = DiagnosticLog.effectiveLevel()
+                                levelMenu = false
+                            })
+                        }
+                    }
+                }
+                Text(stringResource(R.string.settings_log_level_scope), style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton(onClick = { refresh++ }, enabled = logText != null || failure != null) {
+                        Text(stringResource(R.string.settings_log_reload))
+                    }
+                    TextButton(enabled = !logText.isNullOrBlank() && !sharing, onClick = {
+                        val snapshot = logText ?: return@TextButton
+                        sharing = true
+                        scope.launch {
+                            try {
+                                shareDiagnosticPreview(context, snapshot)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                Toast.makeText(context, R.string.settings_log_share_failed, Toast.LENGTH_LONG).show()
+                            } finally {
+                                sharing = false
+                            }
+                        }
+                    }) { Text(stringResource(R.string.settings_log_share)) }
+                }
+                Box(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+                    val content = logText
+                    when {
+                        failure != null -> Text(failure.orEmpty(), color = MaterialTheme.colorScheme.error)
+                        content == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp))
+                        content.isBlank() -> Text(stringResource(R.string.settings_diagnostic_logs_empty))
+                        else -> Text(
+                            text = content,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        )
+                    }
                 }
             }
         },
@@ -721,25 +744,37 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
     )
 }
 
-private fun readRecentDiagnosticLogs(context: Context): String {
-    val logDir = java.io.File(context.filesDir, "logs")
-    if (logDir.isDirectory) {
-        val newest = logDir.listFiles()
-            ?.filter { it.isFile }
-            ?.maxByOrNull { it.lastModified() }
-        if (newest != null) {
-            val lines = runCatching { newest.readLines() }.getOrDefault(emptyList())
-            if (lines.isNotEmpty()) {
-                return lines.takeLast(120).joinToString("\n")
-            }
+private fun DiagnosticLevel.labelResource() = when (this) {
+    DiagnosticLevel.ERROR -> R.string.settings_log_level_error
+    DiagnosticLevel.WARN -> R.string.settings_log_level_warn
+    DiagnosticLevel.INFO -> R.string.settings_log_level_info
+    DiagnosticLevel.DEBUG -> R.string.settings_log_level_debug
+}
+
+private suspend fun shareDiagnosticPreview(context: Context, snapshot: String) {
+    val file = withContext(Dispatchers.IO) {
+        val dir = java.io.File(context.cacheDir, "diagnostic-exports").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        dir.listFiles()?.filter { it.extension == "txt" && it.lastModified() < cutoff }?.forEach { it.delete() }
+        val target = java.io.File.createTempFile("Nola-Diagnostics-", ".txt", dir)
+        try { target.writeText(snapshot) } catch (failure: java.io.IOException) {
+            target.delete()
+            throw failure
         }
+        target
     }
-    return run {
-        val pid = android.os.Process.myPid().toString()
-        val proc = ProcessBuilder("logcat", "-d", "-t", "120", "--pid=$pid").redirectErrorStream(true).start()
-        val out = proc.inputStream.bufferedReader().use { it.readText() }
-        if (proc.waitFor() != 0) throw java.io.IOException(out.trim().ifEmpty { context.getString(R.string.common_error) })
-        out.trim()
+    try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, context.getString(R.string.settings_log_share)))
+    } catch (failure: RuntimeException) {
+        file.delete()
+        throw failure
     }
 }
 
@@ -821,8 +856,7 @@ private fun SettingsPage(
 private fun SettingsDetailHeader(section: String, onBack: () -> Unit) {
     val title = when (section) {
         "general" -> R.string.settings_general
-        "appearance" -> R.string.appearance_title
-        "privacy" -> R.string.settings_privacy
+        "privacy" -> R.string.settings_permissions_and_data
         "notifications" -> R.string.notifications_title
         else -> R.string.settings_title
     }
