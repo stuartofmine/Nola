@@ -33,7 +33,14 @@ if [[ -z "$BUILD_PROFILE" ]]; then
 fi
 OUTPUT_PROFILE="$BUILD_PROFILE"
 [[ "$OUTPUT_PROFILE" == "dev" ]] && OUTPUT_PROFILE="debug"
-NOLA_ARTIFACT="${CARGO_TARGET_DIR}/${OUTPUT_PROFILE}/nola"
+HOST_ARCH="${ARCHS:-$(uname -m)}"
+HOST_ARCH="${HOST_ARCH%% *}"
+case "$HOST_ARCH" in
+  arm64|aarch64) RUST_TARGET="${NOLA_RUST_TARGET:-aarch64-apple-darwin}" ;;
+  x86_64) RUST_TARGET="${NOLA_RUST_TARGET:-x86_64-apple-darwin}" ;;
+  *) RUST_TARGET="${NOLA_RUST_TARGET:-aarch64-apple-darwin}" ;;
+esac
+NOLA_ARTIFACT="${CARGO_TARGET_DIR}/${RUST_TARGET}/${OUTPUT_PROFILE}/nola"
 
 mkdir -p "$CARGO_TARGET_DIR"
 
@@ -76,6 +83,7 @@ write_dependency_file() {
     build
     --locked
     --profile "$BUILD_PROFILE"
+    --target "$RUST_TARGET"
     --manifest-path "$ROOT/Cargo.toml"
     -p nola-app
     --bin nola

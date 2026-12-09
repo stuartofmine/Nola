@@ -37,14 +37,27 @@
     let open = $state(false);
     let containerEl = $state<HTMLDivElement>();
     let triggerEl = $state<HTMLButtonElement>();
+    let popoverEl = $state<HTMLDivElement>();
     let popoverStyle = $state('');
+
+    function portalToBody(node: HTMLElement) {
+        if (typeof document !== 'undefined') {
+            document.body.appendChild(node);
+        }
+        return {
+            destroy() {
+                node.remove();
+            },
+        };
+    }
 
     function toggleOpen() {
         if (disabled) return;
         if (!open && triggerEl && typeof window !== 'undefined') {
             const rect = triggerEl.getBoundingClientRect();
-            const popWidth = Math.min(360, window.innerWidth - 24);
-            const left = Math.max(12, Math.min(rect.left, window.innerWidth - popWidth - 12));
+            const popWidth = Math.min(340, window.innerWidth - 24);
+            const preferredLeft = rect.right - popWidth;
+            const left = Math.max(12, Math.min(preferredLeft, window.innerWidth - popWidth - 12));
             const bottom = Math.max(12, window.innerHeight - rect.top + 8);
             popoverStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;width:${Math.round(popWidth)}px;`;
         }
@@ -158,10 +171,10 @@
     }
 
     function handleWindowPointerDown(event: PointerEvent) {
-        if (!open || !containerEl) return;
-        if (!containerEl.contains(event.target as Node)) {
-            open = false;
-        }
+        if (!open) return;
+        const target = event.target as Node | null;
+        if (target && (containerEl?.contains(target) || popoverEl?.contains(target))) return;
+        open = false;
     }
 
     function handleWindowKeyDown(event: KeyboardEvent) {
@@ -200,11 +213,20 @@
         {#if reasoningEffort !== 'automatic'}
             <span class="runtime-effort-badge">{effortLabel(reasoningEffort)}</span>
         {/if}
-        <span class="runtime-caret" data-open={open || undefined} aria-hidden="true">▾</span>
+        <svg class="runtime-caret" data-open={open || undefined} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+        </svg>
     </button>
 
     {#if open}
-        <div class="runtime-popover" style={popoverStyle} role="dialog" aria-label={t($locale, 'chatSession.model')}>
+        <div
+            class="runtime-popover"
+            bind:this={popoverEl}
+            use:portalToBody
+            style={popoverStyle}
+            role="dialog"
+            aria-label={t($locale, 'chatSession.model')}
+        >
             {#if externalBackends.length > 0}
                 <div class="runtime-section">
                     <div class="engine-strip" role="tablist" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
@@ -335,22 +357,25 @@
         display: inline-flex;
         align-items: center;
         gap: 5px;
+        height: 30px;
         min-height: 30px;
         max-width: 196px;
-        padding: 4px 9px;
+        padding: 0 11px;
         border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-        color: var(--text);
-        font-size: .8125rem;
+        border: 1px solid transparent;
+        background: var(--composer-pill-bg);
+        color: var(--content);
+        font-size: 12px;
+        font-weight: 500;
         cursor: pointer;
         transition:
-            border-color 180ms ease,
-            background-color 180ms ease,
+            border-color 160ms ease,
+            background-color 160ms ease,
             transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .runtime-pill-trigger:hover:not(:disabled) {
-        border-color: color-mix(in srgb, var(--runtime-tone, var(--accent)) 40%, var(--glass-rim));
+        background: var(--composer-pill-hover-bg);
+        border-color: var(--glass-rim);
     }
     .runtime-pill-trigger[data-external] {
         border-color: color-mix(in srgb, var(--runtime-tone, #0d9488) 34%, var(--glass-rim));
@@ -377,14 +402,14 @@
         white-space: nowrap;
     }
     .runtime-caret {
-        font-size: .75rem;
+        flex: none;
         color: var(--muted);
         transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .runtime-caret[data-open] { transform: rotate(180deg); }
     .runtime-popover {
         position: fixed;
-        z-index: 120;
+        z-index: 1000;
         display: grid;
         gap: 12px;
         padding: 14px;
@@ -392,7 +417,7 @@
         border: 1px solid var(--glass-rim);
         background: var(--surface);
         box-shadow: 0 18px 42px -14px rgba(15, 23, 42, 0.24), var(--glass-inset-highlight);
-        transform-origin: bottom left;
+        transform-origin: bottom right;
         animation: runtimePopoverIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }
     .runtime-section { display: grid; gap: 6px; }

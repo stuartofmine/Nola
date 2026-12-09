@@ -22,27 +22,23 @@ use nola_engine::{
 };
 use nola_mcp::McpManager;
 use nola_modules::a2ui::register_scoped_tools_with_turn as register_a2ui_tools;
-use nola_modules::code_memory::codebase_architecture;
 use nola_modules::local_models_plugins::{
     find_binary_on_path, install_plugin_package, active_desktop_plugin_pages, list_harness_plugins,
     probe_engine_status, probe_hardware, recommend_local_models, reconcile_enabled_plugins,
     remove_managed_engine_runtime, run_engine_setup_with_opt_in_and_variant, ModelDownloadManager,
     ModelDownloadPlan, KIND_LOCAL_MODEL, KIND_PLUGIN,
 };
-use nola_modules::skills::{
-    discover_skills_detailed, prepare_github_skill_package, set_skill_enabled,
-};
 use nola_modules::updater::verify_signed_feed_bytes;
 use nola_modules::{
     effective_mcp_servers,
     check_for_update, download_update_package, list_data_source_usage, AutomationScheduler,
-    ExtendedGoalRecord, GoalWorker, ModulesSuite, RoomRuntime,
+    ExtendedGoalRecord, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
 use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord, McpServerConfig,
-    McpTransport, ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
+    new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord,
+    ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
 };
 use serde_json::{json, Value};
 
@@ -143,33 +139,21 @@ fn is_known_subcommand(cmd: &str) -> bool {
         cmd,
         "help"
             | "version"
-            | "init"
             | "config"
+            | "sessions"
+            | "update"
+            | "web"
+            | "tui"
+            // Internal host/app runtime bridges (not advertised as user CLI shortcuts):
+            | "server"
+            | "daemon"
+            | "run"
             | "model"
             | "model-import-bridge"
             | "model-siwc-bridge"
-            | "mcp"
-            | "skills"
-            | "skill"
             | "memory"
-            | "sessions"
-            | "session"
             | "plugin"
-            | "plugins"
-            | "modules"
-            | "goal"
-            | "room"
             | "scheduler"
-            | "update"
-            | "wiki"
-            | "run"
-            | "web"
-            | "server"
-            | "daemon"
-            | "tui"
-            | "resume"
-            | "ask"
-            | "chat"
     )
 }
 
@@ -406,43 +390,9 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
 
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
         match cmd {
-            "init" => return handle_init_cmd(&workspace, &opts.positional[1..]),
             "config" => return handle_config_cmd(&store, &workspace, &opts.positional[1..]),
-            "model" => return handle_model_cmd(&store, &workspace, &opts.positional[1..]),
-            "model-import-bridge" => {
-                return handle_model_import_bridge_cmd(&store, &suite, &opts.positional[1..])
-            }
-            "model-siwc-bridge" => {
-                return handle_model_siwc_bridge_cmd(&store, &db_path, &opts.positional[1..])
-            }
-            "mcp" => {
-                return handle_mcp_cmd(&store, &workspace, &db_path, &opts.positional[1..], opts.json_mode)
-            }
-            "skills" | "skill" => return handle_skills_cmd(&store, &suite, &opts.positional[1..]),
-            "memory" => return handle_memory_cmd(&store, &opts.positional[1..], opts.lang.as_deref()),
-            "sessions" | "session" => {
+            "sessions" => {
                 return handle_sessions_cmd(&store, &suite, &opts.positional[1..], opts.json_mode)
-            }
-            "plugin" | "plugins" => {
-                return handle_plugin_cmd(&store, &suite, &db_path, &opts.positional[1..])
-            }
-            "modules" => return handle_modules_cmd(&suite, &opts.positional[1..]),
-            "goal" => return handle_goal_cmd(&store, &suite, &opts, &opts.positional[1..]),
-            "room" => return handle_room_cmd(&store, &suite, &opts, &opts.positional[1..]),
-            "scheduler" => {
-                return handle_scheduler_cmd(&store, &suite, &opts, &opts.positional[1..])
-            }
-            "wiki" => return handle_wiki_cmd(&store, &workspace, &opts, &opts.positional[1..]),
-            "run" => {
-                return handle_run_subcommand(
-                    &store,
-                    &suite,
-                    &db_path,
-                    &workspace,
-                    &home,
-                    &opts,
-                    &opts.positional[1..],
-                );
             }
             "web" => {
                 return crate::web_server::run_web_server(
@@ -451,19 +401,6 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                     &opts.positional[1..],
                     opts.json_mode,
                 )
-            }
-            "server" | "daemon" => {
-                let rest = &opts.positional[1..];
-                let wants_http = rest.iter().any(|a| {
-                    a == "--host"
-                        || a == "--port"
-                        || a.starts_with("--host=")
-                        || a.starts_with("--port=")
-                });
-                if wants_http {
-                    return crate::web_server::run_web_server(store, suite, rest, opts.json_mode);
-                }
-                return crate::daemon::run_daemon(store, suite, &db_path, rest);
             }
             "tui" => {
                 return crate::tui::run_tui(
@@ -482,94 +419,86 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                     },
                 )
             }
-            "resume" => {
-                let target_arg = opts
-                    .positional
-                    .get(1)
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"));
-                let resolved_sid = if let Some(raw_id) = target_arg {
-                    match resolve_session_id_prefix(&store, raw_id)? {
-                        Some(sid) => Some(sid),
-                        None => {
-                            return Err(format!(
-                                "session '{raw_id}' not found. Run 'nola sessions list' to inspect saved sessions."
-                            ));
-                        }
-                    }
-                } else {
-                    opts.session_id.clone()
-                };
-                if io::stdin().is_terminal() && opts.prompt.is_none() && !opts.json_mode {
-                    return crate::tui::run_tui(
-                        store,
-                        suite,
-                        &workspace,
-                        TuiLaunchOptions {
-                            db_path: db_path.clone(),
-                            model: opts.model.clone(),
-                            endpoint: opts.endpoint.clone(),
-                            permission_profile: opts.permission_profile,
-                            yes: opts.yes,
-                            resume: true,
-                            session_id: resolved_sid,
-                            lang: opts.lang.clone(),
-                        },
-                    );
-                }
-                let mut resume_opts = opts;
-                resume_opts.resume = true;
-                if let Some(sid) = resolved_sid {
-                    resume_opts.session_id = Some(sid);
-                }
-                resume_opts.positional.clear();
-                let Some(prompt) = resolve_prompt(&resume_opts)? else {
-                    return Err("no prompt provided for non-interactive 'nola resume' (pass --prompt or run in a terminal)".into());
-                };
-                return execute_agent_turn(
+            // Internal native-app / host runtime bridges:
+            "model" => return handle_model_cmd(&store, &workspace, &opts.positional[1..]),
+            "model-import-bridge" => {
+                return handle_model_import_bridge_cmd(&store, &suite, &opts.positional[1..])
+            }
+            "model-siwc-bridge" => {
+                return handle_model_siwc_bridge_cmd(&store, &db_path, &opts.positional[1..])
+            }
+            "memory" => return handle_memory_cmd(&store, &opts.positional[1..], opts.lang.as_deref()),
+            "plugin" => {
+                return handle_plugin_cmd(&store, &suite, &db_path, &opts.positional[1..])
+            }
+            "scheduler" => {
+                return handle_scheduler_cmd(&store, &suite, &opts, &opts.positional[1..])
+            }
+            "run" => {
+                return handle_run_subcommand(
                     &store,
                     &suite,
                     &db_path,
                     &workspace,
                     &home,
-                    &resume_opts,
-                    &prompt,
-                    None,
+                    &opts,
+                    &opts.positional[1..],
                 );
+            }
+            "server" | "daemon" => {
+                let rest = &opts.positional[1..];
+                let wants_http = rest.iter().any(|a| {
+                    a == "--host"
+                        || a == "--port"
+                        || a.starts_with("--host=")
+                        || a.starts_with("--port=")
+                });
+                if wants_http {
+                    return crate::web_server::run_web_server(store, suite, rest, opts.json_mode);
+                }
+                return crate::daemon::run_daemon(store, suite, &db_path, rest);
             }
             other if other.starts_with("--") && opts.double_dash_pos != Some(0) => {
                 return Err(format!(
                     "unknown option '{other}'. Run 'nola --help' for usage."
                 ));
             }
-            _ => {}
+            other => {
+                return Err(format!(
+                    "unknown command '{other}'. Direct prompts from command-line arguments are not supported; run 'nola' to open the interactive TUI, or 'nola --help' for available commands."
+                ));
+            }
         }
     }
 
-    let prompt_text = resolve_prompt(&opts)?;
-    let Some(prompt) = prompt_text else {
-        if io::stdin().is_terminal() && !opts.json_mode {
-            return crate::tui::run_tui(
-                store,
-                suite,
-                &workspace,
-                TuiLaunchOptions {
-                    db_path: db_path.clone(),
-                    model: opts.model.clone(),
-                    endpoint: opts.endpoint.clone(),
-                    permission_profile: opts.permission_profile,
-                    yes: opts.yes,
-                    resume: opts.resume,
-                    session_id: opts.session_id.clone(),
-                    lang: opts.lang.clone(),
-                },
-            );
-        }
-        return Err("no prompt provided on stdin or via --prompt".into());
-    };
+    if opts.prompt.is_some() {
+        return Err(
+            "direct prompts via --prompt/-p are not supported on the top-level CLI; run 'nola' to open the interactive TUI."
+                .into(),
+        );
+    }
 
-    execute_agent_turn(
-        &store, &suite, &db_path, &workspace, &home, &opts, &prompt, None,
+    if io::stdin().is_terminal() && !opts.json_mode {
+        return crate::tui::run_tui(
+            store,
+            suite,
+            &workspace,
+            TuiLaunchOptions {
+                db_path: db_path.clone(),
+                model: opts.model.clone(),
+                endpoint: opts.endpoint.clone(),
+                permission_profile: opts.permission_profile,
+                yes: opts.yes,
+                resume: opts.resume,
+                session_id: opts.session_id.clone(),
+                lang: opts.lang.clone(),
+            },
+        );
+    }
+
+    Err(
+        "interactive terminal required; direct stdin prompts are not supported. Run 'nola' in a TTY or 'nola web' to start the Web UI."
+            .into(),
     )
 }
 
@@ -612,24 +541,17 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
         let in_non_agent_subcmd = matches!(
             active_subcmd,
             Some(
-                "init"
-                    | "config"
+                "config"
                     | "model"
                     | "model-import-bridge"
                     | "model-siwc-bridge"
-                    | "mcp"
-                    | "skills"
-                    | "skill"
                     | "memory"
                     | "sessions"
-                    | "session"
                     | "plugin"
-                    | "plugins"
-                    | "modules"
                     | "update"
-                    | "wiki"
                     | "web"
                     | "server"
+                    | "daemon"
             )
         );
         let prev_takes_subcmd_value = opts.positional.last().is_some_and(|p| {
@@ -875,52 +797,6 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
     Ok(opts)
 }
 
-fn resolve_session_id_prefix(store: &Store, query: &str) -> Result<Option<String>, String> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if let Some(sess) = store
-        .get_session(trimmed)
-        .map_err(|e| format!("failed to look up session '{trimmed}': {e}"))?
-    {
-        return Ok(Some(sess.id));
-    }
-    let matches: Vec<String> = store
-        .list_sessions(200)
-        .map_err(|e| format!("failed to list sessions: {e}"))?
-        .into_iter()
-        .filter(|s| s.id.starts_with(trimmed))
-        .map(|s| s.id)
-        .collect();
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(Some(matches.into_iter().next().unwrap())),
-        n => Err(format!(
-            "session prefix '{trimmed}' is ambiguous ({n} matches); specify more characters"
-        )),
-    }
-}
-
-fn resolve_prompt(opts: &CliOptions) -> Result<Option<String>, String> {
-    if let Some(p) = &opts.prompt {
-        return Ok(Some(p.clone()));
-    }
-    if !opts.positional.is_empty() {
-        return Ok(Some(opts.positional.join(" ")));
-    }
-    if !io::stdin().is_terminal() {
-        let mut buf = String::new();
-        io::stdin()
-            .read_to_string(&mut buf)
-            .map_err(|e| format!("failed to read stdin: {e}"))?;
-        if !buf.trim().is_empty() {
-            return Ok(Some(buf));
-        }
-    }
-    Ok(None)
-}
-
 fn default_config_path() -> PathBuf {
     let home_dir = default_home_dir().join(".nola");
     let jsonc = home_dir.join("config.jsonc");
@@ -1040,6 +916,7 @@ fn handle_init_cmd(workspace: &Path, args: &[String]) -> Result<u8, String> {
 
 fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
+        Some("init") => handle_init_cmd(workspace, &args[1..]),
         Some("example") => {
             print!("{EXAMPLE_CONFIG_JSONC}");
             Ok(0)
@@ -1156,40 +1033,25 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String]) -> Result
             Ok(0)
         }
         Some(other) => Err(format!(
-            "unknown config subcommand '{other}' (expected check|apply|example|edit)"
+            "unknown config subcommand '{other}' (expected init|check|apply|example|edit)"
         )),
     }
 }
 
-const CLI_USAGE: &str = "Nola v2 (Lean 8-Crate Full-Capability Architecture)\n\n\
+const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
          Usage:\n  \
-           nola [options] [prompt]\n  \
-           nola run [--json] [--host-request-stdin] [--session <id>] [--continue] [--project <dir>] [-m <model>] [--endpoint <url>] [--reasoning-effort <lvl>] [--profile <name>] [--no-tools] [--output <file>] [--lang <locale>] [--debug] [--allow-dir <dir>] [--no-skills] [--github-skill <id>]\n  \
-           nola init [--force]\n  \
-           nola config [check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
-           nola model [list | connections | discover [conn] [--save] | configure ... | import <path> | probe [conn] | apply-config [path] | acquire <engine-status|setup-engine|remove-engine|hardware|recommend|confirm|remove>]\n  \
-           nola mcp [list | add <id> --transport <stdio|http|sse> ... | remove <id> | auth <id> [--status]]\n  \
-           nola skills [list | find <query> | install <owner/repo|url> | enable <name> | disable <name>]\n  \
-           nola memory [list | create [--title <t>] [--content <c>] [--summary <s>] [--kind <k>] [--scope <s>] [--tags <a,b>] [--id <id>] | revise <id> [flags] | delete <id>]\n  \
-           nola plugin [list | install <spec> | enable <id> | disable <id> | remove <id> | desktop-pages [id] | desktop-library | desktop-manage [<rt> <prof>] <action> [src] | pi | dsh]\n  \
-           nola sessions [list | show <id> | part <id> <seq> | sources <id> | delete <id> | backup <dest>]\n  \
-           nola goal [list | create <title> | status <id> | run <id> | pause <id> | cancel <id>]\n  \
-           nola room [list | send <room_id> <message> [--to <participant_id>]]\n  \
-           nola scheduler [list | tick]\n  \
-           nola update [check [manifest_url] | verify-feed --source <path> --feed <path> | download <absolute-directory> | download <url> <dest_dir> --sha256 <hex>]\n  \
-           nola wiki [workspace] [--json] [--output <file>]\n  \
-           nola modules <kind|skills>\n  \
+           nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
+           nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
+           nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
+           nola sessions [list | show <id> | delete <id> | backup <dest>]\n  \
+           nola update [check [manifest_url] | download <dest_dir>]\n  \
            nola version [--json]\n  \
-           nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json] | --connect-host --help\n  \
-           nola server [--socket <path>] [--parent-pid <pid>] | --host <addr> --port <port>\n  \
-           nola tui [--db <path>] [-m <model>] [--lang <locale>] [--permission-profile <profile>] [-y] [--resume]\n  \
-           nola resume [session-id|prefix] [--db <path>] [-m <model>] [--lang <locale>] [-y]";
+           nola help";
 
 fn print_help() { println!("{CLI_USAGE}"); }
 
 fn print_command_help(cmd: &str) {
-    let canonical = match cmd { "daemon" => "server", "session" => "sessions", "skill" => "skills", "plugins" => "plugin", other => other };
-    let prefix = format!("nola {canonical} ");
+    let prefix = format!("nola {cmd} ");
     if let Some(line) = CLI_USAGE.lines().map(str::trim).find(|s| s.starts_with(&prefix)) {
         println!("{line}");
     } else {
