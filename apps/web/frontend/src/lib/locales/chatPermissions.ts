@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n';
 
-const keys = ['title', 'noDetails', 'scope', 'inactive', 'ready', 'submitting', 'accepted', 'unknown', 'rejected', 'expired', 'invalid', 'deny', 'return', 'allowConversation', 'allowOnce', 'allowAlways', 'allowAlwaysPrefix', 'guidance', 'guidanceHint', 'saveGuidance', 'instructionLimit', 'retrySame', 'refresh', 'cautiousRequiresApproval', 'overwriteRequiresApproval', 'highRisk', 'reasonComputerControl', 'reasonDeleteFile', 'reasonOutsideWorkspace', 'reasonMutatingMcp', 'reasonNetworkTool', 'reasonDestructiveGit', 'reasonDangerousShell', 'reasonProtectedMetadata'] as const;
+const keys = ['title', 'noDetails', 'scope', 'inactive', 'ready', 'submitting', 'accepted', 'unknown', 'rejected', 'expired', 'invalid', 'deny', 'return', 'allowConversation', 'allowOnce', 'allowAlways', 'allowAlwaysPrefix', 'guidance', 'guidanceHint', 'saveGuidance', 'instructionLimit', 'retrySame', 'refresh', 'cautiousRequiresApproval', 'overwriteRequiresApproval', 'highRisk', 'reasonComputerControl', 'reasonDeleteFile', 'reasonOutsideWorkspace', 'reasonMutatingMcp', 'reasonNetworkTool', 'reasonDestructiveGit', 'reasonDangerousShell', 'reasonProtectedMetadata', 'reasonSandboxEscalation', 'reasonRequireEscalated', 'reasonSensitiveFile', 'reasonOutboundSend', 'reasonSwitchWorkspace'] as const;
 const translations: Record<Locale, string[]> = {
     'zh-Hans': [
         '工具权限确认', '缺少可安全显示的调用详情，暂不能批准。', '决定仅针对当前工具请求。最终权限和执行结果由 Core 确认。',
@@ -19,6 +19,11 @@ const translations: Record<Locale, string[]> = {
         '破坏性 Git 操作（{detail}）需要你的确认。',
         '潜在高风险终端命令（{detail}）需要你的确认。',
         '修改受保护的工作区元数据（{detail}）需要你的确认。',
+        '命令在工作区沙箱内执行失败（{detail}）。是否允许在沙箱外运行？',
+        '此命令请求在工作区沙箱外执行，需要你的确认。',
+        '访问敏感文件或凭据（{detail}）需要你的确认。',
+        '通过 {tool} 向外部发送内容需要你的确认。',
+        '切换当前工作区到 {path}（将授予此目录的读写权限）。',
     ],
     en: [
         'Tool permission', 'Safe call details are unavailable. Approval is disabled.', 'This decision applies to this tool request. Core confirms final authorization and execution.',
@@ -37,6 +42,11 @@ const translations: Record<Locale, string[]> = {
         'Destructive Git action ({detail}) requires approval.',
         'Potentially dangerous shell command ({detail}) requires approval.',
         'Modifying protected workspace metadata ({detail}) requires approval.',
+        'Command failed inside workspace sandbox ({detail}). Run outside sandbox?',
+        'This command requested execution outside the workspace sandbox.',
+        'Accessing sensitive file or secret ({detail}) requires your confirmation.',
+        'Sending data externally via {tool} requires your confirmation.',
+        'Switch active workspace to {path} (grants read/write access inside this directory).',
     ],
     de: [
         'Werkzeugberechtigung', 'Sicher anzeigbare Aufrufdetails fehlen. Genehmigung deaktiviert.', 'Die Entscheidung gilt für diese Werkzeuganfrage. Core bestätigt Berechtigung und Ausführung.',
@@ -55,6 +65,11 @@ const translations: Record<Locale, string[]> = {
         'Destruktive Git-Aktion ({detail}) erfordert eine Freigabe.',
         'Potenziell gefährlicher Shell-Befehl ({detail}) erfordert eine Freigabe.',
         'Ändern geschützter Arbeitsbereich-Metadaten ({detail}) erfordert eine Freigabe.',
+        'Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen ({detail}). Außerhalb der Sandbox ausführen?',
+        'Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox.',
+        'Der Zugriff auf sensible Dateien oder Zugangsdaten ({detail}) erfordert deine Bestätigung.',
+        'Das externe Senden über {tool} erfordert deine Bestätigung.',
+        'Aktiven Arbeitsbereich auf {path} umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis).',
     ],
     es: [
         'Permiso de herramienta', 'No hay detalles seguros de la llamada. Aprobación desactivada.', 'La decisión corresponde a esta solicitud. Core confirma la autorización y ejecución finales.',
@@ -73,6 +88,11 @@ const translations: Record<Locale, string[]> = {
         'La acción destructiva de Git ({detail}) requiere aprobación.',
         'Comando de shell potencialmente peligroso ({detail}) requiere aprobación.',
         'Modificar metadatos protegidos del espacio de trabajo ({detail}) requiere aprobación.',
+        'El comando falló dentro del entorno aislado del espacio de trabajo ({detail}). ¿Ejecutar fuera del entorno aislado?',
+        'Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo.',
+        'El acceso a un archivo sensible o credencial ({detail}) requiere tu confirmación.',
+        'El envío externo mediante {tool} requiere tu confirmación.',
+        'Cambiar el espacio de trabajo activo a {path} (otorga acceso de lectura/escritura en este directorio).',
     ],
     fr: [
         'Autorisation de l’outil', 'Les détails sûrs de l’appel sont indisponibles. Approbation désactivée.', 'Cette décision concerne cette demande. Core confirme l’autorisation et l’exécution finales.',
@@ -91,6 +111,11 @@ const translations: Record<Locale, string[]> = {
         'L’action Git destructive ({detail}) nécessite une approbation.',
         'Commande shell potentiellement dangereuse ({detail}) nécessite une approbation.',
         'La modification des métadonnées protégées ({detail}) nécessite une approbation.',
+        'La commande a échoué dans le bac à sable de l’espace de travail ({detail}). Exécuter hors du bac à sable ?',
+        'Cette commande a demandé une exécution hors du bac à sable de l’espace de travail.',
+        'L’accès à un fichier sensible ou à un identifiant ({detail}) nécessite votre confirmation.',
+        'L’envoi externe via {tool} nécessite votre confirmation.',
+        'Basculer l’espace de travail actif vers {path} (accorde l’accès en lecture/écriture à ce répertoire).',
     ],
     ja: [
         'ツールの権限確認', '安全に表示できる呼び出し詳細がありません。承認できません。', 'この判断は現在のツール要求に適用されます。最終的な権限と実行結果は Core が確認します。',
@@ -109,6 +134,11 @@ const translations: Record<Locale, string[]> = {
         '破壊的な Git 操作（{detail}）には承認が必要です。',
         '危険な可能性のあるシェルコマンド（{detail}）には承認が必要です。',
         '保護されたワークスペースメタデータ（{detail}）の変更には承認が必要です。',
+        'ワークスペースのサンドボックス内でコマンドが失敗しました（{detail}）。サンドボックス外で実行しますか？',
+        'このコマンドはワークスペースのサンドボックス外での実行を要求しています。',
+        '機密ファイルまたは認証情報（{detail}）へのアクセスには確認が必要です。',
+        '{tool} を使った外部への送信には確認が必要です。',
+        'アクティブなワークスペースを {path} に切り替えます（このディレクトリ内の読み書き権限を付与します）。',
     ],
     ru: [
         'Разрешение инструмента', 'Безопасные сведения о вызове недоступны. Одобрение отключено.', 'Решение относится к этому запросу. Core подтверждает итоговое разрешение и выполнение.',
@@ -127,6 +157,11 @@ const translations: Record<Locale, string[]> = {
         'Деструктивное действие Git ({detail}) требует подтверждения.',
         'Потенциально опасная команда ({detail}) требует подтверждения.',
         'Изменение защищённых метаданных ({detail}) требует подтверждения.',
+        'Команда завершилась ошибкой в песочнице рабочей области ({detail}). Запустить вне песочницы?',
+        'Эта команда запросила выполнение вне песочницы рабочей области.',
+        'Доступ к конфиденциальному файлу или учётным данным ({detail}) требует подтверждения.',
+        'Отправка данных вовне через {tool} требует подтверждения.',
+        'Переключить активную рабочую область на {path} (предоставляет права чтения и записи в этой папке).',
     ],
     'zh-Hant': [
         '工具權限確認', '缺少可安全顯示的呼叫詳情，目前無法核准。', '此決定僅適用於目前的工具請求。最終授權與執行結果由 Core 確認。',
@@ -145,6 +180,11 @@ const translations: Record<Locale, string[]> = {
         '破壞性 Git 操作（{detail}）需要你的確認。',
         '潛在高風險終端命令（{detail}）需要你的確認。',
         '修改受保護的工作區中繼資料（{detail}）需要你的確認。',
+        '命令在工作區沙箱內執行失敗（{detail}）。是否允許在沙箱外執行？',
+        '此命令請求在工作區沙箱外執行，需要你的確認。',
+        '存取敏感檔案或憑證（{detail}）需要你的確認。',
+        '透過 {tool} 向外部傳送內容需要你的確認。',
+        '切換目前工作區至 {path}（將授予此目錄的讀寫權限）。',
     ],
     ko: [
         '도구 권한', '안전하게 표시할 수 있는 호출 세부 정보가 없어 승인할 수 없습니다.', '이 결정은 현재 도구 요청에 적용됩니다. 최종 권한 승인 및 실행은 Core가 확인합니다.',
@@ -163,6 +203,11 @@ const translations: Record<Locale, string[]> = {
         '파괴적인 Git 작업({detail})에는 승인이 필요합니다.',
         '잠재적으로 위험한 셸 명령({detail})에는 승인이 필요합니다.',
         '보호된 작업 공간 메타데이터({detail}) 수정에는 승인이 필요합니다.',
+        '작업 공간 샌드박스 내에서 명령 실행에 실패했습니다({detail}). 샌드박스 밖에서 실행할까요?',
+        '이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다.',
+        '민감한 파일 또는 자격 증명({detail})에 접근하려면 확인이 필요합니다.',
+        '{tool}을(를) 통해 외부로 전송하려면 확인이 필요합니다.',
+        '활성 작업 공간을 {path}(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여).',
     ],
 };
 export const chatPermissionMessages: Record<Locale, Record<string, string>> = Object.fromEntries(

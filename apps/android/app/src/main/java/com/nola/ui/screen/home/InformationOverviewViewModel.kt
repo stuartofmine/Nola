@@ -24,6 +24,7 @@ internal data class InformationOverviewState(
     val attentionSourceCount: Int = 0,
     val lastUpdatedAtMs: Long? = null,
     val loaded: Boolean = false,
+    val error: String? = null,
 ) {
     val totalCount: Int get() = knowledgeCount + memoryCount + dataSourceCount
 }
@@ -42,29 +43,37 @@ internal class InformationOverviewViewModel @Inject constructor(
         refreshJob?.cancel()
         val generation = refreshGeneration.incrementAndGet()
         refreshJob = viewModelScope.launch {
-            val snapshot = withContext(Dispatchers.IO) {
-                val knowledgeConvs = runCatching {
-                    conversations.getAllConversations()
+            val snapshot = try {
+                withContext(Dispatchers.IO) {
+                    val knowledgeConvs = conversations.getAllConversations()
                         .filter { it.agentRoomOwner == null && it.hasKnowledgeContent() }
-                }.getOrDefault(emptyList())
-                val memories = runCatching { runtime.listMemories(limit = 1000) }.getOrDefault(emptyList())
-                val sources = runCatching { runtime.listDataSources() }.getOrDefault(emptyList())
-                val attentionCount = sources.count {
-                    !it.lastError.isNullOrBlank() || (it.enabled && it.lastSuccessfulReadAt == null)
-                }
+                    val memories = runtime.listMemories(limit = 1000)
+                    val sources = runtime.listDataSources()
+                    val attentionCount = sources.count {
+                        !it.lastError.isNullOrBlank() || (it.enabled && it.lastSuccessfulReadAt == null)
+                    }
 
-                val candidates = buildList<Long> {
-                    knowledgeConvs.maxOfOrNull { it.lastActiveAt }?.let { add(it) }
-                    memories.maxOfOrNull { it.createdAt }?.let { add(it) }
-                    sources.mapNotNull { it.lastSuccessfulReadAt }.maxOrNull()?.let { add(it) }
+                    val candidates = buildList<Long> {
+                        knowledgeConvs.maxOfOrNull { it.lastActiveAt }?.let { add(it) }
+                        memories.maxOfOrNull { it.createdAt }?.let { add(it) }
+                        sources.mapNotNull { it.lastSuccessfulReadAt }.maxOrNull()?.let { add(it) }
+                    }
+                    InformationOverviewState(
+                        knowledgeCount = knowledgeConvs.size,
+                        memoryCount = memories.size,
+                        dataSourceCount = sources.size,
+                        attentionSourceCount = attentionCount,
+                        lastUpdatedAtMs = candidates.maxOrNull(),
+                        loaded = true,
+                        error = null,
+                    )
                 }
-                InformationOverviewState(
-                    knowledgeCount = knowledgeConvs.size,
-                    memoryCount = memories.size,
-                    dataSourceCount = sources.size,
-                    attentionSourceCount = attentionCount,
-                    lastUpdatedAtMs = candidates.maxOrNull(),
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _state.value.copy(
                     loaded = true,
+                    error = failure.localizedMessage ?: failure.message ?: failure::class.java.simpleName,
                 )
             }
             if (isActive && refreshGeneration.get() == generation) {

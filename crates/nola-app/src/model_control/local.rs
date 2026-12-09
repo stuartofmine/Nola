@@ -41,14 +41,6 @@ pub fn managed_local_models_dir() -> PathBuf {
     default_home_dir().join(".nola/models")
 }
 
-#[cfg(test)]
-pub(crate) fn confined_local_model_dest_path(
-    requested_dest: Option<&str>,
-    fallback_name: &str,
-) -> PathBuf {
-    confined_local_model_dest_path_scoped(requested_dest, None, None, fallback_name)
-}
-
 pub fn confined_local_model_dest_path_scoped(
     requested_dest: Option<&str>,
     source: Option<&str>,

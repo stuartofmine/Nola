@@ -1476,4 +1476,9 @@
     <string name="execution_stage_searching_header">Поиск</string>
     <string name="execution_stage_git_header">Git</string>
     <string name="execution_stage_compacting_header">Сжатие контекста</string>
+    <string name="policy_reason_sandbox_escalation">Команда завершилась ошибкой в песочнице рабочей области (%1$s). Запустить вне песочницы?</string>
+    <string name="policy_reason_require_escalated">Эта команда запросила выполнение вне песочницы рабочей области.</string>
+    <string name="policy_reason_sensitive_file">Доступ к конфиденциальному файлу или учётным данным (%1$s) требует подтверждения.</string>
+    <string name="policy_reason_outbound_send">Отправка данных вовне через %1$s требует подтверждения.</string>
+    <string name="policy_reason_switch_workspace">Переключить активную рабочую область на %1$s (предоставляет права чтения и записи в этой папке).</string>
 </resources>

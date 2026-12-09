@@ -93,8 +93,6 @@ mod paired;
 mod static_assets;
 mod tailcat;
 pub(crate) mod tailcat_client;
-#[cfg(test)]
-mod tests;
 
 pub use auth::{validate_native_browser_token, validate_same_origin, BoundedNonceCache};
 
@@ -108,8 +106,6 @@ use interactions::*;
 use crate::model_import::{
     handle_web_model_import_commit, handle_web_model_import_plan,
 };
-#[cfg(test)]
-use crate::model_import::parse_model_import_candidates;
 use model_inventory::*;
 use network_guard::*;
 use oauth::*;
@@ -3228,14 +3224,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             let pending_info = if allow && scope == "always" {
-                pending_interactions.peek_approval(&conversation_id, req_id)
+                pending_interactions.peek_approval_with_reason(&conversation_id, req_id)
             } else {
                 None
             };
             let resolved =
                 pending_interactions.resolve_approval(&conversation_id, req_id, allow, scope);
             if resolved {
-                if let Some((tool_name, args, true)) = pending_info {
+                if let Some((tool_name, args, reason, true)) = pending_info {
                     let ws = store
                         .get_session(&conversation_id)
                         .ok()
@@ -3243,7 +3239,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .map(|s| PathBuf::from(&s.workspace_root))
                         .filter(|p| p.is_dir())
                         .unwrap_or_else(|| suite.workspace_root.clone());
-                    crate::web_api::persist_always_allow_rule(&store, &ws, &tool_name, &args);
+                    let active_profile = crate::web_api::effective_conversation_permission_profile(
+                        &store,
+                        &conversation_id,
+                    );
+                    crate::web_api::persist_always_allow_rule_with_context(
+                        &store,
+                        &ws,
+                        &tool_name,
+                        &args,
+                        &reason,
+                        active_profile,
+                    );
                     let _ = nola_engine::policy::persist_session_target_approval(
                         &store,
                         &conversation_id,

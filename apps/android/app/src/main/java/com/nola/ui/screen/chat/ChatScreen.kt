@@ -109,6 +109,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Cloud
@@ -1053,7 +1055,7 @@ internal fun ChatScreen(
                     hostComputerUseStatus = state.hostComputerUseStatus,
                     hostNativeBrowserStatus = state.hostNativeBrowserStatus,
                     draftParameters = state.currentParameters,
-                    reasoningEfforts = remember(state.currentModel) { state.currentModel?.let(viewModel::reasoningEfforts).orEmpty() },
+                    reasoningEfforts = state.availableReasoningEfforts,
                     conversationId = state.conversationId,
                     generationOverride = state.generationOverride,
                     onAgentModeChange = { viewModel.setAgentMode(it) },
@@ -1903,7 +1905,7 @@ internal fun ChatScreen(
                     .align(Alignment.CenterHorizontally),
                 placeholderText = hostPlaceholder,
                 topToolbar = {
-                    val efforts = remember(state.currentModel) { state.currentModel?.let(viewModel::reasoningEfforts).orEmpty() }
+                    val efforts = state.availableReasoningEfforts
                     val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
                     var showRuntimeSheet by remember { mutableStateOf(false) }
                     var selectedExternalModelId by remember(state.currentExecutionBackend) { mutableStateOf("") }
@@ -3965,51 +3967,146 @@ fun ChatEmptyState(
             )
             if (hasModels) {
                 Spacer(Modifier.height(24.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    suggestions.take(3).forEach { (title, prompt) ->
-                        Surface(
-                            onClick = { onSuggestion(prompt) },
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, NolaColors.glassBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
+                val suggestionIcons = listOf(
+                    Icons.Filled.Build,
+                    Icons.Filled.Description,
+                    Icons.Filled.AutoAwesome,
+                )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val useThreeColumns = maxWidth >= 520.dp
+                    val visibleSuggestions = suggestions.take(3)
+                    if (useThreeColumns) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                            visibleSuggestions.forEachIndexed { idx, (title, prompt) ->
+                                val icon = suggestionIcons[idx % suggestionIcons.size]
+                                Surface(
+                                    onClick = { onSuggestion(prompt) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, NolaColors.glassBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 112.dp),
                                 ) {
-                                    Text(
-                                        title,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        prompt,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f),
+                                                border = BorderStroke(0.75.dp, NolaColors.hairlineBorder),
+                                                modifier = Modifier.size(30.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(15.dp),
+                                                        tint = MaterialTheme.colorScheme.onSurface,
+                                                    )
+                                                }
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.NorthEast,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(13.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                title,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                prompt,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
-                                Icon(
-                                    painterResource(R.drawable.nola_arrow),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            visibleSuggestions.forEachIndexed { idx, (title, prompt) ->
+                                val icon = suggestionIcons[idx % suggestionIcons.size]
+                                Surface(
+                                    onClick = { onSuggestion(prompt) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, NolaColors.glassBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 60.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f),
+                                            border = BorderStroke(0.75.dp, NolaColors.hairlineBorder),
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                title,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                prompt,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.NorthEast,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

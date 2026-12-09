@@ -2593,3 +2593,14 @@
 "chat.execution.stage.compacting.group" = "上下文壓縮";
 "chat.execution.stage.compacting.completed_count" = "壓縮 %d 次";
 "chat.execution.stage.drafting.active" = "正在撰寫回覆…";
+"policy.reason.sandbox_escalation" = "命令在工作區沙箱內執行失敗（%@）。是否允許在沙箱外執行？";
+"policy.reason.require_escalated" = "此命令請求在工作區沙箱外執行，需要你的確認。";
+"policy.reason.sensitive_file" = "存取敏感檔案或憑證（%@）需要你的確認。";
+"policy.reason.outbound_send" = "透過 %@ 向外部傳送內容需要你的確認。";
+"policy.reason.switch_workspace" = "切換目前工作區至 %@（將授予此目錄的讀寫權限）。";
+"settings.permissions.fallback_notice" = "目前顯示本機預設設定，Nola Core 就緒後變更將自動同步。";
+"settings.permissions.trust_tiers.detail" = "控制每個模型連線或外部代理允許接收的本機上下文範圍。";
+"settings.permissions.data_sources.empty" = "尚未設定資料來源。新資料來源預設僅限本機使用。";
+"chat.suggest.schedule.title" = "規劃並執行";
+"chat.suggest.signals.title" = "梳理近期動態";
+"chat.suggest.document.title" = "處理文件內容";

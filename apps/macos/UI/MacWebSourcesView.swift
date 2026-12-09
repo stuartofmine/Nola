@@ -155,12 +155,15 @@ struct MacWebSourcesView: View {
     }
 
     private var webSourcesList: some View {
-        List(selection: $selectedID) {
-            ForEach(store.sources) { source in
-                webSourceListRow(source)
+        ScrollView {
+            LazyVStack(spacing: 4) {
+                ForEach(store.sources) { source in
+                    webSourceListRow(source)
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
-        .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
     }
 
@@ -190,8 +193,22 @@ struct MacWebSourcesView: View {
 
     private func webSourceListRow(_ source: MacWebSource) -> some View {
         let isRefreshing = store.refreshingIDs.contains(source.id)
+        let isSelected = selectedID == source.id
         return MacWebSourceRow(source: source, isRefreshing: isRefreshing, setEnabled: { store.setEnabled($0, for: source) })
-            .tag(source.id)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
+                    .fill(isSelected ? MacDesignColor.subtleFill : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
+                    .strokeBorder(isSelected ? MacDesignColor.borderSubtle : Color.clear, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+            .onTapGesture {
+                selectedID = source.id
+            }
             .contextMenu {
                 Button {
                     Task { await store.refresh(source) }

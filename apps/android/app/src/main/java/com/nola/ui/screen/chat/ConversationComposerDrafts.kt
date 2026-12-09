@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 
 /** Each async importer closes over its own draft, never the selected screen. */
 private class PersistedDraftState<T>(initial: T, private val changed: () -> Unit) : MutableState<T> {
@@ -72,7 +73,10 @@ internal class ConversationComposerDraft(
     val persistenceStatus = mutableStateOf(PersistenceStatus.Ready)
 }
 
-internal class ConversationComposerDrafts(private val repository: ConversationDraftRepository? = null) {
+internal class ConversationComposerDrafts(
+    private val repository: ConversationDraftRepository? = null,
+    private val saveDebounceMs: Long = 300L,
+) {
     data class ReadOwner(val key: String, val selectionGeneration: Long)
     data class SubmissionCapture internal constructor(val owner: String, internal val draft: ConversationComposerDraft?,
         internal val editRevision: Long, internal val save: Deferred<ConversationDraftRepository.SubmissionRevision>?,
@@ -87,6 +91,8 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
     private val retired = mutableSetOf<String>()
     private val loads = mutableMapOf<String, Job>()
     private val pendingSaves = mutableSetOf<Job>()
+    private val debounceJobs = mutableMapOf<String, Job>()
+    private val dirtySnapshots = mutableMapOf<String, Pair<ConversationComposerDraft, ConversationDraftRepository.Snapshot>>()
     private var ownerRotation: Job? = null
     private val editRevisions = mutableMapOf<String, Long>()
     private val lastSaves = mutableMapOf<String, Deferred<ConversationDraftRepository.SubmissionRevision>>()
@@ -110,6 +116,7 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
         } finally { initializing.value = false }
     }
     fun close() {
+        flushPendingDebounces()
         for ((owner, job) in loads) {
             val draft = drafts[owner]
             val edited = draft?.textEdited == true ||
@@ -136,7 +143,52 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
         loads[key(id)]?.join()
         return draft
     }
+    fun flushPendingDebounces() {
+        val owners = dirtySnapshots.keys.toList()
+        owners.forEach { flushOwnerNow(it) }
+    }
+
+    private fun flushOwnerNow(owner: String) {
+        debounceJobs.remove(owner)?.cancel()
+        val pendingEntry = dirtySnapshots.remove(owner) ?: return
+        val (draft, snapshot) = pendingEntry
+        if (repository == null || owner in retired || drafts[owner] !== draft) return
+        commitSaveNow(owner, draft, snapshot)
+    }
+
+    private fun commitSaveNow(
+        owner: String,
+        draft: ConversationComposerDraft,
+        snapshot: ConversationDraftRepository.Snapshot,
+    ): Deferred<ConversationDraftRepository.SubmissionRevision> {
+        val repo = checkNotNull(repository)
+        val save = saves.async {
+            try {
+                val revision = repo.conditionalSave(owner, snapshot)
+                if (owner !in retired && drafts[owner] === draft) {
+                    draft.persistenceStatus.value = ConversationComposerDraft.PersistenceStatus.Ready
+                    draft.persistenceError.value = null
+                }
+                revision
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (owner !in retired && drafts[owner] === draft) {
+                    draft.persistenceError.value = error.localizedMessage
+                    draft.persistenceStatus.value = if (error is ConversationDraftRepository.Conflict)
+                        ConversationComposerDraft.PersistenceStatus.Conflict else ConversationComposerDraft.PersistenceStatus.Error
+                }
+                throw error
+            }
+        }
+        lastSaves[owner] = save
+        pendingSaves.add(save)
+        save.invokeOnCompletion { pendingSaves.remove(save) }
+        return save
+    }
+
     suspend fun flush() {
+        flushPendingDebounces()
         ownerRotation?.join()
         loads.values.toList().forEach { it.join() }
         pendingSaves.toList().forEach { it.join() }
@@ -163,6 +215,7 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
         it.text.value.isNotEmpty() || it.attachments.value.isNotEmpty() || it.configuration.value?.userConfigured == true
     }
     fun captureSubmission(owner: String): SubmissionCapture = storageOwner(owner).let { storage ->
+        flushOwnerNow(storage)
         SubmissionCapture(storage, drafts[storage], editRevisions[storage] ?: 0, lastSaves[storage], loadedRevisions[storage])
     }
     suspend fun prepareSubmission(capture: SubmissionCapture): SubmissionTicket {
@@ -212,28 +265,18 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
                 if (draft.loading.value) return@ConversationComposerDraft
                 val snapshot = ConversationDraftRepository.Snapshot(draft.text.value, draft.attachments.value,
                     mentions = draft.mentions, configuration = draft.configuration.value.takeIf { owner.startsWith("draft:") })
-                val save = saves.async {
-                    try {
-                        val revision = repository.conditionalSave(owner, snapshot)
-                        if (owner !in retired && drafts[owner] === draft) {
-                            draft.persistenceStatus.value = ConversationComposerDraft.PersistenceStatus.Ready
-                            draft.persistenceError.value = null
-                        }
-                        revision
-                    }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (error: Exception) {
-                        if (owner !in retired && drafts[owner] === draft) {
-                            draft.persistenceError.value = error.localizedMessage
-                            draft.persistenceStatus.value = if (error is ConversationDraftRepository.Conflict)
-                                ConversationComposerDraft.PersistenceStatus.Conflict else ConversationComposerDraft.PersistenceStatus.Error
-                        }
-                        throw error
+                if (saveDebounceMs <= 0L) {
+                    debounceJobs.remove(owner)?.cancel()
+                    dirtySnapshots.remove(owner)
+                    commitSaveNow(owner, draft, snapshot)
+                } else {
+                    dirtySnapshots[owner] = draft to snapshot
+                    debounceJobs.remove(owner)?.cancel()
+                    debounceJobs[owner] = saves.launch {
+                        delay(saveDebounceMs)
+                        flushOwnerNow(owner)
                     }
                 }
-                lastSaves[owner] = save
-                pendingSaves.add(save)
-                save.invokeOnCompletion { pendingSaves.remove(save) }
             }
         }
         draft.loading.value = repository != null
@@ -297,6 +340,8 @@ internal class ConversationComposerDrafts(private val repository: ConversationDr
     suspend fun remove(id: String) {
         val owner = key(id)
         retired += owner
+        debounceJobs.remove(owner)?.cancel()
+        dirtySnapshots.remove(owner)
         loads.remove(owner)?.cancel()
         drafts.remove(owner)
         if (pickerOwner == owner) pickerOwner = null

@@ -158,7 +158,10 @@
     <aside class="settings-sidebar" hidden={showMobileOverview}>
         <div role="tablist" aria-label={t($locale, 'settings.sections')} aria-orientation={narrow ? 'horizontal' : 'vertical'}>
             {#each categories as category}
-                <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>{t($locale, `settings.category.${category}`)}</button>
+                <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
+                    <PrototypeIcon name={category === 'general' ? 'settings' : category === 'providers' ? 'models' : category === 'assistant' ? 'person' : category === 'permissions' ? 'overview' : category === 'connections' ? 'folder' : 'review'} size={15} />
+                    <span>{t($locale, `settings.category.${category}`)}</span>
+                </button>
             {/each}
         </div>
     </aside>
@@ -268,11 +271,10 @@
     .settings-layout.overview{display:block}
     .settings-sidebar[hidden]{display:none}
     .settings-layout{display:grid;grid-template-columns:180px minmax(0,1fr);gap:32px;align-items:start}
-    .settings-sidebar{position:sticky;top:20px;min-width:0}.settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:6px}
-    .settings-sidebar button{border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:999px}
+    .settings-sidebar{position:sticky;top:20px;min-width:0}.settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:3px}
+    .settings-sidebar button{display:flex;align-items:center;gap:9px;border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:10px;min-height:36px;text-align:start;white-space:normal;overflow-wrap:anywhere;padding:7px 12px;font-size:13.5px;font-weight:500}
     .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border-color:transparent;color:var(--content)}
-    .settings-sidebar button{min-height:var(--control-hit-size);text-align:start;white-space:normal;overflow-wrap:anywhere;padding:10px 14px}
-    .settings-sidebar button[aria-selected=true]{background:var(--glass-pill-bg);color:var(--content);border-color:var(--glass-pill-border);box-shadow:var(--glass-pill-shadow);font-weight:600;border-radius:999px}
+    .settings-sidebar button[aria-selected=true]{background:var(--accent-subtle);color:var(--content);border-color:transparent;box-shadow:none;font-weight:600;border-radius:10px}
     .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:24px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }

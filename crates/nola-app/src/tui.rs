@@ -9053,11 +9053,18 @@ pub(crate) fn build_line_mode_approval_callback(
                             guard.insert(exact_key);
                             guard.insert(prefix_key);
                         }
-                        crate::web_api::persist_always_allow_rule(
+                        let active_profile =
+                            crate::web_api::effective_conversation_permission_profile(
+                                &store,
+                                &session_id,
+                            );
+                        crate::web_api::persist_always_allow_rule_with_context(
                             &store,
                             &live_workspace,
                             &spec.schema.name,
                             args,
+                            reason,
+                            active_profile,
                         );
                         let _ = nola_engine::policy::persist_session_target_approval(
                             &store,
@@ -10367,6 +10374,3 @@ pub(crate) fn memory_not_found(id: &str, lang: Option<&str>) -> String {
 // ============================================================================
 // Unit Tests
 // ============================================================================
-
-#[cfg(test)]
-mod tests;

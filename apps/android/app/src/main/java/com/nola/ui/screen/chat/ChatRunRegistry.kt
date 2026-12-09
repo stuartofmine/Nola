@@ -69,7 +69,7 @@ internal class ChatRunSession(
     var loadingPresentation = false
     fun retainsLoadedPresentation(): Boolean {
         val snapshot = state.value
-        if (loadingPresentation || runtime.hasOutstandingGeneration() || snapshot.permissionSaving) return true
+        if (loadingPresentation || runtime.hasOutstandingGeneration() || directHistoryJob?.isActive == true || snapshot.permissionSaving) return true
         // The first frame restored from disk may still show an old in-progress
         // message. Rehydrate it unless an observer will deliver its next state.
         if (observer.isObserving) return snapshot.processingState.blocksInput
@@ -77,6 +77,7 @@ internal class ChatRunSession(
     }
     fun dispose() {
         retired = true
+        directHistoryJob?.cancel()
         val hasGeneration = runtime.hasOutstandingGeneration()
         runtime.cancelGeneration()
         if (!hasGeneration) ChatDeviceExecutionLease.release(this)
@@ -148,12 +149,13 @@ internal class ChatRunRegistry(
         evictIdleSessions(protectedKey = key)
         return session
     }
-    private fun isIdleForEviction(key: String, session: ChatRunSession, protectedKey: String?): Boolean {
+    internal fun isIdleForEviction(key: String, session: ChatRunSession, protectedKey: String?): Boolean {
         if (key == protectedKey || key == activeKey || session === execution.get()) return false
         if (session.retired) return true
         val snapshot = session.state.value
         return !snapshot.processingState.blocksInput &&
             !session.runtime.hasOutstandingGeneration() &&
+            session.directHistoryJob?.isActive != true &&
             !snapshot.permissionSaving &&
             snapshot.agentPermissionRequest == null &&
             !session.loadingPresentation &&

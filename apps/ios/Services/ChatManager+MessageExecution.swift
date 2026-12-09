@@ -426,6 +426,7 @@ extension ChatManager {
                         decoding: JSONEncoder().encode(canonicalUserMessageMeta),
                         as: UTF8.self
                     )) : nil,
+                    attachments: attachments,
                     inputOrigin: inputOrigin,
                     expectedConfigurationRevision: submittedConfigurationRevision,
                     expectedParentMessageID: submittedParentMessageID,
@@ -904,55 +905,65 @@ extension ChatManager {
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                         case .v2StreamReset:
                             accumulated = ""
-                            currentResponse = ""
-                            thinking = ""
-                            self.thinkingFinished = false
                             webAgentThinkingOpen = false
+                            if currentConversationId == generationConversationId {
+                                currentResponse = ""
+                                thinking = ""
+                                self.thinkingFinished = false
+                            }
                         case .v2TextDelta(let delta):
                             if webAgentThinkingOpen {
                                 webAgentThinkingOpen = false
                             }
                             if !delta.isEmpty {
-                                self.retrievalInProgress = false
-                                self.thinkingFinished = true
                                 accumulated += delta
-                                if streamOutputEnabled {
-                                    currentResponse += delta
-                                }
                                 chunkIdx += 1
-                                self.processingState = .streaming(progress: min(0.99, Double(chunkIdx) * 0.04))
+                                if currentConversationId == generationConversationId {
+                                    self.retrievalInProgress = false
+                                    self.thinkingFinished = true
+                                    if streamOutputEnabled {
+                                        currentResponse += delta
+                                    }
+                                    self.processingState = .streaming(progress: min(0.99, Double(chunkIdx) * 0.04))
+                                }
                             }
                         case .v2ReasoningDelta(let delta):
                             if !delta.isEmpty {
-                                self.retrievalInProgress = false
-                                self.thinkingFinished = false
-                                if thinkingEnabled {
-                                    thinking += delta
+                                if currentConversationId == generationConversationId {
+                                    self.retrievalInProgress = false
+                                    self.thinkingFinished = false
+                                    if thinkingEnabled {
+                                        thinking += delta
+                                    }
+                                    self.processingState = .streaming(progress: min(0.98, max(0.05, Double(chunkIdx) * 0.04)))
                                 }
-                                self.processingState = .streaming(progress: min(0.98, max(0.05, Double(chunkIdx) * 0.04)))
                             }
                         case .v2ToolStarted(let callID, let name):
                             let id = callID.isEmpty ? UUID().uuidString : callID
-                            upsertHostToolEvent(HostAgentToolEvent(
-                                id: id,
-                                name: name,
-                                status: .running,
-                                display: name
-                            ))
-                            applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                            self.retrievalInProgress = false
-                            self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
+                            if currentConversationId == generationConversationId {
+                                upsertHostToolEvent(HostAgentToolEvent(
+                                    id: id,
+                                    name: name,
+                                    status: .running,
+                                    display: name
+                                ))
+                                applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
+                                self.retrievalInProgress = false
+                                self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
+                            }
                         case .v2ToolFinished(let callID, let name, let isError, let summary):
                             let id = callID.isEmpty ? UUID().uuidString : callID
-                            upsertHostToolEvent(HostAgentToolEvent(
-                                id: id,
-                                name: name,
-                                status: isError ? .failed : .succeeded,
-                                display: summary.isEmpty ? name : summary,
-                                text: summary
-                            ))
-                            applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
-                            self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
+                            if currentConversationId == generationConversationId {
+                                upsertHostToolEvent(HostAgentToolEvent(
+                                    id: id,
+                                    name: name,
+                                    status: isError ? .failed : .succeeded,
+                                    display: summary.isEmpty ? name : summary,
+                                    text: summary
+                                ))
+                                applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
+                                self.processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
+                            }
                         case .v2Compacted(let summary):
                             v2CompactionSummary = summary.isEmpty ? "Context compacted" : summary
                             applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
@@ -1205,10 +1216,13 @@ extension ChatManager {
                 remoteObservationUnresolved = false
                 remoteSubmissionPending = false
                 processingState = .completed
-            } else if (effectiveLLMClient as? ModelService)?.currentProvider() is WebAgentProvider {
+            } else if error is CancellationError {
+                remoteObservationUnresolved = false
+                self.processingState = .completed
+            } else {
                 remoteObservationUnresolved = false
                 self.processingState = .error(error.localizedDescription)
-            } else { self.processingState = .completed }
+            }
 
             // Enhanced error logging with type information
             var errorMeta: [String: String] = ["error": error.localizedDescription]
@@ -1286,6 +1300,9 @@ extension ChatManager {
         conversationId: UUID?,
         preparedModel: IOSPreparedRunModel,
         turnIdentity: IOSCanonicalAgentTurnIdentity?,
+        userContentJSON: String?,
+        attachments: [ModelInput.Attachment],
+        contextComponents: [AgentCoreContextComponent],
         promptComposition: AgentCorePromptComposition?,
         owningGeneration: UInt64
     ) async throws -> String {
@@ -1305,6 +1322,11 @@ extension ChatManager {
         let profileWire = permissionMode == .allowAll ? "allow_all" : "cautious"
 
         let systemPrompt = promptComposition?.rendered ?? PromptTemplates.agentIdentity
+        let mediaPayloads = IOSCoreAgentTurnRunner.buildMediaPayloads(
+            attachments: attachments,
+            userContentJSON: userContentJSON
+        )
+        let systemBlocks = IOSCoreAgentTurnRunner.buildSystemBlocks(from: contextComponents)
         let route = IOSCoreAgentTurnRunner.buildRoutePayload(
             preparedModel: preparedModel,
             enableThinking: self.showThinking
@@ -1542,6 +1564,8 @@ extension ChatManager {
                 assistantMessageID: canonicalIdentity.assistantMessageID,
                 prompt: input,
                 systemPrompt: systemPrompt,
+                media: mediaPayloads,
+                systemBlocks: systemBlocks,
                 route: route,
                 deviceTools: deviceTools,
                 permissionProfile: profileWire,
@@ -1605,6 +1629,7 @@ extension ChatManager {
         turnIdentity: IOSCanonicalAgentTurnIdentity?,
         persistedUserText: String,
         userContentJSON: String?,
+        attachments: [ModelInput.Attachment] = [],
         inputOrigin: AgentCoreInputOrigin,
         expectedConfigurationRevision: Int64? = nil,
         expectedParentMessageID: String? = nil,
@@ -1629,6 +1654,9 @@ extension ChatManager {
                 conversationId: conversationId,
                 preparedModel: preparedModel,
                 turnIdentity: turnIdentity,
+                userContentJSON: userContentJSON,
+                attachments: attachments,
+                contextComponents: contextComponents,
                 promptComposition: promptComposition,
                 owningGeneration: owningGeneration
             )

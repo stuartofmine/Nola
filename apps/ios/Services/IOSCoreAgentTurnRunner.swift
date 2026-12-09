@@ -153,6 +153,106 @@ nonisolated enum IOSCoreAgentTurnRunner {
             }
         }
     }
+    /// Build Rust Core `media` attachment payloads from explicit `ModelInput.Attachment` items
+    /// and any attachment entries embedded inside `userContentJSON`.
+    static func buildMediaPayloads(
+        attachments: [ModelInput.Attachment],
+        userContentJSON: String?
+    ) -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        var seenKeys = Set<String>()
+
+        func appendMedia(base64: String, mimeType: String, filename: String) {
+            let trimmedBase64 = base64.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedBase64.isEmpty else { return }
+            let trimmedMime = mimeType.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedMime = trimmedMime.isEmpty ? "image/jpeg" : trimmedMime
+            let trimmedName = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedName = trimmedName.isEmpty ? "attachment_\(result.count)" : trimmedName
+            let dedupeKey = "\(resolvedName)|\(resolvedMime)|\(trimmedBase64.prefix(64))|\(trimmedBase64.count)"
+            guard seenKeys.insert(dedupeKey).inserted else { return }
+            result.append([
+                "bytes_base64": trimmedBase64,
+                "mime_type": resolvedMime,
+                "filename": resolvedName,
+            ])
+        }
+
+        for attachment in attachments {
+            appendMedia(
+                base64: attachment.base64Data,
+                mimeType: attachment.mimeType,
+                filename: attachment.name
+            )
+        }
+
+        if let rawJSON = userContentJSON?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawJSON.isEmpty,
+           let data = rawJSON.data(using: .utf8),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let candidateKeys = ["media", "attachments", "nola.attachments", "attachmentsJSON"]
+            for key in candidateKeys {
+                let items: [[String: Any]]?
+                if let array = root[key] as? [[String: Any]] {
+                    items = array
+                } else if let jsonString = root[key] as? String,
+                          let nestedData = jsonString.data(using: .utf8),
+                          let nestedArray = try? JSONSerialization.jsonObject(with: nestedData) as? [[String: Any]] {
+                    items = nestedArray
+                } else {
+                    items = nil
+                }
+                guard let items else { continue }
+                for (idx, item) in items.enumerated() {
+                    let b64 = (item["bytes_base64"] as? String)
+                        ?? (item["base64Data"] as? String)
+                        ?? (item["base64"] as? String)
+                        ?? (item["data"] as? String)
+                        ?? ""
+                    let mime = (item["mime_type"] as? String)
+                        ?? (item["mimeType"] as? String)
+                        ?? "image/jpeg"
+                    let name = (item["filename"] as? String)
+                        ?? (item["name"] as? String)
+                        ?? "attachment_\(idx)"
+                    appendMedia(base64: b64, mimeType: mime, filename: name)
+                }
+            }
+        }
+
+        return result
+    }
+
+    /// Convert `AgentCoreContextComponent` entries into Rust Core `system_blocks` payloads.
+    static func buildSystemBlocks(from contextComponents: [AgentCoreContextComponent]) -> [[String: Any]] {
+        let encoder = JSONEncoder()
+        var blocks: [[String: Any]] = []
+        blocks.reserveCapacity(contextComponents.count)
+        for (idx, component) in contextComponents.enumerated() {
+            let text: String
+            switch component.content {
+            case .string(let raw):
+                text = raw
+            default:
+                guard let encoded = try? encoder.encode(component.content),
+                      let string = String(data: encoded, encoding: .utf8) else {
+                    continue
+                }
+                text = string
+            }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            let trimmedID = component.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedID = trimmedID.isEmpty ? "context_\(component.kind.rawValue)_\(idx)" : trimmedID
+            blocks.append([
+                "id": resolvedID,
+                "text": text,
+            ])
+        }
+        return blocks
+    }
+
     static func run(
         runtime: IOSApplicationRuntime,
         conversationID: String,
@@ -161,6 +261,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
         assistantMessageID: String,
         prompt: String,
         systemPrompt: String,
+        media: [[String: Any]] = [],
+        systemBlocks: [[String: Any]] = [],
         route: [String: Any],
         deviceTools: [[String: Any]],
         permissionProfile: String,
@@ -186,6 +288,12 @@ nonisolated enum IOSCoreAgentTurnRunner {
         ]
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req["system_prompt"] = systemPrompt
+        }
+        if !media.isEmpty {
+            req["media"] = media
+        }
+        if !systemBlocks.isEmpty {
+            req["system_blocks"] = systemBlocks
         }
 
         guard let pump: AppleCoreAgentTurnPump = runtime.withIntelligenceHandle({ appHandle in

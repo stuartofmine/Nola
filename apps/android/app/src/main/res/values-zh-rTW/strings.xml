@@ -1467,4 +1467,9 @@
     <string name="execution_stage_searching_header">搜尋程式碼</string>
     <string name="execution_stage_git_header">Git 操作</string>
     <string name="execution_stage_compacting_header">上下文壓縮</string>
+    <string name="policy_reason_sandbox_escalation">命令在工作區沙箱內執行失敗（%1$s）。是否允許在沙箱外執行？</string>
+    <string name="policy_reason_require_escalated">此命令請求在工作區沙箱外執行，需要你的確認。</string>
+    <string name="policy_reason_sensitive_file">存取敏感檔案或憑證（%1$s）需要你的確認。</string>
+    <string name="policy_reason_outbound_send">透過 %1$s 向外部傳送內容需要你的確認。</string>
+    <string name="policy_reason_switch_workspace">切換目前工作區至 %1$s（將授予此目錄的讀寫權限）。</string>
 </resources>

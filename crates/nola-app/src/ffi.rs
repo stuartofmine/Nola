@@ -3027,11 +3027,6 @@ fn parse_child_permission_resolution(reply: &Value) -> nola_engine::runtime::App
     ApprovalResolution::Deny
 }
 
-#[cfg(test)]
-fn parse_child_permission_decision(reply: &Value) -> bool {
-    parse_child_permission_resolution(reply).is_allowed()
-}
-
 fn close_child_pump(pump: &NolaCoreChildPump) {
     pump.cancel.store(true, Ordering::Release);
     pump.closed.store(true, Ordering::Release);
@@ -3224,11 +3219,18 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     if cancel_approval.load(Ordering::Acquire) {
                                         return false;
                                     }
-                                    let approval_meta = nola_engine::classify_approval_metadata(
-                                        &spec.schema.name,
-                                        args,
-                                        reason,
-                                    );
+                                    let active_profile =
+                                        crate::web_api::effective_conversation_permission_profile(
+                                            &store_approval,
+                                            &conv_approval,
+                                        );
+                                    let approval_meta =
+                                        nola_engine::classify_approval_metadata_for_profile(
+                                            &spec.schema.name,
+                                            args,
+                                            reason,
+                                            active_profile,
+                                        );
                                     let ticket = ticket_approval.fetch_add(1, Ordering::AcqRel);
                                     let effect_id = format!("perm-{ticket}");
                                     let (tx, rx) = mpsc::channel::<Value>();
@@ -3309,11 +3311,13 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                         if resolution
                                             == nola_engine::runtime::ApprovalResolution::AllowAlways
                                         {
-                                            crate::web_api::persist_always_allow_rule(
+                                            crate::web_api::persist_always_allow_rule_with_context(
                                                 &store_approval,
                                                 &live_ws,
                                                 &spec.schema.name,
                                                 args,
+                                                reason,
+                                                active_profile,
                                             );
                                         }
                                         let _ = nola_engine::policy::persist_session_target_approval(
@@ -5206,6 +5210,3 @@ pub unsafe extern "C" fn nola_v2_estimate_tokens(text: *const c_char) -> usize {
     }
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -473,21 +473,12 @@
     </div>
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
         <section class="external-agents-grid" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
-            {#if externalAgentUsageLoading && !externalAgentUsage.length}
-                {#each [0, 1, 2, 3] as idx (idx)}
-                    <article class="external-agent-card skeleton-card" style:--stagger={idx} aria-hidden="true">
-                        <div class="external-agent-card-head">
-                            <span class="agent-monogram skeleton-block"></span>
-                            <div class="external-agent-identity">
-                                <span class="skeleton-line wide"></span>
-                                <span class="skeleton-line narrow"></span>
-                            </div>
-                        </div>
-                        <div class="skeleton-bar"></div>
-                    </article>
-                {/each}
-            {:else}
-                {#each externalAgentUsage as item, idx (item.id)}
+            {#each (externalAgentUsage.length > 0 ? externalAgentUsage : [
+                { id: 'codex', display_name: 'Codex', available: false, models: [], usage_quota: null },
+                { id: 'claude_code', display_name: 'Claude Code', available: false, models: [], usage_quota: null },
+                { id: 'antigravity', display_name: 'Antigravity', available: false, models: [], usage_quota: null },
+                { id: 'opencode', display_name: 'OpenCode', available: false, models: [], usage_quota: null },
+            ]) as item, idx (item.id)}
                     {@const tone = externalAgentTone(item.id)}
                     {@const activeModel = item.models?.find(m => m.id === item.default_model_id) ?? item.models?.find(m => m.is_default)}
                     {@const efforts = activeModel?.reasoning_efforts ?? item.models?.[0]?.reasoning_efforts ?? []}
@@ -605,7 +596,6 @@
                         {/if}
                     </article>
                 {/each}
-            {/if}
         </section>
     </div>
 </div>

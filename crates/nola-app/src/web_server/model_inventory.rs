@@ -168,12 +168,6 @@ pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<St
 pub(super) use crate::model_control::local::{
     delete_local_model_installation, enrich_download_status_json, managed_local_models_dir,
 };
-#[cfg(test)]
-pub(super) use crate::model_control::local::{
-    apply_local_parameters_to_model_entry, build_local_model_download_url,
-    confined_local_model_dest_path, confined_local_model_dest_path_scoped,
-    remove_managed_local_model_files, update_local_model_configuration,
-};
 pub(super) use crate::model_control::remote::build_endpoint_credential_response;
 
 pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSuite) -> Value {
@@ -701,5 +695,3 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
         "selections": selections
     })
 }
-
-

@@ -837,7 +837,16 @@ pub(super) fn handle_sse_chat_turn(
             args,
             &live_workspace,
         );
-        let approval_meta = nola_engine::classify_approval_metadata(&tool_name, args, reason);
+        let active_profile = crate::web_api::effective_conversation_permission_profile(
+            &approval_store,
+            &conv_id_for_approval,
+        );
+        let approval_meta = nola_engine::classify_approval_metadata_for_profile(
+            &tool_name,
+            args,
+            reason,
+            active_profile,
+        );
         if approval_meta.allow_session_grant
             && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
         {
@@ -846,7 +855,7 @@ pub(super) fn handle_sse_chat_turn(
         let req_id = new_id();
         let mut review_args = args.clone();
         nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
-        let resp_rx = pending_approval.register_approval_for_run(
+        let resp_rx = pending_approval.register_approval_for_run_with_profile(
             req_id.clone(),
             conv_id_for_approval.clone(),
             Some(run_id_for_approval.clone()),
@@ -855,6 +864,7 @@ pub(super) fn handle_sse_chat_turn(
             reason.to_string(),
             args.clone(),
             now_ms() + 120_000,
+            active_profile,
         );
         let frame = json!({
             "type": "permission_requested",

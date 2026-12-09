@@ -133,6 +133,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             rep.representation(using: .png, properties: [:]),
             "\(label): PNG representation failed"
         )
+        if let outDir = ProcessInfo.processInfo.environment["NOLA_MAC_VISUAL_AUDIT_DIR"], !outDir.isEmpty {
+            let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let safe = label.replacingOccurrences(of: "[^A-Za-z0-9_-]+", with: "_", options: .regularExpression)
+            let scheme = colorScheme == .dark ? "dark" : "light"
+            try? png.write(to: dirURL.appendingPathComponent("\(safe)_\(scheme).png"))
+        }
         let evidence = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         evidence.name = "\(label)-\(colorScheme == .dark ? "dark" : "light")"
         evidence.lifetime = .keepAlways
@@ -141,6 +148,85 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         window.contentView = nil
         window.close()
         return png
+    }
+
+    @discardableResult
+    private func assertRenderedBitmapHasVisibleInk(
+        _ cgImage: CGImage,
+        minRatio: Double = 0.005,
+        maxRatio: Double = 0.95,
+        context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> Double {
+        let width = cgImage.width
+        let height = cgImage.height
+        XCTAssertGreaterThan(width, 16, "\(context): rendered width too small (\(width))", file: file, line: line)
+        XCTAssertGreaterThan(height, 16, "\(context): rendered height too small (\(height))", file: file, line: line)
+
+        let bytesPerPixel = 4
+        let bytesPerRow = width * bytesPerPixel
+        var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            throw NSError(domain: "PixelAudit", code: 1)
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        func pixelAt(_ x: Int, _ y: Int) -> (Int, Int, Int, Int) {
+            let offset = (y * width + x) * 4
+            return (Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]), Int(pixels[offset + 3]))
+        }
+
+        let insetX = min(4, max(0, width - 1))
+        let insetY = min(4, max(0, height - 1))
+        let corners = [
+            pixelAt(insetX, insetY),
+            pixelAt(width - 1 - insetX, insetY),
+            pixelAt(insetX, height - 1 - insetY),
+            pixelAt(width - 1 - insetX, height - 1 - insetY),
+        ]
+        let bgR = corners.map(\.0).sorted()[1]
+        let bgG = corners.map(\.1).sorted()[1]
+        let bgB = corners.map(\.2).sorted()[1]
+
+        var nonBackgroundCount = 0
+        let totalPixels = width * height
+        for idx in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[idx])
+            let g = Int(pixels[idx + 1])
+            let b = Int(pixels[idx + 2])
+            let a = Int(pixels[idx + 3])
+            let diff = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+            if a > 16 && diff > 24 {
+                nonBackgroundCount += 1
+            }
+        }
+        let ratio = Double(nonBackgroundCount) / Double(max(1, totalPixels))
+        XCTAssertGreaterThan(
+            ratio,
+            minRatio,
+            "\(context): rendered bitmap appears blank or collapsed (inkRatio=\(String(format: "%.4f", ratio)), bg=(\(bgR),\(bgG),\(bgB)))",
+            file: file,
+            line: line
+        )
+        XCTAssertLessThan(
+            ratio,
+            maxRatio,
+            "\(context): rendered bitmap appears solid/inverted without contrast (inkRatio=\(String(format: "%.4f", ratio)), bg=(\(bgR),\(bgG),\(bgB)))",
+            file: file,
+            line: line
+        )
+        return ratio
     }
 
     // MARK: - 1. Capabilities (Skills, MCP, Extensions/Plugins)

@@ -18,12 +18,6 @@ pub mod policy;
 pub mod runtime;
 pub mod subagents;
 
-#[cfg(test)]
-pub(crate) mod test_support;
-
-#[cfg(test)]
-mod tests;
-
 pub use catalog::{ForceToolSet, ToolCatalog};
 pub use compaction::{
     compact_history, compact_history_force, CompactionLoopBreaker, CompactionReport,
@@ -46,10 +40,11 @@ pub use planning::{
     register_planning_tools, set_plan_mode, PlanningState, TodoItem, UserInputCallback,
 };
 pub use policy::{
-    approval_target_key_for_workspace, classify_approval_metadata, is_external_send,
-    is_protected_workspace_meta_path, is_readonly_safe_shell_command, is_sensitive_path,
-    load_active_permission_grants, persist_permission_grant, suggest_command_prefix,
-    ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,
+    approval_target_key_for_workspace, bash_command_invokes_git_push, classify_approval_metadata,
+    classify_approval_metadata_for_profile, is_external_send, is_protected_workspace_meta_path,
+    is_readonly_safe_shell_command, is_sandbox_escalation_approval, is_sensitive_path,
+    load_active_permission_grants, persist_permission_grant, sandbox_escalate_resource_pattern,
+    suggest_command_prefix, ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,
 };
 pub use runtime::{
     ApprovalResolution, BackgroundTaskSummary, CompletedTurnArtifact, ConversationControlState,

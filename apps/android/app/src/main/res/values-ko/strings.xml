@@ -1467,4 +1467,9 @@
     <string name="execution_stage_searching_header">검색</string>
     <string name="execution_stage_git_header">Git</string>
     <string name="execution_stage_compacting_header">컨텍스트 압축</string>
+    <string name="policy_reason_sandbox_escalation">작업 공간 샌드박스 내에서 명령 실행에 실패했습니다(%1$s). 샌드박스 밖에서 실행할까요?</string>
+    <string name="policy_reason_require_escalated">이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다.</string>
+    <string name="policy_reason_sensitive_file">민감한 파일 또는 자격 증명(%1$s)에 접근하려면 확인이 필요합니다.</string>
+    <string name="policy_reason_outbound_send">%1$s을(를) 통해 외부로 전송하려면 확인이 필요합니다.</string>
+    <string name="policy_reason_switch_workspace">활성 작업 공간을 %1$s(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여).</string>
 </resources>

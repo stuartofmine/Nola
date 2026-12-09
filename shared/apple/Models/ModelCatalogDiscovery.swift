@@ -563,6 +563,8 @@ nonisolated enum AppleModelCatalogDiscovery {
             components.path = "/v1/models"
         } else if path.hasSuffix("/models") {
             components.path = basePath
+        } else if wireProtocol == "anthropic" && path != "v1" && !path.hasSuffix("/v1") {
+            components.path = basePath + "/v1/models"
         } else {
             components.path = basePath + "/models"
         }

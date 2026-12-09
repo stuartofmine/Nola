@@ -2955,3 +2955,14 @@
 "chat.execution.stage.compacting.group" = "Compacted context";
 "chat.execution.stage.compacting.completed_count" = "Compacted %d";
 "chat.execution.stage.drafting.active" = "Drafting reply…";
+"policy.reason.sandbox_escalation" = "Command failed inside workspace sandbox (%@). Run outside sandbox?";
+"policy.reason.require_escalated" = "This command requested execution outside the workspace sandbox.";
+"policy.reason.sensitive_file" = "Accessing sensitive file or secret (%@) requires your confirmation.";
+"policy.reason.outbound_send" = "Sending data externally via %@ requires your confirmation.";
+"policy.reason.switch_workspace" = "Switch active workspace to %@ (grants read/write access inside this directory).";
+"settings.permissions.fallback_notice" = "Showing local defaults. Changes will sync once Nola Core is available.";
+"settings.permissions.trust_tiers.detail" = "Control what local context each model connection or external agent is allowed to receive.";
+"settings.permissions.data_sources.empty" = "No data sources configured yet. New data sources default to local-only.";
+"chat.suggest.schedule.title" = "Plan and execute";
+"chat.suggest.signals.title" = "Review recent updates";
+"chat.suggest.document.title" = "Work with a document";

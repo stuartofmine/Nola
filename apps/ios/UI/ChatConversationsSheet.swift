@@ -123,7 +123,7 @@ nonisolated struct IOSConversationListPreview: Sendable {
     }
 
     private static func extractLastPreviewText(from projection: IOSConversationProjectionV1) -> String {
-        let byID = Dictionary(uniqueKeysWithValues: projection.messages.map { ($0.messageID, $0) })
+        let byID = Dictionary(projection.messages.map { ($0.messageID, $0) }, uniquingKeysWith: { _, latest in latest })
         var seen = Set<String>()
         let orderedIDs = (
             projection.surface.committedMessageIDs

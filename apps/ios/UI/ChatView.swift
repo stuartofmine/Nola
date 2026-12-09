@@ -897,6 +897,7 @@ struct ChatView: View {
     @State private var currentHostExecutionBackends: [WebAgentProvider.HostAgentSettings.ExecutionBackend] = []
     @State private var showsRuntimePickerSheet = false
     @State private var selectedExternalModelID = ""
+    @State private var selectedReasoningEffort = ""
     @State private var currentHostSettings: WebAgentProvider.HostAgentSettings?
     @State private var currentHostWorkspaceRoot: String?
     @State private var currentHostWorkspaceIsScratch = false
@@ -2468,6 +2469,7 @@ struct ChatView: View {
             backends: currentHostExecutionBackends,
             currentExecutionBackend: currentExecutionBackend,
             selectedExternalModelID: $selectedExternalModelID,
+            selectedReasoningEffort: $selectedReasoningEffort,
             accentForBackend: externalBackendAccent,
             onSelectBackend: { backendID in
                 do {
@@ -2481,12 +2483,87 @@ struct ChatView: View {
                     )
                     currentExecutionBackend = backendID
                     selectedExternalModelID = ""
+                    selectedReasoningEffort = ""
+                    currentHostModelOverride = nil
+                    persistRuntimeControlState(
+                        clearModelOverride: true,
+                        clearReasoningEffort: true
+                    )
                 } catch {
                     container.logger.log(.error, "ChatView", "Failed to save execution unit", metadata: ["error": error.localizedDescription])
+                    attachmentImportMessage = error.localizedDescription
                 }
+            },
+            onSelectModel: { modelID in
+                let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                selectedExternalModelID = trimmed
+                currentHostModelOverride = trimmed.isEmpty ? nil : trimmed
+                persistRuntimeControlState(
+                    modelOverride: trimmed.isEmpty ? nil : trimmed,
+                    clearModelOverride: trimmed.isEmpty
+                )
+            },
+            onSelectReasoningEffort: { effort in
+                let trimmed = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+                selectedReasoningEffort = trimmed
+                persistRuntimeControlState(
+                    reasoningEffort: trimmed.isEmpty ? nil : trimmed,
+                    clearReasoningEffort: trimmed.isEmpty
+                )
             },
             onDismiss: { showsRuntimePickerSheet = false }
         )
+    }
+
+    private func persistRuntimeControlState(
+        modelOverride: String? = nil,
+        clearModelOverride: Bool = false,
+        reasoningEffort: String? = nil,
+        clearReasoningEffort: Bool = false
+    ) {
+        let patch = AppleConversationControlPatch(
+            modelOverride: modelOverride,
+            clearModelOverride: clearModelOverride,
+            reasoningEffort: reasoningEffort,
+            clearReasoningEffort: clearReasoningEffort
+        )
+        guard let convID = container.chatManager.currentConversationId?.uuidString, !convID.isEmpty else {
+            return
+        }
+        if let model = selectedModel, let connection = model.pairedHostConnection {
+            let (baseURL, token, _) = connection
+            let pinnedCert = model.tlsCertificateSHA256
+            Task { @MainActor in
+                do {
+                    let snapshot = try await WebAgentProvider.patchConversationControlState(
+                        baseURL: baseURL,
+                        token: token,
+                        conversationID: convID,
+                        patch: patch,
+                        pinnedCertificateSHA256: pinnedCert
+                    )
+                    guard container.chatManager.currentConversationId?.uuidString == convID else { return }
+                    let resolvedModel = snapshot.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let resolvedEffort = snapshot.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    currentHostModelOverride = resolvedModel.isEmpty ? nil : resolvedModel
+                    selectedExternalModelID = resolvedModel
+                    selectedReasoningEffort = resolvedEffort
+                } catch {
+                    container.logger.log(.error, "ChatView", "Failed to persist runtime control state", metadata: ["error": error.localizedDescription])
+                    attachmentImportMessage = error.localizedDescription
+                }
+            }
+        } else {
+            do {
+                _ = try container.applicationRuntime.patchConversationControlState(
+                    conversationID: convID,
+                    patch: patch
+                )
+            } catch {
+                container.logger.log(.error, "ChatView", "Failed to persist local runtime control state", metadata: ["error": error.localizedDescription])
+                attachmentImportMessage = error.localizedDescription
+            }
+        }
     }
 
     private func hostComposerButton(_ title: String, symbol: String, tab: IOSHostWorkspacePickerSheet.Tab,
@@ -4288,6 +4365,18 @@ struct ChatView: View {
     private func loadConversationState(for convId: UUID?, reloadEditor: Bool = false) {
         conversationResponseStyle = convId.flatMap { container.chatManager.conversation(for: $0)?.promptResponseStyle }
         currentExecutionBackend = container.chatManager.conversation(for: convId)?.executionBackend ?? "nola"
+        if let convId,
+           let localSnap = try? container.applicationRuntime.conversationRuntimeSnapshot(conversationID: convId.uuidString) {
+            let localModel = localSnap.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let localEffort = localSnap.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            selectedExternalModelID = localModel
+            selectedReasoningEffort = localEffort
+            currentHostModelOverride = localModel.isEmpty ? nil : localModel
+        } else {
+            selectedExternalModelID = ""
+            selectedReasoningEffort = ""
+            currentHostModelOverride = nil
+        }
         permissionMode = convId.flatMap { container.chatManager.conversation(for: $0)?.permissionMode } ?? container.chatManager.draftPermissionMode
         failedPermissionMode = nil
         permissionChangeID = nil
@@ -4376,6 +4465,8 @@ struct ChatView: View {
         currentHostWorkspaceRoot = nil
         currentHostWorkspaceIsScratch = false
         currentHostModelOverride = nil
+        selectedExternalModelID = ""
+        selectedReasoningEffort = ""
         hostSkillIDsByName = [:]
         hostDocumentIDsByName = [:]
         hostMCPServerIDsByIdentity = [:]
@@ -4468,14 +4559,18 @@ struct ChatView: View {
                     transport: transport
                 )
                 if let convID = requestedConversationID?.uuidString, !convID.isEmpty {
-                    let override = try? await WebAgentProvider.fetchConversationRuntimeSnapshotModelOverride(
+                    let runtimeSnapshot = try? await WebAgentProvider.fetchConversationRuntimeSnapshot(
                         baseURL: baseURL,
                         token: resolvedToken,
-                        conversationId: convID,
+                        conversationID: convID,
                         pinnedCertificateSHA256: model.tlsCertificateSHA256
                     )
                     if !Task.isCancelled, container.chatManager.currentConversationId == requestedConversationID {
-                        currentHostModelOverride = override
+                        let resolvedModel = runtimeSnapshot?.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let resolvedEffort = runtimeSnapshot?.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        currentHostModelOverride = resolvedModel.isEmpty ? nil : resolvedModel
+                        selectedExternalModelID = resolvedModel
+                        selectedReasoningEffort = resolvedEffort
                     }
                 }
                 let availableBackendIDs = settings.execution_backends
@@ -5453,8 +5548,11 @@ private struct IOSRuntimePickerSheetView: View {
     let backends: [WebAgentProvider.HostAgentSettings.ExecutionBackend]
     let currentExecutionBackend: String
     @Binding var selectedExternalModelID: String
+    @Binding var selectedReasoningEffort: String
     let accentForBackend: (String) -> Color
     let onSelectBackend: (String) -> Void
+    let onSelectModel: (String) -> Void
+    let onSelectReasoningEffort: (String) -> Void
     let onDismiss: () -> Void
 
     private var activeBackend: WebAgentProvider.HostAgentSettings.ExecutionBackend? {
@@ -5574,6 +5672,7 @@ private struct IOSRuntimePickerSheetView: View {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                 selectedExternalModelID = m.id
             }
+            onSelectModel(m.id)
         } label: {
             HStack {
                 Text(m.display_name)
@@ -5602,6 +5701,7 @@ private struct IOSRuntimePickerSheetView: View {
 
     private func effortSection(efforts: [String], tone: Color) -> some View {
         let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
+        let effectiveSelected = selectedReasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: "chat.reasoning_effort.title"))
                 .font(.footnote.weight(.semibold))
@@ -5609,15 +5709,30 @@ private struct IOSRuntimePickerSheetView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(efforts, id: \.self) { level in
-                        let isDefault = defaultEff?.caseInsensitiveCompare(level) == .orderedSame
-                        Text(level.capitalized)
-                            .font(.caption.weight(isDefault ? .semibold : .regular))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                isDefault ? tone.opacity(0.14) : Color.primary.opacity(0.05),
-                                in: Capsule()
-                            )
+                        let isSelected = !effectiveSelected.isEmpty
+                            ? effectiveSelected.caseInsensitiveCompare(level) == .orderedSame
+                            : (defaultEff?.caseInsensitiveCompare(level) == .orderedSame)
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                selectedReasoningEffort = level
+                            }
+                            onSelectReasoningEffort(level)
+                        } label: {
+                            Text(level.capitalized)
+                                .font(.caption.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? tone : .primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(
+                                    isSelected ? tone.opacity(0.14) : Color.primary.opacity(0.05),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }

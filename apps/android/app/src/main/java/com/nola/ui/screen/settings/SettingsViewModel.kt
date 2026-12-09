@@ -179,28 +179,41 @@ class SettingsViewModel @Inject constructor(
     }
 
     suspend fun loadSecurityPolicy(): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val response = runtime.executeQuery(buildJsonObject { put("type", "security_policy_get") })
-            AndroidSecurityPolicyCodec.decode(response)
-                ?: AndroidSecurityPolicyState.localFallback(prefs.agentPermissionMode.first().wireValue)
-        }.recoverCatching {
-            AndroidSecurityPolicyState.localFallback(prefs.agentPermissionMode.first().wireValue)
+            val decoded = AndroidSecurityPolicyCodec.decode(response)
+                ?: error("Invalid security policy response")
+            Result.success(decoded)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
     suspend fun patchSecurityPolicy(patch: JsonObject): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val response = runtime.execute(AndroidSecurityPolicyCodec.patchCommand(patch))
-            AndroidSecurityPolicyCodec.decode(response)
+            val decoded = AndroidSecurityPolicyCodec.decode(response)
                 ?: error("Invalid security policy response")
+            Result.success(decoded)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
     suspend fun revokeSecurityPolicyRule(ruleId: String?): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val response = runtime.execute(AndroidSecurityPolicyCodec.revokeRuleCommand(ruleId))
-            AndroidSecurityPolicyCodec.decode(response)
+            val decoded = AndroidSecurityPolicyCodec.decode(response)
                 ?: error("Invalid security policy response")
+            Result.success(decoded)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 

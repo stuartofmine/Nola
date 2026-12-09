@@ -242,9 +242,6 @@ pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, S
     out
 }
 
-#[cfg(test)]
-pub(super) use crate::config::resolve_requested_model_selection;
-
 pub(super) fn mcp_baseline_matches(
     baseline: &Value,
     saved: &Value,

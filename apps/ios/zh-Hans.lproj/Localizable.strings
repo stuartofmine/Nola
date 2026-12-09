@@ -2951,3 +2951,14 @@
 "chat.execution.stage.compacting.group" = "上下文压缩";
 "chat.execution.stage.compacting.completed_count" = "压缩 %d 次";
 "chat.execution.stage.drafting.active" = "正在撰写回复…";
+"policy.reason.sandbox_escalation" = "命令在工作区沙箱内执行失败（%@）。是否允许在沙箱外运行？";
+"policy.reason.require_escalated" = "此命令请求在工作区沙箱外执行，需要你的确认。";
+"policy.reason.sensitive_file" = "访问敏感文件或凭据（%@）需要你的确认。";
+"policy.reason.outbound_send" = "通过 %@ 向外部发送内容需要你的确认。";
+"policy.reason.switch_workspace" = "切换当前工作区到 %@（将授予此目录的读写权限）。";
+"settings.permissions.fallback_notice" = "当前显示本地默认设置，Nola Core 就绪后更改将自动同步。";
+"settings.permissions.trust_tiers.detail" = "控制每个模型连接或外部代理允许接收的本地上下文范围。";
+"settings.permissions.data_sources.empty" = "尚未配置数据源。新数据源默认仅限本地使用。";
+"chat.suggest.schedule.title" = "规划并执行";
+"chat.suggest.signals.title" = "梳理近期动态";
+"chat.suggest.document.title" = "处理文档内容";

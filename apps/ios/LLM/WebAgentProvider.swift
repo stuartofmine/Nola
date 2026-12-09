@@ -3873,6 +3873,33 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             case "status_notice":
                 // Transient Host retry / backoff notice (e.g. HTTP 429/5xx retry); not a protocol error.
                 return nil
+            case "permission_resolved", "user_question_resolved", "expert_reply":
+                // Valid v2 Host SSE events settled durably via journal/projection.
+                return nil
+            case "status":
+                let detail = (object["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if detail == "external_session_started" {
+                    let backendID = (object["title"] as? String
+                        ?? object["backend_id"] as? String
+                        ?? object["execution_backend"] as? String
+                        ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let sessionID = (object["text"] as? String
+                        ?? object["external_session_id"] as? String
+                        ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !backendID.isEmpty, !sessionID.isEmpty {
+                        return .externalSessionStarted(backendID: backendID, sessionID: sessionID)
+                    }
+                    return nil
+                }
+                if detail == "context_usage_committed",
+                   let data = try? JSONSerialization.data(withJSONObject: object),
+                   let projection = try? JSONDecoder().decode(
+                    HostAgentContextUsageProjection.self,
+                    from: data
+                   ) {
+                    return .contextUsageUpdated(projection)
+                }
+                return nil
             case "error":
                 if let code = (object["reason_code"] ?? object["code"]) as? String,
                    AppleMainExpertDispatchRejection(rawValue: code) != nil { return .error(code) }
@@ -3898,6 +3925,15 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             return .delegatedPermissionRequest(request)
         }
         guard let trace = AgentTraceAdapter.decodeNestedTrace(from: object) else {
+            if let type = object["type"] as? String,
+               !type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               type != "permission_request",
+               type != "device_tool_request",
+               object["protocol_version"] == nil {
+                // Gracefully ignore unknown informational v2 Host SSE event types
+                // instead of synthesizing a fatal protocol error.
+                return nil
+            }
             return .error("Agent Host protocol violation: event is missing Core Trace")
         }
         guard let type = object["type"] as? String else { return .trace(trace) }

@@ -1809,6 +1809,296 @@
           }
         }
       }
+    },
+    "policy.reason.sandbox_escalation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command failed inside workspace sandbox (%@). Run outside sandbox?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令在工作区沙箱内执行失败（%@）。是否允许在沙箱外运行？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令在工作區沙箱內執行失敗（%@）。是否允許在沙箱外執行？"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワークスペースのサンドボックス内でコマンドが失敗しました（%@）。サンドボックス外で実行しますか？"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 공간 샌드박스 내에서 명령 실행에 실패했습니다(%@). 샌드박스 밖에서 실행할까요?"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%@). Außerhalb der Sandbox ausführen?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El comando falló dentro del entorno aislado del espacio de trabajo (%@). ¿Ejecutar fuera del entorno aislado?"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La commande a échoué dans le bac à sable de l’espace de travail (%@). Exécuter hors du bac à sable ?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Команда завершилась ошибкой в песочнице рабочей области (%@). Запустить вне песочницы?"
+          }
+        }
+      }
+    },
+    "policy.reason.require_escalated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This command requested execution outside the workspace sandbox."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此命令请求在工作区沙箱外执行，需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此命令請求在工作區沙箱外執行，需要你的確認。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコマンドはワークスペースのサンドボックス外での実行を要求しています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette commande a demandé une exécution hors du bac à sable de l’espace de travail."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта команда запросила выполнение вне песочницы рабочей области."
+          }
+        }
+      }
+    },
+    "policy.reason.sensitive_file": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accessing sensitive file or secret (%@) requires your confirmation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "访问敏感文件或凭据（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存取敏感檔案或憑證（%@）需要你的確認。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "機密ファイルまたは認証情報（%@）へのアクセスには確認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "민감한 파일 또는 자격 증명(%@)에 접근하려면 확인이 필요합니다."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Zugriff auf sensible Dateien oder Zugangsdaten (%@) erfordert deine Bestätigung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El acceso a un archivo sensible o credencial (%@) requiere tu confirmación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accès à un fichier sensible ou à un identifiant (%@) nécessite votre confirmation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доступ к конфиденциальному файлу или учётным данным (%@) требует подтверждения."
+          }
+        }
+      }
+    },
+    "policy.reason.outbound_send": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sending data externally via %@ requires your confirmation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 %@ 向外部发送内容需要你的确认。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透過 %@ 向外部傳送內容需要你的確認。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ を使った外部への送信には確認が必要です。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@을(를) 통해 외부로 전송하려면 확인이 필요합니다."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das externe Senden über %@ erfordert deine Bestätigung."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El envío externo mediante %@ requiere tu confirmación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’envoi externe via %@ nécessite votre confirmation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправка данных вовне через %@ требует подтверждения."
+          }
+        }
+      }
+    },
+    "policy.reason.switch_workspace": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch active workspace to %@ (grants read/write access inside this directory)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换当前工作区到 %@（将授予此目录的读写权限）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切換目前工作區至 %@（將授予此目錄的讀寫權限）。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アクティブなワークスペースを %@ に切り替えます（このディレクトリ内の読み書き権限を付与します）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "활성 작업 공간을 %@(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여)."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktiven Arbeitsbereich auf %@ umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cambiar el espacio de trabajo activo a %@ (otorga acceso de lectura/escritura en este directorio)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Basculer l’espace de travail actif vers %@ (accorde l’accès en lecture/écriture à ce répertoire)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переключить активную рабочую область на %@ (предоставляет права чтения и записи в этой папке)."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

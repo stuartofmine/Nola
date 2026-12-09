@@ -75,6 +75,12 @@ Shared Apple code (including `shared/apple/Chat/AppleConversationRuntimeSnapshot
   - Errors and cancellations MUST preserve already-streamed partial text, reasoning blocks, and completed tool-call cards — never silently wipe them.
 - **No Swallowed User Errors**: Failures on user actions (cancel, copy to clipboard, open logs, permission submit, network calls) MUST surface localized feedback or a safe fallback (e.g., `execCommand` clipboard fallback on HTTP LAN).
 - **Stable UI List Keys**: Never key UI lists by non-unique display labels (such as duplicate attachment filenames like `image.png`); always use stable IDs or composite keys `(messageId, index, name)`.
+- **Live Visual Screenshot Verification & Cross-Platform UI Pitfalls**:
+  - Any UI, layout, theme, or localization change MUST be visually verified via real rendered screenshots (Light & Dark modes; desktop & mobile/phone viewports where applicable) inspected directly with `read_file` before completion.
+  - **Web/Svelte**: Dark-mode CSS selectors MUST target `:root[data-appearance='dark']` + `@media (prefers-color-scheme: dark)` — never `[data-theme='dark']`.
+  - **macOS SwiftUI**: Sidebar selection lists MUST use explicit adaptive backgrounds (`ScrollView` + `LazyVStack` + `MacDesignColor.subtleFill`) rather than `List(selection:)` with `.listStyle(.sidebar)`, which renders invisible black-on-black selected rows in Light Mode under Nola's dark accent.
+  - **Shared Apple Dark Mode**: Custom `ButtonStyle(.plain)` tab/pill labels MUST resolve foreground colors explicitly from `colorScheme` (`colorScheme == .dark ? Color.white / Color.white.opacity(0.62) : ...`) so in-app Dark Mode never inherits light system label colors.
+  - **Android Compose**: All `FilterChip` groups MUST use `CircleShape` + `nolaChoiceChipColors()` + `nolaChoiceChipBorder(...)`, and form columns inside cards MUST use `Modifier.fillMaxWidth()` without arbitrary narrow `widthIn(max = ...)` caps that clip horizontal preset chips.
 
 ## 5. Agent Routing Guardrails
 
@@ -84,22 +90,21 @@ Architecture, audit, and comparison prompts that mention capability names such a
 
 ## 6. Build, Test, and Development Commands
 
+- **Unified Real-Scenario E2E Suite (All 5 Platforms)**:
+  - `./scripts/run_real_e2e_suite.sh`: runs all 5 real-environment E2E phases (Rust `real_runtime_e2e`, Web Chrome CDP `real_browser_e2e.mjs`, macOS `MacAllPagesFullFeatureWorkflowTests`, iOS Simulator live-Host E2E, and Android live-Host E2E). Isolated unit/regression tests have been removed; all features and pages are verified exclusively via real-scenario E2E suites.
 - **Web / Windows Frontend**:
-  - `npm --prefix apps/web/frontend test`: run Web unit, security, contract, and 9-locale coverage tests (`node:test`).
-  - `npm --prefix apps/web/frontend run build`: build Svelte production assets, then start `nola web --web-root "$PWD/apps/web"`.
+  - `npm --prefix apps/web/frontend run build`: build Svelte production assets, then run `node --test apps/web/tests/real_browser_e2e.mjs` or start `nola web --web-root "$PWD/apps/web"`.
 - **Rust Workspace**:
-  - `cargo test --locked --workspace --lib < /dev/null`: run all Rust workspace unit tests (ALWAYS redirect `< /dev/null` and NEVER wrap in `timeout`, which triggers macOS `SIGTTIN`/`SIGTTOU` job-stop on TTY-probing tests).
-  - `cargo test --locked -p <crate> --lib [filter] < /dev/null`: run focused unit tests for a single crate (`--lib` avoids linking unrelated integration targets; use `--test <target>` for integration tests, or `scripts/test_rust.sh <package> [filter]`).
+  - `cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null`: run the real-environment Rust runtime E2E suite (ALWAYS redirect `< /dev/null` and NEVER wrap in `timeout`, which triggers macOS `SIGTTIN`/`SIGTTOU` job-stop on TTY-probing tests).
   - `cargo check --locked -p nola-app --bin nola` / `cargo build --locked --release -p nola-app --bin nola`: check or build the unified `nola` binary.
   - `./scripts/build_apple_core.sh`, `./scripts/build_mac_runtime.sh`, `./scripts/build_android_core.sh`, `./scripts/build_cli_runtime.sh`: build native static libraries and bundled runtimes through the shared cache launcher.
   - `python3 scripts/maintain_build_storage.py`: preview disposable integration runner cleanup (`--apply` preserves dependencies, normal executables, release outputs, databases, and recorded task evidence).
 - **Android**:
-  - `cd apps/android && ./gradlew test` (or `./gradlew testDebugUnitTest --tests "<filter>"`): run Android JVM unit tests.
+  - `python3 scripts/run_mobile_real_scenario_e2e.py --platform android`: run Android live-Host & complex-file E2E (`RealHostComplexScenarioE2ETest`).
   - `cd apps/android && ./gradlew connectedDebugAndroidTest`: run Android instrumentation tests with a running emulator or device (`cargo-ndk` + Android Rust targets required).
 - **macOS & iOS**:
-  - `xcrun simctl list devices available`: list valid simulator destinations before running iOS tests; do not hard-code an absent simulator. When no simulator runtime is installed locally, verify iOS compilation with `xcodebuild build -project apple/Nola.xcodeproj -scheme Nola -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO`.
-  - `./scripts/run_client_tests.sh`: run iOS tests with bounded parallel workers and automatic cleanup of XCTest simulator clones (`PARALLEL_TEST_WORKERS=<count>`).
-  - `./scripts/test_mac_layers.sh full` (or `contracts`): run macOS tests against the architecture-qualified local Mac destination without polling connected iOS devices.
+  - `python3 scripts/run_mobile_real_scenario_e2e.py --platform ios`: run iOS Simulator live-Host & real-HEIC E2E (`IOSRealHostComplexScenarioTests`). When no simulator runtime is installed locally, verify iOS compilation with `xcodebuild build -project apple/Nola.xcodeproj -scheme Nola -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO`.
+  - `xcodebuild test -project apple/Nola.xcodeproj -scheme NolaMac -configuration Test -destination 'platform=macOS,arch=arm64' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO -only-testing:NolaMacTests/MacAllPagesFullFeatureWorkflowTests`: run macOS full-app & full-page E2E tests.
   - **Mac XCTest Configuration Rule**: Mac XCTest MUST use the `Test` configuration (`-configuration Test`). Never run unsigned tests into `Products/Debug`: that replaces the signed app the developer is using and breaks Keychain identity checks. Keep normal Debug builds signed with the project's configured identity; Rust target reuse is independent of the separate Xcode `Products/Test` output directory. `NolaMacTests` imports the app module as `@testable import Nola`.
 
 ## 7. Coding Style, Naming & Testing Guidelines
@@ -107,7 +112,7 @@ Architecture, audit, and comparison prompts that mention capability names such a
 - **Style**: Four-space indentation across Swift, Kotlin, TypeScript, Rust, and Python. `UpperCamelCase` for types (`ServiceContainer`, `MainActivity`), `lowerCamelCase` for Swift/Kotlin/TypeScript functions/values, and `snake_case` for Python/Rust functions. Keep SPDX/file-overview headers on files that already use them. Avoid broad refactors in feature or bug-fix PRs. Ensure zero compiler warnings and zero `-D dead-code` violations in Rust.
 - **Standing Test Authorization**: The repository owner grants standing authorization for ordinary compilation and testing. Use isolated test databases and fixtures; never delete user data, alter production credentials, or poll locked physical iOS devices.
 - **Real-Environment & End-to-End Testing Mandate (真实环境测试铁律)**:
-  - **NEVER rely solely on mock JSON fixtures or clean developer-shell defaults** to claim a runtime, sandbox, external CLI, or UI fix works. Mock-only unit tests that pass while real user flows fail are unacceptable.
+  - **All features and pages are verified exclusively via real-scenario E2E suites** (isolated unit/mock/regression tests have been removed). NEVER add mock-only unit tests that pass while real user flows fail.
   - **macOS GUI Isolated-Environment Parity**: Tests for Seatbelt sandboxes, shell toolchains, and external execution backends (`codex`, `claude`, `agy`, `opencode`) MUST explicitly simulate the real macOS GUI runtime environment:
     - Overridden `HOME` pointing to `.../Library/Application Support/Nola/Runtime/Home` and overridden `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME`
     - Overridden `TMPDIR` pointing to `.../Library/Application Support/Nola/Temporary`
@@ -115,15 +120,16 @@ Architecture, audit, and comparison prompts that mention capability names such a
   - **Real Toolchain & Real CLI Verification**:
     - Sandbox tests MUST execute real compiler/toolchain commands (e.g. compiling and running a real C++ program via `g++`/`xcrun` inside `/usr/bin/sandbox-exec`) under overridden `TMPDIR`.
     - External agent tests MUST verify real binary discovery, real model catalog discovery (`models[]` non-empty when the CLI/cache exists on host), and real auth reuse (e.g. `agy usage --json` returning `SUCCESS` without triggering interactive OAuth code-paste prompts) under isolated `HOME` and minimal `PATH`.
-  - **Real Localization Output Verification**: UI i18n tests MUST assert the actual localized output in non-English locales (e.g. `zh-Hans`) for permission prompts, policy reasons, and status headers — never just check string key existence.
+  - **Mobile Real-Host & Complex-File Scenario Verification**:
+    - Mobile changes MUST be verified via `python3 scripts/run_mobile_real_scenario_e2e.py --platform all` (included in `scripts/run_real_e2e_suite.sh`) against a live `nola web` Host with real AES-GCM auth, real complex binary files (macOS `sips`-generated `image/heic`, multi-sheet Chinese/English `.xlsx`, multi-slide `.pptx`, oversized zip-bomb `.xlsx`), strict vision validation, real `cautious` tool approval (`permission_requested` → `permission_resolved`), `runtime-state` persistence, mid-stream cancel/delete, and full-page CRUD/API checks (memory, data sources, security policy, models, skills, rooms, goals, automations).
+  - **Real Localization Output Verification**: UI i18n checks MUST assert actual rendered localized output in non-English locales (e.g. `zh-Hans`) inside real E2E flows.
   - **Bundled Native Runtime Sync**: Whenever Rust Core changes affect macOS/iOS/Android behavior, rebuild the bundled runtime (`./scripts/build_mac_runtime.sh`, `./scripts/build_apple_core.sh`, or `./scripts/build_android_core.sh`) or explicitly call out the rebuild before real-device testing.
-- **Test Locations**:
-  - iOS: `tests/apple/ios/`, `tests/apple/ios-ui/` (`*Tests.swift`)
-  - macOS: `tests/apple/macos/` (`*Tests.swift`)
-  - Android: `apps/android/app/src/test/` (JVM), `apps/android/app/src/androidTest/` (instrumentation/Compose)
-  - Web: `apps/web/frontend/src/lib/*.test.ts` (`node:test` + Vite SSR loader)
-  - Rust: `#[cfg(test)]` inside each crate in `crates/`
-  - Add regression tests for behavior changes, API contracts, FIFO interaction ordering, cancellation unblocking, persistence, streaming message order, 9-language i18n coverage, and FFI boundaries.
+- **Real-Scenario E2E Test Locations**:
+  - Rust: `crates/nola-app/tests/real_runtime_e2e.rs`
+  - Web: `apps/web/tests/real_browser_e2e.mjs`
+  - macOS: `tests/apple/macos/` (`MacAllPagesFullFeatureWorkflowTests.swift`, `MacRealModelE2ETests.swift`, `MacRealWorkflow*E2ETests.swift`)
+  - iOS: `tests/apple/ios/` (`IOSRealHostComplexScenarioTests.swift`, `RealHost*E2ETests.swift`), `tests/apple/ios-ui/` (`IOSRealModelE2ETests.swift`)
+  - Android: `apps/android/app/src/test/java/com/nola/RealHostComplexScenarioE2ETest.kt`, `apps/android/app/src/androidTest/` (instrumentation/Compose)
 
 ## 8. Commit, Release & Public Snapshot Guidelines
 
