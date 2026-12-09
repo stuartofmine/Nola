@@ -15,6 +15,7 @@ data class WebHostChatHistory(
     val active: Boolean,
     val pending: List<SseEvent>,
     val surfaces: List<JsonObject>,
+    val planMode: Boolean? = null,
 )
 
 internal fun decodeWebHostChatHistory(
@@ -25,7 +26,10 @@ internal fun decodeWebHostChatHistory(
     val history = envelope.getValue("result").jsonObject
     require(history["conversationId"] == JsonPrimitive(remoteId))
     val rows = history.getValue("messages").jsonArray.map { it.jsonObject }
-    val messages = rows.map { row ->
+    val messages = rows.mapNotNull { row ->
+        val rawRole = (row["role"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+        val role = ChatRole.entries.firstOrNull { it.name.equals(rawRole, ignoreCase = true) }
+            ?: return@mapNotNull null
         val tools = (row["toolCalls"] as? JsonArray).orEmpty().mapNotNull { item ->
             val tool = item as? JsonObject ?: return@mapNotNull null
             val id = (tool["callId"] ?: tool["call_id"] ?: tool["id"])?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -44,10 +48,11 @@ internal fun decodeWebHostChatHistory(
             putAll(encodeAgentTraceProjectionForMeta(row["reasoning"]?.jsonPrimitive?.contentOrNull.orEmpty(), null))
             putAll(encodeHostToolEventsForMeta(tools).orEmpty())
         }
+        val text = (row["content"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         ConversationMessage(
             id = row.getValue("id").jsonPrimitive.content, conversationId = localId,
-            role = ChatRole.valueOf(row.getValue("role").jsonPrimitive.content),
-            text = row.getValue("content").jsonPrimitive.content, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
+            role = role,
+            text = text, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
             replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(row),
         )
     }
@@ -65,11 +70,16 @@ internal fun decodeWebHostChatHistory(
         }
     }
     val rawSurfaces = rows.flatMap { (it["uiSurfaces"] as? JsonArray).orEmpty().mapNotNull { item -> item as? JsonObject } }
+    val planMode = (progress["planMode"] as? JsonPrimitive)?.booleanOrNull
+        ?: (progress["plan_mode"] as? JsonPrimitive)?.booleanOrNull
+        ?: ((progress["control"] as? JsonObject)?.get("plan_mode") as? JsonPrimitive)?.booleanOrNull
+        ?: ((progress["control"] as? JsonObject)?.get("planMode") as? JsonPrimitive)?.booleanOrNull
     return WebHostChatHistory(
         messages,
         progress.getValue("active").jsonPrimitive.boolean,
         pending,
         deduplicateWebHostUiSurfaces(rawSurfaces),
+        planMode,
     )
 }
 

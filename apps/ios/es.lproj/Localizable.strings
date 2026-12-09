@@ -2819,3 +2819,14 @@
 "chat.execution.stage.compacting.group" = "Contexto compactado";
 "chat.execution.stage.compacting.completed_count" = "%d compactados";
 "chat.execution.stage.drafting.active" = "Redactando respuesta…";
+"policy.reason.sandbox_escalation" = "El comando falló dentro del entorno aislado del espacio de trabajo (%@). ¿Ejecutar fuera del entorno aislado?";
+"policy.reason.require_escalated" = "Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo.";
+"policy.reason.sensitive_file" = "El acceso a un archivo sensible o credencial (%@) requiere tu confirmación.";
+"policy.reason.outbound_send" = "El envío externo mediante %@ requiere tu confirmación.";
+"policy.reason.switch_workspace" = "Cambiar el espacio de trabajo activo a %@ (otorga acceso de lectura/escritura en este directorio).";
+"settings.permissions.fallback_notice" = "Se muestran los valores locales predeterminados. Los cambios se sincronizarán cuando Nola Core esté disponible.";
+"settings.permissions.trust_tiers.detail" = "Controla qué contexto local puede recibir cada conexión de modelo o agente externo.";
+"settings.permissions.data_sources.empty" = "Aún no hay fuentes de datos configuradas. Las nuevas fuentes son solo locales por defecto.";
+"chat.suggest.schedule.title" = "Planificar y ejecutar";
+"chat.suggest.signals.title" = "Revisar cambios recientes";
+"chat.suggest.document.title" = "Trabajar con un documento";

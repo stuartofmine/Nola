@@ -17,8 +17,6 @@ pub mod orchestrator;
 pub mod remote_host_client;
 pub mod runtime_state;
 pub mod security_policy;
-#[cfg(test)]
-pub(crate) mod test_support;
 pub mod tui;
 pub mod turn_context;
 pub mod web_api;

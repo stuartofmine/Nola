@@ -3141,19 +3141,6 @@
             {#if isConversationTabActive}
                 <div class="topbar-actions">
                     {#snippet secondaryActions()}
-                        <button
-                            type="button"
-                            class="topbar-pill topbar-icon-pill"
-                            class:active={Boolean(attachedRoom)}
-                            title={t($locale, 'rooms.manageExperts')}
-                            aria-label={t($locale, 'rooms.manageExperts')}
-                            onclick={() => { moreActions?.close(true); expertManagerOpen = true; }}
-                        >
-                            <span>@</span>
-                            <span class="topbar-btn-label">
-                                {attachedRoom ? attachedRoom.name : t($locale, 'rooms.experts')}
-                            </span>
-                        </button>
                         {#if active}
                             <button
                                 type="button"
@@ -3441,6 +3428,37 @@
                                 />
                             {/if}
 
+                            <div class="composer-context-bar">
+                                <button
+                                    type="button"
+                                    class="composer-context-pill workspace-pill-btn"
+                                    title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')}
+                                    disabled={streaming}
+                                    onclick={openWorkspacePicker}
+                                >
+                                    <svg class="inline-icon-svg" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                    </svg>
+                                    <span class="workspace-pill-label">{activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
+                                    {#if hostWorkspaceIsScratch}
+                                        <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
+                                    {/if}
+                                </button>
+                                <button
+                                    bind:this={expertToggleBtnEl}
+                                    type="button"
+                                    class="composer-context-pill"
+                                    class:active={expertPickerOpen}
+                                    disabled={streaming}
+                                    aria-expanded={expertPickerOpen}
+                                    aria-label={t($locale, 'chatInspector.mentionExpert')}
+                                    onclick={toggleExpertPicker}
+                                >
+                                    <span class="context-at">@</span>
+                                    <span>{t($locale, 'rooms.experts')}</span>
+                                </button>
+                            </div>
+
                             <form
                                 class="composer-box"
                                 class:drag-over={isDragOver}
@@ -3497,54 +3515,28 @@
                                     onpaste={event => void handleComposerPaste(event)}
                                 ></textarea>
                                 <div class="composer-footer">
+                                    <input
+                                        bind:this={fileInputEl}
+                                        type="file"
+                                        multiple
+                                        hidden
+                                        onchange={handleFileSelect}
+                                    />
+                                    <button
+                                        type="button"
+                                        class="toolbar-btn composer-plus-btn"
+                                        title={t($locale, 'chatInspector.attach')}
+                                        aria-label={t($locale, 'chatInspector.attach')}
+                                        disabled={streaming}
+                                        onclick={() => fileInputEl?.click()}
+                                    >
+                                        <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
+                                            <path d="M12 5v14M5 12h14" />
+                                        </svg>
+                                    </button>
+                                    <div class="composer-footer-spacer"></div>
                                     <div class="composer-toolbar-wrap" class:has-overflow-right={toolbarHasOverflowRight}>
                                     <div class="composer-toolbar" bind:this={toolbarEl} onscroll={updateToolbarOverflow}>
-                                        <input
-                                            bind:this={fileInputEl}
-                                            type="file"
-                                            multiple
-                                            hidden
-                                            onchange={handleFileSelect}
-                                        />
-                                        <button
-                                            type="button"
-                                            class="toolbar-btn composer-plus-btn"
-                                            title={t($locale, 'chatInspector.attach')}
-                                            aria-label={t($locale, 'chatInspector.attach')}
-                                            disabled={streaming}
-                                            onclick={() => fileInputEl?.click()}
-                                        >
-                                            <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
-                                                <path d="M12 5v14M5 12h14" />
-                                            </svg>
-                                        </button>
-                                        <button
-                                            bind:this={expertToggleBtnEl}
-                                            type="button"
-                                            class="toolbar-btn"
-                                            class:active={expertPickerOpen}
-                                            disabled={streaming}
-                                            aria-expanded={expertPickerOpen}
-                                            aria-label={t($locale, 'chatInspector.mentionExpert')}
-                                            onclick={toggleExpertPicker}
-                                        >
-                                            @ {t($locale, 'rooms.experts')}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="toolbar-btn workspace-pill-btn"
-                                            title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')}
-                                            disabled={streaming}
-                                            onclick={openWorkspacePicker}
-                                        >
-                                            <svg class="inline-icon-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                                            </svg>
-                                            <span class="workspace-pill-label">{activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
-                                            {#if hostWorkspaceIsScratch}
-                                                <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
-                                            {/if}
-                                        </button>
                                         <RuntimePickerPopover
                                             executionBackend={selectedExecutionBackend}
                                             externalModelId={selectedExternalModelId}
@@ -3964,11 +3956,13 @@
         z-index: 15;
         display: flex;
         align-items: center;
-        min-height: 48px;
-        height: 48px;
+        min-height: 52px;
+        height: 52px;
         padding: 0 16px;
         border-bottom: 1px solid var(--hairline);
-        background: var(--canvas);
+        background: color-mix(in srgb, var(--canvas) 88%, transparent);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
         gap: 8px;
         flex: none;
     }
@@ -3990,18 +3984,62 @@
     .topbar-pill {
         width: auto;
         max-width: 220px;
-        height: 32px;
-        min-height: 32px;
+        height: 30px;
+        min-height: 30px;
         min-width: 0;
-        padding: 0 12px;
-        border: 1px solid var(--glass-rim);
+        padding: 0 11px;
+        border: 1px solid var(--hairline);
         border-radius: 999px;
-        background: var(--glass-bg);
+        background: var(--composer-pill-bg);
         color: var(--content);
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 500;
         cursor: pointer;
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    .composer-context-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 6px 6px;
+        opacity: 0.88;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .composer-context-bar::-webkit-scrollbar {
+        display: none;
+    }
+    .composer-context-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 28px;
+        min-height: 28px;
+        min-width: 0;
+        max-width: 210px;
+        padding: 0 10px;
+        border: 1px solid var(--hairline);
+        border-radius: 999px;
+        background: var(--composer-pill-bg);
+        color: var(--content);
+        font-size: 12px;
+        font-weight: 500;
+        white-space: nowrap;
+        flex: 0 0 auto;
+        cursor: pointer;
+        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, opacity var(--motion-fast) ease;
+    }
+    .composer-context-pill:hover:not(:disabled) {
+        background: var(--composer-pill-hover-bg);
+        border-color: var(--glass-rim);
+    }
+    .composer-context-pill.active {
+        background: var(--accent-subtle);
+        border-color: var(--glass-rim);
+    }
+    .composer-footer-spacer {
+        flex: 1 1 auto;
+        min-width: 6px;
     }
     .workspace-topbar .icon-btn:not(:disabled):active,
     .topbar-pill:not(:disabled):active {
@@ -4015,11 +4053,12 @@
         min-height: 30px;
         min-width: 0;
         padding: 0 11px;
-        border: 1px solid var(--hairline);
+        border: 1px solid transparent;
         border-radius: 999px;
-        background-color: transparent;
-        color: var(--muted);
+        background-color: var(--composer-pill-bg);
+        color: var(--content);
         font-size: 12px;
+        font-weight: 500;
         white-space: nowrap;
         flex: 0 0 auto;
         cursor: pointer;
@@ -4054,14 +4093,16 @@
         white-space: nowrap;
     }
     .composer-plus-btn {
-        width: 30px;
-        height: 30px;
-        min-width: 30px;
-        min-height: 30px;
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+        min-height: 32px;
         padding: 0;
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        border: none;
+        background: var(--composer-pill-bg);
         color: var(--muted);
     }
     .composer-plus-btn:hover:not(:disabled) {
@@ -4082,7 +4123,7 @@
     .toolbar-select {
         line-height: normal;
         padding: 0 24px 0 11px;
-        background-color: transparent;
+        background-color: var(--composer-pill-bg);
         background-image: var(--select-chevron);
         background-repeat: no-repeat;
         background-position: right 8px center;
@@ -4312,12 +4353,11 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding-top: 8px;
-        border-top: 1px solid var(--hairline);
+        padding-top: 4px;
     }
     .composer-toolbar-wrap {
         position: relative;
-        flex: 1;
+        flex: 0 1 auto;
         min-width: 0;
         display: flex;
     }
@@ -4742,6 +4782,20 @@
         .topbar-actions .topbar-icon-pill { flex: none; }
     }
     @media (max-width: 600px) {
+        .composer-footer {
+            align-items: flex-end;
+            gap: 6px;
+        }
+        .composer-toolbar-wrap.has-overflow-right::after {
+            display: none;
+        }
+        .composer-toolbar {
+            height: auto;
+            min-height: 34px;
+            flex-wrap: wrap;
+            overflow: visible;
+            gap: 5px;
+        }
         .topbar-actions { overflow: visible; max-width: none; }
         .topbar-more { --control-hit-size: 44px; }
         .topbar-more .topbar-icon-pill {

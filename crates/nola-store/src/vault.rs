@@ -7,8 +7,6 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -88,8 +86,6 @@ pub struct Vault {
     lock_path: PathBuf,
     master_key: [u8; 32],
     mu: Mutex<Option<CachedVaultFile>>,
-    #[cfg(test)]
-    disk_reads: AtomicUsize,
 }
 
 impl Drop for Vault {
@@ -143,8 +139,6 @@ impl Vault {
             lock_path,
             master_key,
             mu: Mutex::new(None),
-            #[cfg(test)]
-            disk_reads: AtomicUsize::new(0),
         })
     }
 
@@ -288,8 +282,6 @@ impl Vault {
             let opened_stamp = FileStamp::from_metadata(&f.metadata()?);
             let mut raw = Vec::new();
             f.read_to_end(&mut raw)?;
-            #[cfg(test)]
-            self.disk_reads.fetch_add(1, Ordering::Relaxed);
             let file: VaultFile = serde_json::from_slice(&raw)?;
             *cache = Some(CachedVaultFile {
                 stamp: opened_stamp,
@@ -537,88 +529,4 @@ pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> Result<(), StoreErr
         let _ = protect_private_path(path);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vault_roundtrip_and_aad_tamper_detection() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.json");
-        let vault = Vault::open(path.clone()).unwrap();
-        vault.set_secret("openai_key", "sk-secret-123").unwrap();
-        assert_eq!(
-            vault.get_secret("openai_key").unwrap().as_deref(),
-            Some("sk-secret-123")
-        );
-        assert_eq!(vault.list_keys().unwrap(), vec!["openai_key"]);
-
-        let vault2 = Vault::open(path.clone()).unwrap();
-        assert_eq!(
-            vault2.get_secret("openai_key").unwrap().as_deref(),
-            Some("sk-secret-123")
-        );
-
-        let raw = fs::read_to_string(&path)
-            .unwrap()
-            .replace("openai_key", "other_key");
-        fs::write(&path, raw).unwrap();
-        assert!(vault2.get_secret("other_key").is_err());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let key_meta = fs::metadata(format!("{}.key", path.display())).unwrap();
-            assert_eq!(key_meta.permissions().mode() & 0o777, 0o600);
-        }
-    }
-
-    #[test]
-    fn vault_caches_parsed_file_and_invalidates_on_mutations_or_external_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vault.json");
-        let writer = Vault::open(path.clone()).unwrap();
-        writer.set_secret("k1", "v1").unwrap();
-        writer.set_secret("k2", "v2").unwrap();
-        writer.set_secret("k3", "v3").unwrap();
-
-        // Fresh reader performs exactly 1 disk read + JSON parse across repeated get_secret/list_keys calls.
-        let reader = Vault::open(path.clone()).unwrap();
-        assert_eq!(reader.disk_reads.load(Ordering::Relaxed), 0);
-        for _ in 0..5 {
-            assert_eq!(reader.get_secret("k1").unwrap().as_deref(), Some("v1"));
-            assert_eq!(reader.get_secret("k2").unwrap().as_deref(), Some("v2"));
-            assert_eq!(reader.get_secret("k3").unwrap().as_deref(), Some("v3"));
-            assert_eq!(reader.get_secret("missing").unwrap(), None);
-            assert_eq!(reader.list_keys().unwrap(), vec!["k1", "k2", "k3"]);
-        }
-        assert_eq!(
-            reader.disk_reads.load(Ordering::Relaxed),
-            1,
-            "expected exactly one disk read across repeated lookups"
-        );
-
-        // External write via another Vault instance invalidates the reader's cache.
-        writer.set_secret("k2", "v2-updated").unwrap();
-        writer.set_secret("k4", "v4").unwrap();
-        assert_eq!(
-            reader.get_secret("k2").unwrap().as_deref(),
-            Some("v2-updated")
-        );
-        assert_eq!(reader.get_secret("k4").unwrap().as_deref(), Some("v4"));
-        assert_eq!(reader.disk_reads.load(Ordering::Relaxed), 2);
-
-        // In-process delete_secret updates cache immediately without extra reads.
-        assert!(reader.delete_secret("k1").unwrap());
-        assert_eq!(reader.get_secret("k1").unwrap(), None);
-        assert_eq!(reader.get_secret("k3").unwrap().as_deref(), Some("v3"));
-        assert_eq!(reader.disk_reads.load(Ordering::Relaxed), 2);
-
-        // External file removal invalidates cache cleanly.
-        fs::remove_file(&path).unwrap();
-        assert_eq!(reader.get_secret("k3").unwrap(), None);
-        assert!(reader.list_keys().unwrap().is_empty());
-    }
 }

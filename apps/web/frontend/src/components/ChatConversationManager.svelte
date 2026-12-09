@@ -292,7 +292,7 @@
     {#if error || loadError}<p class="error" role="alert">{t($locale, error || loadError)}</p>{/if}
     {#if loading}<p role="status" class:sr-only={conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
     <div class="conversation-list" bind:this={listElement}>{#each visible as conversation, index (conversation.conversationId)}
-        {#if !query.trim() && (index === 0 || conversationGroup(conversation) !== conversationGroup(visible[index - 1]))}<h3 class="group-title">{conversationGroup(conversation)}</h3>{/if}
+        {#if !query.trim() && (layout !== 'sidebar' || visible.some(item => item.isPinned)) && (index === 0 || conversationGroup(conversation) !== conversationGroup(visible[index - 1]))}<h3 class="group-title">{conversationGroup(conversation)}</h3>{/if}
         <div class="conversation-row" data-conversation-id={conversation.conversationId}>
             <button type="button" class="conversation" aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>
                 <span class="sr-only">{t($locale, 'chatConversations.open')} </span>
@@ -382,7 +382,7 @@
     .conversation-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 999px; background: transparent; padding: 8px 40px 8px 14px; min-height: 40px; text-align: left; overflow-wrap: anywhere; }
     .conversation:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
-    .conversation[aria-current], .conversation[aria-current]:hover { background: var(--accent-subtle); border-color: var(--hairline); box-shadow: none; color: var(--content); font-weight: 600; }
+    .conversation[aria-current], .conversation[aria-current]:hover { background: var(--accent-subtle); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 600; }
     .conversation[aria-current] .conversation-heading > span { font-weight: 600; }
     @media (hover: hover) { .conversation:not([aria-current]):not(:disabled):hover { background: var(--composer-pill-hover-bg); border-color: transparent; } .conversation[aria-current]:not(:disabled):hover { background: var(--accent-subtle); } }
     .conversation-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -402,7 +402,8 @@
     .sidebar-list .conversation-search { padding-left: 10px; gap: 6px; }
     .sidebar-list .conversation-search > svg { width: 15px; height: 15px; }
     .sidebar-list .conversation-search input { min-height: 36px; font-size: 12px; }
-    .sidebar-list .refresh-list { min-height: 36px; width: 36px; }
+    .sidebar-list .refresh-list { min-height: 32px; width: 32px; min-width: 32px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); }
+    .sidebar-list .refresh-list:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
     .sidebar-list .new-conversation.icon-only { display: grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 999px; color: var(--muted); }
     .sidebar-list .new-conversation.icon-only:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }

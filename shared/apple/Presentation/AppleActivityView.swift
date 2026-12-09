@@ -1081,7 +1081,11 @@ struct AppleActivityView: View {
                         .foregroundStyle(Color("NolaWarning"))
                 }
             }
-            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+            .foregroundStyle(
+                isSelected
+                    ? (colorScheme == .dark ? Color.white : Color.primary)
+                    : (colorScheme == .dark ? Color.white.opacity(0.62) : Color.secondary)
+            )
             .frame(maxWidth: .infinity, minHeight: max(32, actionSize - 4))
             .background {
                 if isSelected {

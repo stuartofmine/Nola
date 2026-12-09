@@ -2820,3 +2820,14 @@
 "chat.execution.stage.compacting.group" = "Kontext komprimiert";
 "chat.execution.stage.compacting.completed_count" = "%d komprimiert";
 "chat.execution.stage.drafting.active" = "Antwort wird verfasst…";
+"policy.reason.sandbox_escalation" = "Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%@). Außerhalb der Sandbox ausführen?";
+"policy.reason.require_escalated" = "Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox.";
+"policy.reason.sensitive_file" = "Der Zugriff auf sensible Dateien oder Zugangsdaten (%@) erfordert deine Bestätigung.";
+"policy.reason.outbound_send" = "Das externe Senden über %@ erfordert deine Bestätigung.";
+"policy.reason.switch_workspace" = "Aktiven Arbeitsbereich auf %@ umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis).";
+"settings.permissions.fallback_notice" = "Lokale Standardwerte werden angezeigt. Änderungen werden synchronisiert, sobald Nola Core verfügbar ist.";
+"settings.permissions.trust_tiers.detail" = "Lege fest, welchen lokalen Kontext jede Modellverbindung oder jeder externe Agent erhalten darf.";
+"settings.permissions.data_sources.empty" = "Noch keine Datenquellen konfiguriert. Neue Datenquellen sind standardmäßig nur lokal verfügbar.";
+"chat.suggest.schedule.title" = "Planen & umsetzen";
+"chat.suggest.signals.title" = "Aktuelle Änderungen prüfen";
+"chat.suggest.document.title" = "Mit Dokument arbeiten";

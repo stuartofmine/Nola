@@ -113,11 +113,6 @@ pub(super) fn is_conversations_list_read_post(body: &Value) -> bool {
     false
 }
 
-#[cfg(test)]
-pub(super) fn is_messages_read_post(body: &Value) -> bool {
-    is_messages_read_post_with_accept(body, false)
-}
-
 pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool) -> bool {
     let Some(obj) = body.as_object() else {
         return true;

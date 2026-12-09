@@ -1487,4 +1487,9 @@
     <string name="execution_stage_searching_header">Search</string>
     <string name="execution_stage_git_header">Git</string>
     <string name="execution_stage_compacting_header">Context Compaction</string>
+    <string name="policy_reason_sandbox_escalation">Command failed inside workspace sandbox (%1$s). Run outside sandbox?</string>
+    <string name="policy_reason_require_escalated">This command requested execution outside the workspace sandbox.</string>
+    <string name="policy_reason_sensitive_file">Accessing sensitive file or secret (%1$s) requires your confirmation.</string>
+    <string name="policy_reason_outbound_send">Sending data externally via %1$s requires your confirmation.</string>
+    <string name="policy_reason_switch_workspace">Switch active workspace to %1$s (grants read/write access inside this directory).</string>
 </resources>

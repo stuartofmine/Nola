@@ -242,7 +242,11 @@ impl ToolExecutionMiddleware {
                     || decision.reason.starts_with("matched CliOverride rule")))
         {
             effective_ctx.permission_profile = PermissionProfile::AllowAll;
-            if approved_decision.is_some() && is_shell_tool && (require_escalated || external_cwd) {
+            if is_shell_tool
+                && ((approved_decision.is_some() && (require_escalated || external_cwd))
+                    || (require_escalated
+                        && latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)))
+            {
                 effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
             }
         }
@@ -259,27 +263,36 @@ impl ToolExecutionMiddleware {
 
         // Sandbox-first -> Escalation on failure:
         // Under WorkspaceAuto, if a sandboxed shell/PTY command fails with an OS sandbox denial
-        // signature, offer interactive approval to re-run once outside the workspace OS sandbox.
+        // signature, either auto-escalate if the user permanently granted workspace sandbox
+        // escalation, or offer interactive approval to re-run outside the workspace OS sandbox.
         if ran_sandboxed
             && result.is_error
             && latest.profile == PermissionProfile::WorkspaceAuto
             && approved_decision.is_none()
         {
             let err_text = extract_result_error_text(&result.payload);
-            let cmd_sensitive = args
-                .get("command")
-                .and_then(Value::as_str)
+            let cmd_str = args.get("command").and_then(Value::as_str);
+            let cmd_sensitive = cmd_str
                 .and_then(crate::policy::bash_command_sensitive_reason)
                 .is_some();
-            if !cmd_sensitive {
-                if let (Some(hint), Some(approval_cb)) = (
-                    nola_tools::sandbox::detect_sandbox_denial_hint(&err_text),
-                    self.approval.as_ref(),
-                ) {
-                    let escalation_reason = format!(
-                        "Command failed inside workspace sandbox ({hint}). Run outside sandbox?"
-                    );
-                    if approval_cb(&spec, &args, &escalation_reason) {
+            let cmd_dangerous = cmd_str
+                .and_then(crate::policy::dangerous_shell_command_reason)
+                .is_some();
+            if !cmd_sensitive && !cmd_dangerous {
+                if let Some(hint) = nola_tools::sandbox::detect_sandbox_denial_hint(&err_text) {
+                    let escalation_approved = if latest
+                        .allows_workspace_sandbox_escalation(&ctx.workspace_root)
+                    {
+                        true
+                    } else if let Some(approval_cb) = self.approval.as_ref() {
+                        let escalation_reason = format!(
+                            "Command failed inside workspace sandbox ({hint}). Run outside sandbox?"
+                        );
+                        approval_cb(&spec, &args, &escalation_reason)
+                    } else {
+                        false
+                    };
+                    if escalation_approved {
                         let mut escalated_ctx = effective_ctx.clone();
                         escalated_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
                         escalated_ctx.permission_profile = PermissionProfile::AllowAll;
@@ -384,6 +397,7 @@ impl ToolExecutionMiddleware {
             for id in &chain {
                 effective.apply_durable_grants(store, id, workspace_root);
             }
+            effective.apply_stored_user_rules(store);
             for id in &chain {
                 let key = format!("plan_mode:{id}");
                 if store.get_kv(&key).ok().flatten().is_some() {

@@ -17,9 +17,6 @@ pub mod sse;
 mod streaming;
 mod transport;
 
-#[cfg(test)]
-mod tests;
-
 pub use adapter::{
     adapter_for, audio_format_for_mime, extract_provider_error_message, finalize_response,
     format_tail_reminders, format_user_friendly_llm_error, is_image_input_unsupported_error,

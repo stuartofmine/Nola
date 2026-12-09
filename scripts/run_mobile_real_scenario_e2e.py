@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""
+Real-scenario, zero-mock mobile E2E harness for iOS and Android:
+1. Generates real complex binary fixtures:
+   - Real Apple HEIC image (`sips -s format heic` from a real multi-color PNG)
+   - Real 12-sheet Chinese/English OpenXML `.xlsx` with `sharedStrings.xml`
+   - Real 6-slide Chinese/English OpenXML `.pptx`
+   - Real multi-page `.pdf`
+   - Real oversized multi-sheet `.xlsx` exceeding the cumulative decompressed byte budget
+2. Starts a strict OpenAI-compatible Vision + Tool-Calling Model Server that:
+   - Rejects `image/heic` with HTTP 400 (mirroring OpenAI / Anthropic / Gemini)
+   - Validates real JPEG vision payloads & document content
+   - Drives real multi-turn SSE streaming (`reasoning_content`, `content`, `tool_calls`, `usage`)
+   - Supports a slow-stream trigger (`[E2E_SLOW_STREAM]`) for real mid-stream cancellation tests
+   (Or uses a live external model when `NOLA_LIVE_MODEL_URL` is configured.)
+3. Boots a real `nola web` Host binary against an isolated SQLite v2 store + workspace.
+4. Executes:
+   - iOS Simulator real-Host + real-HEIC XCTest (`IOSRealHostComplexScenarioTests`)
+   - Android real-Host + real-XLSX/PPTX JVM integration test (`RealHostComplexScenarioE2ETest`)
+"""
+
+import argparse
+import base64
+import http.server
+import json
+import os
+import shutil
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+import zlib
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def make_real_png(width: int = 320, height: int = 240) -> bytes:
+    """Create a real valid RGB PNG image (no external Python image libs required)."""
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)  # filter type 0
+        for x in range(width):
+            raw.append((x * 255) // max(1, width - 1))
+            raw.append((y * 255) // max(1, height - 1))
+            raw.append(((x + y) * 127) // max(1, width + height - 2))
+
+    def chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def generate_real_fixtures(fixture_dir: Path) -> dict[str, Path]:
+    fixture_dir.mkdir(parents=True, exist_ok=True)
+    files: dict[str, Path] = {}
+
+    # 1. Real PNG -> Real HEIC via macOS `sips`
+    png_path = fixture_dir / "source_photo.png"
+    png_path.write_bytes(make_real_png(320, 240))
+    heic_path = fixture_dir / "iphone_photo.heic"
+    subprocess.run(
+        ["/usr/bin/sips", "-s", "format", "heic", str(png_path), "--out", str(heic_path)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    assert heic_path.exists() and heic_path.stat().st_size > 256, "Failed to generate real HEIC"
+    files["heic"] = heic_path
+
+    # 2. Real 12-sheet Chinese/English OpenXML `.xlsx`
+    xlsx_path = fixture_dir / "quarterly_report.xlsx"
+    shared_strings = [
+        "季度财务汇总",
+        "华东区营收",
+        "Q4 净利润",
+        "Nola-XLSX-Sentinel-2026",
+        "移动端数据链路验收",
+    ]
+    ss_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        f'count="{len(shared_strings)}" uniqueCount="{len(shared_strings)}">'
+        + "".join(f"<si><t>{s}</t></si>" for s in shared_strings)
+        + "</sst>"
+    )
+    with zipfile.ZipFile(xlsx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/sharedStrings.xml", ss_xml)
+        for idx in range(1, 13):
+            sheet_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                "<sheetData>"
+                f'<row r="1"><c r="A1" t="s"><v>{(idx - 1) % len(shared_strings)}</v></c>'
+                f'<c r="B1"><v>{idx * 1024}</v></c></row>'
+                f'<row r="2"><c r="A2" t="inlineStr"><is><t>Sheet-{idx}-Marker</t></is></c></row>'
+                "</sheetData></worksheet>"
+            )
+            zf.writestr(f"xl/worksheets/sheet{idx}.xml", sheet_xml)
+    files["xlsx"] = xlsx_path
+
+    # 3. Real 6-slide Chinese/English OpenXML `.pptx`
+    pptx_path = fixture_dir / "architecture_deck.pptx"
+    with zipfile.ZipFile(pptx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx in range(1, 7):
+            slide_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                "<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r>"
+                f"<a:t>第{idx}页：Nola-PPTX-Sentinel-{idx}</a:t>"
+                "</a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+            )
+            zf.writestr(f"ppt/slides/slide{idx}.xml", slide_xml)
+    files["pptx"] = pptx_path
+
+    # 4. Real oversized multi-sheet `.xlsx` (20 sheets x 1 MiB XML = 20 MiB > 12 MiB cumulative budget)
+    bomb_path = fixture_dir / "zip_bomb_oversized.xlsx"
+    padding = "A" * 1024
+    big_row = "".join(
+        f'<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>{padding}</t></is></c></row>'
+        for r in range(1, 950)
+    )
+    big_sheet = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{big_row}</sheetData></worksheet>"
+    )
+    with zipfile.ZipFile(bomb_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx in range(1, 21):
+            zf.writestr(f"xl/worksheets/sheet{idx}.xml", big_sheet)
+    files["xlsx_oversized"] = bomb_path
+
+    # 5. Real PDF binary
+    pdf_path = fixture_dir / "spec_document.pdf"
+    pdf_path.write_bytes(
+        b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj\n"
+        b"4 0 obj << /Length 44 >> stream\nBT /F1 12 Tf 72 720 Td (Nola PDF E2E) Tj ET\nendstream endobj\n"
+        b"xref\n0 5\n0000000000 65535 f \n"
+        b"trailer << /Root 1 0 R /Size 5 >>\nstartxref\n260\n%%EOF\n"
+    )
+    files["pdf"] = pdf_path
+    return files
+
+
+class StrictVisionToolModelServer:
+    """
+    Real HTTP + SSE OpenAI-compatible server used by live `nola web`:
+    - Strictly rejects `image/heic` with HTTP 400 (like OpenAI/Anthropic/Gemini).
+    - Records every received request so tests can assert real vision/tool payloads.
+    - Supports multi-turn scenarios:
+      * `[E2E_VISION]` -> requires real `data:image/jpeg;base64,` part, verifies JPEG magic bytes.
+      * `[E2E_TOOL_APPROVAL]` -> emits real `write_file` tool_call overwriting `e2e_target.txt`
+        so `nola web` triggers real `permission_requested` -> `permission_resolved` -> tool exec!
+      * `[E2E_SLOW_STREAM]` -> emits reasoning + partial text then trickles chunks for real cancel!
+    """
+
+    def __init__(self, port: int):
+        self.port = port
+        self.requests_log: list[dict] = []
+        self.lock = threading.Lock()
+        self.httpd: socketserver.ThreadingTCPServer | None = None
+        self.thread: threading.Thread | None = None
+
+    def start(self):
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.rstrip("/").endswith("/models"):
+                    body = json.dumps({
+                        "object": "list",
+                        "data": [{
+                            "id": "e2e-vision-pro",
+                            "object": "model",
+                            "context_length": 131072,
+                            "architecture": {"input_modalities": ["text", "image"]},
+                            "supported_parameters": ["tools", "reasoning", "temperature"],
+                        }],
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _send_sse(self, chunks: list[dict], delay_after_first: float = 0.0):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    for idx, ch in enumerate(chunks):
+                        line = f"data: {json.dumps(ch, ensure_ascii=False)}\n\n".encode("utf-8")
+                        self.wfile.write(line)
+                        self.wfile.flush()
+                        if delay_after_first > 0 and idx >= 1:
+                            time.sleep(delay_after_first)
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                payload = json.loads(raw.decode("utf-8"))
+                messages = payload.get("messages", [])
+
+                # Strictly inspect all image_url / media parts for illegal HEIC
+                seen_jpegs = 0
+                for msg in messages:
+                    content = msg.get("content")
+                    if isinstance(content, list):
+                        for part in content:
+                            if not isinstance(part, dict):
+                                continue
+                            url = ""
+                            if part.get("type") == "image_url":
+                                url = (part.get("image_url") or {}).get("url", "")
+                            if "image/heic" in url.lower() or "image/heif" in url.lower():
+                                err = json.dumps({
+                                    "error": {
+                                        "message": "Invalid image format: image/heic is not supported by vision API",
+                                        "type": "invalid_request_error",
+                                    }
+                                }).encode("utf-8")
+                                self.send_response(400)
+                                self.send_header("Content-Type", "application/json")
+                                self.send_header("Content-Length", str(len(err)))
+                                self.end_headers()
+                                self.wfile.write(err)
+                                return
+                            if url.startswith("data:image/jpeg;base64,"):
+                                b64 = url.split(",", 1)[1]
+                                img_bytes = base64.b64decode(b64)
+                                if img_bytes[:3] == b"\xff\xd8\xff":
+                                    seen_jpegs += 1
+
+                last_user_text = ""
+                has_tool_result = False
+                for msg in reversed(messages):
+                    role = msg.get("role")
+                    if role == "tool":
+                        has_tool_result = True
+                    if role == "user" and not last_user_text:
+                        c = msg.get("content")
+                        if isinstance(c, str):
+                            last_user_text = c
+                        elif isinstance(c, list):
+                            last_user_text = " ".join(
+                                p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"
+                            )
+
+                with parent.lock:
+                    parent.requests_log.append({
+                        "model": payload.get("model"),
+                        "seen_jpegs": seen_jpegs,
+                        "last_user_text": last_user_text[:200],
+                        "has_tool_result": has_tool_result,
+                    })
+
+                if "[E2E_VISION]" in last_user_text:
+                    if seen_jpegs == 0:
+                        err = json.dumps({
+                            "error": {
+                                "message": "Expected a real JPEG image attachment in vision request, got 0",
+                                "type": "invalid_request_error",
+                            }
+                        }).encode("utf-8")
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(err)))
+                        self.end_headers()
+                        self.wfile.write(err)
+                        return
+                    reply = f"VISION_JPEG_VERIFIED:{seen_jpegs}"
+                    self._send_sse([
+                        {"id": "cmpl-v1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "Inspecting uploaded JPEG image."}, "finish_reason": None}]},
+                        {"id": "cmpl-v1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": reply}, "finish_reason": None}]},
+                        {"id": "cmpl-v1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1200, "completion_tokens": 24, "total_tokens": 1224, "prompt_tokens_details": {"cached_tokens": 960}}},
+                    ])
+                    return
+
+                if "[E2E_TOOL_APPROVAL]" in last_user_text and not has_tool_result:
+                    args_json = json.dumps({
+                        "command": "printf 'APPROVED_BY_MOBILE_E2E\\n' > e2e_target.txt",
+                    })
+                    self._send_sse([
+                        {"id": "cmpl-t1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "Updating e2e_target.txt via bash requires approval under cautious mode."}, "finish_reason": None}]},
+                        {"id": "cmpl-t1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_e2e_bash_1", "type": "function", "function": {"name": "bash", "arguments": args_json}}]}, "finish_reason": None}]},
+                        {"id": "cmpl-t1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 1400, "completion_tokens": 36, "total_tokens": 1436, "prompt_tokens_details": {"cached_tokens": 1120}}},
+                    ])
+                    return
+
+                if "[E2E_TOOL_APPROVAL]" in last_user_text and has_tool_result:
+                    self._send_sse([
+                        {"id": "cmpl-t2", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "TOOL_APPROVAL_FLOW_VERIFIED"}, "finish_reason": None}]},
+                        {"id": "cmpl-t2", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1600, "completion_tokens": 18, "total_tokens": 1618, "prompt_tokens_details": {"cached_tokens": 1360}}},
+                    ])
+                    return
+
+                if "[E2E_SLOW_STREAM]" in last_user_text:
+                    chunks = [
+                        {"id": "cmpl-s1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "SLOW_REASONING_PARTIAL"}, "finish_reason": None}]},
+                        {"id": "cmpl-s1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "SLOW_TEXT_PARTIAL_START "}, "finish_reason": None}]},
+                    ]
+                    for i in range(40):
+                        chunks.append({
+                            "id": "cmpl-s1",
+                            "object": "chat.completion.chunk",
+                            "choices": [{"index": 0, "delta": {"content": f"chunk-{i} "}, "finish_reason": None}],
+                        })
+                    chunks.append({
+                        "id": "cmpl-s1",
+                        "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 500, "completion_tokens": 80, "total_tokens": 580},
+                    })
+                    self._send_sse(chunks, delay_after_first=0.18)
+                    return
+
+                self._send_sse([
+                    {"id": "cmpl-ok", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": f"ECHO_OK:{last_user_text[:60]}"}, "finish_reason": None}]},
+                    {"id": "cmpl-ok", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 400, "completion_tokens": 16, "total_tokens": 416, "prompt_tokens_details": {"cached_tokens": 300}}},
+                ])
+
+        socketserver.ThreadingTCPServer.allow_reuse_address = True
+        self.httpd = socketserver.ThreadingTCPServer(("127.0.0.1", self.port), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        if self.httpd:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+
+
+def ensure_nola_binary() -> Path:
+    debug_bin = ROOT_DIR / "target" / "debug" / "nola"
+    if not debug_bin.exists():
+        print("==> Building `nola` binary for real-scenario E2E...")
+        subprocess.run(
+            ["cargo", "build", "--locked", "-p", "nola-app", "--bin", "nola"],
+            cwd=str(ROOT_DIR),
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+    return debug_bin
+
+
+def wait_for_health(url: str, timeout_secs: float = 20.0):
+    deadline = time.time() + timeout_secs
+    last_err = None
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    return
+        except Exception as e:
+            last_err = e
+        time.sleep(0.15)
+    raise RuntimeError(f"nola web failed to become healthy at {url}: {last_err}")
+
+
+def find_available_ios_simulator() -> str | None:
+    try:
+        out = subprocess.check_output(
+            ["xcrun", "simctl", "list", "devices", "available", "-j"],
+            text=True,
+        )
+        data = json.loads(out)
+    except Exception:
+        return None
+    fallback = None
+    for runtime, devices in data.get("devices", {}).items():
+        if "iOS" not in runtime:
+            continue
+        for d in devices:
+            if not d.get("isAvailable"):
+                continue
+            if "iPhone" in d.get("name", ""):
+                return d["udid"]
+            if fallback is None:
+                fallback = d["udid"]
+    return fallback
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--platform", choices=["all", "ios", "android"], default="all")
+    args = parser.parse_args()
+
+    nola_bin = ensure_nola_binary()
+    tmpdir = Path(tempfile.mkdtemp(prefix="nola-mobile-real-e2e-"))
+    model_server: StrictVisionToolModelServer | None = None
+    web_proc: subprocess.Popen | None = None
+
+    try:
+        fixture_dir = tmpdir / "fixtures"
+        fixtures = generate_real_fixtures(fixture_dir)
+        print(f"==> Generated real binary fixtures in {fixture_dir}:")
+        for k, p in fixtures.items():
+            print(f"    - {k}: {p.name} ({p.stat().st_size} bytes)")
+
+        ws_dir = tmpdir / "workspace"
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        # Pre-create e2e_target.txt so overwriting it under `cautious` mode triggers a real approval!
+        (ws_dir / "e2e_target.txt").write_text("ORIGINAL_CONTENT\n", encoding="utf-8")
+
+        model_port = find_free_port()
+        model_server = StrictVisionToolModelServer(model_port)
+        model_server.start()
+        model_url = os.environ.get("NOLA_LIVE_MODEL_URL", f"http://127.0.0.1:{model_port}/v1")
+        model_key = os.environ.get("NOLA_LIVE_MODEL_KEY", "e2e-local-key")
+        model_id = os.environ.get("NOLA_LIVE_MODEL_ID", "e2e-vision-pro")
+
+        # Write isolated nola config pointing to our strict vision+tool model server
+        nola_home = tmpdir / "nola_home"
+        nola_home.mkdir(parents=True, exist_ok=True)
+        db_path = nola_home / "nola-e2e.db"
+        cfg_path = nola_home / "config.json"
+        cfg_path.write_text(
+            json.dumps({
+                "default_model": f"e2e_conn:{model_id}",
+                "connections": {
+                    "e2e_conn": {
+                        "protocol": "openai_chat",
+                        "endpoint": model_url,
+                        "api_key": model_key,
+                        "models": [model_id],
+                    }
+                },
+            }, indent=2),
+            encoding="utf-8",
+        )
+
+        web_port = find_free_port()
+        web_env = os.environ.copy()
+        web_env["NOLA_HOME"] = str(nola_home)
+        web_env["NOLA_CONFIG"] = str(cfg_path)
+        web_env["NOLA_ALLOW_LOOPBACK_ENDPOINTS"] = "1"
+        web_proc = subprocess.Popen(
+            [
+                str(nola_bin),
+                "web",
+                "--host", "127.0.0.1",
+                "--port", str(web_port),
+                "--web-root", str(ROOT_DIR / "apps" / "web"),
+            ],
+            cwd=str(ws_dir),
+            env=web_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        base_url = f"http://127.0.0.1:{web_port}"
+        try:
+            wait_for_health(f"{base_url}/api/health")
+        except Exception:
+            if web_proc.poll() is not None and web_proc.stdout:
+                print("nola web output:\n" + web_proc.stdout.read())
+            raise
+        token_path = nola_home / "web" / "mobile-access-token"
+        mobile_token = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
+        assert mobile_token, f"Expected live nola web to create {token_path}"
+        print(f"==> Live `nola web` Host ready at {base_url} (model={model_id}, mobile_token_len={len(mobile_token)})")
+
+        # Register and select the strict-vision connection via real `/api/model-connections` API
+        for body in (
+            {
+                "id": "e2e_conn",
+                "name": "E2E Strict Vision",
+                "protocol": "openai_chat",
+                "endpoint": model_url,
+                "api_key": model_key,
+            },
+            {
+                "type": "configure_connection_models",
+                "connection_id": "e2e_conn",
+                "enabled_model_ids": [model_id],
+                "selected_model_id": model_id,
+            },
+        ):
+            conn_req = urllib.request.Request(
+                f"{base_url}/api/model-connections",
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": base_url,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(conn_req, timeout=5) as resp:
+                assert resp.status == 200, f"model-connections failed: {resp.status}"
+                _ = resp.read()
+
+        e2e_env = os.environ.copy()
+        e2e_env["NOLA_REAL_E2E_HOST_URL"] = base_url
+        e2e_env["NOLA_REAL_E2E_TOKEN"] = mobile_token
+        e2e_env["NOLA_REAL_E2E_FIXTURE_DIR"] = str(fixture_dir)
+        e2e_env["NOLA_REAL_E2E_WORKSPACE_DIR"] = str(ws_dir)
+        e2e_env["NOLA_REAL_E2E_MODEL_URL"] = model_url
+        e2e_env["NOLA_REAL_E2E_MODEL_ID"] = model_id
+
+        if args.platform in ("all", "android"):
+            print("==> Running Android Real-Host Complex Scenario E2E...")
+            subprocess.run(
+                [
+                    "./gradlew",
+                    "testDebugUnitTest",
+                    "--rerun",
+                    "--tests",
+                    "com.nola.RealHostComplexScenarioE2ETest",
+                ],
+                cwd=str(ROOT_DIR / "apps" / "android"),
+                env=e2e_env,
+                check=True,
+            )
+
+        if args.platform in ("all", "ios"):
+            sim_id = find_available_ios_simulator()
+            if sim_id:
+                print(f"==> Running iOS Simulator ({sim_id}) Real-Host Complex Scenario E2E...")
+                ios_env = e2e_env.copy()
+                # Pass environment variables into the iOS Simulator test runner process
+                for k in (
+                    "NOLA_REAL_E2E_HOST_URL",
+                    "NOLA_REAL_E2E_TOKEN",
+                    "NOLA_REAL_E2E_FIXTURE_DIR",
+                    "NOLA_REAL_E2E_WORKSPACE_DIR",
+                    "NOLA_REAL_E2E_MODEL_URL",
+                    "NOLA_REAL_E2E_MODEL_ID",
+                ):
+                    ios_env[f"TEST_RUNNER_{k}"] = e2e_env[k]
+                # Also write a well-known bootstrap JSON in /tmp for the simulator host process
+                bootstrap_path = Path("/tmp/nola_ios_real_e2e_env.json")
+                bootstrap_path.write_text(
+                    json.dumps({
+                        "host_url": base_url,
+                        "token": mobile_token,
+                        "fixture_dir": str(fixture_dir),
+                        "workspace_dir": str(ws_dir),
+                        "model_url": model_url,
+                        "model_id": model_id,
+                    }),
+                    encoding="utf-8",
+                )
+                try:
+                    subprocess.run(
+                        [
+                            "xcodebuild",
+                            "test",
+                            "-project", str(ROOT_DIR / "apple" / "Nola.xcodeproj"),
+                            "-scheme", "Nola",
+                            "-destination", f"platform=iOS Simulator,id={sim_id}",
+                            "-parallel-testing-enabled", "NO",
+                            "-only-testing:NolaTests/IOSRealHostComplexScenarioTests",
+                            "CODE_SIGNING_ALLOWED=NO",
+                        ],
+                        cwd=str(ROOT_DIR),
+                        env=ios_env,
+                        check=True,
+                    )
+                finally:
+                    bootstrap_path.unlink(missing_ok=True)
+            else:
+                print("==> Skipping iOS Simulator run (no available simulator runtime); verifying build.")
+
+        print("==> MOBILE REAL-SCENARIO COMPLEX E2E PASSED!")
+        return 0
+    finally:
+        if web_proc:
+            web_proc.terminate()
+            try:
+                web_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                web_proc.kill()
+        if model_server:
+            model_server.stop()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

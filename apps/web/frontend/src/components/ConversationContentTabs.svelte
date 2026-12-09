@@ -31,7 +31,7 @@
     let renameInput = $state<HTMLInputElement>();
 
     const isConversationSelected = $derived(tabsState.selected === conversationTabKey);
-    const hasExtraTabs = $derived(tabsState.items.length > 0);
+    const hasExtraTabs = $derived(tabsState.items.some(item => item.kind === 'pdf'));
     const activeItem = $derived(tabsState.items.find(item => item.key === tabsState.selected));
     function labelForTab(item: ConversationContentTabs['items'][number]): string {
         return item.kind === 'pdf'

@@ -919,32 +919,36 @@
         line-height: 1.45;
     }
     .subtab-bar {
-        display: flex;
+        display: inline-flex;
         flex-wrap: wrap;
-        gap: 6px;
-        padding: 4px;
+        width: fit-content;
+        max-width: 100%;
+        gap: 2px;
+        padding: 3px;
         background: var(--glass-track-bg, rgba(128, 128, 128, 0.08));
-        border: 1px solid var(--glass-track-border, var(--hairline));
+        border: 1px solid var(--hairline);
         border-radius: 999px;
     }
     .subtab-bar button {
-        flex: 1 1 auto;
+        flex: 0 0 auto;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 6px;
-        padding: 8px 14px;
+        min-height: 30px;
+        padding: 5px 14px;
         border-radius: 999px;
         border: 1px solid transparent;
         background: transparent;
         color: var(--muted);
+        font-size: 13px;
         font-weight: 500;
         box-shadow: none;
     }
     .subtab-bar button.active {
         background: var(--glass-pill-bg, var(--surface));
-        border-color: var(--glass-pill-border, var(--hairline));
-        box-shadow: var(--glass-pill-shadow, none);
+        border-color: var(--hairline);
+        box-shadow: none;
         color: var(--content);
         font-weight: 600;
     }
@@ -1020,14 +1024,31 @@
         background: rgba(245, 158, 11, 0.16);
         color: #b45309;
     }
-    :global([data-theme='dark']) .trust-badge[data-tone='trusted'] {
+    :global(:root[data-appearance='dark']) .trust-badge[data-tone='trusted'] {
         color: #86efac;
+        background: rgba(34, 197, 94, 0.22);
     }
-    :global([data-theme='dark']) .trust-badge[data-tone='controlled'] {
+    :global(:root[data-appearance='dark']) .trust-badge[data-tone='controlled'] {
         color: #93c5fd;
+        background: rgba(59, 130, 246, 0.24);
     }
-    :global([data-theme='dark']) .trust-badge[data-tone='isolated'] {
+    :global(:root[data-appearance='dark']) .trust-badge[data-tone='isolated'] {
         color: #fcd34d;
+        background: rgba(245, 158, 11, 0.24);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='trusted'] {
+            color: #86efac;
+            background: rgba(34, 197, 94, 0.22);
+        }
+        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='controlled'] {
+            color: #93c5fd;
+            background: rgba(59, 130, 246, 0.24);
+        }
+        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='isolated'] {
+            color: #fcd34d;
+            background: rgba(245, 158, 11, 0.24);
+        }
     }
     .pref-rows {
         display: grid;
@@ -1047,8 +1068,11 @@
     }
     .toggle-row {
         display: flex;
+        flex-direction: row-reverse;
         align-items: center;
-        gap: 10px;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 40px;
         cursor: pointer;
     }
     .toggle-row input {
@@ -1117,8 +1141,13 @@
     .segmented button.selected[data-decision='deny'] {
         color: var(--danger, #dc2626);
     }
-    :global([data-theme='dark']) .segmented button.selected[data-decision='allow'] {
+    :global(:root[data-appearance='dark']) .segmented button.selected[data-decision='allow'] {
         color: #86efac;
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .segmented button.selected[data-decision='allow'] {
+            color: #86efac;
+        }
     }
     .mode-grid {
         display: grid;
@@ -1217,8 +1246,13 @@
         color: #15803d;
         text-transform: uppercase;
     }
-    :global([data-theme='dark']) .rule-action-pill {
+    :global(:root[data-appearance='dark']) .rule-action-pill {
         color: #86efac;
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .rule-action-pill {
+            color: #86efac;
+        }
     }
     .rule-resource {
         font-size: 12px;

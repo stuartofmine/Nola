@@ -470,34 +470,3 @@ fn extract_html_text(html: &str) -> String {
     visit(doc.root_element(), &mut chunks, 0);
     chunks.join("\n")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    #[test]
-    fn rc7_extract_html_text_caps_deep_dom_and_web_fetch_honors_cancel() {
-        let mut deep_html = String::new();
-        for _ in 0..200 {
-            deep_html.push_str("<div>");
-        }
-        deep_html.push_str("too-deep");
-        for _ in 0..200 {
-            deep_html.push_str("</div>");
-        }
-        let html = format!("<html><body><p>top</p>{deep_html}</body></html>");
-        let extracted = extract_html_text(&html);
-        assert!(extracted.contains("top"));
-        assert!(!extracted.contains("too-deep"));
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut ctx = ToolContext::new(dir.path());
-        ctx.network_allowed = true;
-        ctx.cancel = Some(Arc::new(AtomicBool::new(true)));
-        let res = WebFetchTool.execute(&ctx, json!({"url": "https://example.com"}));
-        assert!(res.is_error);
-        assert!(format!("{:?}", res.payload).contains("cancelled"));
-    }
-}

@@ -14,6 +14,14 @@ internal class ConversationDraftRepository(
     private val root: File,
     private val attachmentAuthority: String,
     private val runtimeBridge: com.nola.data.local.AndroidApplicationRuntime? = null,
+    private val mirrorWriter: ((conversationId: String, draftText: String) -> Unit)? = runtimeBridge?.let { rt ->
+        { conversationId, draftText ->
+            rt.patchConversationControlState(
+                conversationId,
+                com.nola.data.local.ConversationControlPatch(draftText = draftText),
+            )
+        }
+    },
 ) {
     private fun conversationIdFor(key: String): String? {
         key.removePrefix("conversation:")
@@ -72,23 +80,27 @@ internal class ConversationDraftRepository(
             require(values.values.distinct().size == values.size)
         }
     suspend fun conversationOwners(): Map<String, String> = withContext(dispatcher) { locked { bindings() } }
-    suspend fun bindConversation(conversationId: String, owner: String) = withContext(dispatcher) { locked {
-        require(conversationId.isNotBlank() && owner.startsWith("draft:"))
-        val current = bindings()
-        current[conversationId]?.let {
-            require(it == owner)
-            manifest(owner)?.let { value -> syncDraft(value, conversationId) }
-            return@locked
+    suspend fun bindConversation(conversationId: String, owner: String) = withContext(dispatcher) {
+        val toSync = locked {
+            require(conversationId.isNotBlank() && owner.startsWith("draft:"))
+            val current = bindings()
+            current[conversationId]?.let {
+                require(it == owner)
+                return@locked manifest(owner)
+            }
+            require(owner !in current.values && manifest("conversation:$conversationId") == null)
+            validateRevision(owner)
+            val existing = manifest(owner)
+            if (mirrorWriter != null && existing != null && !existing.deleted && existing.text.isNotEmpty()) {
+                atomicWrite(mirrorMarker(existing), "")
+            }
+            atomicWrite(File(root, "conversation-owners.json"), json.encodeToString(current + (conversationId to owner)))
+            existing
         }
-        require(owner !in current.values && manifest("conversation:$conversationId") == null)
-        validateRevision(owner)
-        val existing = manifest(owner)
-        if (runtimeBridge != null && existing != null && !existing.deleted && existing.text.isNotEmpty()) {
-            atomicWrite(mirrorMarker(existing), "")
+        if (toSync != null) {
+            runCatching { syncDraft(toSync, conversationId) }
         }
-        atomicWrite(File(root, "conversation-owners.json"), json.encodeToString(current + (conversationId to owner)))
-        existing?.let { syncDraft(it, conversationId) }
-    } }
+    }
     suspend fun pendingOwner(): String = withContext(dispatcher) { locked {
         val index = File(root, "pending-owner.json")
         val owner = if (index.exists()) json.decodeFromString<String>(index.readText()).also { UUID.fromString(it) } else null
@@ -140,10 +152,21 @@ internal class ConversationDraftRepository(
         }
         return Snapshot(manifest.text, attachments, missing, manifest.configuration.takeIf { key.startsWith("draft:") }, mentions, mirrorError)
     }
-    suspend fun conditionalSave(key: String, value: Snapshot) = withContext(dispatcher) {
-        locked { saveToDisk(key, value) }
+    private data class DiskSaveResult(
+        val submissionRevision: SubmissionRevision,
+        val manifest: Manifest,
+        val conversationId: String?,
+    )
+
+    suspend fun conditionalSave(key: String, value: Snapshot): SubmissionRevision = withContext(dispatcher) {
+        val committed = locked { saveToDisk(key, value) }
+        if (committed.conversationId != null) {
+            runCatching { syncDraft(committed.manifest, committed.conversationId) }
+        }
+        committed.submissionRevision
     }
-    private fun saveToDisk(key: String, value: Snapshot): SubmissionRevision {
+
+    private fun saveToDisk(key: String, value: Snapshot): DiskSaveResult {
         // Imported files must be app-owned content references, never external
         // provider grants whose lifetime ends at process restart.
         require(value.attachments.all { it.uri.startsWith("content://$attachmentAuthority/chat_attachments/") })
@@ -169,7 +192,7 @@ internal class ConversationDraftRepository(
         else java.nio.file.Files.deleteIfExists(records.toPath())
         val updated = Manifest(key, revision, text = value.text, attachments = references, configuration = value.configuration)
         val conversationId = conversationIdFor(key)
-        if (runtimeBridge != null && conversationId != null &&
+        if (mirrorWriter != null && conversationId != null &&
             (previous?.text != value.text || mirrorMarker(previous).exists())) {
             atomicWrite(mirrorMarker(updated), "")
         }
@@ -180,16 +203,15 @@ internal class ConversationDraftRepository(
             java.nio.file.Files.deleteIfExists(mirrorMarker(it).toPath())
             cleanUnusedAttachments(it.attachments - references.toSet())
         }
-        if (conversationId != null) syncDraft(updated, conversationId)
-        return SubmissionRevision(key, revision)
+        return DiskSaveResult(SubmissionRevision(key, revision), updated, conversationId)
     }
     private fun mirrorMarker(value: Manifest) = File(root, "${file(value.owner).nameWithoutExtension}.${value.revision}.pending")
 
     private fun syncDraft(value: Manifest, conversationId: String) {
         val marker = mirrorMarker(value)
-        if (runtimeBridge == null || !marker.exists()) return
-        runtimeBridge.patchConversationControlState(conversationId,
-            com.nola.data.local.ConversationControlPatch(draftText = value.text))
+        val writer = mirrorWriter
+        if (writer == null || !marker.exists()) return
+        writer(conversationId, value.text)
         java.nio.file.Files.deleteIfExists(marker.toPath())
     }
 
@@ -214,13 +236,9 @@ internal class ConversationDraftRepository(
 
     suspend fun remove(key: String) = withContext(dispatcher) {
         val conversationId = locked { removeFromDisk(key) }
-        if (conversationId != null && runtimeBridge != null) {
-            runCatching {
-                runtimeBridge.patchConversationControlState(
-                    conversationId,
-                    com.nola.data.local.ConversationControlPatch(draftText = ""),
-                )
-            }
+        val writer = mirrorWriter
+        if (conversationId != null && writer != null) {
+            runCatching { writer(conversationId, "") }
         }
     }
     private fun validateRevision(key: String, allowObservedDeleted: Boolean = false) {
@@ -238,15 +256,20 @@ internal class ConversationDraftRepository(
         // send. A foreign window or tombstone still invalidates the read.
         if (current?.deleted == true || (current?.revision != frozen.revision && current?.revision != revisions[frozen.owner])) throw Conflict()
     } }
-    suspend fun retireForSubmission(frozen: SubmissionRevision): Boolean = withContext(dispatcher) { locked {
-        val current = manifest(frozen.owner)
-        if (current?.deleted == true || current?.revision != frozen.revision) return@locked false
-        // Submission clears exactly this version, not the owner. A new edit
-        // queued while this IO runs must remain writable, including pending drafts.
-        // Explicit deletion alone creates a tombstone.
-        saveToDisk(frozen.owner, Snapshot())
+    suspend fun retireForSubmission(frozen: SubmissionRevision): Boolean = withContext(dispatcher) {
+        val committed = locked {
+            val current = manifest(frozen.owner)
+            if (current?.deleted == true || current?.revision != frozen.revision) return@locked null
+            // Submission clears exactly this version, not the owner. A new edit
+            // queued while this IO runs must remain writable, including pending drafts.
+            // Explicit deletion alone creates a tombstone.
+            saveToDisk(frozen.owner, Snapshot())
+        } ?: return@withContext false
+        if (committed.conversationId != null) {
+            runCatching { syncDraft(committed.manifest, committed.conversationId) }
+        }
         true
-    } }
+    }
     private fun removeFromDisk(key: String): String? {
             val conversationId = conversationIdFor(key)
             val previous = manifest(key)

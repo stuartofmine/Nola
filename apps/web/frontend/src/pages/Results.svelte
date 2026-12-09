@@ -24,6 +24,20 @@
     let detail = $state<ResultDetail>();
     const summary = $derived(detail?.llmSummaryText?.trim() || '');
     const preview = $derived(detail?.previewText?.trim() || '');
+    function cleanPreviewText(raw: string): string {
+        return raw
+            .replace(/```[\w-]*\n?/g, ' ')
+            .replace(/\|(?:\s*:?-{3,}:?\s*\|)+/g, ' ')
+            .replace(/\|/g, ' ')
+            .replace(/\$\$([\s\S]*?)\$\$/g, ' ')
+            .replace(/\$([^$\n]+)\$/g, '$1')
+            .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+            .replace(/`([^`]+)`/g, '$1')
+            .replace(/[*_~#]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
     const separatePreview = $derived(!!preview && !!summary && !summary.startsWith(preview));
     const conclusion = $derived(separatePreview ? preview : summary || preview);
     const failure = $derived(detail?.failureReason?.trim() || '');
@@ -100,7 +114,7 @@
     {#if loaded}
         <p class="muted">{t($locale, 'activity.result_counts', { total: scopedResults.length, success: successCount, attention: attentionCount })}</p>
         {#if active.length}<section class="result-section"><h2>{t($locale, 'activity.active')} · {active.length}</h2>{#each active as result (result.resultId)}
-            <button type="button" class="card result" onclick={() => showDetail(result.resultId)}><span class="row between"><strong>{result.sourceName || result.sourceId}</strong><span>{resultStatus(result.status, $locale)}</span></span><span class="muted">{result.previewText || t($locale, 'activity.waiting')}</span></button>
+            <button type="button" class="card result" onclick={() => showDetail(result.resultId)}><span class="row between"><strong>{result.sourceName || result.sourceId}</strong><span>{resultStatus(result.status, $locale)}</span></span><span class="muted">{cleanPreviewText(result.previewText) || t($locale, 'activity.waiting')}</span></button>
         {/each}</section>{/if}
         <section class="result-section" aria-busy={loading}>
             <h2>{t($locale, 'activity.history')}</h2>
@@ -108,7 +122,7 @@
             {#each history as result (result.resultId)}
                 <button type="button" class="card result" onclick={() => showDetail(result.resultId)}>
                     <span class="row between"><strong>{result.sourceName || result.sourceId}</strong><span class:error={attentionResult(result)}>{resultStatus(result.status, $locale)}</span></span>
-                    {#if result.previewText}<span class="preview muted">{result.previewText}</span>{/if}
+                    {#if result.previewText}<span class="preview muted">{cleanPreviewText(result.previewText)}</span>{/if}
                     <small>{resultFormat(result.sourceFormat, $locale)} · {t($locale, 'activity.scheduled', { time: resultTime(result.scheduledAt, $locale) })} · {t($locale, 'activity.recorded', { time: resultTime(result.createdAt, $locale) })}{result.expired ? ` · ${t($locale, 'activity.expired')}` : ''}</small>
                 </button>
             {:else}<div class="card"><h2>{scopedResults.length ? t($locale, 'activity.no_matches') : t($locale, 'activity.no_results')}</h2><p class="muted">{active.length ? t($locale, 'activity.after_complete') : t($locale, 'activity.manage_hint')}</p>

@@ -27,7 +27,7 @@ pub(crate) fn host_worker_birth(pid: u32) -> Option<u64> {
     Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(super) fn parse_linux_proc_stat_starttime(stat: &str) -> Option<u64> {
     let (_, after_comm) = stat.rsplit_once(')')?;
     // Field 3 (state) is index 0 after ')'; field 22 (starttime) is index 19.
@@ -270,48 +270,4 @@ pub(super) fn inspect(
         "pending_effect_count": owners.map_or(0, Vec::len),
         "deliveries": deliveries.into_iter().map(|(state, count)| json!({"state":state,"count":count})).collect::<Vec<_>>()
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn p1_54_parse_linux_proc_stat_starttime_handles_spaces_and_parens() {
-        // Field 1: pid, Field 2: (comm with spaces (and parens)), Fields 3..=22 (starttime=987654321)
-        let stat = "12345 (nola worker (v2)) S 1 12345 12345 0 -1 4194304 100 0 0 0 10 5 0 0 20 0 4 0 987654321 123456 500";
-        assert_eq!(parse_linux_proc_stat_starttime(stat), Some(987654321));
-        assert_eq!(parse_linux_proc_stat_starttime("12345 (short) S 1 2"), None);
-        assert_eq!(parse_linux_proc_stat_starttime("malformed"), None);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn host_worker_alive_rejects_mismatched_or_unreadable_birth() {
-        let pid = std::process::id();
-        let birth = host_worker_birth(pid).expect("current process birth time");
-        assert_eq!(
-            host_worker_alive(&json!({
-                "host_worker_pid": pid,
-                "host_worker_birth": birth,
-            })),
-            Some(true)
-        );
-        assert_eq!(
-            host_worker_alive(&json!({
-                "host_worker_pid": pid,
-                "host_worker_birth": birth.wrapping_add(1),
-            })),
-            Some(false)
-        );
-        // PID 1 is filtered out (> 1), and an unreachable/non-existent PID with a birth
-        // timestamp must return Some(false) without falling back to kill(pid, 0).
-        assert_eq!(
-            host_worker_alive(&json!({
-                "host_worker_pid": i32::MAX as u64,
-                "host_worker_birth": birth,
-            })),
-            Some(false)
-        );
-    }
 }

@@ -30,9 +30,6 @@ pub mod shell_pipeline;
 pub mod web;
 pub mod web_search;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

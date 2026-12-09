@@ -482,17 +482,6 @@ pub(super) fn server_started_handshake_full(
     })
 }
 
-#[cfg(test)]
-pub(super) fn server_started_handshake(host: &str, bound_port: u16) -> Value {
-    server_started_handshake_full(
-        host,
-        bound_port,
-        "nola-host-0000000000000000",
-        "test-token",
-        Path::new("/tmp/mobile-access-token"),
-    )
-}
-
 fn native_browser_host_config_path() -> PathBuf {
     if let Ok(cfg) = std::env::var("NOLA_NATIVE_BROWSER_CONFIG") {
         let trimmed = cfg.trim();
@@ -1106,17 +1095,6 @@ pub(super) fn aes256_gcm_encrypt_checked(
     let mut tag_bytes = [0u8; 16];
     tag_bytes.copy_from_slice(tag.as_slice());
     Ok((ct, tag_bytes))
-}
-
-#[cfg(test)]
-pub(super) fn aes256_gcm_encrypt(
-    key: &[u8; 32],
-    nonce: &[u8; 12],
-    aad: &[u8],
-    plaintext: &[u8],
-) -> (Vec<u8>, [u8; 16]) {
-    aes256_gcm_encrypt_checked(key, nonce, aad, plaintext)
-        .expect("aes256_gcm_encrypt failed on valid input")
 }
 
 pub(super) fn aes256_gcm_decrypt(

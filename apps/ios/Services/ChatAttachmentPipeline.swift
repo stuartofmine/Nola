@@ -582,12 +582,19 @@ enum ChatAttachmentPipeline {
             .contains(fileExtension.lowercased())
     }
 
-    nonisolated private static func normalizedImagePayload(data: Data, contentType: UTType?) throws -> (data: Data, mimeType: String) {
-        let originalMimeType = contentType?.preferredMIMEType ?? "image/jpeg"
+    nonisolated private static let universalImageMimeTypes: Set<String> = [
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp",
+    ]
+
+    nonisolated static func normalizedImagePayload(data: Data, contentType: UTType?) throws -> (data: Data, mimeType: String) {
+        let originalMimeType = (contentType?.preferredMIMEType ?? "image/jpeg").lowercased()
         guard let image = UIImage(data: data) else {
             throw AttachmentPipelineError.imageNormalizationFailed
         }
-        guard data.count > 4 * 1024 * 1024 else {
+        if data.count <= 4 * 1024 * 1024 && universalImageMimeTypes.contains(originalMimeType) {
             return (data, originalMimeType)
         }
 
@@ -641,6 +648,12 @@ enum ChatAttachmentPipeline {
 }
 
 nonisolated enum ChatAttachmentStorage {
+    static let defaultMaxCacheBytes = 200 * 1024 * 1024
+    static let defaultMaxAgeSeconds: TimeInterval = 30 * 24 * 60 * 60
+    private static let cleanupQueue = DispatchQueue(label: "com.nola.chat-attachments.cleanup", qos: .utility)
+    private static let cleanupLock = NSLock()
+    private static var lastScheduledPruneAt: Date?
+
     static func persist(_ data: Data, digest: String, filename: String) throws -> URL {
         let destination = try destinationURL(
             digest: digest,
@@ -650,7 +663,112 @@ nonisolated enum ChatAttachmentStorage {
         if !FileManager.default.fileExists(atPath: destination.path) {
             try data.write(to: destination, options: .atomic)
         }
+        scheduleBackgroundPruneIfNeeded()
         return destination
+    }
+
+    private static func scheduleBackgroundPruneIfNeeded() {
+        let now = Date()
+        cleanupLock.lock()
+        let shouldRun = lastScheduledPruneAt.map { now.timeIntervalSince($0) >= 600 } ?? true
+        if shouldRun {
+            lastScheduledPruneAt = now
+        }
+        cleanupLock.unlock()
+        guard shouldRun else { return }
+        cleanupQueue.async {
+            pruneCache()
+        }
+    }
+
+    /// Prunes stale attachment cache entries older than `maxAge` and enforces `maxTotalBytes`
+    /// by evicting the oldest files first, removing any empty digest directories left behind.
+    @discardableResult
+    static func pruneCache(
+        maxTotalBytes: Int = defaultMaxCacheBytes,
+        maxAge: TimeInterval = defaultMaxAgeSeconds,
+        now: Date = Date(),
+        rootDirectory: URL? = nil
+    ) -> Int {
+        let fileManager = FileManager.default
+        let cacheRoot: URL
+        if let rootDirectory {
+            cacheRoot = rootDirectory
+        } else {
+            guard let supportURL = try? fileManager.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: false
+            ) else {
+                return 0
+            }
+            cacheRoot = supportURL.appendingPathComponent("ChatAttachments", isDirectory: true)
+        }
+        guard fileManager.fileExists(atPath: cacheRoot.path) else { return 0 }
+
+        struct Entry {
+            let url: URL
+            let modifiedAt: Date
+            let size: Int
+        }
+
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
+        guard let enumerator = fileManager.enumerator(
+            at: cacheRoot,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+
+        var remaining: [Entry] = []
+        var removedCount = 0
+        let cutoff = now.addingTimeInterval(-maxAge)
+
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: keys),
+                  values.isRegularFile == true else {
+                continue
+            }
+            let modifiedAt = values.contentModificationDate ?? Date.distantPast
+            let size = values.fileSize ?? 0
+            if modifiedAt < cutoff {
+                if (try? fileManager.removeItem(at: fileURL)) != nil {
+                    removedCount += 1
+                }
+            } else {
+                remaining.append(Entry(url: fileURL, modifiedAt: modifiedAt, size: size))
+            }
+        }
+
+        var totalBytes = remaining.reduce(0) { $0 + $1.size }
+        if totalBytes > maxTotalBytes {
+            let oldestFirst = remaining.sorted { $0.modifiedAt < $1.modifiedAt }
+            for entry in oldestFirst {
+                guard totalBytes > maxTotalBytes else { break }
+                if (try? fileManager.removeItem(at: entry.url)) != nil {
+                    totalBytes -= entry.size
+                    removedCount += 1
+                }
+            }
+        }
+
+        if let subdirs = try? fileManager.contentsOfDirectory(
+            at: cacheRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for dir in subdirs {
+                let isDir = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                guard isDir else { continue }
+                if let contents = try? fileManager.contentsOfDirectory(atPath: dir.path), contents.isEmpty {
+                    try? fileManager.removeItem(at: dir)
+                }
+            }
+        }
+
+        return removedCount
     }
 
     static func existingURL(digest: String, filename: String) -> URL? {

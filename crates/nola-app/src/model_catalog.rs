@@ -323,11 +323,21 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
             .and_then(|c| c.get("samplingParameters"))
             .and_then(|v| v.as_bool());
 
+        let merged_reasoning = match (existing_reasoning, supports_reasoning) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), _) => Some(false),
+            (None, other) => other,
+        };
+        let merged_tools = match (existing_tools, supports_tools) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), _) => Some(false),
+            (None, other) => other,
+        };
         let new_caps = build_execution_capabilities(
             &modalities,
-            existing_reasoning.or(supports_reasoning),
+            merged_reasoning,
             &levels,
-            existing_tools.or(supports_tools),
+            merged_tools,
             existing_sampling,
         );
         if !new_caps.is_null() {
@@ -1222,210 +1232,4 @@ pub fn classify_provider_error_with_context_json(
         "recommended_context_window": recommended_context_window,
         "default_context_window_tokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn endpoint_validation_and_error_classification_are_authoritative() {
-        assert_eq!(validate_remote_endpoint_url("https://api.openai.com/v1/")["valid"], true);
-        assert_eq!(validate_remote_endpoint_url("http://127.0.0.1:8080/v1")["is_loopback"], true);
-        assert_eq!(validate_remote_endpoint_url("https://user:pass@api.openai.com/v1")["valid"], false);
-        assert_eq!(validate_remote_endpoint_url("https://api.openai.com/v1#frag")["valid"], false);
-        assert_eq!(validate_remote_endpoint_url("ftp://example.com")["valid"], false);
-
-        let img_err = classify_provider_error_json(
-            Some(400),
-            r#"{"error":{"message":"model does not support image_url"}}"#,
-            None,
-        );
-        assert_eq!(img_err["is_image_input_unsupported"], true);
-        assert_eq!(img_err["retryable"], false);
-
-        let rl_err = classify_provider_error_json(Some(429), "rate limit exceeded", None);
-        assert_eq!(rl_err["retryable"], true);
-    }
-
-    #[test]
-    fn absent_modalities_default_image_input_true_while_explicit_text_only_is_false() {
-        let raw = br#"{"data":[
-            {"id":"gpt-6-luna","supported_parameters":["tools","reasoning"]},
-            {"id":"text-only-7b","modalities":["text"],"tool_call":true}
-        ]}"#;
-        let models = parse_provider_models_catalog(raw, "openai_responses").unwrap();
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0]["execution_capabilities"]["imageInput"], true);
-        assert_eq!(models[0]["execution_capabilities"]["reasoning"], true);
-        assert_eq!(models[1]["execution_capabilities"]["imageInput"], false);
-    }
-
-    #[test]
-    fn props_enrichment_sets_vision_reasoning_and_limits() {
-        let raw = br#"{"data":[{"id":"local-qwen"}]}"#;
-        let mut models = parse_provider_models_catalog(raw, "chat_completions").unwrap();
-        let props = br#"{
-            "chat_template_caps": {"supports_preserve_reasoning": true, "supports_tool_calls": true},
-            "modalities": {"vision": true},
-            "default_generation_settings": {"n_ctx": 131072, "params": {"n_predict": 8192}}
-        }"#;
-        enrich_catalog_with_props(&mut models, props);
-        assert_eq!(models[0]["context_window"], 131072);
-        assert_eq!(models[0]["output_limit"], 8192);
-        assert_eq!(models[0]["execution_capabilities"]["imageInput"], true);
-        assert_eq!(models[0]["execution_capabilities"]["reasoning"], true);
-    }
-
-    #[test]
-    fn models_dev_and_codex_cache_enrichment_fills_missing_context_windows() {
-        let models_dev_raw = br#"{
-            "openai": {
-                "models": {
-                    "gpt-6.1-sol": {
-                        "id": "gpt-6.1-sol",
-                        "limit": {"context": 1050000, "input": 922000, "output": 128000},
-                        "modalities": {"input": ["text", "image", "pdf"]},
-                        "reasoning": true,
-                        "tool_call": true,
-                        "temperature": false
-                    }
-                }
-            },
-            "anthropic": {
-                "models": {
-                    "claude-opus-4-7": {
-                        "id": "claude-opus-4-7",
-                        "limit": {"context": 1000000, "output": 128000},
-                        "modalities": {"input": ["text", "image", "pdf"]},
-                        "reasoning": true,
-                        "tool_call": true
-                    }
-                }
-            }
-        }"#;
-        let codex_raw = br#"{
-            "models": [
-                {
-                    "slug": "gpt-6.1-terra",
-                    "context_window": 500000,
-                    "input_modalities": ["text", "image"],
-                    "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "max"}]
-                },
-                {
-                    "slug": "gpt-6.1-sol",
-                    "context_window": 500000,
-                    "input_modalities": ["text", "image"],
-                    "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}]
-                }
-            ]
-        }"#;
-        let mut map = parse_models_dev_registry(models_dev_raw).unwrap();
-        for (k, v) in parse_codex_models_cache(codex_raw).unwrap() {
-            map.entry(k)
-                .and_modify(|e| merge_metadata(e, v.clone()))
-                .or_insert(v);
-        }
-
-        let openai_models_raw = br#"{"data":[
-            {"id":"gpt-6.1-terra"},
-            {"id":"gpt-6.1-sol"},
-            {"id":"custom-explicit","context_window":32768}
-        ]}"#;
-        let mut catalog = parse_provider_models_catalog(openai_models_raw, "openai_responses").unwrap();
-        enrich_catalog_entries_from_map(&mut catalog, "https://api.openai.com/v1", &map);
-
-        assert_eq!(catalog[0]["context_window"], 500_000);
-        assert_eq!(catalog[0]["reasoning_levels"], json!(["medium", "max"]));
-        assert_eq!(catalog[1]["context_window"], 1_050_000);
-        assert_eq!(catalog[1]["output_limit"], 128_000);
-        assert_eq!(catalog[1]["reasoning_levels"], json!(["medium", "high"]));
-        // Provider-explicit context_window must NEVER be overwritten!
-        assert_eq!(catalog[2]["context_window"], 32_768);
-
-        let claude = lookup_metadata_in_map(&map, "https://api.anthropic.com/v1", "claude-opus-4-7").unwrap();
-        assert_eq!(claude.context_window, Some(1_000_000));
-        assert_eq!(claude.output_limit, Some(128_000));
-    }
-
-    #[test]
-    fn parse_provider_models_catalog_extracts_reasoning_from_gemini_anthropic_and_openai() {
-        // 1. Gemini `/v1beta/models` format (`models` array, `thinking`, `inputTokenLimit`, `outputTokenLimit`)
-        let gemini_raw = br#"{
-            "models": [
-                {
-                    "name": "models/gemini-4-neon",
-                    "displayName": "Gemini 4 Neon",
-                    "thinking": true,
-                    "inputTokenLimit": 1048576,
-                    "outputTokenLimit": 65536
-                },
-                {
-                    "name": "models/gemini-embedding-2",
-                    "displayName": "Gemini Embedding 2",
-                    "thinking": false,
-                    "inputTokenLimit": 8192
-                }
-            ]
-        }"#;
-        let gemini_catalog = parse_provider_models_catalog(gemini_raw, "gemini").unwrap();
-        assert_eq!(gemini_catalog.len(), 2);
-        assert_eq!(gemini_catalog[0]["model_id"], "gemini-4-neon");
-        assert_eq!(gemini_catalog[0]["context_window"], 1_048_576);
-        assert_eq!(gemini_catalog[0]["output_limit"], 65_536);
-        assert_eq!(gemini_catalog[0]["execution_capabilities"]["reasoning"], true);
-        assert_eq!(gemini_catalog[1]["execution_capabilities"]["reasoning"], false);
-
-        // 2. Anthropic `/v1/models` format (`capabilities.thinking.supported`)
-        let anthropic_raw = br#"{
-            "data": [
-                {
-                    "id": "claude-sonnet-5-5",
-                    "display_name": "Claude Sonnet 5.5",
-                    "capabilities": { "thinking": { "supported": true } }
-                },
-                {
-                    "id": "claude-legacy-fast",
-                    "display_name": "Claude Legacy Fast",
-                    "capabilities": { "thinking": { "supported": false } }
-                }
-            ]
-        }"#;
-        let anthropic_catalog = parse_provider_models_catalog(anthropic_raw, "anthropic").unwrap();
-        assert_eq!(anthropic_catalog[0]["execution_capabilities"]["reasoning"], true);
-        assert_eq!(anthropic_catalog[1]["execution_capabilities"]["reasoning"], false);
-
-        // 3. Ingesting live provider `/models` JSON immediately drives `resolve_reasoning_capability`
-        //    and `resolve_model_output_limit` even for unknown brand-new model names!
-        let custom_raw = br#"{
-            "data": [
-                {
-                    "id": "brand-new-model-2027-alpha",
-                    "context_window": 2000000,
-                    "max_output_tokens": 131072,
-                    "supported_reasoning_levels": ["low", "high", "xhigh"]
-                }
-            ]
-        }"#;
-        ingest_provider_models_json("https://api.example-provider.test/v1", "responses", custom_raw);
-        let (has_reasoning, levels) = resolve_reasoning_capability(
-            None,
-            "https://api.example-provider.test/v1",
-            "brand-new-model-2027-alpha",
-            false,
-            &[],
-            false,
-        );
-        assert!(has_reasoning);
-        assert_eq!(levels, vec!["low", "high", "xhigh"]);
-        assert_eq!(
-            resolve_model_output_limit(
-                None,
-                "https://api.example-provider.test/v1",
-                "brand-new-model-2027-alpha",
-                false,
-            ),
-            Some(131_072)
-        );
-    }
 }

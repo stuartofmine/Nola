@@ -1933,11 +1933,6 @@ fn check_codex_boundaries_lenient<'a>(lines: &'a [&'a str]) -> Result<&'a [&'a s
     Err(strict_err)
 }
 
-#[cfg(test)]
-pub(crate) fn parse_codex_patch_strict(patch: &str) -> Result<ParsedCodexPatch, String> {
-    parse_codex_patch_inner(patch, true)
-}
-
 pub(crate) fn parse_codex_patch(patch: &str) -> Result<ParsedCodexPatch, String> {
     parse_codex_patch_inner(patch, false)
 }

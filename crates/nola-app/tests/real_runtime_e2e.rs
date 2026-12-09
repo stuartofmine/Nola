@@ -757,3 +757,613 @@ fn real_seatbelt_sandbox_protects_git_hooks_and_config_under_cautious() {
         ".git/config contents must remain untouched after blocked write"
     );
 }
+
+#[test]
+fn real_all_subsystems_full_api_lifecycle_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("full-lifecycle-nola.db");
+    let ws_dir = tmp.path().join("workspace");
+    let notes_dir = ws_dir.join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("README.md"),
+        "# Nola Real Lifecycle Repo\ninitial line\n",
+    )
+    .unwrap();
+    std::fs::write(
+        notes_dir.join("handbook.md"),
+        "# Handbook\nReal data source document for E2E.\n",
+    )
+    .unwrap();
+
+    // Initialize a real Git repository and create a real dirty working tree for Git review tests.
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&ws_dir)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "e2e@nola.local"]);
+    run_git(&["config", "user.name", "Nola E2E"]);
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "Initial commit"]);
+    // Make real working-tree modifications + an untracked file.
+    std::fs::write(
+        ws_dir.join("README.md"),
+        "# Nola Real Lifecycle Repo\ninitial line\nmodified in e2e\n",
+    )
+    .unwrap();
+    std::fs::write(ws_dir.join("dirty_untracked.txt"), "untracked e2e change\n").unwrap();
+
+    let port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{port}");
+    let web_root = repo_root().join("apps/web");
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nola"));
+    cmd.args([
+        "web",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--web-root",
+        web_root.to_str().unwrap(),
+    ])
+    .env("NOLA_DB_PATH", &db_path)
+    .env("NOLA_PROJECT_ROOT", &ws_dir)
+    .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+
+    let child = ChildGuard(cmd.spawn().expect("spawn live nola web"));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("http client");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut healthy = false;
+    while Instant::now() < deadline {
+        if let Ok(resp) = client.get(format!("{base_url}/api/health")).send() {
+            if resp.status().is_success() {
+                healthy = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(healthy, "nola web failed to become healthy at {base_url}");
+
+    // -------------------------------------------------------------------------
+    // 1. Conversations CRUD + runtime-snapshot + runtime-state
+    // -------------------------------------------------------------------------
+    let conv_created: Value = client
+        .post(format!("{base_url}/api/chat/conversations"))
+        .header("Origin", &base_url)
+        .json(&json!({ "title": "Lifecycle Conversation" }))
+        .send()
+        .expect("POST /api/chat/conversations")
+        .error_for_status()
+        .expect("POST /api/chat/conversations status")
+        .json()
+        .expect("parse conversation");
+    let conv_id = conv_created["id"]
+        .as_str()
+        .or_else(|| conv_created["conversation"]["id"].as_str())
+        .or_else(|| conv_created["session"]["id"].as_str())
+        .unwrap_or_else(|| panic!("missing conv id: {conv_created}"))
+        .to_string();
+
+    let conv_list: Value = client
+        .get(format!("{base_url}/api/chat/conversations"))
+        .send()
+        .expect("GET /api/chat/conversations")
+        .error_for_status()
+        .expect("GET conversations status")
+        .json()
+        .expect("parse conversations");
+    let conv_items = conv_list["conversations"]
+        .as_array()
+        .or_else(|| conv_list["sessions"].as_array())
+        .or_else(|| conv_list.as_array())
+        .expect("conversations array");
+    assert!(
+        conv_items.iter().any(|c| c["id"].as_str() == Some(conv_id.as_str())),
+        "created conversation {conv_id} not found in list: {conv_list}"
+    );
+
+    client
+        .patch(format!("{base_url}/api/chat/conversations/{conv_id}/runtime-state"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "permission_profile": "allow_all",
+            "plan_mode": true,
+            "reasoning_effort": "high",
+            "draft_text": "persist me across reload"
+        }))
+        .send()
+        .expect("PATCH runtime-state")
+        .error_for_status()
+        .expect("PATCH runtime-state status");
+
+    let snap: Value = client
+        .get(format!("{base_url}/api/chat/conversations/{conv_id}/runtime-snapshot"))
+        .send()
+        .expect("GET runtime-snapshot")
+        .error_for_status()
+        .expect("GET runtime-snapshot status")
+        .json()
+        .expect("parse snapshot");
+    assert_eq!(snap["schema_version"].as_u64(), Some(1));
+    let ctrl = if snap["control"].is_object() {
+        &snap["control"]
+    } else {
+        &snap["control_state"]
+    };
+    assert_eq!(ctrl["permission_profile"].as_str(), Some("allow_all"));
+    assert_eq!(ctrl["plan_mode"].as_bool(), Some(true));
+    assert_eq!(ctrl["reasoning_effort"].as_str(), Some("high"));
+    assert_eq!(ctrl["draft_text"].as_str(), Some("persist me across reload"));
+
+    let del_conv = client
+        .delete(format!("{base_url}/api/chat/conversations/{conv_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE conversation");
+    assert!(
+        del_conv.status().is_success(),
+        "DELETE conversation failed: {}",
+        del_conv.status()
+    );
+
+    // -------------------------------------------------------------------------
+    // 2. Security Policy (GET / PATCH / strict validation / rule revocation)
+    // -------------------------------------------------------------------------
+    let sec_get: Value = client
+        .get(format!("{base_url}/api/security/policy"))
+        .send()
+        .expect("GET /api/security/policy")
+        .error_for_status()
+        .expect("GET security policy status")
+        .json()
+        .expect("parse security policy");
+    assert!(sec_get.is_object(), "security policy must be JSON object: {sec_get}");
+
+    let sec_patch: Value = client
+        .patch(format!("{base_url}/api/security/policy"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "default_permission_profile": "cautious",
+            "auto_recall_memory_default": false
+        }))
+        .send()
+        .expect("PATCH /api/security/policy")
+        .error_for_status()
+        .expect("PATCH security policy status")
+        .json()
+        .expect("parse patched security policy");
+    assert_eq!(
+        sec_patch.pointer("/tool_policy/default_permission_profile").and_then(Value::as_str),
+        Some("cautious"),
+        "security policy profile not updated: {sec_patch}"
+    );
+    assert_eq!(
+        sec_patch.pointer("/data_boundary/auto_recall_memory_default").and_then(Value::as_bool),
+        Some(false),
+        "auto_recall_memory_default not updated: {sec_patch}"
+    );
+
+    let sec_bad = client
+        .patch(format!("{base_url}/api/security/policy"))
+        .header("Origin", &base_url)
+        .json(&json!({ "default_permission_profile": "invalid_mode_xyz" }))
+        .send()
+        .expect("PATCH invalid security policy");
+    assert_eq!(sec_bad.status().as_u16(), 400);
+
+    let sec_revoke = client
+        .delete(format!("{base_url}/api/security/policy/rules"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/security/policy/rules");
+    assert!(
+        sec_revoke.status().is_success(),
+        "DELETE security policy rules failed: {}",
+        sec_revoke.status()
+    );
+
+    // -------------------------------------------------------------------------
+    // 3. Memory CRUD & FTS5 search
+    // -------------------------------------------------------------------------
+    let mem_created: Value = client
+        .post(format!("{base_url}/api/memory"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "scope": "global",
+            "kind": "preference",
+            "summary": "E2E Quantum Memory Token",
+            "content": "Prefer deterministic verification token qz9917x",
+            "tags": ["e2e", "verification"]
+        }))
+        .send()
+        .expect("POST /api/memory")
+        .error_for_status()
+        .expect("POST /api/memory status")
+        .json()
+        .expect("parse memory create");
+    let mem_id = mem_created["item"]["id"]
+        .as_str()
+        .or_else(|| mem_created["record"]["id"].as_str())
+        .unwrap_or_else(|| panic!("missing memory id: {mem_created}"))
+        .to_string();
+
+    let mem_search: Value = client
+        .get(format!("{base_url}/api/memory?q=qz9917x"))
+        .send()
+        .expect("GET /api/memory?q=qz9917x")
+        .error_for_status()
+        .expect("GET /api/memory status")
+        .json()
+        .expect("parse memory search");
+    let mem_items = mem_search["items"].as_array().expect("memory items array");
+    assert!(
+        mem_items.iter().any(|m| m["id"].as_str() == Some(mem_id.as_str())),
+        "created memory {mem_id} not found in FTS5 search: {mem_search}"
+    );
+
+    let mem_del: Value = client
+        .delete(format!("{base_url}/api/memory/{mem_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/memory/{id}")
+        .error_for_status()
+        .expect("DELETE /api/memory status")
+        .json()
+        .expect("parse memory delete");
+    assert_eq!(mem_del["deleted"].as_bool(), Some(true));
+
+    // -------------------------------------------------------------------------
+    // 4. Data Sources CRUD
+    // -------------------------------------------------------------------------
+    let ds_created: Value = client
+        .post(format!("{base_url}/api/data-sources"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "name": "E2E Notes Folder",
+            "kind": "local_dir",
+            "path": notes_dir.to_string_lossy(),
+            "enabled": true
+        }))
+        .send()
+        .expect("POST /api/data-sources")
+        .error_for_status()
+        .expect("POST /api/data-sources status")
+        .json()
+        .expect("parse data source create");
+    let ds_id = ds_created["source"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing data source id: {ds_created}"))
+        .to_string();
+
+    let ds_list: Value = client
+        .get(format!("{base_url}/api/data-sources"))
+        .send()
+        .expect("GET /api/data-sources")
+        .error_for_status()
+        .expect("GET /api/data-sources status")
+        .json()
+        .expect("parse data sources");
+    let ds_items = ds_list["data_sources"].as_array().expect("data_sources array");
+    assert!(
+        ds_items.iter().any(|d| d["id"].as_str() == Some(ds_id.as_str())),
+        "created data source {ds_id} not found: {ds_list}"
+    );
+
+    client
+        .patch(format!("{base_url}/api/data-sources/{ds_id}"))
+        .header("Origin", &base_url)
+        .json(&json!({ "name": "E2E Notes Folder Updated" }))
+        .send()
+        .expect("PATCH /api/data-sources/{id}")
+        .error_for_status()
+        .expect("PATCH data source status");
+
+    let ds_del: Value = client
+        .delete(format!("{base_url}/api/data-sources/{ds_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/data-sources/{id}")
+        .error_for_status()
+        .expect("DELETE data source status")
+        .json()
+        .expect("parse data source delete");
+    assert_eq!(ds_del["deleted"].as_bool(), Some(true));
+
+    // -------------------------------------------------------------------------
+    // 5. Capabilities: Skills, MCP Servers, Experts & Agent Rooms
+    // -------------------------------------------------------------------------
+    let skills_resp = client
+        .get(format!("{base_url}/api/skills"))
+        .send()
+        .expect("GET /api/skills");
+    assert!(skills_resp.status().is_success(), "GET /api/skills failed");
+
+    let mcp_created: Value = client
+        .post(format!("{base_url}/api/mcp"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "name": "E2E Local MCP",
+            "transport": "stdio",
+            "command": "/usr/bin/true",
+            "args": [],
+            "enabled": false
+        }))
+        .send()
+        .expect("POST /api/mcp")
+        .error_for_status()
+        .expect("POST /api/mcp status")
+        .json()
+        .expect("parse mcp create");
+    let mcp_id = mcp_created["server"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing mcp server id: {mcp_created}"))
+        .to_string();
+
+    let mcp_list: Value = client
+        .get(format!("{base_url}/api/mcp"))
+        .send()
+        .expect("GET /api/mcp")
+        .error_for_status()
+        .expect("GET /api/mcp status")
+        .json()
+        .expect("parse mcp list");
+    assert!(
+        mcp_list["servers"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|s| s["id"].as_str() == Some(mcp_id.as_str()))),
+        "created MCP server {mcp_id} missing from list: {mcp_list}"
+    );
+
+    let mcp_del: Value = client
+        .delete(format!("{base_url}/api/mcp/{mcp_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/mcp/{id}")
+        .error_for_status()
+        .expect("DELETE /api/mcp status")
+        .json()
+        .expect("parse mcp delete");
+    assert_eq!(mcp_del["deleted"].as_bool(), Some(true));
+
+    // Experts & Agent Rooms
+    let expert_created: Value = client
+        .post(format!("{base_url}/api/agent-rooms"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "type": "create_expert",
+            "name": "E2E Architect",
+            "role": "architect",
+            "instructions": "Review system architecture thoroughly."
+        }))
+        .send()
+        .expect("POST /api/agent-rooms create_expert")
+        .error_for_status()
+        .expect("create_expert status")
+        .json()
+        .expect("parse create_expert");
+    let expert_id = expert_created["item"]["id"]
+        .as_str()
+        .or_else(|| expert_created["result"]["expert"]["id"].as_str())
+        .unwrap_or_else(|| panic!("missing expert id: {expert_created}"))
+        .to_string();
+
+    let room_created: Value = client
+        .post(format!("{base_url}/api/agent-rooms"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "type": "create_room",
+            "title": "E2E Design Room",
+            "member_ids": [expert_id]
+        }))
+        .send()
+        .expect("POST /api/agent-rooms create_room")
+        .error_for_status()
+        .expect("create_room status")
+        .json()
+        .expect("parse create_room");
+    let room_id = room_created["item"]["id"]
+        .as_str()
+        .or_else(|| room_created["result"]["room"]["id"].as_str())
+        .unwrap_or_else(|| panic!("missing room id: {room_created}"))
+        .to_string();
+
+    let rooms_get: Value = client
+        .get(format!("{base_url}/api/agent-rooms"))
+        .send()
+        .expect("GET /api/agent-rooms")
+        .error_for_status()
+        .expect("GET /api/agent-rooms status")
+        .json()
+        .expect("parse agent-rooms");
+    assert!(
+        rooms_get["experts"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|e| e["id"].as_str() == Some(expert_id.as_str()))),
+        "created expert {expert_id} missing: {rooms_get}"
+    );
+    assert!(
+        rooms_get["rooms"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|r| r["id"].as_str() == Some(room_id.as_str()))),
+        "created room {room_id} missing: {rooms_get}"
+    );
+
+    client
+        .delete(format!("{base_url}/api/agent-rooms/{room_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/agent-rooms/{id}")
+        .error_for_status()
+        .expect("DELETE room status");
+    client
+        .delete(format!("{base_url}/api/agent-rooms/experts/{expert_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/agent-rooms/experts/{id}")
+        .error_for_status()
+        .expect("DELETE expert status");
+
+    // -------------------------------------------------------------------------
+    // 6. Activity: Goals & Automations
+    // -------------------------------------------------------------------------
+    let goal_created: Value = client
+        .post(format!("{base_url}/api/goals"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "title": "E2E Ship Verification",
+            "description": "Verify all subsystems end-to-end",
+            "status": "active"
+        }))
+        .send()
+        .expect("POST /api/goals")
+        .error_for_status()
+        .expect("POST /api/goals status")
+        .json()
+        .expect("parse goal create");
+    let goal_id = goal_created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing goal id: {goal_created}"))
+        .to_string();
+
+    let goals_list: Value = client
+        .get(format!("{base_url}/api/goals"))
+        .send()
+        .expect("GET /api/goals")
+        .error_for_status()
+        .expect("GET /api/goals status")
+        .json()
+        .expect("parse goals");
+    assert!(
+        goals_list["goals"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|g| g["id"].as_str() == Some(goal_id.as_str()))),
+        "created goal {goal_id} missing from list: {goals_list}"
+    );
+
+    let auto_created: Value = client
+        .post(format!("{base_url}/api/scheduled-actions"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "name": "E2E Nightly Digest",
+            "prompt": "Summarize workspace status",
+            "schedule": "0 9 * * *",
+            "enabled": false
+        }))
+        .send()
+        .expect("POST /api/scheduled-actions")
+        .error_for_status()
+        .expect("POST /api/scheduled-actions status")
+        .json()
+        .expect("parse automation create");
+    let auto_id = auto_created["action"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing automation id: {auto_created}"))
+        .to_string();
+
+    let auto_list: Value = client
+        .get(format!("{base_url}/api/automations"))
+        .send()
+        .expect("GET /api/automations")
+        .error_for_status()
+        .expect("GET /api/automations status")
+        .json()
+        .expect("parse automations");
+    assert!(
+        auto_list["automations"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|a| a["id"].as_str() == Some(auto_id.as_str()))),
+        "created automation {auto_id} missing from list: {auto_list}"
+    );
+
+    // -------------------------------------------------------------------------
+    // 7. Workspace Git Review against real dirty Git repo
+    // -------------------------------------------------------------------------
+    let diff_json: Value = client
+        .get(format!("{base_url}/api/workspace/diff"))
+        .send()
+        .expect("GET /api/workspace/diff")
+        .error_for_status()
+        .expect("GET /api/workspace/diff status")
+        .json()
+        .expect("parse workspace diff");
+    let diff_str = diff_json.to_string();
+    assert!(
+        diff_str.contains("README.md") || diff_str.contains("dirty_untracked.txt"),
+        "workspace Git review must report real dirty files from Git repo: {diff_json}"
+    );
+
+    let wt_resp = client
+        .get(format!("{base_url}/api/workspace/worktrees"))
+        .send()
+        .expect("GET /api/workspace/worktrees");
+    assert!(wt_resp.status().is_success());
+
+    let cp_resp = client
+        .get(format!("{base_url}/api/workspace/checkpoints"))
+        .send()
+        .expect("GET /api/workspace/checkpoints");
+    assert!(cp_resp.status().is_success());
+
+    // -------------------------------------------------------------------------
+    // 8. Local Models & Execution Backends
+    // -------------------------------------------------------------------------
+    let lm_resp = client
+        .get(format!("{base_url}/api/local-models"))
+        .send()
+        .expect("GET /api/local-models");
+    assert!(lm_resp.status().is_success());
+
+    let lm_engine: Value = client
+        .get(format!("{base_url}/api/local-models/engine-status"))
+        .send()
+        .expect("GET /api/local-models/engine-status")
+        .error_for_status()
+        .expect("GET engine-status")
+        .json()
+        .expect("parse engine-status");
+    assert!(lm_engine.is_object(), "engine-status must return JSON object: {lm_engine}");
+
+    let lm_hw: Value = client
+        .get(format!("{base_url}/api/local-models/hardware"))
+        .send()
+        .expect("GET /api/local-models/hardware")
+        .error_for_status()
+        .expect("GET hardware")
+        .json()
+        .expect("parse hardware");
+    assert!(lm_hw.is_object(), "hardware must return JSON object: {lm_hw}");
+
+    let eb_usage: Value = client
+        .get(format!("{base_url}/api/execution-backends/usage"))
+        .send()
+        .expect("GET /api/execution-backends/usage")
+        .error_for_status()
+        .expect("GET execution-backends/usage")
+        .json()
+        .expect("parse execution-backends/usage");
+    assert!(
+        eb_usage.is_object(),
+        "execution-backends/usage must return JSON object: {eb_usage}"
+    );
+
+    drop(child);
+}

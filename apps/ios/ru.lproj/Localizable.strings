@@ -2821,3 +2821,14 @@
 "chat.execution.stage.compacting.group" = "Сжатие контекста";
 "chat.execution.stage.compacting.completed_count" = "Сжато: %d";
 "chat.execution.stage.drafting.active" = "Подготовка ответа…";
+"policy.reason.sandbox_escalation" = "Команда завершилась ошибкой в песочнице рабочей области (%@). Запустить вне песочницы?";
+"policy.reason.require_escalated" = "Эта команда запросила выполнение вне песочницы рабочей области.";
+"policy.reason.sensitive_file" = "Доступ к конфиденциальному файлу или учётным данным (%@) требует подтверждения.";
+"policy.reason.outbound_send" = "Отправка данных вовне через %@ требует подтверждения.";
+"policy.reason.switch_workspace" = "Переключить активную рабочую область на %@ (предоставляет права чтения и записи в этой папке).";
+"settings.permissions.fallback_notice" = "Показаны локальные настройки по умолчанию. Изменения синхронизируются, когда Nola Core станет доступен.";
+"settings.permissions.trust_tiers.detail" = "Управляйте тем, какой локальный контекст может получать каждое подключение модели или внешний агент.";
+"settings.permissions.data_sources.empty" = "Источники данных ещё не настроены. Новые источники по умолчанию доступны только локально.";
+"chat.suggest.schedule.title" = "План и выполнение";
+"chat.suggest.signals.title" = "Обзор последних изменений";
+"chat.suggest.document.title" = "Работа с документом";

@@ -10,6 +10,7 @@ struct PersonalIntelligenceDashboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: ServiceContainer
     @State private var snapshot: [String: AgentCoreJSONValue] = [:]
+    @State private var canonicalMemories: [IOSCanonicalMemoryRecord] = []
     @State private var contextProfile: ChatMemoryProfile = .empty
     @State private var selectedFilter: MemoryFilter = .all
     @State private var visibleMemoryCount = 24
@@ -31,7 +32,36 @@ struct PersonalIntelligenceDashboardView: View {
         (snapshot["events"]?.jsonArray ?? []).compactMap(\.jsonObject)
     }
     private var memories: [[String: AgentCoreJSONValue]] {
-        (snapshot["memories"]?.jsonArray ?? []).compactMap(\.jsonObject)
+        let canonicalObjects: [[String: AgentCoreJSONValue]] = canonicalMemories.map { item in
+            let normalizedKind: String
+            switch item.record.kind.lowercased() {
+            case "preference", "procedural", "style", "rule":
+                normalizedKind = "procedural"
+            case "episode", "episodic", "event", "conversation":
+                normalizedKind = "episodic"
+            default:
+                normalizedKind = "semantic"
+            }
+            let evidenceIDs = item.record.provenance.itemIDs.map(AgentCoreJSONValue.string)
+            return [
+                "id": .string(item.id),
+                "kind": .string(normalizedKind),
+                "statement": .string(item.record.content),
+                "confidence": .number(item.record.confidence),
+                "status": .string("active"),
+                "source_event_ids": .array(evidenceIDs),
+            ]
+        }
+        let legacyObjects = (snapshot["memories"]?.jsonArray ?? []).compactMap(\.jsonObject)
+        var seenIDs = Set(canonicalObjects.compactMap { $0["id"]?.jsonString })
+        var merged = canonicalObjects
+        for legacy in legacyObjects {
+            let legacyID = legacy["id"]?.jsonString ?? ""
+            if legacyID.isEmpty || seenIDs.insert(legacyID).inserted {
+                merged.append(legacy)
+            }
+        }
+        return merged
     }
     private var activeMemories: [[String: AgentCoreJSONValue]] {
         memories.filter { $0["status"]?.jsonString == "active" }
@@ -573,14 +603,25 @@ struct PersonalIntelligenceDashboardView: View {
 
     private func reload() {
         contextProfile = container.chatMemoryProfileStore.loadProfile()
-        guard let updated = container.applicationRuntime.intelligenceSnapshot() else {
-            loadError = text("personal.intelligence.load.failed", "Could not load learned data. Previous results are retained. Try refreshing.")
-            return
+        var loadedCanonical = false
+        do {
+            canonicalMemories = try container.applicationRuntime
+                .listMemories(limit: 1_000)
+                .filter { $0.deletedAtMs == nil }
+            loadedCanonical = true
+        } catch {
+            // Fall through to check intelligence snapshot as well before reporting error.
         }
-        loadError = nil
-        // Facts can change wrapping and section heights. Interpolating the
-        // entire snapshot makes glyphs travel between unrelated line layouts.
-        snapshot = updated
+        if let updated = container.applicationRuntime.intelligenceSnapshot() {
+            loadError = nil
+            // Facts can change wrapping and section heights. Interpolating the
+            // entire snapshot makes glyphs travel between unrelated line layouts.
+            snapshot = updated
+        } else if loadedCanonical {
+            loadError = nil
+        } else {
+            loadError = text("personal.intelligence.load.failed", "Could not load learned data. Previous results are retained. Try refreshing.")
+        }
     }
 }
 

@@ -677,6 +677,59 @@ nonisolated enum IOSPermissionReasonLocalizer {
                 bundle: bundle
             )
         }
+        if lower.hasPrefix("command failed inside workspace sandbox (") && lower.hasSuffix("). run outside sandbox?") {
+            let detail = String(raw.dropFirst("command failed inside workspace sandbox (".count).dropLast("). run outside sandbox?".count))
+            return format(
+                "policy.reason.sandbox_escalation",
+                fallback: "Command failed inside workspace sandbox (%@). Run outside sandbox?",
+                detail,
+                bundle: bundle
+            )
+        }
+        if lower == "command requested execution outside workspace sandbox" {
+            return bundle.localizedString(
+                forKey: "policy.reason.require_escalated",
+                value: "This command requested execution outside the workspace sandbox.",
+                table: nil
+            )
+        }
+        if lower.hasPrefix("sensitive file read requires confirmation: ") {
+            let detail = String(raw.dropFirst("sensitive file read requires confirmation: ".count))
+            return format(
+                "policy.reason.sensitive_file",
+                fallback: "Accessing sensitive file or secret (%@) requires your confirmation.",
+                detail,
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("sensitive file access requires confirmation: ") {
+            let detail = String(raw.dropFirst("sensitive file access requires confirmation: ".count))
+            return format(
+                "policy.reason.sensitive_file",
+                fallback: "Accessing sensitive file or secret (%@) requires your confirmation.",
+                detail,
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("outbound external send via '") && lower.hasSuffix("' requires confirmation") {
+            let tool = String(raw.dropFirst("outbound external send via '".count).dropLast("' requires confirmation".count))
+            return format(
+                "policy.reason.outbound_send",
+                fallback: "Sending data externally via %@ requires your confirmation.",
+                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
+                bundle: bundle
+            )
+        }
+        if lower.hasPrefix("switch active workspace to '"),
+           let endQuote = raw.range(of: "'", range: raw.index(raw.startIndex, offsetBy: "switch active workspace to '".count)..<raw.endIndex) {
+            let path = String(raw[raw.index(raw.startIndex, offsetBy: "switch active workspace to '".count)..<endQuote.lowerBound])
+            return format(
+                "policy.reason.switch_workspace",
+                fallback: "Switch active workspace to %@ (grants read/write access inside this directory).",
+                path,
+                bundle: bundle
+            )
+        }
         return raw
     }
 }
