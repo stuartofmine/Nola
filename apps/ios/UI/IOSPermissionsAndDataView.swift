@@ -423,6 +423,7 @@ struct IOSPermissionsAndDataView: View {
     @State private var localDataSize = "—"
     @State private var operationMessage: String?
     @State private var operationIsError = false
+    @State private var pendingMutationTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -914,7 +915,7 @@ struct IOSPermissionsAndDataView: View {
 
     // MARK: - Rust Core Commands
 
-    private func loadPolicy() async {
+    private func loadPolicy(preservingError: Bool = false) async {
         isLoading = true
         defer { isLoading = false }
         let runtime = container.applicationRuntime
@@ -925,21 +926,23 @@ struct IOSPermissionsAndDataView: View {
         case .success(let data):
             if let decoded = IOSSecurityPolicyState.decode(from: data) {
                 policy = decoded
-                errorMessage = nil
+                if !preservingError {
+                    errorMessage = nil
+                }
+            } else {
+                errorMessage = IOSApplicationRuntimeError.invalidResponse.localizedDescription
             }
-        case .failure:
+        case .failure(let error):
             policy = IOSSecurityPolicyState.localFallback()
+            errorMessage = error.localizedDescription
         }
     }
 
-    private func patchPolicy(_ patch: [String: Any]) {
-        var payload: [String: Any] = ["type": "security_policy_patch"]
-        for (key, value) in patch {
-            payload[key] = value
-        }
-        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
+    private func enqueueSerializedMutation(_ commandData: Data) {
         let runtime = container.applicationRuntime
-        Task {
+        let previousTask = pendingMutationTask
+        pendingMutationTask = Task { @MainActor in
+            await previousTask?.value
             let result = await Task.detached(priority: .userInitiated) {
                 Self.executeRaw(commandData, runtime: runtime)
             }.value
@@ -950,11 +953,19 @@ struct IOSPermissionsAndDataView: View {
                 }
                 errorMessage = nil
             case .failure(let error):
-                if !policy.usingLocalFallback {
-                    errorMessage = error.localizedDescription
-                }
+                errorMessage = error.localizedDescription
+                await loadPolicy(preservingError: true)
             }
         }
+    }
+
+    private func patchPolicy(_ patch: [String: Any]) {
+        var payload: [String: Any] = ["type": "security_policy_patch"]
+        for (key, value) in patch {
+            payload[key] = value
+        }
+        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        enqueueSerializedMutation(commandData)
     }
 
     private func updateConnectionTrustTier(id: String, tier: IOSDataTrustTier) {
@@ -962,7 +973,8 @@ struct IOSPermissionsAndDataView: View {
             policy.connectionTrustTiers[idx].trustTier = tier
         }
         let tiers = Dictionary(
-            uniqueKeysWithValues: policy.connectionTrustTiers.map { ($0.id, $0.trustTier.rawValue) }
+            policy.connectionTrustTiers.map { ($0.id, $0.trustTier.rawValue) },
+            uniquingKeysWith: { _, latest in latest }
         )
         patchPolicy(["connection_trust_tiers": tiers])
     }
@@ -972,9 +984,10 @@ struct IOSPermissionsAndDataView: View {
             policy.dataSourceDisclosures[idx].allowCloudContext = allowCloud
         }
         let disclosures = Dictionary(
-            uniqueKeysWithValues: policy.dataSourceDisclosures.map {
+            policy.dataSourceDisclosures.map {
                 ($0.id, $0.allowCloudContext ? "allow-cloud-context" : "local-only")
-            }
+            },
+            uniquingKeysWith: { _, latest in latest }
         )
         patchPolicy(["data_source_privacy": disclosures])
     }
@@ -986,23 +999,7 @@ struct IOSPermissionsAndDataView: View {
             "rule_id": id,
         ]
         guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        let runtime = container.applicationRuntime
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.executeRaw(commandData, runtime: runtime)
-            }.value
-            switch result {
-            case .success(let data):
-                if let decoded = IOSSecurityPolicyState.decode(from: data) {
-                    policy = decoded
-                }
-                errorMessage = nil
-            case .failure(let error):
-                if !policy.usingLocalFallback {
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
+        enqueueSerializedMutation(commandData)
     }
 
     private func clearAllRules() {
@@ -1011,23 +1008,7 @@ struct IOSPermissionsAndDataView: View {
             "type": "security_policy_revoke_rule",
         ]
         guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        let runtime = container.applicationRuntime
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.executeRaw(commandData, runtime: runtime)
-            }.value
-            switch result {
-            case .success(let data):
-                if let decoded = IOSSecurityPolicyState.decode(from: data) {
-                    policy = decoded
-                }
-                errorMessage = nil
-            case .failure(let error):
-                if !policy.usingLocalFallback {
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
+        enqueueSerializedMutation(commandData)
     }
 
     private func addBashPrefix() {

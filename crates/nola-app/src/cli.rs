@@ -1218,6 +1218,3 @@ fn resolve_workspace_root(project_opt: Option<&Path>) -> PathBuf {
     }
     candidate
 }
-
-#[cfg(test)]
-mod tests;

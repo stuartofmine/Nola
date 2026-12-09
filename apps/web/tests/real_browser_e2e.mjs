@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Real-browser Chrome CDP end-to-end test suite against a live `nola web` binary.
-// Zero mocks: verifies real rendered DOM, fullscreen layout geometry, IME composition
-// Enter guard, draft persistence across page reload, external agents Model Center cards,
-// Settings agent preferences & live zh-Hans locale switching, mobile bottom-bar
-// non-occlusion & zero horizontal overflow, and 0 uncaught runtime errors.
+// Zero mocks: verifies every primary Web/Windows page and interactive workflow in real
+// Headless Chrome with zero uncaught runtime exceptions and zero HTTP 5xx responses:
+//   - Chat (desktop fullscreen, IME composition Enter guard, draft persistence across
+//     reload & locale switch, context inspector & donut ring, conversation switching)
+//   - Workspace & Git Review (real Git repository diff rendering, checkpoints/worktrees drawers)
+//   - Model Center (Remote Connections, Local Models llama.cpp runtime selector, External Agents)
+//   - Capabilities (Skills, MCP, Experts & Rooms, Plugins)
+//   - Activity (Activity, Today, Automations, Results)
+//   - Data Sources & Information / Memory (Knowledge, Sources, Memory, Usage)
+//   - Settings & Permissions & Data (General, Agent, 3-tab Permissions & Data, 9-language
+//     selector & live zh-Hans locale switch without raw key fallback)
+//   - Mobile 390x844 viewport (zero horizontal overflow & bottom bar non-occlusion across
+//     Conversations/Chat, Activity, Information/Data, Settings, Models)
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,19 +20,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const EXPECTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
+const qId = (id) => `#${id}, [data-workspace-id="${id}"]`;
 
 function findNolaBin() {
+    if (process.env.NOLA_BIN && fs.existsSync(process.env.NOLA_BIN)) {
+        return process.env.NOLA_BIN;
+    }
     for (const rel of ['target/debug/nola', 'target/release/nola']) {
         const p = path.join(REPO_ROOT, rel);
         if (fs.existsSync(p)) return p;
     }
-    throw new Error('Compiled nola binary not found in target/debug/nola or target/release/nola');
+    throw new Error('Compiled nola binary not found in NOLA_BIN, target/debug/nola, or target/release/nola');
 }
 
 function getFreePort() {
@@ -52,6 +66,22 @@ async function waitForHttp(url, timeoutMs = 15000) {
     throw new Error(`Timed out waiting for ${url}`);
 }
 
+function initRealGitWorkspace(wsDir) {
+    execFileSync('git', ['init'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'e2e@nola.local'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Nola E2E'], { cwd: wsDir, stdio: 'ignore' });
+    const filePath = path.join(wsDir, 'demo.txt');
+    fs.writeFileSync(filePath, 'line 1: baseline\nline 2: unchanged\nline 3: old value\n', 'utf8');
+    execFileSync('git', ['add', 'demo.txt'], { cwd: wsDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'initial commit'], { cwd: wsDir, stdio: 'ignore' });
+    // Create a real unstaged diff so WorkspaceReview renders real file stats and unified diff hunks.
+    fs.writeFileSync(
+        filePath,
+        'line 1: baseline\nline 2: unchanged\nline 3: updated in real e2e\nline 4: added line\n',
+        'utf8',
+    );
+}
+
 class CdpClient {
     constructor(ws) {
         this.ws = ws;
@@ -59,6 +89,7 @@ class CdpClient {
         this.pending = new Map();
         this.exceptions = [];
         this.consoleErrors = [];
+        this.http5xx = [];
         ws.addEventListener('message', (ev) => {
             const msg = JSON.parse(String(ev.data));
             if (msg.id && this.pending.has(msg.id)) {
@@ -73,6 +104,12 @@ class CdpClient {
             } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
                 const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
                 this.consoleErrors.push(text);
+            } else if (msg.method === 'Network.responseReceived') {
+                const status = msg.params?.response?.status ?? 0;
+                const url = msg.params?.response?.url ?? '';
+                if (status >= 500) {
+                    this.http5xx.push(`${status} ${url}`);
+                }
             }
         });
     }
@@ -86,6 +123,7 @@ class CdpClient {
         const client = new CdpClient(ws);
         await client.send('Page.enable');
         await client.send('Runtime.enable');
+        await client.send('Network.enable');
         return client;
     }
 
@@ -99,12 +137,12 @@ class CdpClient {
 
     async navigate(url) {
         await this.send('Page.navigate', { url });
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, 850));
     }
 
     async reload() {
         await this.send('Page.reload', { ignoreCache: false });
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, 850));
     }
 
     async evalJson(expression) {
@@ -139,7 +177,7 @@ class CdpClient {
     }
 }
 
-test('Real Chrome E2E against live nola web (chat IME & draft, model center, settings & locale, mobile layout)', async (t) => {
+test('Real Chrome E2E against live nola web covering all pages and features', async (t) => {
     if (!fs.existsSync(CHROME_BIN)) {
         t.skip('Google Chrome not installed');
         return;
@@ -151,6 +189,7 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
     const chromeProfile = path.join(tmpDir, 'chrome-profile');
     fs.mkdirSync(wsDir, { recursive: true });
     fs.mkdirSync(chromeProfile, { recursive: true });
+    initRealGitWorkspace(wsDir);
 
     const webPort = await getFreePort();
     const cdpPort = await getFreePort();
@@ -199,6 +238,8 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
         //    - Composer renders with maxWidth >= 960px
         //    - IME composition Enter guard (isComposing: true, keyCode: 229)
         //    - Draft persistence across Page.reload
+        //    - Context Inspector & Donut Ring
+        //    - Conversation creation & switching
         // =========================================================================
         await cdp.send('Emulation.setDeviceMetricsOverride', {
             width: 1680,
@@ -218,6 +259,7 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
                     hasTextarea: !!textarea && !textarea.disabled,
                     composerMaxWidth: cs ? parseFloat(cs.maxWidth) : 0,
                     bodyTextLen: document.body.innerText.trim().length,
+                    url: location.href,
                 };
             })()`,
             (v) => v && v.hasComposer && v.hasTextarea,
@@ -279,6 +321,7 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
                     hasTextarea: !!ta && !ta.disabled,
                     value: ta ? ta.value : '',
                     storageHasDraft,
+                    conversationId: new URL(location.href).searchParams.get('conversation') || '',
                 };
             })()`,
             (v) => v && v.hasTextarea && (v.value === draftSample || v.storageHasDraft),
@@ -290,10 +333,175 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
             `Expected draft to survive Page.reload in #chat-composer (got "${afterReload.value}", storageHasDraft=${afterReload.storageHasDraft})`,
         );
 
+        // Create a real conversation in the sidebar so we can verify conversation switching,
+        // per-conversation draft isolation, Context Inspector donut ring, and Workspace Git Review.
+        const initialConvCount = await cdp.evalJson(
+            `document.querySelectorAll('#chat-sidebar-panel button.conversation').length`,
+        );
+        const createdFirst = await cdp.evalJson(`(() => {
+            const btn = document.querySelector('#chat-sidebar-panel button.new-conversation');
+            if (btn) btn.click();
+            return !!btn;
+        })()`);
+        assert.equal(createdFirst, true, 'Chat sidebar must render new-conversation button');
+
+        const firstConv = await cdp.waitFor(
+            `(() => {
+                const buttons = Array.from(document.querySelectorAll('#chat-sidebar-panel button.conversation'));
+                const ta = document.querySelector('#chat-composer');
+                return {
+                    count: buttons.length,
+                    hasTextarea: !!ta && !ta.disabled,
+                    conversationId: new URL(location.href).searchParams.get('conversation') || '',
+                };
+            })()`,
+            (v) => v && v.count >= initialConvCount + 1 && v.hasTextarea && v.conversationId.length > 0,
+            8000,
+        );
+        const activeConversationId = firstConv.conversationId;
+        assert.ok(activeConversationId, 'Expected a live conversationId after creating a conversation');
+
+        // Type a conversation-scoped draft into Conversation 1.
+        const convDraftSample = '会话级草稿持久化 conv-draft-e2e-2026';
+        await cdp.evalJson(`(() => {
+            const ta = document.querySelector('#chat-composer');
+            ta.focus();
+            ta.value = '';
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+            return document.activeElement === ta;
+        })()`);
+        await cdp.send('Input.insertText', { text: convDraftSample });
+        await new Promise((r) => setTimeout(r, 500));
+
+        // Open Context Inspector and verify Context Donut Ring renders for the active conversation.
+        await cdp.evalJson(`(() => {
+            const btn = document.querySelector('[data-testid="inspector-toggle"]');
+            if (btn && btn.getAttribute('aria-expanded') !== 'true') btn.click();
+            return !!btn;
+        })()`);
+        await cdp.waitFor(
+            `!!document.querySelector('#inspector-tab-context')`,
+            (v) => v === true,
+            6000,
+        );
+        await cdp.evalJson(`(() => {
+            const tab = document.querySelector('#inspector-tab-context');
+            if (tab) tab.click();
+            return !!tab;
+        })()`);
+        const contextInspector = await cdp.waitFor(
+            `(() => {
+                const wrap = document.querySelector('.context-donut-wrap');
+                const svg = document.querySelector('.context-donut-svg');
+                const pct = document.querySelector('.context-donut-pct')?.textContent?.trim() || '';
+                return { hasWrap: !!wrap, hasSvg: !!svg, pct };
+            })()`,
+            (v) => v && v.hasWrap && v.hasSvg && v.pct.endsWith('%'),
+            6000,
+        );
+        assert.equal(contextInspector.hasWrap, true, 'Context Inspector donut wrapper must render');
+        assert.equal(contextInspector.hasSvg, true, 'Context Inspector donut SVG must render');
+        assert.match(contextInspector.pct, /^\d+%$/, `Expected context donut percentage, got "${contextInspector.pct}"`);
+
+        // Close inspector so workspace stays uncluttered.
+        await cdp.evalJson(`(() => {
+            const btn = document.querySelector('[data-testid="inspector-toggle"]');
+            if (btn && btn.getAttribute('aria-expanded') === 'true') btn.click();
+            return true;
+        })()`);
+
+        // Create a second conversation and verify switching back restores Conversation 1's draft.
+        await cdp.evalJson(`(() => {
+            const btn = document.querySelector('#chat-sidebar-panel button.new-conversation');
+            if (btn) btn.click();
+            return !!btn;
+        })()`);
+        const afterCreateSecond = await cdp.waitFor(
+            `(() => {
+                const buttons = Array.from(document.querySelectorAll('#chat-sidebar-panel button.conversation'));
+                const ta = document.querySelector('#chat-composer');
+                return {
+                    count: buttons.length,
+                    composerValue: ta ? ta.value : '',
+                    conversationId: new URL(location.href).searchParams.get('conversation') || '',
+                };
+            })()`,
+            (v) => v && v.count >= firstConv.count + 1 && v.conversationId !== activeConversationId,
+            8000,
+        );
+        assert.ok(
+            afterCreateSecond.count >= firstConv.count + 1,
+            `Expected conversation list to grow after creating second conversation (before=${firstConv.count}, after=${afterCreateSecond.count})`,
+        );
+
+        // Switch back to Conversation 1 and verify its saved draft is restored.
+        await cdp.evalJson(`(() => {
+            const buttons = Array.from(document.querySelectorAll('#chat-sidebar-panel button.conversation'));
+            const other = buttons.find((b) => b.getAttribute('aria-current') !== 'true');
+            if (other) other.click();
+            return !!other;
+        })()`);
+        const afterSwitchBack = await cdp.waitFor(
+            `(() => {
+                const ta = document.querySelector('#chat-composer');
+                return {
+                    value: ta ? ta.value : '',
+                    conversationId: new URL(location.href).searchParams.get('conversation') || '',
+                };
+            })()`,
+            (v) => v && v.value === convDraftSample,
+            8000,
+        );
+        assert.equal(
+            afterSwitchBack.value,
+            convDraftSample,
+            'Switching back to Conversation 1 must restore its saved draft',
+        );
+
         // =========================================================================
-        // 2. Desktop Model Center (/models & /models?tab=external):
-        //    - .models-content maxWidth >= 1200px on both /models and /models?tab=external
-        //    - All 4 supported external agents render in real DOM
+        // 2. Workspace & Git Review (/workspace-review?conversation=<id>):
+        //    - Real Git repository diff renders (Git tag, demo.txt, +2/-1 diff lines)
+        //    - Checkpoints and Worktrees drawers toggle cleanly
+        // =========================================================================
+        await cdp.navigate(`${baseUrl}/workspace-review?conversation=${encodeURIComponent(activeConversationId)}`);
+        const reviewState = await cdp.waitFor(
+            `(() => {
+                const bar = document.querySelector('.summary-bar');
+                const kind = document.querySelector('.workspace-kind-tag')?.textContent?.trim() || '';
+                const text = document.body.innerText;
+                const addStat = document.querySelector('.stat-add')?.textContent?.trim() || '';
+                const delStat = document.querySelector('.stat-del')?.textContent?.trim() || '';
+                return {
+                    hasBar: !!bar,
+                    kind,
+                    addStat,
+                    delStat,
+                    hasDemoFile: text.includes('demo.txt'),
+                    hasDiffContent: text.includes('updated in real e2e') || text.includes('added line'),
+                };
+            })()`,
+            (v) => v && v.hasBar && v.kind === 'Git' && v.hasDemoFile && v.hasDiffContent,
+            10000,
+        );
+        assert.equal(reviewState.hasBar, true, 'Workspace Review summary bar must render');
+        assert.equal(reviewState.kind, 'Git', `Expected Git repository tag on Workspace Review, got "${reviewState.kind}"`);
+        assert.equal(reviewState.hasDemoFile, true, 'Workspace Review must list modified demo.txt');
+        assert.equal(reviewState.hasDiffContent, true, 'Workspace Review must render real unified Git diff hunks');
+        assert.ok(reviewState.addStat.startsWith('+'), `Expected positive additions stat, got "${reviewState.addStat}"`);
+
+        // Toggle Checkpoints and Worktrees drawers.
+        const toggledDrawers = await cdp.evalJson(`(() => {
+            const buttons = Array.from(document.querySelectorAll('.summary-drawer-toggles .pill-toggle'));
+            for (const b of buttons) b.click();
+            return buttons.length;
+        })()`);
+        assert.ok(toggledDrawers >= 2, `Expected Checkpoints & Worktrees drawer toggles, found ${toggledDrawers}`);
+
+        // =========================================================================
+        // 3. Desktop Model Center (/models, /models?tab=local, /models?tab=external):
+        //    - Remote Connections (/models): .models-content maxWidth >= 1200px
+        //    - Local Models (/models?tab=local): llama.cpp runtime setup & variant selector
+        //    - External Agents (/models?tab=external): all 4 supported agents render
         // =========================================================================
         await cdp.navigate(`${baseUrl}/models`);
         const baseModelsMetrics = await cdp.waitFor(
@@ -312,6 +520,40 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
         assert.ok(
             baseModelsMetrics.maxWidth >= 1200,
             `Expected /models .models-content max-width >= 1200px, got ${baseModelsMetrics.maxWidth}`,
+        );
+
+        await cdp.navigate(`${baseUrl}/models?tab=local`);
+        const localModelsState = await cdp.waitFor(
+            `(() => {
+                const card = document.querySelector('.engine-setup.runtime-card');
+                const pill = card?.querySelector('.status-pill');
+                const state = pill?.getAttribute('data-state') || '';
+                const variantSelect = card?.querySelector('.variant-field select');
+                const variantOptions = variantSelect ? Array.from(variantSelect.options).map((o) => o.value) : [];
+                return {
+                    hasCard: !!card,
+                    state,
+                    hasVariantSelect: !!variantSelect,
+                    variantCount: variantOptions.length,
+                    title: card?.querySelector('.runtime-title')?.textContent?.trim() || '',
+                };
+            })()`,
+            (v) => v && v.hasCard && (v.state === 'ready' || v.state === 'missing'),
+            10000,
+        );
+        assert.equal(localModelsState.hasCard, true, '/models?tab=local must render llama.cpp runtime setup card');
+        assert.ok(
+            localModelsState.state === 'ready' || localModelsState.state === 'missing',
+            `Expected settled llama.cpp runtime status (ready|missing), got "${localModelsState.state}"`,
+        );
+        assert.equal(
+            localModelsState.hasVariantSelect,
+            true,
+            'Expected on-demand llama.cpp runtime architecture selector (.variant-field select) to render on macOS',
+        );
+        assert.ok(
+            localModelsState.variantCount >= 1,
+            `Expected at least 1 llama.cpp runtime architecture variant, got ${localModelsState.variantCount}`,
         );
 
         await cdp.navigate(`${baseUrl}/models?tab=external`);
@@ -342,10 +584,121 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
         assert.equal(externalModelsMetrics.hasOpenCode, true, 'Model Center must render OpenCode card');
 
         // =========================================================================
-        // 3. Desktop Settings (/settings) + Agent Preferences + Live Locale Switch:
-        //    - Send shortcut control in General panel
-        //    - Agent preference controls (execution backend, reasoning, response style, auto-compact)
-        //    - Live switch to zh-Hans updates rendered UI copy cleanly with 0 errors
+        // 4. Capabilities (/capabilities):
+        //    - Skills, MCP, Experts & Rooms, Plugins tabs all render interactively
+        // =========================================================================
+        await cdp.navigate(`${baseUrl}/capabilities`);
+        const skillsTabState = await cdp.waitFor(
+            `(() => {
+                const panel = document.querySelector(${JSON.stringify(qId('capability-panel'))});
+                const skillsTab = document.querySelector(${JSON.stringify(qId('capability-skills'))});
+                const mcpTab = document.querySelector(${JSON.stringify(qId('capability-mcp'))});
+                const expertsTab = document.querySelector(${JSON.stringify(qId('capability-experts'))});
+                const pluginsTab = document.querySelector(${JSON.stringify(qId('capability-plugins'))});
+                return {
+                    hasAllTabs: !!skillsTab && !!mcpTab && !!expertsTab && !!pluginsTab,
+                    skillsSelected: skillsTab?.getAttribute('aria-selected') === 'true',
+                    panelTextLen: panel ? panel.innerText.trim().length : 0,
+                    busy: panel?.getAttribute('aria-busy') === 'true',
+                };
+            })()`,
+            (v) => v && v.hasAllTabs && v.skillsSelected && !v.busy && v.panelTextLen > 0,
+            10000,
+        );
+        assert.equal(skillsTabState.hasAllTabs, true, 'Capabilities must render Skills, MCP, Experts, and Plugins tabs');
+        assert.ok(skillsTabState.panelTextLen > 0, 'Skills tab must render non-empty panel');
+
+        for (const tabId of ['mcp', 'experts', 'plugins']) {
+            await cdp.evalJson(`(() => {
+                const tab = document.querySelector(${JSON.stringify(qId(`capability-${tabId}`))});
+                if (tab) tab.click();
+                return !!tab;
+            })()`);
+            const tabState = await cdp.waitFor(
+                `(() => {
+                    const tab = document.querySelector(${JSON.stringify(qId(`capability-${tabId}`))});
+                    const panel = document.querySelector(${JSON.stringify(qId('capability-panel'))});
+                    return {
+                        selected: tab?.getAttribute('aria-selected') === 'true',
+                        panelTextLen: panel ? panel.innerText.trim().length : 0,
+                    };
+                })()`,
+                (v) => v && v.selected && v.panelTextLen > 0,
+                8000,
+            );
+            assert.equal(tabState.selected, true, `Capabilities ${tabId} tab must become selected`);
+            assert.ok(tabState.panelTextLen > 0, `Capabilities ${tabId} tab must render content`);
+        }
+
+        // =========================================================================
+        // 5. Activity, Today, Automations, Results:
+        //    - Every route mounts cleanly with heading & content
+        // =========================================================================
+        for (const route of ['/activity', '/today', '/automations', '/results']) {
+            await cdp.navigate(`${baseUrl}${route}`);
+            const pageState = await cdp.waitFor(
+                `(() => {
+                    const h1 = document.querySelector('h1')?.textContent?.trim() || '';
+                    const alertErr = document.querySelector('[role="alert"].error')?.textContent?.trim() || '';
+                    return {
+                        h1,
+                        alertErr,
+                        textLen: document.body.innerText.trim().length,
+                    };
+                })()`,
+                (v) => v && v.h1.length > 0 && v.textLen > 20,
+                8000,
+            );
+            assert.ok(pageState.h1.length > 0, `${route} must render a non-empty <h1> heading`);
+            assert.equal(pageState.alertErr, '', `${route} must not render an error alert (got "${pageState.alertErr}")`);
+        }
+
+        // =========================================================================
+        // 6. Data Sources & Information / Memory (/data-sources):
+        //    - Knowledge, Sources, Memory, Usage tabs all switch and render cleanly
+        // =========================================================================
+        await cdp.navigate(`${baseUrl}/data-sources`);
+        const dsTabsReady = await cdp.waitFor(
+            `(() => {
+                const ids = ['knowledge', 'sources', 'memory', 'usage'];
+                return ids.every((id) => !!document.querySelector('#data-tab-' + id + ', [data-workspace-id="data-tab-' + id + '"]'));
+            })()`,
+            (v) => v === true,
+            8000,
+        );
+        assert.equal(dsTabsReady, true, '/data-sources must render Knowledge, Sources, Memory, and Usage tabs');
+
+        for (const tabId of ['knowledge', 'sources', 'memory', 'usage']) {
+            await cdp.evalJson(`(() => {
+                const tab = document.querySelector(${JSON.stringify(qId(`data-tab-${tabId}`))});
+                if (tab) tab.click();
+                return !!tab;
+            })()`);
+            const panelState = await cdp.waitFor(
+                `(() => {
+                    const tab = document.querySelector(${JSON.stringify(qId(`data-tab-${tabId}`))});
+                    const panel = document.querySelector(${JSON.stringify(qId(`data-panel-${tabId}`))});
+                    return {
+                        selected: tab?.getAttribute('aria-selected') === 'true',
+                        visible: !!panel && !panel.hidden,
+                        textLen: panel ? panel.innerText.trim().length : 0,
+                    };
+                })()`,
+                (v) => v && v.selected && v.visible && v.textLen > 0,
+                8000,
+            );
+            assert.equal(panelState.selected, true, `/data-sources ${tabId} tab must become selected`);
+            assert.equal(panelState.visible, true, `/data-sources ${tabId} panel must be visible`);
+            assert.ok(panelState.textLen > 0, `/data-sources ${tabId} panel must render content`);
+        }
+
+        // =========================================================================
+        // 7. Desktop Settings (/settings):
+        //    - General: send shortcut + 9-language selector
+        //    - Agent: execution backend, response style, auto-compact + persistence
+        //    - Permissions & Data: 3 sub-tabs (data_boundary, tool_permissions, saved_rules)
+        //    - Live switch to zh-Hans updates rendered UI copy cleanly without raw keys
+        //    - Draft in Chat survives locale switch
         // =========================================================================
         await cdp.navigate(`${baseUrl}/settings`);
         const generalSettings = await cdp.waitFor(
@@ -358,9 +711,11 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
                     Array.from(s.options).some((o) => o.value === 'mod_enter')
                 );
                 const langSelect = panel.querySelector('.language-preference select');
+                const langValues = langSelect ? Array.from(langSelect.options).map((o) => o.value) : [];
                 return {
                     hasSendShortcut: !!sendShortcut,
                     hasLangSelect: !!langSelect,
+                    langValues,
                 };
             })()`,
             (v) => v && v.hasSendShortcut && v.hasLangSelect,
@@ -368,8 +723,14 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
         assert.ok(generalSettings, 'General settings panel must render on /settings');
         assert.equal(generalSettings.hasSendShortcut, true, 'General settings must render send shortcut preference');
         assert.equal(generalSettings.hasLangSelect, true, 'General settings must render language preference select');
+        for (const loc of EXPECTED_LOCALES) {
+            assert.ok(
+                generalSettings.langValues.includes(loc),
+                `Language selector must include supported locale "${loc}" (got ${JSON.stringify(generalSettings.langValues)})`,
+            );
+        }
 
-        // Switch to Agent tab and verify Agent preference controls (response style, auto-compact, etc.).
+        // Switch to Agent tab and verify Agent preference controls.
         await cdp.evalJson(`(() => {
             const tab = document.querySelector('#settings-tab-agent, [data-workspace-id="settings-tab-agent"]');
             if (tab) tab.click();
@@ -427,6 +788,54 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
         assert.equal(persistedPrefs.responseStyle, 'concise', 'Response style preference must persist to web preferences');
         assert.equal(persistedPrefs.autoCompactTriggerPercent, 85, 'Auto-compact threshold must persist to web preferences');
 
+        // Switch to Permissions & Data tab and verify all 3 sub-tabs render cleanly.
+        await cdp.evalJson(`(() => {
+            const tab = document.querySelector('#settings-tab-permissions, [data-workspace-id="settings-tab-permissions"]');
+            if (tab) tab.click();
+            return !!tab;
+        })()`);
+        const permsReady = await cdp.waitFor(
+            `(() => {
+                const panel = document.querySelector('#settings-panel-permissions, [data-workspace-id="settings-panel-permissions"]');
+                const center = panel?.querySelector('.security-center');
+                const tabs = ['data_boundary', 'tool_permissions', 'saved_rules'];
+                return {
+                    hasCenter: !!center,
+                    hasAllSubTabs: tabs.every((id) => !!document.querySelector('#security-subtab-' + id + ', [data-workspace-id="security-subtab-' + id + '"]')),
+                    hasPolicyLoaded: !!center && !!center.querySelector('.policy-section'),
+                };
+            })()`,
+            (v) => v && v.hasCenter && v.hasAllSubTabs && v.hasPolicyLoaded,
+            10000,
+        );
+        assert.equal(permsReady.hasCenter, true, 'Permissions & Data panel must render .security-center');
+        assert.equal(permsReady.hasAllSubTabs, true, 'Permissions & Data must render all 3 policy sub-tabs');
+        assert.equal(permsReady.hasPolicyLoaded, true, 'Permissions & Data must load live security policy from nola');
+
+        for (const subTab of ['data_boundary', 'tool_permissions', 'saved_rules']) {
+            await cdp.evalJson(`(() => {
+                const tab = document.querySelector(${JSON.stringify(qId(`security-subtab-${subTab}`))});
+                if (tab) tab.click();
+                return !!tab;
+            })()`);
+            const subState = await cdp.waitFor(
+                `(() => {
+                    const tab = document.querySelector(${JSON.stringify(qId(`security-subtab-${subTab}`))});
+                    const panel = document.querySelector('#settings-panel-permissions, [data-workspace-id="settings-panel-permissions"]');
+                    const center = panel?.querySelector('.security-center');
+                    const sections = center ? center.querySelectorAll('.policy-section').length : 0;
+                    return {
+                        selected: tab?.getAttribute('aria-selected') === 'true',
+                        sections,
+                    };
+                })()`,
+                (v) => v && v.selected && v.sections >= 1,
+                6000,
+            );
+            assert.equal(subState.selected, true, `Permissions & Data sub-tab ${subTab} must become selected`);
+            assert.ok(subState.sections >= 1, `Permissions & Data sub-tab ${subTab} must render policy section(s)`);
+        }
+
         // Switch back to General tab and perform live locale switch to zh-Hans.
         await cdp.evalJson(`(() => {
             const tab = document.querySelector('#settings-tab-general, [data-workspace-id="settings-tab-general"]');
@@ -445,6 +854,7 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
                     heading,
                     docLang: document.documentElement.lang,
                     hasChineseUi: /[\u4e00-\u9fff]/.test(heading) && body.includes('设置'),
+                    hasRawKeyLeak: /\b(settings\.|securityPolicy\.|shell\.)[a-zA-Z]/.test(body),
                 };
             })()`,
             (v) => v && v.hasChineseUi,
@@ -455,13 +865,53 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
             true,
             `Expected zh-Hans Chinese UI copy after live locale switch (heading="${zhLocaleState.heading}", docLang="${zhLocaleState.docLang}")`,
         );
+        assert.equal(zhLocaleState.hasRawKeyLeak, false, 'zh-Hans Settings UI must not leak raw i18n keys');
+
+        // Verify zh-Hans renders cleanly on Permissions & Data without raw English/key fallback.
+        await cdp.evalJson(`(() => {
+            const tab = document.querySelector('#settings-tab-permissions, [data-workspace-id="settings-tab-permissions"]');
+            if (tab) tab.click();
+            return true;
+        })()`);
+        const zhPerms = await cdp.waitFor(
+            `(() => {
+                const panel = document.querySelector('#settings-panel-permissions, [data-workspace-id="settings-panel-permissions"]');
+                const text = panel ? panel.innerText : '';
+                return {
+                    hasChinese: /[\u4e00-\u9fff]{4,}/.test(text),
+                    hasRawKey: /\bsecurityPolicy\.[a-zA-Z]/.test(text),
+                };
+            })()`,
+            (v) => v && v.hasChinese,
+            5000,
+        );
+        assert.equal(zhPerms.hasChinese, true, 'Permissions & Data must render localized Chinese copy under zh-Hans');
+        assert.equal(zhPerms.hasRawKey, false, 'Permissions & Data must not leak raw securityPolicy.* keys under zh-Hans');
+
+        // Navigate back to Chat and verify the draft survived the locale switch.
+        await cdp.navigate(`${baseUrl}/chat?conversation=${encodeURIComponent(activeConversationId)}`);
+        const draftAfterLocaleSwitch = await cdp.waitFor(
+            `(() => {
+                const ta = document.querySelector('#chat-composer');
+                return ta ? ta.value : '';
+            })()`,
+            (v) => v === convDraftSample,
+            8000,
+        );
+        assert.equal(
+            draftAfterLocaleSwitch,
+            convDraftSample,
+            `Expected draft to survive locale switch to zh-Hans (got "${draftAfterLocaleSwitch}")`,
+        );
 
         // =========================================================================
-        // 4. Mobile Viewport (390x844):
+        // 8. Mobile Viewport (390x844):
         //    - Zero horizontal overflow (scrollWidth <= innerWidth + 2)
         //    - .mobile-primary-navigation visible
         //    - Scrolling to bottom keeps last content card above floating nav
-        //      on BOTH /settings and /models (plus /models?tab=external)
+        //      across /conversations, /activity, /data-sources, /settings,
+        //      /models, and /models?tab=external
+        //    - /chat renders without horizontal overflow on 390px viewport
         // =========================================================================
         await cdp.send('Emulation.setDeviceMetricsOverride', {
             width: 390,
@@ -491,12 +941,13 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
                 window.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' });
                 scroller.scrollTop = scroller.scrollHeight;
                 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                // Re-scroll once more in case layout settled during the frame.
                 scroller.scrollTop = scroller.scrollHeight;
                 const nav = document.querySelector('.mobile-primary-navigation');
                 const navRect = nav ? nav.getBoundingClientRect() : null;
                 const candidates = Array.from(
-                    document.querySelectorAll('main .card, main section, main article, main .settings-overview')
+                    document.querySelectorAll(
+                        'main .card, main section, main article, main .settings-overview, main .information-navigation, .conversations-page .conversation, .conversations-page section, .conversations-page article'
+                    )
                 ).filter((el) => {
                     if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
                     if (el.closest('dialog:not([open]), details:not([open]), [hidden], [aria-hidden="true"]')) return false;
@@ -548,14 +999,39 @@ test('Real Chrome E2E against live nola web (chat IME & draft, model center, set
             );
         }
 
+        await verifyMobileViewportLayout('/conversations');
+        await verifyMobileViewportLayout('/activity');
+        await verifyMobileViewportLayout('/data-sources');
         await verifyMobileViewportLayout('/settings');
         await verifyMobileViewportLayout('/models');
         await verifyMobileViewportLayout('/models?tab=external', '.external-agent-card:not(.skeleton-card)');
 
+        // Mobile Chat detail route (/chat?conversation=...) has no bottom nav, verify zero overflow & visible composer.
+        await cdp.navigate(`${baseUrl}/chat?conversation=${encodeURIComponent(activeConversationId)}`);
+        const mobileChat = await cdp.waitFor(
+            `(() => {
+                const ta = document.querySelector('#chat-composer');
+                const rect = ta ? ta.getBoundingClientRect() : null;
+                return {
+                    hasComposer: !!rect && rect.height > 0 && rect.bottom <= window.innerHeight + 2,
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth,
+                };
+            })()`,
+            (v) => v && v.hasComposer,
+            8000,
+        );
+        assert.equal(mobileChat.hasComposer, true, 'Mobile Chat composer must render within 390x844 viewport');
+        assert.ok(
+            mobileChat.scrollWidth <= mobileChat.innerWidth + 2,
+            `Mobile Chat has horizontal overflow (scrollWidth=${mobileChat.scrollWidth}, innerWidth=${mobileChat.innerWidth})`,
+        );
+
         // =========================================================================
-        // 5. Zero uncaught Runtime.exceptionThrown across the entire session
+        // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session
         // =========================================================================
         assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);
+        assert.deepEqual(cdp.http5xx, [], `HTTP 5xx responses observed in Chrome: ${cdp.http5xx.join('; ')}`);
     } finally {
         if (cdp) cdp.close();
         nolaProc.kill('SIGKILL');

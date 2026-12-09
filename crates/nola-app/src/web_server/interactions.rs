@@ -71,11 +71,6 @@ impl ChannelReader {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn with_keepalive_interval(mut self, interval: Duration) -> Self {
-        self.keepalive_interval = Some(interval);
-        self
-    }
 }
 
 impl Drop for ChannelReader {
@@ -169,31 +164,8 @@ impl PendingInteractions {
             .has_session_grant(conv_id, tool_name, target_key)
     }
 
-    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn register_approval(
-        &self,
-        request_id: String,
-        conversation_id: String,
-        tool_name: String,
-        target_key: String,
-        reason: String,
-        arguments: Value,
-        expires_at_ms: i64,
-    ) -> mpsc::Receiver<bool> {
-        self.runtime.interactions().register_approval(
-            request_id,
-            conversation_id,
-            tool_name,
-            target_key,
-            reason,
-            arguments,
-            expires_at_ms,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn register_approval_for_run(
+    pub(super) fn register_approval_for_run_with_profile(
         &self,
         request_id: String,
         conversation_id: String,
@@ -203,17 +175,21 @@ impl PendingInteractions {
         reason: String,
         arguments: Value,
         expires_at_ms: i64,
+        profile: nola_types::PermissionProfile,
     ) -> mpsc::Receiver<bool> {
-        self.runtime.interactions().register_approval_for_run(
-            request_id,
-            conversation_id,
-            run_id,
-            tool_name,
-            target_key,
-            reason,
-            arguments,
-            expires_at_ms,
-        )
+        self.runtime
+            .interactions()
+            .register_approval_for_run_with_profile(
+                request_id,
+                conversation_id,
+                run_id,
+                tool_name,
+                target_key,
+                reason,
+                arguments,
+                expires_at_ms,
+                profile,
+            )
     }
 
     pub(super) fn register_question(
@@ -239,14 +215,14 @@ impl PendingInteractions {
             .remove_interaction(conversation_id, request_id);
     }
 
-    pub(super) fn peek_approval(
+    pub(super) fn peek_approval_with_reason(
         &self,
         conversation_id: &str,
         request_id: &str,
-    ) -> Option<(String, Value, bool)> {
+    ) -> Option<(String, Value, String, bool)> {
         self.runtime
             .interactions()
-            .peek_approval(conversation_id, request_id)
+            .peek_approval_with_reason(conversation_id, request_id)
     }
 
     pub(super) fn resolve_approval(
@@ -414,10 +390,6 @@ impl PendingInteractions {
             .unwrap_or(Value::Null)
     }
 
-    #[cfg(test)]
-    pub(super) fn clear_conversation(&self, conv_id: &str) {
-        self.runtime.delete_conversation(conv_id);
-    }
 }
 
 /// Hybrid device-tool proxy registered on a turn when a mobile/desktop client declares

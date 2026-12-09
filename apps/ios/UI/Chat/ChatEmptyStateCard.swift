@@ -18,11 +18,33 @@ struct ChatEmptyStateCard: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
-    private var suggestions: [(String, String)] {
+    private struct SuggestionItem: Identifiable {
+        let id: String
+        let symbol: String
+        let title: String
+        let prompt: String
+    }
+
+    private var suggestions: [SuggestionItem] {
         [
-            ("calendar.badge.clock", NSLocalizedString("chat.suggest.schedule", value: "Plan today around my schedule and priorities", comment: "Plan today from priorities")),
-            ("waveform.path.ecg", NSLocalizedString("chat.suggest.brainstorm", value: "Summarize important changes in my recent data", comment: "Review recent personal signals")),
-            ("doc.text.magnifyingglass", NSLocalizedString("chat.suggest.translate", value: "Analyze an uploaded file and highlight key facts and impact", comment: "Analyze an uploaded file"))
+            SuggestionItem(
+                id: "schedule",
+                symbol: "calendar.badge.clock",
+                title: NSLocalizedString("chat.suggest.schedule.title", value: "Plan and execute", comment: "Plan today title"),
+                prompt: NSLocalizedString("chat.suggest.schedule", value: "Plan today around my schedule and priorities", comment: "Plan today from priorities")
+            ),
+            SuggestionItem(
+                id: "signals",
+                symbol: "waveform.path.ecg",
+                title: NSLocalizedString("chat.suggest.signals.title", value: "Review recent updates", comment: "Review recent signals title"),
+                prompt: NSLocalizedString("chat.suggest.brainstorm", value: "Summarize important changes in my recent data", comment: "Review recent personal signals")
+            ),
+            SuggestionItem(
+                id: "document",
+                symbol: "doc.text",
+                title: NSLocalizedString("chat.suggest.document.title", value: "Work with a document", comment: "Work with document title"),
+                prompt: NSLocalizedString("chat.suggest.translate", value: "Analyze an uploaded file and highlight key facts and impact", comment: "Analyze an uploaded file")
+            ),
         ]
     }
 
@@ -52,17 +74,17 @@ struct ChatEmptyStateCard: View {
                 let items = suggestions
                 if horizontalSizeClass == .compact {
                     VStack(spacing: 10) {
-                        ForEach(items, id: \.0) { item in
-                            suggestionButton(item)
+                        ForEach(items) { item in
+                            suggestionButton(item, verticalCard: false)
                         }
                     }
                 } else {
-                    let columns = [GridItem(.adaptive(minimum: 220), spacing: 10)]
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(items, id: \.0) { item in
-                            suggestionButton(item)
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(items) { item in
+                            suggestionButton(item, verticalCard: true)
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             } else if selectedModel?.isWebBackend == true,
                       hostConnectionPhase == .checking || hostConnectionPhase == .notApplicable {
@@ -91,57 +113,95 @@ struct ChatEmptyStateCard: View {
         .frame(maxWidth: 600, alignment: .leading)
     }
 
-    private func suggestionButton(_ item: (String, String)) -> some View {
-        Button {
+    private func suggestionButton(_ item: SuggestionItem, verticalCard: Bool) -> some View {
+        let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+        let badgeShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Button {
             NolaHaptics.selection()
-            onSuggestion(item.1)
+            onSuggestion(item.prompt)
         } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.045))
-                        .frame(width: 32, height: 32)
-                    suggestionIcon(item.0)
+            Group {
+                if verticalCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center, spacing: 8) {
+                            suggestionIconBadge(item.symbol, shape: badgeShape)
+                            Spacer(minLength: 4)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.68))
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(1)
+                            Text(item.prompt)
+                                .font(.system(size: 12))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .lineLimit(2)
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 104, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    HStack(alignment: .center, spacing: 12) {
+                        suggestionIconBadge(item.symbol, shape: badgeShape)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(1)
+                            Text(item.prompt)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .lineLimit(2)
+                                .lineSpacing(1.5)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.65))
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
                 }
-                suggestionText(item.1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "arrow.up.right")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.65))
-                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+            .padding(.vertical, 14)
             .background(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.045) : DesignTokens.surfaceColor)
+                cardShape
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.surfaceColor)
                     .overlay {
-                        RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        cardShape
+                            .strokeBorder(
+                                colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+                                lineWidth: 1
+                            )
                     }
             )
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+            .contentShape(cardShape)
         }
         .buttonStyle(.nolaTactileCard)
     }
 
-    private func suggestionIcon(_ icon: String) -> some View {
+    private func suggestionIconBadge(_ icon: String, shape: RoundedRectangle) -> some View {
         Image(systemName: icon)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(DesignTokens.secondaryContentColor)
-            .accessibilityHidden(true)
-    }
-
-    private func suggestionText(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 13.5, weight: .medium))
-            .lineSpacing(2)
+            .font(.system(size: 13.5, weight: .semibold))
             .foregroundStyle(DesignTokens.contentColor)
-            .multilineTextAlignment(.leading)
-            .lineLimit(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 30, height: 30)
+            .background(
+                colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.045),
+                in: shape
+            )
+            .overlay {
+                shape.strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06),
+                    lineWidth: 0.75
+                )
+            }
+            .accessibilityHidden(true)
     }
 
     private var emptyStateDescription: String? {

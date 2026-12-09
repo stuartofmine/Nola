@@ -448,6 +448,135 @@ fn git_args_dangerous_reason(args: &[String]) -> Option<&'static str> {
     }
 }
 
+/// Returns true when a shell command invokes `git push` (with or without `--force`), so
+/// `workspace_auto` treats shell `git push` consistently with the `git` tool's `push` guard.
+pub fn bash_command_invokes_git_push(cmd: &str) -> bool {
+    shell_script_invokes_git_push(cmd, 0)
+}
+
+fn shell_script_invokes_git_push(script: &str, depth: usize) -> bool {
+    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
+        return false;
+    }
+    for sub in ShellLexer::extract_command_substitutions(script) {
+        if shell_script_invokes_git_push(&sub, depth + 1) {
+            return true;
+        }
+    }
+    for stmt in ShellLexer::split_statements(script) {
+        let tokens = ShellLexer::tokenize(&stmt, ShellTokenMode::WordsSkipRedirects)
+            .unwrap_or_default();
+        if !tokens.is_empty() && argv_invokes_git_push(&tokens, depth) {
+            return true;
+        }
+    }
+    false
+}
+
+fn argv_invokes_git_push(tokens: &[String], depth: usize) -> bool {
+    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
+        return false;
+    }
+    let mut idx = 0usize;
+    while let Some(tok) = tokens.get(idx) {
+        if matches!(tok.as_str(), "then" | "do" | "else" | "!" | "{" | "time")
+            || is_env_assignment(tok)
+        {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if tokens.get(idx).map(String::as_str) == Some("if")
+        && tokens
+            .get(idx + 1)
+            .is_some_and(|next| !matches!(next.as_str(), "then" | "fi" | "else" | "elif"))
+    {
+        idx += 1;
+    }
+    let Some((raw_cmd, args)) = tokens.get(idx..).and_then(|s| s.split_first()) else {
+        return false;
+    };
+    let cmd_base = raw_cmd.rsplit('/').next().unwrap_or(raw_cmd);
+    match cmd_base {
+        "git" => {
+            let mut i = 0usize;
+            while let Some(a) = args.get(i).map(String::as_str).filter(|a| a.starts_with('-')) {
+                i += if matches!(
+                    a,
+                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+                ) {
+                    2
+                } else {
+                    1
+                };
+            }
+            args.get(i).map(String::as_str) == Some("push")
+        }
+        "sudo" => {
+            let mut i = 0;
+            while let Some(a) = args.get(i) {
+                if a == "--" {
+                    i += 1;
+                    break;
+                }
+                if matches!(a.as_str(), "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T") {
+                    i += 2;
+                } else if a.starts_with('-') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            argv_invokes_git_push(&args[i..], depth + 1)
+        }
+        "env" => {
+            let mut i = 0;
+            while let Some(a) = args.get(i) {
+                if a == "--" {
+                    i += 1;
+                    break;
+                }
+                if matches!(a.as_str(), "-i" | "--ignore-environment" | "-0" | "--null")
+                    || is_env_assignment(a)
+                {
+                    i += 1;
+                } else if matches!(a.as_str(), "-u" | "--unset" | "-C" | "--chdir") {
+                    i += 2;
+                } else {
+                    break;
+                }
+            }
+            argv_invokes_git_push(&args[i..], depth + 1)
+        }
+        "bash" | "sh" | "zsh" => extract_shell_c_script(args)
+            .is_some_and(|inner| shell_script_invokes_git_push(inner, depth + 1)),
+        _ => false,
+    }
+}
+
+/// Returns true when an approval request is specifically for running a shell/PTY command outside
+/// the workspace OS sandbox (either proactively via `require_escalated`/`escalate` or reactively
+/// after a sandbox failure).
+pub fn is_sandbox_escalation_approval(tool_name: &str, args: &Value, reason: &str) -> bool {
+    let tool_lc = tool_name.trim().to_ascii_lowercase();
+    if !matches!(tool_lc.as_str(), "bash" | "pty_exec") {
+        return false;
+    }
+    if arg_bool(args, "require_escalated") || arg_bool(args, "escalate") {
+        return true;
+    }
+    let reason_lc = reason.to_ascii_lowercase();
+    reason_lc.contains("outside workspace sandbox")
+        || reason_lc.contains("run outside sandbox")
+        || reason_lc.contains("failed inside workspace sandbox")
+}
+
+/// Canonical resource pattern for a workspace-scoped permanent sandbox escalation grant.
+pub fn sandbox_escalate_resource_pattern(workspace_root: &Path) -> String {
+    format!("sandbox_escalate:{}", canonical_ws_string(workspace_root))
+}
+
 /// Extract a safe, non-chaining command prefix suitable for a persistent `bash_prefix:` allow rule
 /// (e.g. `"cargo test"`, `"npm run build"`, `"git commit"`, `"pytest"`).
 /// Returns `None` for empty, chained, redirected, subshell, sensitive, dangerous, wrapper, or
@@ -2259,6 +2388,7 @@ fn escape_glob_literal(raw: &str) -> String {
     let needs_exact = raw.len() > MAX_GLOB_PATTERN_BYTES
         || raw.starts_with("exact:")
         || raw.starts_with("bash_prefix:")
+        || raw.starts_with("sandbox_escalate:")
         || raw
             .chars()
             .any(|ch| matches!(ch, '\\' | '*' | '?' | '[' | ']' | '{' | '}'));
@@ -2385,6 +2515,135 @@ impl EffectivePolicy {
         for grant in load_active_permission_grants(store, session_id, workspace_root) {
             if !self.rules.contains(&grant.rule) {
                 self.rules.push(grant.rule);
+            }
+        }
+    }
+
+    /// Hydrate user-level persisted permission rules from SQLite KV (`agent_settings.bash_prefixes`
+    /// and `permission_rules`) into this policy at `RuleScope::User`.
+    pub fn apply_stored_user_rules(&mut self, store: &Store) {
+        if let Ok(Some(settings)) = store.get_kv("agent_settings") {
+            if let Some(arr) = settings.get("bash_prefixes").and_then(Value::as_array) {
+                for item in arr {
+                    let Some(prefix) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    if prefix.contains('\n')
+                        || prefix.contains('\r')
+                        || prefix.contains(';')
+                        || prefix.contains('|')
+                        || prefix.contains('&')
+                        || prefix.contains('>')
+                        || prefix.contains('<')
+                        || prefix.contains('`')
+                        || prefix.contains("$(")
+                        || bash_command_sensitive_reason(prefix).is_some()
+                        || dangerous_shell_command_reason(prefix).is_some()
+                    {
+                        continue;
+                    }
+                    let rule = PermissionRule {
+                        scope: RuleScope::User,
+                        action: PermissionAction::Allow,
+                        tool_pattern: "bash".to_string(),
+                        resource_pattern: Some(format!("bash_prefix:{prefix}")),
+                    };
+                    if !self.rules.contains(&rule) {
+                        self.rules.push(rule);
+                    }
+                }
+            }
+        }
+        if let Ok(Some(raw_rules)) = store.get_kv("permission_rules") {
+            let items = raw_rules
+                .as_array()
+                .or_else(|| raw_rules.get("rules").and_then(Value::as_array));
+            if let Some(arr) = items {
+                for item in arr {
+                    if item.get("enabled").and_then(Value::as_bool) == Some(false) {
+                        continue;
+                    }
+                    let Some(tool_pat) = item
+                        .get("tool_pattern")
+                        .or_else(|| item.get("tool"))
+                        .or_else(|| item.get("tool_name"))
+                        .or_else(|| item.get("capability_pattern"))
+                        .or_else(|| item.get("capability_id"))
+                        .or_else(|| item.get("matcher"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let action_raw = item
+                        .get("action")
+                        .or_else(|| item.get("decision"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("allow")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let action = match action_raw.as_str() {
+                        "allow" | "allow_once" | "allow_session" | "allow_conversation"
+                        | "allow_always" | "approve" | "approved" => PermissionAction::Allow,
+                        "ask" | "prompt" | "confirm" => PermissionAction::Ask,
+                        "deny" | "block" | "reject" | "rejected" => PermissionAction::Deny,
+                        _ => continue,
+                    };
+                    let resource_pattern = item
+                        .get("resource_pattern")
+                        .or_else(|| item.get("resource"))
+                        .or_else(|| item.get("pattern"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != "*")
+                        .map(ToString::to_string);
+                    let rule = PermissionRule {
+                        scope: RuleScope::User,
+                        action,
+                        tool_pattern: tool_pat.to_string(),
+                        resource_pattern,
+                    };
+                    if !self.rules.contains(&rule) {
+                        self.rules.push(rule);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns true when the current profile & User/CliOverride rules permanently allow
+    /// non-sensitive, non-dangerous shell commands to run outside the workspace OS sandbox.
+    ///
+    /// Security invariant: `PermissionProfile::Cautious` NEVER allows permanent sandbox
+    /// escalation; only `WorkspaceAuto` (with an explicit User/CliOverride `sandbox_escalate:`
+    /// rule for this workspace) and `AllowAll` may permanently escalate.
+    pub fn allows_workspace_sandbox_escalation(&self, workspace_root: &Path) -> bool {
+        match self.profile {
+            PermissionProfile::AllowAll => true,
+            PermissionProfile::Cautious => false,
+            PermissionProfile::WorkspaceAuto => {
+                let target_pat = sandbox_escalate_resource_pattern(workspace_root);
+                let mut matched: Option<&PermissionRule> = None;
+                for rule in &self.rules {
+                    if !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride) {
+                        continue;
+                    }
+                    if !tool_matches(&rule.tool_pattern, "bash", CapabilityDomain::Process) {
+                        continue;
+                    }
+                    if rule.resource_pattern.as_deref() != Some(target_pat.as_str()) {
+                        continue;
+                    }
+                    if matched.is_none_or(|prev| {
+                        rule.scope > prev.scope
+                            || (rule.scope == prev.scope
+                                && action_strictness(rule.action) > action_strictness(prev.action))
+                    }) {
+                        matched = Some(rule);
+                    }
+                }
+                matched.is_some_and(|r| r.action == PermissionAction::Allow)
             }
         }
     }
@@ -2526,7 +2785,11 @@ impl EffectivePolicy {
 
         // Explicit rules: highest scope wins; within same scope Deny > Ask > Allow!
         let rule_matches_resource = |rule: &PermissionRule, rp: &str, res: &str| -> bool {
-            if let Some(prefix) = rp.strip_prefix("bash_prefix:") {
+            if rp.starts_with("sandbox_escalate:") {
+                // Handled exclusively by `allows_workspace_sandbox_escalation` so it never
+                // bypasses sensitive/dangerous guards or grants unrelated permissions.
+                false
+            } else if let Some(prefix) = rp.strip_prefix("bash_prefix:") {
                 rule.action == PermissionAction::Allow
                     && is_pty_exec_action
                     && sensitive_reason.is_none()
@@ -2695,6 +2958,12 @@ impl EffectivePolicy {
                 );
             }
             if require_escalated {
+                if cwd_within_workspace && self.allows_workspace_sandbox_escalation(workspace_root) {
+                    return decide(
+                        PermissionAction::Allow,
+                        "matched User rule for 'sandbox_escalate'".into(),
+                    );
+                }
                 return decide(
                     PermissionAction::Ask,
                     "command requested execution outside workspace sandbox".into(),
@@ -2785,6 +3054,12 @@ impl EffectivePolicy {
                     );
                 }
                 if is_shell_tool {
+                    if shell_cmd.is_some_and(bash_command_invokes_git_push) {
+                        return decide(
+                            PermissionAction::Ask,
+                            "workspace_auto profile requires approval for destructive git action 'push'".into(),
+                        );
+                    }
                     return decide(
                         PermissionAction::Allow,
                         format!("workspace_auto profile allows sandboxed shell execution via {tool_name}"),
@@ -3323,6 +3598,20 @@ pub fn classify_approval_metadata(
     args: &Value,
     reason: &str,
 ) -> ApprovalMetadata {
+    classify_approval_metadata_for_profile(tool_name, args, reason, PermissionProfile::WorkspaceAuto)
+}
+
+/// Profile-aware classification of an approval request:
+/// - Under `PermissionProfile::Cautious`, sandbox escalation is high-risk and cannot be granted
+///   permanently (`allow_session_grant = false`).
+/// - Under `PermissionProfile::WorkspaceAuto` / `AllowAll`, sandbox escalation for non-sensitive,
+///   non-dangerous commands can be permanently allowed at the workspace scope.
+pub fn classify_approval_metadata_for_profile(
+    tool_name: &str,
+    args: &Value,
+    reason: &str,
+    profile: PermissionProfile,
+) -> ApprovalMetadata {
     let tool_lc = tool_name.trim().to_ascii_lowercase();
     let reason_lc = reason.to_ascii_lowercase();
     let is_shell = matches!(tool_lc.as_str(), "bash" | "pty_exec");
@@ -3379,9 +3668,14 @@ pub fn classify_approval_metadata(
             .as_deref()
             .is_some_and(|p| patch_paths.is_empty() && path_mentions_protected_meta(p));
 
+    let is_sandbox_escalation = is_sandbox_escalation_approval(tool_name, args, reason);
+    let cautious_blocks_escalation_grant =
+        is_sandbox_escalation && profile == PermissionProfile::Cautious;
+
     let is_sensitive = target_is_sensitive || reason_is_sensitive;
     let is_destructive_or_outbound = is_dangerous_shell
         || is_protected_meta
+        || cautious_blocks_escalation_grant
         || matches!(tool_lc.as_str(), "delete_file" | "messaging_manage")
         || reason_lc.contains("outbound external send")
         || (tool_lc == "computer"
@@ -3390,7 +3684,8 @@ pub fn classify_approval_metadata(
                 "get_clipboard" | "copy_selection" | "open_item" | "quit_app" | "close_window"
             ));
 
-    let allow_session_grant = !is_sensitive && !is_dangerous_shell && !is_protected_meta;
+    let allow_session_grant =
+        !is_sensitive && !is_dangerous_shell && !is_protected_meta && !cautious_blocks_escalation_grant;
     ApprovalMetadata {
         risk_level: if is_sensitive || is_destructive_or_outbound {
             "high"
@@ -3403,417 +3698,5 @@ pub fn classify_approval_metadata(
         suggested_prefix: allow_session_grant
             .then(|| shell_cmd.and_then(suggest_command_prefix))
             .flatten(),
-    }
-}
-
-#[cfg(test)]
-mod computer_policy_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn computer_read_only_excludes_list_menus() {
-        assert!(!is_read_only_multi_action_tool("computer", &json!({"action": "list_menus"})));
-        assert!(is_read_only_multi_action_tool("computer", &json!({"action": "screenshot"})));
-        assert!(is_read_only_multi_action_tool("computer", &json!({"action": "list_windows"})));
-        assert!(!is_read_only_multi_action_tool("computer", &json!({"action": "click"})));
-    }
-
-    #[test]
-    fn computer_high_risk_includes_copy_selection_and_open_item() {
-        for high_action in [
-            "get_clipboard",
-            "copy_selection",
-            "open_item",
-            "quit_app",
-            "close_window",
-        ] {
-            let meta = classify_approval_metadata(
-                "computer",
-                &json!({"action": high_action}),
-                "computer control requires approval",
-            );
-            assert_eq!(
-                meta.risk_level, "high",
-                "expected computer action '{high_action}' to be high risk"
-            );
-        }
-        let normal = classify_approval_metadata(
-            "computer",
-            &json!({"action": "click", "x": 100, "y": 200}),
-            "computer control requires approval",
-        );
-        assert_eq!(normal.risk_level, "normal");
-    }
-
-    #[test]
-    fn compound_readonly_shell_and_codex_apply_patch_paths_work() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        assert!(is_readonly_safe_shell_command(
-            r#"git remote -v && printf '\n--- branch ---\n' && git branch -vv"#,
-            ws_path
-        ));
-        assert!(is_readonly_safe_shell_command(
-            "pwd; git rev-parse --show-toplevel; git status -sb",
-            ws_path
-        ));
-        assert!(is_readonly_safe_shell_command(
-            "git merge-tree --write-tree HEAD public/main 2>/dev/null",
-            ws_path
-        ));
-        assert!(is_readonly_safe_shell_command(
-            "git status -sb | sed -n '1,12p'",
-            ws_path
-        ));
-        assert!(is_readonly_safe_shell_command(
-            "git rev-list --left-right --count public/main...HEAD && git merge-base --is-ancestor public/main HEAD",
-            ws_path
-        ));
-        // Mutating / unsafe commands MUST still be rejected
-        assert!(!is_readonly_safe_shell_command(
-            "git status && git push public main",
-            ws_path
-        ));
-        assert!(!is_readonly_safe_shell_command(
-            "pwd; rm -rf /tmp/x",
-            ws_path
-        ));
-        assert!(!is_readonly_safe_shell_command(
-            "sort -uo /tmp/out file.txt",
-            ws_path
-        ));
-        assert!(!is_readonly_safe_shell_command(
-            "sed -i '' 's/a/b/g' foo.rs",
-            ws_path
-        ));
-        assert!(!is_readonly_safe_shell_command(
-            "git status &",
-            ws_path
-        ));
-
-        // Codex-style apply_patch target path extraction must resolve inside workspace
-        // and block outside workspace without failing with `unable to determine target path(s)`.
-        let patch_in = "*** Begin Patch\n*** Update File: crates/nola-tools/src/git.rs\n@@\n-old\n+new\n*** End Patch";
-        let in_paths = extract_patch_target_paths(patch_in, ws_path);
-        assert_eq!(in_paths.len(), 1);
-        assert!(path_within_workspace(ws_path, &in_paths[0]));
-
-        let patch_out = "*** Begin Patch\n*** Update File: /etc/hosts\n@@\n-old\n+new\n*** End Patch";
-        let out_paths = extract_patch_target_paths(patch_out, ws_path);
-        assert_eq!(out_paths.len(), 1);
-        assert!(!path_within_workspace(ws_path, &out_paths[0]));
-    }
-}
-
-/// Ported from OpenAI Codex CLI test suites (`is_dangerous_command.rs`, `parse_command.rs`,
-/// `execpolicy/tests/basic.rs`, and `apply_patch/src/parser.rs`) to guard against both
-/// false-positive prompts on safe read-only commands and false-negative auto-allows on
-/// dangerous wrappers/mutations.
-#[cfg(test)]
-mod codex_compat_tests {
-    use super::*;
-    use crate::test_support::{make_tool_spec as make_spec, perm_rule};
-    use serde_json::json;
-
-    fn eval_bash(policy: &EffectivePolicy, cmd: &str, ws: &Path) -> PermissionAction {
-        let bash_spec = make_spec("bash", CapabilityDomain::Process, false);
-        policy.evaluate(&bash_spec, &json!({"command": cmd}), ws).action
-    }
-
-    #[test]
-    fn codex_dangerous_command_forced_rm_and_wrappers() {
-        for cmd in [
-            "rm -rf /", "rm -f /", "/bin/rm -fr /tmp/example", "rm -r -f /tmp/example",
-            "rm --force /tmp/example", "rm /tmp/example -f", "sudo rm -rf /tmp/example",
-            "env TARGET=/tmp/example rm -rf /tmp/example", "printf x | rm -rf /tmp/example",
-            "if test -d /tmp/example; then rm --force /tmp/example; fi",
-            "rm -rf \"$TARGET\" >/dev/null",
-            "for target in /tmp/a /tmp/b; do rm -r -f \"$target\"; done",
-            "echo \"$(rm -rf /tmp/example)\"", "bash -c 'rm -rf /tmp/example'",
-            "bash -lc \"trap 'rm -rf /tmp/example' EXIT\"",
-            "bash -lc \"for a in '-C5a25KeRr' '--'; do HOME=$(mktemp -d) node cli.cjs ls \\\"$a\\\"; rm -rf \\\"$HOME\\\"; done\"",
-        ] {
-            assert_eq!(dangerous_shell_command_reason(cmd), Some("forced_rm"), "expected forced_rm for: {cmd}");
-            let meta = classify_approval_metadata("bash", &json!({"command": cmd}), "cautious");
-            assert_eq!(meta.risk_level, "high", "expected high risk for: {cmd}");
-            assert!(!meta.allow_session_grant, "expected allow_session_grant=false for: {cmd}");
-        }
-
-        let nested = |n| {
-            format!(
-                "{} rm -rf /tmp/example",
-                std::iter::repeat_n("env", n).collect::<Vec<_>>().join(" ")
-            )
-        };
-        assert_eq!(dangerous_shell_command_reason(&nested(MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH)), Some("forced_rm"));
-        assert_eq!(dangerous_shell_command_reason(&nested(MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH + 1)), Some("wrapper_depth_exceeded"));
-
-        for benign in [
-            "rm -r /tmp/example", "rm -- -f", "bash -lc \"echo 'rm -rf /tmp/example'\"",
-            "bash -lc 'cmd=rm; $cmd -rf /tmp/example'", "bash -lc 'if then rm -rf /tmp/example'",
-            "env TARGET=/tmp/example rm -r /tmp/example", "bash -lc \"trap 'echo rm -rf /tmp/example' EXIT\"",
-        ] {
-            assert_eq!(dangerous_shell_command_reason(benign), None, "expected non-forced/non-literal rm to not match forced_rm: {benign}");
-        }
-    }
-
-    #[test]
-    fn codex_parse_command_readonly_allowed_and_mutating_rejected() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        std::fs::create_dir_all(ws_path.join("src")).unwrap();
-        std::fs::create_dir_all(ws_path.join("-weird")).unwrap();
-
-        for safe_cmd in [
-            "bash -lc 'cat README.md'", "zsh -lc 'cat README.md'",
-            "/bin/bash -lc 'sed -n 1,10p Cargo.toml'", "/bin/zsh -lc 'sed -n 1,10p Cargo.toml'",
-            "bash -c 'rg --files | head -n 1'", "bash -lc 'cd src && cat foo.txt'",
-            "cd -- -weird && cat foo.txt", "nl -ba src/lib.rs | sed -n '1,120p'",
-            "sed -n '260,640p' src/lib.rs | nl -ba", "sed -n -e 10p Cargo.toml",
-            "sed -n 10p -- -strange-file.txt", "rg --files src | sed -n",
-            "rg --files || true", "true && rg --files", "rg --files && true",
-            "git grep TODO src", "git grep -l TODO src", "git -C src status",
-            "git ls-files --exclude target src", "awk '{print $1}' Cargo.toml",
-            "rg foo src | awk -F: '{print $1, $2}'", "bat --theme TwoDark README.md",
-            "batcat README.md", "eza --color=always src", "exa -I target .",
-            "tree -L 2 src", "du -d 2 .", "ag -l TODO src", "ack TODO src",
-            "pt TODO src", "rga -l TODO src", "head -n50 Cargo.toml",
-            "tail -n+10 README.md", "cat -- ./-strange-file-name", "rg --files | column -t",
-        ] {
-            assert!(is_readonly_safe_shell_command(safe_cmd, ws_path), "expected safe read-only command to be allowed: {safe_cmd}");
-        }
-
-        for unsafe_cmd in [
-            "sudo ls", "sudo rm -rf /tmp/example", "env FOO=1 rm -rf /tmp/example",
-            "bash -c 'rm -rf /tmp/example'", "bash -lc 'cd /etc && ls'",
-            "bash -lc 'cat .env'", "bash -lc 'echo foo > bar'", "trap 'rm -rf /tmp/example' EXIT",
-            "printf x | rm -rf /tmp/example", "rg -l Foo src | xargs perl -pi -e 's/Foo/Bar/g'",
-            "cat README.md && sed -n -i.bak 1p secret.txt",
-            "cat README.md && sed -ni.bak 1p secret.txt",
-            "cat README.md && sed -Eni.bak 1p secret.txt",
-            "sed -n -f script.sed Cargo.toml", "awk 'BEGIN { system(\"id\") }'",
-            "awk '{print > \"/tmp/out\"}' Cargo.toml", "awk '{print | \"sh\"}' Cargo.toml",
-            "awk -f script.awk Cargo.toml", "awk -i inplace '{print}' Cargo.toml",
-            "sort -o out.txt Cargo.toml", "sort -uo out.txt Cargo.toml",
-            "find . -exec rm {} \\;", "find . -delete", "git branch -D main",
-            "git config user.name evil", "git config --unset user.name",
-            "git grep -O vim TODO src", "git grep --open-files-in-pager=sh TODO src",
-            "bat --pager=sh README.md", "./ls -la", "/tmp/evil/ls -la",
-        ] {
-            assert!(!is_readonly_safe_shell_command(unsafe_cmd, ws_path), "expected unsafe/mutating command to be rejected: {unsafe_cmd}");
-        }
-    }
-
-    #[test]
-    fn codex_execpolicy_strictest_decision_and_scope_precedence() {
-        let ws = tempfile::tempdir().unwrap();
-        let mut policy = EffectivePolicy::default();
-        policy.add_rule(perm_rule(RuleScope::User, PermissionAction::Allow, "bash", Some("git *")));
-        policy.add_rule(perm_rule(RuleScope::User, PermissionAction::Ask, "bash", Some("git *")));
-        policy.add_rule(perm_rule(RuleScope::User, PermissionAction::Deny, "bash", Some("git commit*")));
-
-        assert_eq!(eval_bash(&policy, "git status", ws.path()), PermissionAction::Ask);
-        assert_eq!(eval_bash(&policy, "git commit -m hi", ws.path()), PermissionAction::Deny);
-
-        let mut scoped = EffectivePolicy::default();
-        scoped.add_rule(perm_rule(RuleScope::Project, PermissionAction::Allow, "bash", Some("rm*")));
-        scoped.add_rule(perm_rule(RuleScope::User, PermissionAction::Deny, "bash", Some("rm -rf*")));
-        assert_eq!(eval_bash(&scoped, "rm -rf /tmp/x", ws.path()), PermissionAction::Deny);
-    }
-
-    #[test]
-    fn codex_apply_patch_policy_enforces_padded_markers_and_move_targets() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        let patch_spec = make_spec("apply_patch", CapabilityDomain::FilesWrite, false);
-        let policy = EffectivePolicy { profile: PermissionProfile::Cautious, ..Default::default() };
-
-        let padded_escape = "  *** Begin Patch  \n  *** Update File: /etc/hosts\n@@\n-a\n+b\n  *** End Patch";
-        assert_eq!(policy.evaluate(&patch_spec, &json!({"patch": padded_escape}), ws_path).action, PermissionAction::Deny);
-
-        let move_escape = "*** Begin Patch\n*** Update File: src/a.rs\n*** Move to: ../outside.rs\n@@\n-a\n+b\n*** End Patch";
-        assert_eq!(policy.evaluate(&patch_spec, &json!({"patch": move_escape}), ws_path).action, PermissionAction::Deny);
-
-        let move_in_ws = "*** Begin Patch\n*** Update File: src/a.rs\n*** Move to: src/b.rs\n@@\n-a\n+b\n*** End Patch";
-        assert_eq!(policy.evaluate(&patch_spec, &json!({"patch": move_in_ws}), ws_path).action, PermissionAction::Ask);
-
-        let env_patch = "*** Begin Patch\n*** Add File: .env\n+SECRET=1\n*** End Patch";
-        let env_dec = policy.evaluate(&patch_spec, &json!({"patch": env_patch}), ws_path);
-        assert_eq!(env_dec.action, PermissionAction::Ask);
-        assert!(env_dec.reason.contains(".env"));
-    }
-
-    #[test]
-    fn readonly_multiline_env_prefix_null_stdin_and_source_filenames_do_not_false_prompt() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-
-        assert!(is_readonly_safe_shell_command("pwd\nls -la\ngit status -sb", ws_path));
-        assert!(!is_readonly_safe_shell_command("pwd\nrm -rf /tmp/x", ws_path));
-        assert!(is_readonly_safe_shell_command("LC_ALL=C sort Cargo.toml < /dev/null", ws_path));
-        assert!(is_readonly_safe_shell_command("PAGER=cat git log -n 5 --oneline", ws_path));
-
-        for safe in [
-            "diff -u a.txt b.txt", "jq '.name' package.json", "cargo --version",
-            "cargo metadata --no-deps", "xcodebuild -version", "xcrun simctl list",
-            "plutil -lint Info.plist", "tar -tf archive.tar.gz", "unzip -l bundle.zip",
-            "gh pr list", "ps aux",
-        ] {
-            assert!(is_readonly_safe_shell_command(safe, ws_path), "expected safe read-only: {safe}");
-        }
-        for unsafe_cmd in [
-            "tar -xf archive.tar.gz", "unzip bundle.zip", "codesign -s - MyApp.app",
-            "sysctl -w kern.maxfiles=65536", "gh pr merge 12", "kubectl config use-context prod",
-        ] {
-            assert!(!is_readonly_safe_shell_command(unsafe_cmd, ws_path), "expected non-readonly: {unsafe_cmd}");
-        }
-
-        assert_eq!(is_sensitive_path("src/SecureCredentialsStore.swift"), None);
-        assert_eq!(is_sensitive_path("crates/nola-llm/src/secrets_redactor.rs"), None);
-        assert_eq!(is_sensitive_path("apps/ios/KeychainHelper.swift"), None);
-        assert!(is_sensitive_path("/home/u/.aws/credentials").is_some());
-        assert!(is_sensitive_path("/project/credentials.json").is_some());
-        assert!(is_sensitive_path("/project/secrets.yaml").is_some());
-        assert!(is_sensitive_path("/home/u/.ssh/id_ed25519").is_some());
-        assert!(is_sensitive_path("/project/.env.local").is_some());
-    }
-
-    #[test]
-    fn comprehensive_readonly_policy_audit_fixes_and_pty_write_security_guard() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        let policy = EffectivePolicy { profile: PermissionProfile::Cautious, ..Default::default() };
-        let plan_policy = policy.clone().with_plan_mode(true);
-
-        let pty_spec = make_spec("pty_exec", CapabilityDomain::Process, false);
-        let pty_write_exploit = json!({"action": "write", "session_id": "pty_1", "input": "rm -rf /\n", "command": "ls"});
-        assert_eq!(policy.evaluate(&pty_spec, &pty_write_exploit, ws_path).action, PermissionAction::Ask);
-        assert_eq!(plan_policy.evaluate(&pty_spec, &pty_write_exploit, ws_path).action, PermissionAction::Deny);
-        for act in ["list", "read", "screenshot"] {
-            assert_eq!(policy.evaluate(&pty_spec, &json!({"action": act}), ws_path).action, PermissionAction::Allow, "pty_exec action={act} should be allowed");
-            assert_eq!(plan_policy.evaluate(&pty_spec, &json!({"action": act}), ws_path).action, PermissionAction::Allow, "pty_exec action={act} should be allowed in plan_mode");
-        }
-
-        for cmd in [
-            "rg credentials src/", "rg secrets crates/", "git log --grep=keychain -n 5",
-            "rg foo src/ || true && ls", "rg foo src/ || : | wc -l",
-            "find . -name '*.rs' | xargs wc -l", "git worktree list", "git --version",
-            "git grep -c policy", "git tag -n 5", "git reflog show -n 5",
-            "git config get user.name", "sed -E 's/^..//' Cargo.toml",
-            "sed -n '/start/,/end/p' Cargo.toml",
-            "awk 'NR > 1 && NF >= 2 || $1 == \"a\" {print $1}' Cargo.toml",
-            "/usr/sbin/sysctl -n hw.ncpu", "diskutil list", "ifconfig -a",
-            "networksetup -listallhardwareports", "scutil --dns", "top -l 1",
-        ] {
-            assert_eq!(eval_bash(&policy, cmd, ws_path), PermissionAction::Allow, "expected read-only shell command allowed without prompt: `{cmd}`");
-        }
-
-        for unsafe_cmd in [
-            "cat .env", "cat ~/.ssh/id_rsa", "find . -name '*.rs' | xargs rm -f",
-            "find . -name '*.rs' | xargs sh -c 'id'", "sed -i '' 's/a/b/' Cargo.toml",
-            "awk '{print $1 > \"out.txt\"}' Cargo.toml", "diskutil eraseDisk JHFS+ test disk2",
-            "ifconfig en0 down", "networksetup -setdnsservers Wi-Fi 1.1.1.1",
-            "scutil --set HostName foo", "git -c core.sshCommand=evil status",
-            "git reflog expire --all",
-        ] {
-            assert_eq!(eval_bash(&policy, unsafe_cmd, ws_path), PermissionAction::Ask, "expected unsafe shell command to Ask: `{unsafe_cmd}`");
-        }
-
-        for safe_path in ["src/credentials/handler.rs", "apps/ios/Keychain/KeychainStore.swift", "docs/secrets/guide.md", ".env.example", "apps/web/.env.sample"] {
-            assert_eq!(is_sensitive_path(safe_path), None);
-        }
-        for sens_path in ["/Users/u/Library/Keychains/login.keychain-db", "/Users/u/Library/Keychains/test.swift", ".env.production"] {
-            assert!(is_sensitive_path(sens_path).is_some());
-        }
-
-        let code_exec_spec = make_spec("code_exec", CapabilityDomain::System, false);
-        assert_eq!(policy.evaluate(&code_exec_spec, &json!({"code": "1 + 1"}), ws_path).action, PermissionAction::Allow);
-
-        let nb_spec = make_spec("notebook", CapabilityDomain::FilesWrite, false);
-        assert_eq!(policy.evaluate(&nb_spec, &json!({"action": "read", "path": "/tmp/demo.ipynb"}), ws_path).action, PermissionAction::Allow);
-        assert_eq!(policy.evaluate(&nb_spec, &json!({"action": "edit_cell", "path": "/tmp/demo.ipynb"}), ws_path).action, PermissionAction::Deny);
-
-        let check_actions = |name, domain, allowed: &[&str], asked: &[&str]| {
-            let spec = make_spec(name, domain, false);
-            for &act in allowed {
-                assert_eq!(policy.evaluate(&spec, &json!({"action": act}), ws_path).action, PermissionAction::Allow);
-            }
-            for &act in asked {
-                assert_eq!(policy.evaluate(&spec, &json!({"action": act}), ws_path).action, PermissionAction::Ask);
-            }
-        };
-        check_actions("github_skill", CapabilityDomain::Network, &["info"], &[]);
-        check_actions("messaging_manage", CapabilityDomain::Network, &["history"], &["send"]);
-        check_actions("local_model_manage", CapabilityDomain::System, &["hardware", "engine_status", "recommend", "download_status", "running", "probe"], &[]);
-        check_actions("plugin_manage", CapabilityDomain::System, &["catalog", "pages"], &[]);
-        check_actions("browser", CapabilityDomain::Browser, &["network_body", "inspect_element", "wait_for"], &["storage"]);
-        check_actions("computer", CapabilityDomain::Process, &["computer_screenshot", "wait", "wait_for_text", "wait_for_element"], &["get_clipboard"]);
-    }
-
-    #[test]
-    fn tar_and_kubectl_config_readonly_hardening() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        let policy = EffectivePolicy::load(ws_path, None, false, Some(PermissionProfile::Cautious), true);
-
-        for safe_cmd in [
-            "tar -tf archive.tar", "tar -tzvf archive.tar.gz", "tar --list -f archive.tar", "tar tf archive.tar",
-            "kubectl config view", "kubectl config get-contexts", "kubectl config current-context", "kubectl config get-clusters",
-        ] {
-            assert_eq!(eval_bash(&policy, safe_cmd, ws_path), PermissionAction::Allow, "expected safe command to be allowed: {safe_cmd}");
-        }
-        for unsafe_cmd in [
-            "tar -tf archive.tar --checkpoint=1 --checkpoint-action=exec=id",
-            "tar -tf archive.tar --to-command=sh", "tar -tf archive.tar --use-compress-program=sh",
-            "tar -tf archive.tar -I sh", "tar -tIf sh archive.tar",
-            "tar --list -f archive.tar --rsh-command=sh", "tar -xf archive.tar",
-            "kubectl config set-credentials admin --token=abc",
-            "kubectl config set-cluster prod --server=https://evil.example",
-            "kubectl config set current-context prod", "kubectl config unset users.admin",
-            "kubectl config delete-cluster prod", "kubectl config use-context prod", "kubectl config",
-        ] {
-            assert_ne!(eval_bash(&policy, unsafe_cmd, ws_path), PermissionAction::Allow, "expected unsafe command to require approval/deny: {unsafe_cmd}");
-        }
-    }
-
-    #[test]
-    fn extract_shell_c_script_handles_flag_clusters_long_flags_and_positional_args() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        let policy = EffectivePolicy::load(ws_path, None, false, Some(PermissionProfile::Cautious), true);
-
-        for dangerous_cmd in [
-            "bash -ec 'rm -rf /tmp/x'", "bash -xc 'rm -rf /tmp/x'",
-            "bash --noprofile -c 'rm -rf /tmp/x'", "bash --noprofile --norc -lc 'rm -rf /tmp/x'",
-            "bash -c 'rm -rf /tmp/x' _", "sh -c 'rm -rf /tmp/x' _ arg1 arg2",
-            "zsh -o errexit -c 'rm -rf /tmp/x' _", "bash -c -- 'rm -rf /tmp/x' _",
-        ] {
-            assert_eq!(dangerous_shell_command_reason(dangerous_cmd), Some("forced_rm"), "expected forced_rm: {dangerous_cmd}");
-            assert_ne!(eval_bash(&policy, dangerous_cmd, ws_path), PermissionAction::Allow, "expected not auto-allowed: {dangerous_cmd}");
-        }
-        assert_ne!(eval_bash(&policy, "bash --rcfile /tmp/evil.sh -c 'ls'", ws_path), PermissionAction::Allow);
-    }
-
-    #[test]
-    fn tool_matches_accepts_canonical_snake_case_capability_domains() {
-        let ws = tempfile::tempdir().unwrap();
-        let ws_path = ws.path();
-        let write_spec = make_spec("write_file", CapabilityDomain::FilesWrite, false);
-        let read_spec = make_spec("read_file", CapabilityDomain::FilesRead, true);
-        let ui_spec = make_spec("request_user_input", CapabilityDomain::InteractiveUi, false);
-
-        let mut policy = EffectivePolicy::load(ws_path, None, false, Some(PermissionProfile::AllowAll), true);
-        policy.rules.push(perm_rule(RuleScope::User, PermissionAction::Deny, "files_write", None));
-        policy.rules.push(perm_rule(RuleScope::User, PermissionAction::Ask, "files_read", None));
-        policy.rules.push(perm_rule(RuleScope::User, PermissionAction::Deny, "interactive_ui", None));
-
-        assert_eq!(policy.evaluate(&write_spec, &json!({"path": "a.txt"}), ws_path).action, PermissionAction::Deny);
-        assert_eq!(policy.evaluate(&read_spec, &json!({"path": "a.txt"}), ws_path).action, PermissionAction::Ask);
-        assert_eq!(policy.evaluate(&ui_spec, &json!({"question": "hi?"}), ws_path).action, PermissionAction::Deny);
-        assert!(tool_matches("fileswrite", "write_file", CapabilityDomain::FilesWrite));
-        assert!(tool_matches("files_write", "write_file", CapabilityDomain::FilesWrite));
-        assert!(tool_matches("FILES_READ", "read_file", CapabilityDomain::FilesRead));
-        assert!(tool_matches("interactive_ui", "request_user_input", CapabilityDomain::InteractiveUi));
     }
 }

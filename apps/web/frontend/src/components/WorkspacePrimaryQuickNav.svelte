@@ -122,22 +122,22 @@
         display: flex;
         align-items: center;
         gap: 9px;
-        min-height: 36px;
-        padding: 0 12px;
-        border-radius: 999px;
+        min-height: 34px;
+        padding: 0 11px;
+        border-radius: 10px;
         border: 1px solid transparent;
         color: var(--muted);
         text-decoration: none;
         font-size: 13.5px;
         font-weight: 500;
-        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+        transition: background-color 140ms ease, color 140ms ease;
     }
     .primary-quick-nav.compact a {
         justify-content: center;
-        width: 36px;
-        height: 36px;
+        width: 34px;
+        height: 34px;
         padding: 0;
-        border-radius: 999px;
+        border-radius: 10px;
     }
     a span {
         min-width: 0;
@@ -152,7 +152,7 @@
     a[aria-current='page'],
     a[aria-current='page']:hover {
         background: var(--accent-subtle);
-        border-color: var(--hairline);
+        border-color: transparent;
         color: var(--content);
         font-weight: 600;
     }

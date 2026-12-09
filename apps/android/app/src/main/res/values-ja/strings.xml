@@ -1478,4 +1478,9 @@
     <string name="execution_stage_searching_header">検索</string>
     <string name="execution_stage_git_header">Git</string>
     <string name="execution_stage_compacting_header">コンテキスト圧縮</string>
+    <string name="policy_reason_sandbox_escalation">ワークスペースのサンドボックス内でコマンドが失敗しました（%1$s）。サンドボックス外で実行しますか？</string>
+    <string name="policy_reason_require_escalated">このコマンドはワークスペースのサンドボックス外での実行を要求しています。</string>
+    <string name="policy_reason_sensitive_file">機密ファイルまたは認証情報（%1$s）へのアクセスには確認が必要です。</string>
+    <string name="policy_reason_outbound_send">%1$s を使った外部への送信には確認が必要です。</string>
+    <string name="policy_reason_switch_workspace">アクティブなワークスペースを %1$s に切り替えます（このディレクトリ内の読み書き権限を付与します）。</string>
 </resources>

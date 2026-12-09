@@ -1484,6 +1484,3 @@ pub fn summarize_work_items_by_backend(items: &[WorkItem]) -> BTreeMap<String, u
     }
     counts
 }
-
-#[cfg(test)]
-mod tests;

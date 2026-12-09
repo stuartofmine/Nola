@@ -22,6 +22,9 @@ import kotlinx.coroutines.withContext
 private const val MAX_CHAT_ATTACHMENT_CHARS = 64_000
 private const val MAX_CHAT_ATTACHMENT_BYTES = 30 * 1024 * 1024
 private const val MAX_DOCX_DOCUMENT_XML_BYTES = 4 * 1024 * 1024
+internal const val MAX_OPENXML_TOTAL_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+private const val CHAT_ATTACHMENT_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000L
+private const val CHAT_ATTACHMENT_MAX_FILES = 200
 private const val DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 private const val PPTX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 private const val XLSX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -111,12 +114,13 @@ internal class AndroidAttachmentImportCoordinator(
     ): AndroidChatAttachment {
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
             readLimitedAttachmentBytes(input)
-        } ?: ByteArray(0)
+        } ?: throw java.io.IOException("Unable to open attachment stream")
         val name = displayName(uri) ?: uri.lastPathSegment ?: defaultAttachmentName()
         val declaredMimeType = contentResolver.getType(uri) ?: "*/*"
         val parsed = parseAttachment(name, declaredMimeType, bytes, hostDocumentParser)
         val attachmentId = UUID.randomUUID().toString()
         val directory = java.io.File(applicationContext.filesDir, "chat-attachments").also { check(it.isDirectory || it.mkdirs()) }
+        runCatching { pruneStaleChatAttachments(directory) }
         val ownedFile = java.io.File(directory, attachmentId)
         ownedFile.writeBytes(bytes)
         val ownedUri = androidx.core.content.FileProvider.getUriForFile(applicationContext,
@@ -420,9 +424,40 @@ private fun decodeXmlEntities(text: String): String =
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
 
-internal fun extractPptxText(bytes: ByteArray): String {
+internal fun pruneStaleChatAttachments(
+    directory: java.io.File,
+    nowMs: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = CHAT_ATTACHMENT_MAX_AGE_MS,
+    maxFiles: Int = CHAT_ATTACHMENT_MAX_FILES,
+) {
+    if (!directory.isDirectory) return
+    val files = directory.listFiles()
+        ?.filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+        .orEmpty()
+    val retained = mutableListOf<java.io.File>()
+    for (file in files) {
+        if (nowMs - file.lastModified() > maxAgeMs) {
+            file.delete()
+        } else {
+            retained += file
+        }
+    }
+    if (retained.size > maxFiles) {
+        retained.sortBy { it.lastModified() }
+        val excess = retained.size - maxFiles
+        for (index in 0 until excess) {
+            retained[index].delete()
+        }
+    }
+}
+
+internal fun extractPptxText(
+    bytes: ByteArray,
+    maxTotalDecompressedBytes: Int = MAX_OPENXML_TOTAL_DECOMPRESSED_BYTES,
+): String {
     val slides = mutableListOf<Pair<Int, String>>()
     val notes = mutableListOf<Pair<Int, String>>()
+    var totalDecompressedBytes = 0
     ZipInputStream(ByteArrayInputStream(bytes)).use { archive ->
         while (true) {
             val entry = archive.nextEntry ?: break
@@ -433,10 +468,17 @@ internal fun extractPptxText(bytes: ByteArray): String {
                 .takeIf { entry.name.startsWith("ppt/notesSlides/notesSlide") && entry.name.endsWith(".xml") }
                 ?.toIntOrNull()
             if (slideNum != null || noteNum != null) {
-                val xml = readLimitedAttachmentBytes(
+                val remainingBudget = maxTotalDecompressedBytes - totalDecompressedBytes
+                require(remainingBudget > 0) {
+                    "PPTX decompressed content exceeds limit"
+                }
+                val entryLimit = minOf(MAX_DOCX_DOCUMENT_XML_BYTES, remainingBudget)
+                val entryBytes = readLimitedAttachmentBytes(
                     input = archive,
-                    maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
-                ).toString(Charsets.UTF_8)
+                    maximumBytes = entryLimit,
+                )
+                totalDecompressedBytes += entryBytes.size
+                val xml = entryBytes.toString(Charsets.UTF_8)
                 val text = decodeXmlEntities(
                     xml.replace(Regex("</a:p>"), "\n")
                         .replace(Regex("<a:br\\s*/>"), "\n")
@@ -456,70 +498,94 @@ internal fun extractPptxText(bytes: ByteArray): String {
     return sections.joinToString("\n\n").take(MAX_CHAT_ATTACHMENT_CHARS)
 }
 
-internal fun extractXlsxText(bytes: ByteArray): String {
-    var sharedStringsXml: String? = null
-    val sheets = mutableListOf<Pair<Int, String>>()
+internal fun extractXlsxText(
+    bytes: ByteArray,
+    maxTotalDecompressedBytes: Int = MAX_OPENXML_TOTAL_DECOMPRESSED_BYTES,
+): String {
+    var totalDecompressedBytes = 0
+    var sharedStrings: List<String> = emptyList()
+    // Pass 1: locate and parse sharedStrings.xml first so worksheets can be
+    // extracted streamingly without retaining all raw sheet XML strings in RAM.
     ZipInputStream(ByteArrayInputStream(bytes)).use { archive ->
         while (true) {
             val entry = archive.nextEntry ?: break
-            when {
-                entry.name == "xl/sharedStrings.xml" -> {
-                    sharedStringsXml = readLimitedAttachmentBytes(
-                        input = archive,
-                        maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
-                    ).toString(Charsets.UTF_8)
+            if (entry.name == "xl/sharedStrings.xml") {
+                val remainingBudget = maxTotalDecompressedBytes - totalDecompressedBytes
+                require(remainingBudget > 0) {
+                    "XLSX decompressed content exceeds limit"
                 }
-                entry.name.startsWith("xl/worksheets/sheet") && entry.name.endsWith(".xml") -> {
-                    val sheetNum = entry.name.removePrefix("xl/worksheets/sheet")
-                        .removeSuffix(".xml").toIntOrNull()
-                    if (sheetNum != null) {
-                        val xml = readLimitedAttachmentBytes(
-                            input = archive,
-                            maximumBytes = MAX_DOCX_DOCUMENT_XML_BYTES,
-                        ).toString(Charsets.UTF_8)
-                        sheets += sheetNum to xml
+                val entryLimit = minOf(MAX_DOCX_DOCUMENT_XML_BYTES, remainingBudget)
+                val entryBytes = readLimitedAttachmentBytes(
+                    input = archive,
+                    maximumBytes = entryLimit,
+                )
+                totalDecompressedBytes += entryBytes.size
+                val xml = entryBytes.toString(Charsets.UTF_8)
+                sharedStrings = Regex("<si\\b[^>]*>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
+                    .findAll(xml)
+                    .map { match ->
+                        decodeXmlEntities(
+                            Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
+                                .findAll(match.groupValues[1])
+                                .joinToString("") { it.groupValues[1] }
+                        )
                     }
-                }
+                    .toList()
+                break
             }
         }
     }
-    val sharedStrings = sharedStringsXml?.let { xml ->
-        Regex("<si\\b[^>]*>(.*?)</si>", RegexOption.DOT_MATCHES_ALL)
-            .findAll(xml)
-            .map { match ->
-                decodeXmlEntities(
-                    Regex("<t\\b[^>]*>(.*?)</t>", RegexOption.DOT_MATCHES_ALL)
-                        .findAll(match.groupValues[1])
-                        .joinToString("") { it.groupValues[1] }
-                )
-            }
-            .toList()
-    } ?: emptyList()
 
     val rowRegex = Regex("<row\\b[^>]*>(.*?)</row>", RegexOption.DOT_MATCHES_ALL)
     val cellRegex = Regex("<c\\b([^>]*)>(.*?)</c>", RegexOption.DOT_MATCHES_ALL)
     val valRegex = Regex("<(?:v|t)\\b[^>]*>(.*?)</(?:v|t)>", RegexOption.DOT_MATCHES_ALL)
     val typeAttrRegex = Regex("""\bt="([^"]+)"""")
 
-    val sections = sheets.sortedBy { it.first }.mapNotNull { (idx, xml) ->
-        val rows = rowRegex.findAll(xml).take(500).mapNotNull { rowMatch ->
-            val cells = cellRegex.findAll(rowMatch.groupValues[1]).map { cellMatch ->
-                val attrs = cellMatch.groupValues[1]
-                val body = cellMatch.groupValues[2]
-                val cellType = typeAttrRegex.find(attrs)?.groupValues?.get(1) ?: ""
-                val rawVal = valRegex.findAll(body).joinToString("") { it.groupValues[1] }
-                val resolved = if (cellType == "s") {
-                    rawVal.trim().toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: rawVal
-                } else {
-                    decodeXmlEntities(rawVal)
+    // Pass 2: stream each worksheet entry one at a time, enforcing the cumulative
+    // decompressed byte budget and discarding raw XML immediately after extraction.
+    val extractedSheets = mutableListOf<Pair<Int, String>>()
+    ZipInputStream(ByteArrayInputStream(bytes)).use { archive ->
+        while (true) {
+            val entry = archive.nextEntry ?: break
+            if (entry.name.startsWith("xl/worksheets/sheet") && entry.name.endsWith(".xml")) {
+                val sheetNum = entry.name.removePrefix("xl/worksheets/sheet")
+                    .removeSuffix(".xml").toIntOrNull() ?: continue
+                val remainingBudget = maxTotalDecompressedBytes - totalDecompressedBytes
+                require(remainingBudget > 0) {
+                    "XLSX decompressed content exceeds limit"
                 }
-                resolved.trim()
-            }.toList()
-            cells.takeIf { list -> list.any { it.isNotEmpty() } }?.joinToString(" | ")
-        }.toList()
-        rows.takeIf { it.isNotEmpty() }?.let { "[Sheet $idx]\n${it.joinToString("\n")}" }
+                val entryLimit = minOf(MAX_DOCX_DOCUMENT_XML_BYTES, remainingBudget)
+                val entryBytes = readLimitedAttachmentBytes(
+                    input = archive,
+                    maximumBytes = entryLimit,
+                )
+                totalDecompressedBytes += entryBytes.size
+                val xml = entryBytes.toString(Charsets.UTF_8)
+                val rows = rowRegex.findAll(xml).take(500).mapNotNull { rowMatch ->
+                    val cells = cellRegex.findAll(rowMatch.groupValues[1]).map { cellMatch ->
+                        val attrs = cellMatch.groupValues[1]
+                        val body = cellMatch.groupValues[2]
+                        val cellType = typeAttrRegex.find(attrs)?.groupValues?.get(1) ?: ""
+                        val rawVal = valRegex.findAll(body).joinToString("") { it.groupValues[1] }
+                        val resolved = if (cellType == "s") {
+                            rawVal.trim().toIntOrNull()?.let { sharedStrings.getOrNull(it) } ?: rawVal
+                        } else {
+                            decodeXmlEntities(rawVal)
+                        }
+                        resolved.trim()
+                    }.toList()
+                    cells.takeIf { list -> list.any { it.isNotEmpty() } }?.joinToString(" | ")
+                }.toList()
+                if (rows.isNotEmpty()) {
+                    extractedSheets += sheetNum to "[Sheet $sheetNum]\n${rows.joinToString("\n")}"
+                }
+            }
+        }
     }
-    return sections.joinToString("\n\n").take(MAX_CHAT_ATTACHMENT_CHARS)
+    return extractedSheets
+        .sortedBy { it.first }
+        .joinToString("\n\n") { it.second }
+        .take(MAX_CHAT_ATTACHMENT_CHARS)
 }
 
 private fun attachmentDigest(bytes: ByteArray): String =
@@ -542,7 +608,9 @@ internal fun readLimitedAttachmentBytes(
     }
     val bytes = output.toByteArray()
     require(bytes.size <= maximumBytes) {
-        "Attachment exceeds the ${maximumBytes / 1024 / 1024} MB limit"
+        val mb = maximumBytes / (1024 * 1024)
+        val limitLabel = if (mb > 0) "$mb MB" else "${maxOf(1, maximumBytes / 1024)} KB"
+        "Attachment exceeds the $limitLabel limit"
     }
     return bytes
 }

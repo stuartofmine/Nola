@@ -599,6 +599,30 @@ nonisolated enum MacPermissionReasonLocalizer {
             let detail = String(raw.dropFirst("modifying protected workspace metadata '".count).dropLast("' requires approval".count))
             return format("policy.reason.protected_metadata", detail)
         }
+        if lower.hasPrefix("command failed inside workspace sandbox (") && lower.hasSuffix("). run outside sandbox?") {
+            let detail = String(raw.dropFirst("command failed inside workspace sandbox (".count).dropLast("). run outside sandbox?".count))
+            return format("policy.reason.sandbox_escalation", detail)
+        }
+        if lower == "command requested execution outside workspace sandbox" {
+            return String(localized: "policy.reason.require_escalated", table: "Permissions")
+        }
+        if lower.hasPrefix("sensitive file read requires confirmation: ") {
+            let detail = String(raw.dropFirst("sensitive file read requires confirmation: ".count))
+            return format("policy.reason.sensitive_file", detail)
+        }
+        if lower.hasPrefix("sensitive file access requires confirmation: ") {
+            let detail = String(raw.dropFirst("sensitive file access requires confirmation: ".count))
+            return format("policy.reason.sensitive_file", detail)
+        }
+        if lower.hasPrefix("outbound external send via '") && lower.hasSuffix("' requires confirmation") {
+            let tool = String(raw.dropFirst("outbound external send via '".count).dropLast("' requires confirmation".count))
+            return format("policy.reason.outbound_send", localizedTool(tool, fallback: fallbackTool))
+        }
+        if lower.hasPrefix("switch active workspace to '"),
+           let endQuote = raw.range(of: "'", range: raw.index(raw.startIndex, offsetBy: "switch active workspace to '".count)..<raw.endIndex) {
+            let path = String(raw[raw.index(raw.startIndex, offsetBy: "switch active workspace to '".count)..<endQuote.lowerBound])
+            return format("policy.reason.switch_workspace", path)
+        }
         return raw
     }
 }

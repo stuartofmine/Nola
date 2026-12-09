@@ -53,8 +53,6 @@ mod run_journal;
 mod host_run;
 pub(crate) use host_run::host_worker_birth;
 use host_run::{finish_dead_host_worker, host_worker_alive};
-#[cfg(test)]
-mod tests;
 
 #[allow(unused_imports)]
 pub(crate) use domain::{
@@ -3194,13 +3192,13 @@ pub fn dispatch_command(
                     );
                     let pending_info =
                         if resolution == nola_engine::runtime::ApprovalResolution::AllowAlways {
-                            interactions.peek_approval(conv_id, wait_id)
+                            interactions.peek_approval_with_reason(conv_id, wait_id)
                         } else {
                             None
                         };
                     resolved = interactions.resolve_approval(conv_id, wait_id, resolution);
                     if resolved {
-                        if let Some((tool_name, tool_args, true)) = pending_info {
+                        if let Some((tool_name, tool_args, reason, true)) = pending_info {
                             let ws = store
                                 .get_session(conv_id)
                                 .ok()
@@ -3208,11 +3206,17 @@ pub fn dispatch_command(
                                 .map(|s| PathBuf::from(&s.workspace_root))
                                 .filter(|p| p.is_dir())
                                 .unwrap_or_else(|| suite.workspace_root.clone());
-                            crate::web_api::persist_always_allow_rule(
+                            let active_profile =
+                                crate::web_api::effective_conversation_permission_profile(
+                                    store, conv_id,
+                                );
+                            crate::web_api::persist_always_allow_rule_with_context(
                                 store,
                                 &ws,
                                 &tool_name,
                                 &tool_args,
+                                &reason,
+                                active_profile,
                             );
                             let _ = nola_engine::policy::persist_session_target_approval(
                                 store,

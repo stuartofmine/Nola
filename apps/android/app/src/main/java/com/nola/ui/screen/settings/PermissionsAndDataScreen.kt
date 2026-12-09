@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -449,9 +450,9 @@ fun PermissionsAndDataSection(
                     policy = it
                     errorMessage = null
                 }
-                .onFailure {
+                .onFailure { failure ->
                     policy = AndroidSecurityPolicyState.localFallback()
-                    errorMessage = null
+                    errorMessage = failure.localizedMessage ?: failure.message ?: failure::class.java.simpleName
                 }
             isLoading = false
         }
@@ -765,8 +766,12 @@ private fun DataBoundaryTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AndroidPiiRedactionMode.entries.forEach { mode ->
+                    val selected = policy.piiRedactionMode == mode
                     FilterChip(
-                        selected = policy.piiRedactionMode == mode,
+                        selected = selected,
+                        shape = CircleShape,
+                        colors = com.nola.ui.components.nolaChoiceChipColors(),
+                        border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
                         onClick = { onSelectPiiMode(mode) },
                         label = { Text(stringResource(mode.titleRes), maxLines = 1) },
                     )
@@ -831,8 +836,12 @@ private fun DataBoundaryTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AndroidDataTrustTier.entries.forEach { tier ->
+                            val selected = entry.trustTier == tier
                             FilterChip(
-                                selected = entry.trustTier == tier,
+                                selected = selected,
+                                shape = CircleShape,
+                                colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
                                 onClick = { onSelectConnectionTier(entry.id, tier) },
                                 label = { Text(stringResource(tier.titleRes), maxLines = 1) },
                             )
@@ -895,8 +904,12 @@ private fun ToolPermissionsTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AndroidUnifiedPermissionProfile.entries.forEach { profile ->
+                    val selected = policy.defaultPermissionProfile == profile
                     FilterChip(
-                        selected = policy.defaultPermissionProfile == profile,
+                        selected = selected,
+                        shape = CircleShape,
+                        colors = com.nola.ui.components.nolaChoiceChipColors(),
+                        border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
                         onClick = { onSelectProfile(profile) },
                         label = { Text(stringResource(profile.titleRes), maxLines = 1) },
                     )
@@ -961,8 +974,12 @@ private fun ToolPermissionsTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AndroidToolDomainDecision.entries.forEach { decision ->
+                            val selected = currentDecision == decision
                             FilterChip(
-                                selected = currentDecision == decision,
+                                selected = selected,
+                                shape = CircleShape,
+                                colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
                                 onClick = { onSelectDomainDecision(domain, decision) },
                                 label = { Text(stringResource(decision.titleRes), maxLines = 1) },
                                 modifier = Modifier.weight(1f),

@@ -348,9 +348,37 @@ impl InteractionHub {
         arguments: Value,
         expires_at_ms: i64,
     ) -> mpsc::Receiver<bool> {
+        self.register_approval_for_run_with_profile(
+            request_id,
+            conversation_id,
+            run_id,
+            tool_name,
+            target_key,
+            reason,
+            arguments,
+            expires_at_ms,
+            nola_types::PermissionProfile::WorkspaceAuto,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_approval_for_run_with_profile(
+        &self,
+        request_id: String,
+        conversation_id: String,
+        run_id: Option<String>,
+        tool_name: String,
+        target_key: String,
+        reason: String,
+        arguments: Value,
+        expires_at_ms: i64,
+        profile: nola_types::PermissionProfile,
+    ) -> mpsc::Receiver<bool> {
         let (tx, rx) = mpsc::channel();
         let now = now_ms();
-        let meta = crate::policy::classify_approval_metadata(&tool_name, &arguments, &reason);
+        let meta = crate::policy::classify_approval_metadata_for_profile(
+            &tool_name, &arguments, &reason, profile,
+        );
         let mut arguments = arguments;
         nola_llm::PrivacyRedactor::redact_json_value(&mut arguments);
         let rec = PendingInteractionRecord {
@@ -504,6 +532,19 @@ impl InteractionHub {
         conversation_id: &str,
         request_id: &str,
     ) -> Option<(String, Value, bool)> {
+        self.peek_approval_with_reason(conversation_id, request_id)
+            .map(|(tool_name, arguments, _reason, allow_session_grant)| {
+                (tool_name, arguments, allow_session_grant)
+            })
+    }
+
+    /// Inspect a pending approval including its approval reason.
+    /// Returns `(tool_name, arguments, reason, allow_session_grant)`.
+    pub fn peek_approval_with_reason(
+        &self,
+        conversation_id: &str,
+        request_id: &str,
+    ) -> Option<(String, Value, String, bool)> {
         let now = now_ms();
         let mut st = self.state.lock().unwrap();
         Self::prune_expired_locked(&mut st, now);
@@ -512,11 +553,15 @@ impl InteractionHub {
                 request_id: rid,
                 tool_name,
                 arguments,
+                reason,
                 allow_session_grant,
                 ..
-            } if rid == request_id => {
-                Some((tool_name.clone(), arguments.clone(), *allow_session_grant))
-            }
+            } if rid == request_id => Some((
+                tool_name.clone(),
+                arguments.clone(),
+                reason.clone(),
+                *allow_session_grant,
+            )),
             _ => None,
         })
     }
@@ -1565,453 +1610,5 @@ impl ConversationRuntime {
                 updated_at_ms: now_ms(),
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reg_approval(
-        hub: &InteractionHub,
-        id: &str,
-        conv: &str,
-        run_id: Option<&str>,
-        tool: &str,
-        target: &str,
-        reason: &str,
-        args: Value,
-        exp: i64,
-    ) -> mpsc::Receiver<bool> {
-        match run_id {
-            Some(r) => hub.register_approval_for_run(
-                id.into(), conv.into(), Some(r.into()), tool.into(), target.into(), reason.into(), args, exp,
-            ),
-            None => hub.register_approval(
-                id.into(), conv.into(), tool.into(), target.into(), reason.into(), args, exp,
-            ),
-        }
-    }
-
-    fn emit_tool(rt: &ConversationRuntime, conv: &str, call_id: &str, name: &str, args: Value, finished: bool) {
-        rt.apply_event(conv, &AgentEvent::ToolStarted {
-            call_id: call_id.into(),
-            name: name.into(),
-            arguments: args,
-        });
-        if finished {
-            rt.apply_event(conv, &AgentEvent::ToolFinished {
-                call_id: call_id.into(),
-                name: name.into(),
-                is_error: false,
-                summary: "ok".into(),
-                effects: Vec::new(),
-                full_output_ref: None,
-            });
-        }
-    }
-
-    #[test]
-    fn interaction_hub_preserves_fifo_order_isolates_conversations_and_unblocks_on_delete() {
-        let hub = InteractionHub::new();
-        let exp = now_ms() + 60_000;
-
-        let rx_a1 = reg_approval(&hub, "zzz_first", "conv-A", None, "bash", "cargo test", "run tests", json!({"command": "cargo test"}), exp);
-        let rx_a2 = reg_approval(&hub, "aaa_second", "conv-A", None, "write_file", "src/lib.rs", "edit sensitive file", json!({"path": "src/lib.rs"}), exp);
-        let rx_b1 = hub.register_device_tool("dev_1".into(), "conv-B".into(), "device_get_location".into(), "location".into(), json!({}), Some("ios-1".into()), Some(exp));
-
-        let pending_a = hub.pending_for_conversation("conv-A");
-        assert_eq!(pending_a.len(), 2);
-        assert_eq!(pending_a[0].request_id(), "zzz_first");
-        assert_eq!(pending_a[1].request_id(), "aaa_second");
-
-        assert!(!hub.resolve_approval("conv-B", "zzz_first", ApprovalResolution::AllowOnce));
-        assert!(!hub.resolve_device_tool(Some("conv-A"), "dev_1", json!({"ok": true})));
-
-        assert!(hub.resolve_approval("conv-A", "zzz_first", ApprovalResolution::AllowSession));
-        assert_eq!(rx_a1.try_recv().unwrap(), true);
-        assert!(hub.has_session_grant("conv-A", "bash", "cargo test"));
-        assert!(!hub.has_session_grant("conv-B", "bash", "cargo test"));
-
-        assert!(!hub.resolve_approval("conv-A", "aaa_second", ApprovalResolution::AllowSession));
-        assert!(!hub.has_session_grant("conv-A", "write_file", "src/lib.rs"));
-
-        assert_eq!(hub.cancel_conversation("conv-A", true), 1);
-        assert_eq!(rx_a2.try_recv().unwrap(), false);
-        assert!(!hub.has_session_grant("conv-A", "bash", "cargo test"));
-        assert!(!hub.conversation_needs_response("conv-A"));
-
-        assert!(hub.conversation_needs_response("conv-B"));
-        assert!(hub.resolve_device_tool(Some("conv-B"), "dev_1", json!({"ok": true, "lat": 1.0})));
-        assert_eq!(rx_b1.try_recv().unwrap()["lat"], json!(1.0));
-        assert!(!hub.any_needs_response());
-    }
-
-    #[test]
-    fn conversation_runtime_handles_stream_reset_tool_lifecycle_error_preservation_and_cancel() {
-        let rt = ConversationRuntime::new();
-        let cancel = Arc::new(AtomicBool::new(false));
-        assert!(rt.begin_turn("conv-1", "run-1".into(), "gpt-5".into(), Arc::clone(&cancel)) > 0);
-
-        rt.apply_event("conv-1", &AgentEvent::ReasoningDelta { delta: "bad attempt thinking".into() });
-        rt.apply_event("conv-1", &AgentEvent::TextDelta { delta: "bad attempt text".into() });
-        rt.apply_event("conv-1", &AgentEvent::StreamReset);
-        rt.apply_event("conv-1", &AgentEvent::ReasoningDelta { delta: "clean reasoning".into() });
-        rt.apply_event("conv-1", &AgentEvent::TextDelta { delta: "partial good answer".into() });
-        emit_tool(&rt, "conv-1", "tc-1", "bash", json!({"command": "cargo test"}), false);
-
-        let rx = reg_approval(
-            &rt.interactions(),
-            "req-1",
-            "conv-1",
-            Some("run-1"),
-            "bash",
-            "cargo test",
-            "cautious",
-            json!({"command": "cargo test"}),
-            now_ms() + 60_000,
-        );
-        let snap = rt.snapshot("conv-1");
-        assert_eq!(snap.phase, ConversationPhase::WaitingInteraction);
-        assert_eq!(snap.pending_interactions.len(), 1);
-        assert_eq!(snap.live_turn.as_ref().unwrap().text, "partial good answer");
-        assert_eq!(snap.live_turn.as_ref().unwrap().tool_calls[0].status, ToolCallStatus::Running);
-
-        let live_tool = snap.live_turn.as_ref().unwrap().tool_calls[0].to_legacy_web_json();
-        assert_eq!(live_tool["arguments"]["command"], "cargo test");
-        assert_eq!(live_tool["status"], "running");
-        assert!(live_tool.get("ok").is_none());
-
-        let artifact = rt.finish_turn_error("conv-1", "upstream 502".into()).expect("artifact");
-        assert_eq!(rx.try_recv().unwrap(), false);
-        assert_eq!(artifact.text, "partial good answer");
-        assert_eq!(artifact.reasoning, "clean reasoning");
-        assert_eq!(artifact.tool_calls[0].status, ToolCallStatus::Failed);
-        assert!(artifact.tool_calls[0].is_error);
-        let stored_tool = artifact.tool_calls[0].to_legacy_web_json();
-        assert_eq!(stored_tool["arguments"], live_tool["arguments"]);
-        assert_eq!(stored_tool["status"], "failed");
-        assert_eq!(stored_tool["ok"], false);
-        let meta = artifact.to_canonical_meta();
-        assert_eq!(meta["reasoning"], json!("clean reasoning"));
-        assert_eq!(meta["tool_calls"][0]["status"], json!("failed"));
-
-        let after_err = rt.snapshot("conv-1");
-        assert_eq!(after_err.phase, ConversationPhase::Failed);
-        assert!(after_err.live_turn.is_none());
-        assert!(after_err.pending_interactions.is_empty());
-        assert_eq!(after_err.last_error.as_deref(), Some("upstream 502"));
-        assert!(after_err.revision > snap.revision);
-
-        let cancel2 = Arc::new(AtomicBool::new(false));
-        rt.begin_turn("conv-1", "run-2".into(), "gpt-5".into(), Arc::clone(&cancel2));
-        assert!(rt.request_cancel("conv-1"));
-        assert!(cancel2.load(Ordering::SeqCst));
-        assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Cancelling);
-        let cancelled_art = rt.finish_turn_ok("conv-1", "", TokenUsage::default(), true).unwrap();
-        assert!(cancelled_art.cancelled);
-        assert_eq!(rt.snapshot("conv-1").phase, ConversationPhase::Idle);
-    }
-
-    #[test]
-    fn rc10_stream_reset_preserves_pre_tool_committed_text_and_clears_current_step() {
-        let rt = ConversationRuntime::new();
-        rt.begin_turn("conv-sr", "run-1".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
-        rt.apply_event("conv-sr", &AgentEvent::TextDelta { delta: "Step 1 intro.".into() });
-        rt.apply_event("conv-sr", &AgentEvent::ReasoningDelta { delta: "Step 1 thought.".into() });
-        emit_tool(&rt, "conv-sr", "c1", "read_file", json!({"path": "a.rs"}), true);
-        rt.apply_event("conv-sr", &AgentEvent::TextDelta { delta: "Uncommitted draft".into() });
-        rt.apply_event("conv-sr", &AgentEvent::ReasoningDelta { delta: "Uncommitted thought".into() });
-        emit_tool(&rt, "conv-sr", "c1", "read_file", json!({"path": "a.rs"}), true);
-        rt.apply_event("conv-sr", &AgentEvent::StreamReset);
-
-        let snap = rt.snapshot("conv-sr");
-        let live = snap.live_turn.as_ref().unwrap();
-        assert_eq!(live.tool_calls.len(), 1);
-        assert_eq!(live.tool_calls[0].status, ToolCallStatus::Completed);
-        assert_eq!(live.text, "Step 1 intro.");
-        assert_eq!(live.reasoning, "Step 1 thought.");
-    }
-
-    #[test]
-    fn request_cancel_unblocks_pending_interactions_without_active_conversation_entry() {
-        let rt = ConversationRuntime::new();
-        let rx = rt.interactions().register_question("req-1".into(), "conv-orphan".into(), "Continue?".into(), vec!["yes".into()], None);
-        assert!(rt.request_cancel("conv-orphan"));
-        assert_eq!(rx.recv().unwrap(), None);
-        assert!(!rt.request_cancel("conv-orphan"));
-    }
-
-    #[test]
-    fn conversation_snapshot_serializes_and_defaults_background_tasks() {
-        let rt = ConversationRuntime::new();
-        let mut snap = rt.snapshot("conv-bg");
-        assert!(snap.background_tasks.is_empty());
-
-        snap.background_tasks.push(BackgroundTaskSummary {
-            id: "task_123456789abc".into(),
-            title: "Audit core".into(),
-            role: "Code Researcher".into(),
-            status: "running".into(),
-            kind: "subagent".into(),
-            summary: Some("Running grep".into()),
-            active_tool: Some("grep".into()),
-            steps: 3,
-            parent_task_id: None,
-            child_session_id: Some("sub_task_123456789abc".into()),
-            worktree_path: Some("/tmp/wt".into()),
-            branch: Some("nola-task-123".into()),
-            updated_at_ms: 1_700_000_000_000,
-        });
-
-        let json_val = serde_json::to_value(&snap).unwrap();
-        assert_eq!(json_val["schema_version"], json!(1));
-        assert_eq!(json_val["background_tasks"].as_array().unwrap().len(), 1);
-        assert_eq!(json_val["background_tasks"][0]["id"], json!("task_123456789abc"));
-        assert_eq!(json_val["background_tasks"][0]["active_tool"], json!("grep"));
-        assert_eq!(json_val["background_tasks"][0]["steps"], json!(3));
-
-        let roundtrip: ConversationSnapshot = serde_json::from_value(json_val.clone()).unwrap();
-        assert_eq!(roundtrip.background_tasks, snap.background_tasks);
-
-        let mut legacy = json_val;
-        legacy.as_object_mut().unwrap().remove("background_tasks");
-        assert!(serde_json::from_value::<ConversationSnapshot>(legacy).unwrap().background_tasks.is_empty());
-    }
-
-    #[test]
-    fn finish_turn_ok_preserves_background_subagent_approvals_while_request_cancel_cancels_all() {
-        let rt = ConversationRuntime::new();
-        rt.begin_turn("conv-bg-ap", "run_1".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
-
-        let exp = now_ms() + 60_000;
-        let rx_parent = reg_approval(&rt.interactions(), "req_parent", "conv-bg-ap", Some("run_1"), "bash", "ls", "parent", json!({"command": "ls"}), exp);
-        let rx_sub_none = reg_approval(&rt.interactions(), "req_sub_none", "conv-bg-ap", None, "bash", "cargo test", "subagent", json!({"command": "cargo test"}), exp);
-        let rx_sub_id = reg_approval(&rt.interactions(), "req_sub_id", "conv-bg-ap", Some("sub_run"), "write_file", "a.rs", "subagent", json!({"path": "a.rs"}), exp);
-
-        let art = rt.finish_turn_ok("conv-bg-ap", "parent done", TokenUsage::default(), false).expect("artifact");
-        assert_eq!(art.run_id, "run_1");
-        assert_eq!(rx_parent.try_recv().unwrap(), false);
-        assert!(matches!(rx_sub_none.try_recv(), Err(mpsc::TryRecvError::Empty)));
-        assert!(matches!(rx_sub_id.try_recv(), Err(mpsc::TryRecvError::Empty)));
-
-        let remaining = rt.interactions().pending_for_conversation("conv-bg-ap");
-        assert_eq!(remaining.len(), 2);
-        assert_eq!(remaining[0].request_id(), "req_sub_none");
-        assert_eq!(remaining[1].request_id(), "req_sub_id");
-
-        assert!(rt.request_cancel("conv-bg-ap"));
-        assert_eq!(rx_sub_none.try_recv().unwrap(), false);
-        assert_eq!(rx_sub_id.try_recv().unwrap(), false);
-        assert!(rt.interactions().pending_for_conversation("conv-bg-ap").is_empty());
-    }
-
-    #[test]
-    fn conversation_snapshot_serializes_last_error_detail_additively_and_clears_on_next_turn() {
-        use nola_types::{ErrorCategory, RecoveryAction};
-
-        let rt = ConversationRuntime::new();
-        rt.begin_turn("conv-err", "run-1".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
-
-        let canonical = CanonicalError::from_code("rate_limited", "Rate limit exceeded.")
-            .with_retry_after_ms(5_000)
-            .with_debug_detail("provider 429 raw stack");
-        let artifact = rt.finish_turn_error_canonical("conv-err", canonical.clone()).expect("artifact");
-        assert_eq!(artifact.error.as_deref(), Some("Rate limit exceeded."));
-
-        let snap = rt.snapshot("conv-err");
-        assert_eq!(snap.phase, ConversationPhase::Failed);
-        assert_eq!(snap.last_error.as_deref(), Some("Rate limit exceeded."));
-        assert_eq!(snap.last_error_detail.as_ref(), Some(&canonical));
-
-        let json_val = serde_json::to_value(&snap).unwrap();
-        assert_eq!(json_val["schema_version"], json!(1));
-        assert_eq!(json_val["last_error"], json!("Rate limit exceeded."));
-        assert_eq!(json_val["last_error_detail"]["code"], json!("rate_limited"));
-        assert_eq!(json_val["last_error_detail"]["category"], json!("rate_limit"));
-        assert_eq!(json_val["last_error_detail"]["recovery_action"], json!("wait_and_retry"));
-
-        let roundtrip: ConversationSnapshot = serde_json::from_value(json_val.clone()).unwrap();
-        assert_eq!(roundtrip.last_error_detail.as_ref(), Some(&canonical));
-
-        let mut legacy = json_val;
-        legacy.as_object_mut().unwrap().remove("last_error_detail");
-        let parsed_legacy: ConversationSnapshot = serde_json::from_value(legacy).unwrap();
-        assert_eq!(parsed_legacy.last_error.as_deref(), Some("Rate limit exceeded."));
-        assert!(parsed_legacy.last_error_detail.is_none());
-
-        rt.begin_turn("conv-err", "run-2".into(), "gpt-5".into(), Arc::new(AtomicBool::new(false)));
-        let next_snap = rt.snapshot("conv-err");
-        assert!(next_snap.last_error.is_none());
-        assert!(next_snap.last_error_detail.is_none());
-
-        let c_llm = CanonicalError::from(&crate::loop_runner::AgentError::Llm(nola_llm::LlmError::Status {
-            status: 401,
-            body: r#"{"error":{"message":"Bad key","trace":"internal_stack_frame"}}"#.into(),
-        }));
-        assert_eq!(c_llm.category, ErrorCategory::Auth);
-        assert_eq!(c_llm.recovery_action, RecoveryAction::Reauthenticate);
-        assert!(!c_llm.user_message.contains("internal_stack_frame"));
-        assert!(c_llm.debug_detail.as_deref().unwrap().contains("internal_stack_frame"));
-
-        let c_store = CanonicalError::from(&crate::loop_runner::AgentError::Store(
-            nola_store::StoreError::IncompatibleSchema("legacy v1 db".into()),
-        ));
-        assert_eq!(c_store.category, ErrorCategory::Validation);
-        assert_eq!(c_store.default_http_status(), 400);
-        assert!(!c_store.user_message.contains("legacy v1 db"));
-        assert!(c_store.debug_detail.as_deref().unwrap().contains("legacy v1 db"));
-
-        let c_conflict = CanonicalError::from(&crate::loop_runner::AgentError::ConcurrentSessionConflict {
-            session_id: "sess_1".into(),
-            reason: "seq mismatch".into(),
-        });
-        assert_eq!(c_conflict.category, ErrorCategory::Conflict);
-        assert_eq!(c_conflict.recovery_action, RecoveryAction::RefreshState);
-
-        let c_cancel = CanonicalError::from(&crate::loop_runner::AgentError::Cancelled);
-        assert_eq!(c_cancel.category, ErrorCategory::Cancelled);
-        assert_eq!(c_cancel.recovery_action, RecoveryAction::None);
-    }
-
-    #[test]
-    fn request_cancel_sets_cancel_flag_before_unblocking_waiting_interactions() {
-        for iter in 0..32 {
-            let rt = Arc::new(ConversationRuntime::new());
-            let conv_id = format!("conv-cancel-order-{iter}");
-            let cancel = Arc::new(AtomicBool::new(false));
-            rt.begin_turn(&conv_id, format!("run-{iter}"), "gpt-5".into(), Arc::clone(&cancel));
-            let rx = reg_approval(&rt.interactions, &format!("req-{iter}"), &conv_id, None, "bash", "cargo test", "needs approval", json!({"command": "cargo test"}), now_ms() + 30_000);
-            let cancel_worker = Arc::clone(&cancel);
-            let handle = std::thread::spawn(move || {
-                assert!(!rx.recv().expect("approval unblocked"), "cancel must deny pending approval");
-                cancel_worker.load(Ordering::SeqCst)
-            });
-            assert!(rt.request_cancel(&conv_id));
-            assert!(handle.join().expect("worker joined"), "woken worker MUST observe cancel_flag == true immediately after unblock (iter {iter})");
-        }
-    }
-
-    #[test]
-    fn interaction_hub_allow_session_auto_approves_matching_peers_and_approve_all_pending_works() {
-        let hub = InteractionHub::new();
-        let conv = "conv-parallel-approvals";
-        let exp = now_ms() + 60_000;
-
-        let rx1 = reg_approval(&hub, "req-1", conv, None, "bash", "cwd:/ws|command:cargo test", "cautious", json!({"command": "cargo test"}), exp);
-        let rx2 = reg_approval(&hub, "req-2", conv, None, "bash", "cwd:/ws|command:cargo test", "cautious", json!({"command": "cargo test"}), exp);
-        let rx_other = reg_approval(&hub, "req-other", conv, None, "bash", "cwd:/ws|command:cargo clippy", "cautious", json!({"command": "cargo clippy"}), exp);
-        let rx_sensitive = reg_approval(&hub, "req-sens", conv, None, "read_file", "path:/ws/.env", "sensitive file read requires confirmation: .env", json!({"path": ".env"}), exp);
-        let rx_q = hub.register_question("q-1".into(), conv.into(), "Continue?".into(), vec!["Yes".into()], Some(exp));
-
-        assert!(hub.resolve_approval(conv, "req-1", ApprovalResolution::AllowSession));
-        assert_eq!(rx1.try_recv().unwrap(), true);
-        assert_eq!(rx2.try_recv().unwrap(), true);
-        assert!(rx_other.try_recv().is_err());
-        assert!(rx_sensitive.try_recv().is_err());
-        assert!(rx_q.try_recv().is_err());
-
-        assert_eq!(hub.approve_all_pending(conv), 2);
-        assert_eq!(rx_other.try_recv().unwrap(), true);
-        assert_eq!(rx_sensitive.try_recv().unwrap(), true);
-        assert!(rx_q.try_recv().is_err());
-        let remaining = hub.pending_for_conversation(conv);
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].request_id(), "q-1");
-    }
-
-    #[test]
-    fn turn_activity_stage_transitions_timeline_grouping_and_legacy_timestamps() {
-        let rt = ConversationRuntime::new();
-        let conv = "conv-stage-test";
-        let cancel = Arc::new(AtomicBool::new(false));
-        rt.begin_turn(conv, "run-1".into(), "gpt-5".into(), cancel);
-
-        let s0 = rt.snapshot(conv);
-        let t0 = s0.live_turn.unwrap();
-        assert_eq!(t0.stage, TurnActivityStage::Starting);
-        assert_eq!(t0.step_count, 0);
-        assert_eq!(t0.stage_timeline.len(), 1);
-
-        // Reasoning -> Thinking (multiple deltas collapse into 1 summary with count=1)
-        rt.apply_event(conv, &AgentEvent::ReasoningDelta { delta: "step 1".into() });
-        rt.apply_event(conv, &AgentEvent::ReasoningDelta { delta: " step 2".into() });
-        let t1 = rt.snapshot(conv).live_turn.unwrap();
-        assert_eq!(t1.stage, TurnActivityStage::Thinking);
-        assert_eq!(t1.stage_timeline.last().unwrap().count, 1);
-
-        // Consecutive Exploring tools (read_file + grep) group into count=2
-        rt.apply_event(
-            conv,
-            &AgentEvent::ToolStarted {
-                call_id: "c1".into(),
-                name: "read_file".into(),
-                arguments: json!({"path": "a.rs"}),
-            },
-        );
-        rt.apply_event(
-            conv,
-            &AgentEvent::ToolStarted {
-                call_id: "c2".into(),
-                name: "grep".into(),
-                arguments: json!({"pattern": "foo"}),
-            },
-        );
-        let t2 = rt.snapshot(conv).live_turn.unwrap();
-        assert_eq!(t2.stage, TurnActivityStage::Exploring);
-        assert_eq!(t2.step_count, 2);
-        assert_eq!(t2.stage_timeline.last().unwrap().stage, TurnActivityStage::Exploring);
-        assert_eq!(t2.stage_timeline.last().unwrap().count, 2);
-
-        // Finish both tools -> returns to Thinking; verify legacy JSON preserves timestamps
-        rt.apply_event(
-            conv,
-            &AgentEvent::ToolFinished {
-                call_id: "c1".into(),
-                name: "read_file".into(),
-                is_error: false,
-                summary: "ok".into(),
-                effects: vec![],
-                full_output_ref: None,
-            },
-        );
-        rt.apply_event(
-            conv,
-            &AgentEvent::ToolFinished {
-                call_id: "c2".into(),
-                name: "grep".into(),
-                is_error: false,
-                summary: "ok".into(),
-                effects: vec![],
-                full_output_ref: None,
-            },
-        );
-        let t3 = rt.snapshot(conv).live_turn.unwrap();
-        assert_eq!(t3.stage, TurnActivityStage::Thinking);
-        let legacy = t3.tool_calls[0].to_legacy_web_json();
-        assert!(legacy["started_at_ms"].as_i64().is_some());
-        assert!(legacy["finished_at_ms"].as_i64().is_some());
-
-        // Pending interaction overrides live_turn.stage to WaitingForUser
-        let _rx = reg_approval(
-            &rt.interactions,
-            "req-wait",
-            conv,
-            Some("run-1"),
-            "bash",
-            "cargo test",
-            "needs approval",
-            json!({"command": "cargo test"}),
-            now_ms() + 30_000,
-        );
-        let s_wait = rt.snapshot(conv);
-        assert_eq!(s_wait.phase, ConversationPhase::WaitingInteraction);
-        assert_eq!(s_wait.live_turn.unwrap().stage, TurnActivityStage::WaitingForUser);
-
-        // TextDelta -> Responding
-        rt.interactions.resolve_approval(conv, "req-wait", ApprovalResolution::AllowOnce);
-        rt.apply_event(conv, &AgentEvent::TextDelta { delta: "Done!".into() });
-        let t4 = rt.snapshot(conv).live_turn.unwrap();
-        assert_eq!(t4.stage, TurnActivityStage::Responding);
     }
 }

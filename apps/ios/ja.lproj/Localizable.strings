@@ -2807,3 +2807,14 @@
 "chat.execution.stage.compacting.group" = "コンテキスト圧縮";
 "chat.execution.stage.compacting.completed_count" = "%d 回圧縮";
 "chat.execution.stage.drafting.active" = "返信を作成中…";
+"policy.reason.sandbox_escalation" = "ワークスペースのサンドボックス内でコマンドが失敗しました（%@）。サンドボックス外で実行しますか？";
+"policy.reason.require_escalated" = "このコマンドはワークスペースのサンドボックス外での実行を要求しています。";
+"policy.reason.sensitive_file" = "機密ファイルまたは認証情報（%@）へのアクセスには確認が必要です。";
+"policy.reason.outbound_send" = "%@ を使った外部への送信には確認が必要です。";
+"policy.reason.switch_workspace" = "アクティブなワークスペースを %@ に切り替えます（このディレクトリ内の読み書き権限を付与します）。";
+"settings.permissions.fallback_notice" = "ローカルの既定設定を表示しています。Nola Core が利用可能になると変更が同期されます。";
+"settings.permissions.trust_tiers.detail" = "各モデル接続または外部エージェントが受け取れるローカルコンテキストの範囲を制御します。";
+"settings.permissions.data_sources.empty" = "データソースはまだ設定されていません。新しいデータソースは既定でローカルのみに制限されます。";
+"chat.suggest.schedule.title" = "計画して実行";
+"chat.suggest.signals.title" = "最近の更新を確認";
+"chat.suggest.document.title" = "ドキュメントを処理";

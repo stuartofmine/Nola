@@ -45,6 +45,20 @@ object AndroidPermissionReasonLocalizer {
         "modifying protected workspace metadata '"
     private const val SUFFIX_PROTECTED_METADATA =
         "' requires approval"
+    private const val PREFIX_SANDBOX_ESCALATION =
+        "command failed inside workspace sandbox ("
+    private const val SUFFIX_SANDBOX_ESCALATION =
+        "). run outside sandbox?"
+    private const val PREFIX_SENSITIVE_READ =
+        "sensitive file read requires confirmation: "
+    private const val PREFIX_SENSITIVE_ACCESS =
+        "sensitive file access requires confirmation: "
+    private const val PREFIX_OUTBOUND_SEND =
+        "outbound external send via '"
+    private const val SUFFIX_OUTBOUND_SEND =
+        "' requires confirmation"
+    private const val PREFIX_SWITCH_WORKSPACE =
+        "switch active workspace to '"
 
     fun match(rawReason: String, fallbackTool: String = ""): Match? {
         val raw = rawReason.trim()
@@ -112,6 +126,43 @@ object AndroidPermissionReasonLocalizer {
             ).trim()
             return Match(key = "policy_reason_protected_metadata", arg = detail, isToolArg = false)
         }
+        if (lower.startsWith(PREFIX_SANDBOX_ESCALATION) && lower.endsWith(SUFFIX_SANDBOX_ESCALATION) &&
+            raw.length > PREFIX_SANDBOX_ESCALATION.length + SUFFIX_SANDBOX_ESCALATION.length
+        ) {
+            val detail = raw.substring(
+                PREFIX_SANDBOX_ESCALATION.length,
+                raw.length - SUFFIX_SANDBOX_ESCALATION.length,
+            ).trim()
+            return Match(key = "policy_reason_sandbox_escalation", arg = detail, isToolArg = false)
+        }
+        if (lower == "command requested execution outside workspace sandbox") {
+            return Match(key = "policy_reason_require_escalated")
+        }
+        if (lower.startsWith(PREFIX_SENSITIVE_READ)) {
+            val detail = raw.substring(PREFIX_SENSITIVE_READ.length).trim()
+            return Match(key = "policy_reason_sensitive_file", arg = detail, isToolArg = false)
+        }
+        if (lower.startsWith(PREFIX_SENSITIVE_ACCESS)) {
+            val detail = raw.substring(PREFIX_SENSITIVE_ACCESS.length).trim()
+            return Match(key = "policy_reason_sensitive_file", arg = detail, isToolArg = false)
+        }
+        if (lower.startsWith(PREFIX_OUTBOUND_SEND) && lower.endsWith(SUFFIX_OUTBOUND_SEND) &&
+            raw.length > PREFIX_OUTBOUND_SEND.length + SUFFIX_OUTBOUND_SEND.length
+        ) {
+            val tool = raw.substring(
+                PREFIX_OUTBOUND_SEND.length,
+                raw.length - SUFFIX_OUTBOUND_SEND.length,
+            ).trim().ifEmpty { fallbackTool }
+            return Match(key = "policy_reason_outbound_send", arg = tool, isToolArg = true)
+        }
+        if (lower.startsWith(PREFIX_SWITCH_WORKSPACE)) {
+            val rest = raw.substring(PREFIX_SWITCH_WORKSPACE.length)
+            val endQuote = rest.indexOf('\'')
+            if (endQuote > 0) {
+                val path = rest.substring(0, endQuote).trim()
+                return Match(key = "policy_reason_switch_workspace", arg = path, isToolArg = false)
+            }
+        }
         return null
     }
 
@@ -127,6 +178,11 @@ object AndroidPermissionReasonLocalizer {
         "policy_reason_destructive_git" -> R.string.policy_reason_destructive_git
         "policy_reason_dangerous_shell" -> R.string.policy_reason_dangerous_shell
         "policy_reason_protected_metadata" -> R.string.policy_reason_protected_metadata
+        "policy_reason_sandbox_escalation" -> R.string.policy_reason_sandbox_escalation
+        "policy_reason_require_escalated" -> R.string.policy_reason_require_escalated
+        "policy_reason_sensitive_file" -> R.string.policy_reason_sensitive_file
+        "policy_reason_outbound_send" -> R.string.policy_reason_outbound_send
+        "policy_reason_switch_workspace" -> R.string.policy_reason_switch_workspace
         else -> null
     }
 

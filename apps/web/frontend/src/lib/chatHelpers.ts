@@ -204,6 +204,27 @@ export function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale
     if (metaMatch) {
         return t(currentLocale, 'chatPermission.reasonProtectedMetadata', { detail: metaMatch[1].trim() });
     }
+    const sandboxEscMatch = raw.match(/^command failed inside workspace sandbox \((.+)\)\. run outside sandbox\?$/i);
+    if (sandboxEscMatch) {
+        return t(currentLocale, 'chatPermission.reasonSandboxEscalation', { detail: sandboxEscMatch[1].trim() });
+    }
+    if (lower === 'command requested execution outside workspace sandbox') {
+        return t(currentLocale, 'chatPermission.reasonRequireEscalated');
+    }
+    const sensitiveMatch = raw.match(/^sensitive file (?:read|access) requires confirmation:\s*(.+)$/i);
+    if (sensitiveMatch) {
+        return t(currentLocale, 'chatPermission.reasonSensitiveFile', { detail: sensitiveMatch[1].trim() });
+    }
+    const outboundMatch = raw.match(/^outbound external send via '(.+)' requires confirmation$/i);
+    if (outboundMatch) {
+        return t(currentLocale, 'chatPermission.reasonOutboundSend', {
+            tool: localizedToolName(currentLocale, outboundMatch[1].trim()),
+        });
+    }
+    const switchWsMatch = raw.match(/^switch active workspace to '([^']+)'/i);
+    if (switchWsMatch) {
+        return t(currentLocale, 'chatPermission.reasonSwitchWorkspace', { path: switchWsMatch[1].trim() });
+    }
     const cautiousMatch = raw.match(/^(?:(?:cautious|workspace_auto) profile requires approval for|approval required for)\s+(.+)$/i);
     if (cautiousMatch) {
         return t(currentLocale, 'chatPermission.cautiousRequiresApproval', {

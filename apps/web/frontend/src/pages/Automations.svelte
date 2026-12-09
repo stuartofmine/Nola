@@ -285,12 +285,32 @@
         </form>
         {/if}
     </dialog>
-    <div class="filters"><label>{t($locale, 'automation.search')}<input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'automation.searchPlaceholder')} /></label><label>{t($locale, 'automation.filter')}<select bind:value={filter}>{#each ['all', 'enabled', 'disabled', 'pending'] as value}<option value={value}>{t($locale, `automation.${value}`)}</option>{/each}</select></label></div>
+    <div class="filters mac-filter-bar">
+        <div class="mac-search-pill">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+            <input type="search" bind:this={searchInput} bind:value={query} aria-label={t($locale, 'automation.search')} placeholder={t($locale, 'automation.searchPlaceholder')} />
+        </div>
+        <div class="mac-filter-tabs" role="tablist" aria-label={t($locale, 'automation.filter')}>
+            {#each ['all', 'enabled', 'disabled', 'pending'] as value}
+                <button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value as AutomationFilter)}>
+                    {t($locale, `automation.${value}`)}
+                </button>
+            {/each}
+        </div>
+    </div>
     {#if !loaded && busy}<p role="status">{t($locale, 'automation.loading')}</p>{:else if loaded && !loadFailed && !visible.length}
-        {#if filter !== 'all' || query.trim()}
-            <p role="status">{t($locale, 'automation.noMatches')}</p>
-            <button type="button" onclick={() => {query = ''; filter = 'all'; searchInput.focus();}}>{t($locale, 'activity.clear_filters')}</button>
-        {:else}<p>{t($locale, 'automation.empty')}</p>{/if}
+        <div class="mac-empty-card">
+            <div class="mac-empty-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+            </div>
+            {#if filter !== 'all' || query.trim()}
+                <p role="status" class="mac-empty-title">{t($locale, 'automation.noMatches')}</p>
+                <button type="button" onclick={() => {query = ''; filter = 'all'; searchInput.focus();}}>{t($locale, 'activity.clear_filters')}</button>
+            {:else}
+                <p class="mac-empty-title">{t($locale, 'automation.empty')}</p>
+                <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
+            {/if}
+        </div>
     {/if}
     {#each visible as action (action.id)}
         {@const executionSpec = automationExecutionSpec(action)}
@@ -335,7 +355,17 @@
     .heading > button { background: transparent; border-color: transparent; flex-shrink: 0; }
     .buttons > a { display: inline-flex; align-items: center; min-height: var(--control-hit-size); padding: 8px; text-decoration: underline; text-underline-offset: 3px; }
     .buttons > button:not(.primary) { border-color: transparent; background: transparent; }
-    .filters { padding-block: 8px 16px; }
+    .filters { padding-block: 4px 12px; }
+    .mac-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .mac-search-pill { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; max-width: 360px; height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--muted); }
+    .mac-search-pill input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--content); font-size: 13px; padding: 0; outline: none; box-shadow: none; }
+    .mac-search-pill:focus-within { border-color: var(--glass-rim); }
+    .mac-filter-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--hairline); }
+    .mac-filter-tabs button { min-height: 28px; padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: none; }
+    .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--hairline); color: var(--content); font-weight: 600; }
+    .mac-empty-card { display: grid; justify-items: center; gap: 12px; padding: 48px 24px; border-radius: 18px; border: 1px solid var(--hairline); background: var(--surface); text-align: center; }
+    .mac-empty-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); color: var(--muted); }
+    .mac-empty-title { margin: 0; font-size: 14px; font-weight: 500; color: var(--muted); }
     .skill-option{display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere}.skill-option input{width:auto;flex:none;margin:0}.skill-option span{min-width:0}
     .heading,.buttons,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.heading{justify-content:space-between}aside{padding:12px 0;border-bottom:1px solid var(--border);color:var(--muted);line-height:1.6}fieldset{border:0;padding:0;display:grid;gap:14px;min-width:0}label{font-size:.875rem;flex:1;min-width:min(180px,100%)}.readonly-field{display:grid;gap:4px;font-size:.875rem}.field-label{color:var(--muted)}.readonly-value{padding:8px 12px;border-radius:var(--radius-control);background:var(--panel);border:1px solid var(--glass-rim);color:var(--content);font-size:.875rem}textarea{box-sizing:border-box;width:100%;padding:10px 12px;border:1px solid var(--input-border);border-radius:var(--radius-control);background:var(--input-bg);color:inherit;resize:vertical}a{color:var(--accent)}.source{overflow-wrap:anywhere;font-size:13px}.badge{display:inline-flex;align-items:center;padding:2px 10px;border:1px solid var(--glass-rim);border-radius:999px;font-size:12px;font-weight:500;background:var(--panel);color:var(--muted)}.badge[data-status="enabled"]{color:var(--success);background:color-mix(in srgb, var(--success) 12%, transparent);border-color:color-mix(in srgb, var(--success) 24%, transparent)}.badge[data-status="pending"]{color:var(--warning);background:color-mix(in srgb, var(--warning) 14%, transparent);border-color:color-mix(in srgb, var(--warning) 28%, transparent);font-weight:600}.grid{display:flex;gap:12px;flex-wrap:wrap}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:14px;background:var(--panel);border:1px solid var(--glass-rim);border-radius:14px;max-height:360px;overflow:auto}summary{cursor:pointer;font-size:13px}
 </style>

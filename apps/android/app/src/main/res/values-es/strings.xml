@@ -1476,4 +1476,9 @@
     <string name="execution_stage_searching_header">Buscar</string>
     <string name="execution_stage_git_header">Git</string>
     <string name="execution_stage_compacting_header">Compactación de contexto</string>
+    <string name="policy_reason_sandbox_escalation">El comando falló dentro del entorno aislado del espacio de trabajo (%1$s). ¿Ejecutar fuera del entorno aislado?</string>
+    <string name="policy_reason_require_escalated">Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo.</string>
+    <string name="policy_reason_sensitive_file">El acceso a un archivo sensible o credencial (%1$s) requiere tu confirmación.</string>
+    <string name="policy_reason_outbound_send">El envío externo mediante %1$s requiere tu confirmación.</string>
+    <string name="policy_reason_switch_workspace">Cambiar el espacio de trabajo activo a %1$s (otorga acceso de lectura/escritura en este directorio).</string>
 </resources>

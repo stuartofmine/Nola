@@ -2558,7 +2558,7 @@ private fun EndpointConfigFields(
     LaunchedEffect(endpoint, key, model, protocol) {
         onDirtyChange(endpoint != initialEndpoint || key != initialApiKey || model != initialModel || protocol != initialWireProtocol)
     }
-    Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             stringResource(R.string.models_provider_presets),
             style = MaterialTheme.typography.labelMedium,

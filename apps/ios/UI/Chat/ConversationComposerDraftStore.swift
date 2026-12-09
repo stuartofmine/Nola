@@ -151,13 +151,17 @@ struct ConversationComposerDraftStore {
                                     configurationRevision: Int64?) throws -> Submission {
         try validateForSubmission()
         let originalDraft = current
-        let ticket = try repository?.stageSubmission(owner: selected, conversationID: conversationID,
+        let sourceOwner = selected
+        let ticket = try repository?.stageSubmission(owner: sourceOwner, conversationID: conversationID,
             userMessageID: identity.visibleUserMessageID, configurationRevision: configurationRevision, draft: current)
-        drafts[selected] = nil
-        ownerErrors[selected] = nil
+        drafts[sourceOwner] = nil
+        ownerErrors[sourceOwner] = nil
         selected = .conversation(conversationID)
         drafts[selected] = Draft()
-        persist(selected)
+        // Never overwrite `.conversation` on disk here: `stageSubmission` captured `ticket.draftRevision`,
+        // and persisting an empty `Draft()` before admission would bump the manifest revision to N+1,
+        // breaking `commitSubmission(ticket)`'s CAS check and wiping the disk draft before admission.
+        // Disk clearing is performed by `commitSubmission(ticket)` upon confirmed admission.
         return Submission(ticket: ticket, repository: repository, originalDraft: originalDraft)
     }
 
@@ -168,11 +172,19 @@ struct ConversationComposerDraftStore {
         let current = drafts[owner]
         if let current, !current.text.isEmpty || !current.attachments.isEmpty { return false }
         let stored = try repository?.load(owner)
-        if let stored, !stored.text.isEmpty || !stored.attachments.isEmpty { return false }
+        let matchesUncommittedOriginal = stored.map {
+            $0.text == submission.originalDraft.text
+                && $0.attachments == submission.originalDraft.attachments
+        } ?? false
+        if let stored, !stored.text.isEmpty || !stored.attachments.isEmpty, !matchesUncommittedOriginal {
+            return false
+        }
         var draft = submission.originalDraft
         draft.configuration = current?.configuration ?? stored?.configuration ?? draft.configuration
         draft.restored = true
-        try repository?.save(draft, owner: owner)
+        if !matchesUncommittedOriginal {
+            try repository?.save(draft, owner: owner)
+        }
         drafts[owner] = draft
         if let ticket = submission.ticket { try submission.repository?.retireRejectedSubmission(ticket) }
         return true

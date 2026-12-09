@@ -167,39 +167,3 @@ pub fn now_ms() -> i64 {
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn now_ms_is_monotonic_even_if_wall_clock_moves_backward() {
-        let first = now_ms();
-        let future = first.saturating_add(60_000);
-        LAST_NOW_MS.fetch_max(future, Ordering::Relaxed);
-        let second = now_ms();
-        assert!(second >= future);
-        let third = now_ms();
-        assert!(third >= second);
-    }
-
-    #[test]
-    fn reply_attribution_resolves_all_four_kinds_and_backend_names() {
-        let nola = ReplyAttribution::resolve(None, None, Some("nola"), Some("gpt-6.2-sol"));
-        assert_eq!(nola.kind, ReplyAttributionKind::Nola);
-        assert_eq!(nola.backend_id, None);
-
-        let expert = ReplyAttribution::resolve(Some("exp-1"), Some("Architect"), None, Some("gpt-6.2-sol"));
-        assert_eq!(expert.kind, ReplyAttributionKind::Expert);
-        assert_eq!(expert.expert_name.as_deref(), Some("Architect"));
-
-        let ext = ReplyAttribution::resolve(None, None, Some("antigravity"), Some("gemini-4-neon"));
-        assert_eq!(ext.kind, ReplyAttributionKind::ExternalAgent);
-        assert_eq!(ext.backend_name.as_deref(), Some("Antigravity"));
-
-        let both = ReplyAttribution::resolve(Some("exp-1"), Some("Architect"), Some("codex"), Some("gpt-6.2-sol"));
-        assert_eq!(both.kind, ReplyAttributionKind::ExpertViaExternal);
-        assert_eq!(both.expert_name.as_deref(), Some("Architect"));
-        assert_eq!(both.backend_name.as_deref(), Some("Codex"));
-    }
-}

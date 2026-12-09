@@ -1476,4 +1476,9 @@
     <string name="execution_stage_searching_header">Suchen</string>
     <string name="execution_stage_git_header">Git</string>
     <string name="execution_stage_compacting_header">Kontextkomprimierung</string>
+    <string name="policy_reason_sandbox_escalation">Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%1$s). Außerhalb der Sandbox ausführen?</string>
+    <string name="policy_reason_require_escalated">Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox.</string>
+    <string name="policy_reason_sensitive_file">Der Zugriff auf sensible Dateien oder Zugangsdaten (%1$s) erfordert deine Bestätigung.</string>
+    <string name="policy_reason_outbound_send">Das externe Senden über %1$s erfordert deine Bestätigung.</string>
+    <string name="policy_reason_switch_workspace">Aktiven Arbeitsbereich auf %1$s umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis).</string>
 </resources>

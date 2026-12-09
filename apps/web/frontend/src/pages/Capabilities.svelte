@@ -371,12 +371,17 @@
     {:else if experts}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-experts"><ExpertRoomManager standalone={true} /></div>
     {:else}
-    <aside aria-label={t($locale, 'execution.scope.host')}>
-        <p class="muted">{t($locale, 'execution.scope.host')}</p><p class="muted">{t($locale, 'execution.scope.child')}</p>
-        {#each executionBackends.filter(backend=>!backend.capabilities.supports_permission_bridge) as backend}
-            <p class="muted">{backend.display_name}: {t($locale, 'execution.scope.noApprovalBridge')}</p>
-        {/each}
-    </aside>
+    <details class="scope-disclosure" aria-label={t($locale, 'execution.scope.host')}>
+        <summary class="scope-disclosure-summary">
+            <span>{t($locale, 'execution.scope.host')}</span>
+        </summary>
+        <div class="scope-disclosure-body">
+            <p class="muted">{t($locale, 'execution.scope.child')}</p>
+            {#each executionBackends.filter(backend=>!backend.capabilities.supports_permission_bridge) as backend}
+                <p class="muted">{backend.display_name}: {t($locale, 'execution.scope.noApprovalBridge')}</p>
+            {/each}
+        </div>
+    </details>
     <div class="retained-settings">{#if skillReview?.pending || settings?.skill_settings_backup_key}<button type="button" disabled={busy || reviewLoading} aria-busy={reviewLoading} onclick={openSkillReview}>{t($locale, 'capability.reviewTitle')}</button>{/if}</div>
     {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
 
@@ -560,4 +565,25 @@
     .github-result-head a:hover { text-decoration: underline; }
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .scope-disclosure {
+        border: 1px solid var(--hairline);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--surface) 60%, transparent);
+        padding: 8px 12px;
+        margin-bottom: 12px;
+        font-size: 13px;
+    }
+    .scope-disclosure-summary {
+        cursor: pointer;
+        color: var(--muted);
+        user-select: none;
+    }
+    .scope-disclosure-body {
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--hairline);
+        display: grid;
+        gap: 4px;
+    }
+    .scope-disclosure-body p { margin: 0; font-size: 12.5px; }
 </style>

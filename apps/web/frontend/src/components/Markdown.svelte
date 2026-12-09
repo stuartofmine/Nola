@@ -403,5 +403,6 @@
         .markdown :global(p) { margin: 0.75em 0; }
         .markdown :global(li) { margin-block: 0.3em; }
         pre { line-height: 1.6; }
+        th, td { padding: 7px 9px; min-width: 64px; font-size: 13px; }
     }
 </style>

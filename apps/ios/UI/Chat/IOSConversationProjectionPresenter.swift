@@ -5,7 +5,7 @@ import Foundation
 
 @MainActor enum IOSConversationProjectionPresenter {
     static func messages(from projection: IOSConversationProjectionV1) -> [ChatMessage] {
-        let byID = Dictionary(uniqueKeysWithValues: projection.messages.map { ($0.messageID, $0) })
+        let byID = Dictionary(projection.messages.map { ($0.messageID, $0) }, uniquingKeysWith: { _, latest in latest })
         var seen = Set<String>()
         let orderedIDs = (
             projection.surface.committedMessageIDs

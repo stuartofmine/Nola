@@ -157,6 +157,7 @@ data class ChatUiState(
     val hybridDeviceCapabilities: Set<String> = emptySet(),
     val pairedHostIdentity: String = "",
     val currentModel: ModelInfo? = null,
+    val availableReasoningEfforts: List<String> = emptyList(),
     val configurationRevision: Long = 0,
     val executionHostBinding: com.nola.domain.model.ExecutionHostBinding? = null,
     val availableModels: List<ModelInfo> = emptyList(),

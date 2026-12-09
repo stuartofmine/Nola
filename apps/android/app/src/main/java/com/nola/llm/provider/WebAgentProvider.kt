@@ -644,6 +644,16 @@ class WebAgentProvider @Inject constructor(
         cancelV2Conversation(conversationId, configuration)
     }
 
+    suspend fun v2DeleteConversation(conversationId: String, configuration: Config? = config) {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        webHostApi.v2DeleteConversation(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            conversationId = conversationId,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
     suspend fun v2CompactConversation(conversationId: String, configuration: Config? = config): JsonObject {
         val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
         return webHostApi.v2CompactConversation(

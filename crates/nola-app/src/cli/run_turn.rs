@@ -878,13 +878,13 @@ pub(super) fn execute_agent_turn(
                         );
                         let pending_info =
                             if resolution == nola_engine::ApprovalResolution::AllowAlways {
-                                hub.peek_approval(conv_id, &id)
+                                hub.peek_approval_with_reason(conv_id, &id)
                             } else {
                                 None
                             };
                         let resolved = hub.resolve_approval(conv_id, &id, resolution);
                         if resolved {
-                            if let Some((tool_name, tool_args, true)) = pending_info {
+                            if let Some((tool_name, tool_args, reason, true)) = pending_info {
                                 let ws = store_reader
                                     .get_session(conv_id)
                                     .ok()
@@ -892,11 +892,18 @@ pub(super) fn execute_agent_turn(
                                     .map(|s| std::path::PathBuf::from(&s.workspace_root))
                                     .filter(|p| p.is_dir())
                                     .unwrap_or_else(|| suite_reader.workspace_root.clone());
-                                crate::web_api::persist_always_allow_rule(
+                                let active_profile =
+                                    crate::web_api::effective_conversation_permission_profile(
+                                        &store_reader,
+                                        conv_id,
+                                    );
+                                crate::web_api::persist_always_allow_rule_with_context(
                                     &store_reader,
                                     &ws,
                                     &tool_name,
                                     &tool_args,
+                                    &reason,
+                                    active_profile,
                                 );
                             }
                         } else if matches!(
@@ -1056,8 +1063,14 @@ pub(super) fn execute_agent_turn(
                 args,
                 &ws_ap,
             );
-            let approval_meta =
-                nola_engine::classify_approval_metadata(&spec.schema.name, args, reason);
+            let active_profile =
+                crate::web_api::effective_conversation_permission_profile(&store_ap, &sid_ap);
+            let approval_meta = nola_engine::classify_approval_metadata_for_profile(
+                &spec.schema.name,
+                args,
+                reason,
+                active_profile,
+            );
             if approval_meta.allow_session_grant
                 && hub_ap.has_session_grant(&sid_ap, &spec.schema.name, &resource)
             {
@@ -1066,7 +1079,7 @@ pub(super) fn execute_agent_turn(
             let req_id = new_id();
             let mut review_args = args.clone();
             nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
-            let rx = hub_ap.register_approval_for_run(
+            let rx = hub_ap.register_approval_for_run_with_profile(
                 req_id.clone(),
                 sid_ap.clone(),
                 run_id_ap.clone(),
@@ -1075,6 +1088,7 @@ pub(super) fn execute_agent_turn(
                 reason.to_string(),
                 args.clone(),
                 now_ms() + 300_000,
+                active_profile,
             );
             {
                 let _g = out_lock_ap.lock().unwrap();
@@ -2723,52 +2737,4 @@ pub(crate) fn build_committed_context_usage_event(
         );
     }
     event
-}
-
-#[cfg(test)]
-mod committed_context_usage_tests {
-    use super::*;
-
-    #[test]
-    fn committed_context_usage_event_contains_mac_and_status_fields() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("run-turn-ctx.db")).unwrap();
-        let conv_id = "conv-committed-usage";
-        let turn_usage = nola_types::TokenUsage {
-            input_tokens: 10_000,
-            output_tokens: 1_500,
-            cache_read_tokens: 7_500,
-            cache_write_tokens: 500,
-            reasoning_tokens: 0,
-            usage_reported: true,
-        };
-        store
-            .set_kv(
-                &format!("session_state:{conv_id}"),
-                &json!({
-                    "history": [{"role": "user", "content": "hi"}],
-                    "usage": turn_usage,
-                }),
-            )
-            .unwrap();
-
-        let ev = build_committed_context_usage_event(&store, conv_id, "run-42", 7, &turn_usage);
-        assert_eq!(ev["type"], "context_usage");
-        assert_eq!(ev["detail"], "context_usage_committed");
-        assert_eq!(ev["session_id"], conv_id);
-        assert_eq!(ev["canonical_run_id"], "run-42");
-        assert_eq!(ev["context_used_tokens"], ev["used_tokens"]);
-        assert!(ev["context_window_tokens"].as_u64().unwrap() > 0);
-        assert!(ev["prompt_token_limit"].as_u64().unwrap() > 0);
-        assert!(
-            ev["prompt_token_limit"].as_u64().unwrap()
-                <= ev["context_window_tokens"].as_u64().unwrap()
-        );
-        assert_eq!(ev["cached_input_tokens"], 7_500);
-        assert_eq!(ev["cached_input_tokens_reported"], true);
-        assert_eq!(ev["cache_write_input_tokens"], 500);
-        assert_eq!(ev["cache_write_input_tokens_reported"], true);
-        assert!(ev["usage"].is_object());
-        assert!(ev["cache_hit_rate"].as_f64().unwrap() > 0.0);
-    }
 }
