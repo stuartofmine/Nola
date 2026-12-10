@@ -41,7 +41,6 @@ nonisolated enum DataSourceBatchRead {
 struct DataSourceDetailView: View {
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let sourceType: DataSourceType
     @Environment(\.dismiss) var dismiss
     
@@ -94,14 +93,14 @@ struct DataSourceDetailView: View {
                             ProgressView().tint(DesignTokens.onActionColor)
                         } else {
                             Image(systemName: primaryActionIcon)
-                                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                                .contentTransition(.symbolEffect(.replace))
                         }
                         Text(primaryActionTitle)
                             .fontWeight(.semibold)
-                            .contentTransition(reduceMotion ? .identity : .opacity)
+                            .contentTransition(.opacity)
                         Spacer()
                     }
-                    .animation(reduceMotion ? nil : DesignTokens.responsiveAnimation, value: runtimeState.phase)
+                    .animation(DesignTokens.responsiveAnimation, value: runtimeState.phase)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 13)

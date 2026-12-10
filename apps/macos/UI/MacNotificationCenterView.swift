@@ -43,7 +43,6 @@ struct MacNotificationCenterView: View {
     @State private var confirmsClearHistory = false
     @State private var pendingRemoval: MacNotificationInboxItem?
     @State private var compactDetailIsPresented = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -147,9 +146,9 @@ struct MacNotificationCenterView: View {
                 ? macNotificationText("mac.notifications.cancel.confirm.message", "This notification will no longer be delivered at its scheduled time.")
                 : macNotificationText("mac.notifications.remove.confirm.message", "This notification will be removed from local history."))
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.errorMessage)
+        .animation(.easeOut(duration: 0.18), value: store.errorMessage)
         .animation(
-            reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation,
+            MacDesignTokens.Motion.disclosureAnimation,
             value: compactDetailIsPresented
         )
     }

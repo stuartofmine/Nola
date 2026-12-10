@@ -2053,8 +2053,6 @@
 "settings.navigation.privacy.detail" = "Almacenamiento local, exportación y eliminación";
 "settings.navigation.plans" = "Planes";
 "settings.navigation.plans.detail" = "Rutinas y próximas acciones";
-"settings.appearance.motionReduced" = "Reducir movimiento está activado en Accesibilidad de iOS.";
-"settings.appearance.motionStandard" = "Las animaciones siguen los ajustes de Accesibilidad de iOS.";
 "settings.appearance.theme" = "Tema";
 "Delegated" = "Delegada";
 "Model request failed" = "La solicitud al modelo falló";

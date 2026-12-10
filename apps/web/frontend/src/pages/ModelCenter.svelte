@@ -935,10 +935,6 @@
         from { background-position: 200% 0; }
         to { background-position: -200% 0; }
     }
-    @media (prefers-reduced-motion: reduce) {
-        .external-agent-card, .live-dot, .skeleton-block, .skeleton-line, .skeleton-bar { animation: none; }
-        .external-agent-card, .agent-monogram, .external-agent-usage-bar > span, .external-models-drawer, .toggle-chevron { transition: none; }
-    }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }

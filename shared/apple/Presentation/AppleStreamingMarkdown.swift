@@ -37,7 +37,6 @@ struct AppleStreamingMarkdownBuffer: Equatable {
     mutating func receive(
         _ nextContent: String,
         isStreaming: Bool,
-        reduceMotion: Bool,
         now: Date = Date()
     ) {
         reconcileContent(nextContent)
@@ -69,7 +68,6 @@ struct AppleStreamingMarkdownBuffer: Equatable {
 
     mutating func prepareForCompletion(
         _ finalContent: String,
-        reduceMotion: Bool,
         now: Date = Date()
     ) {
         finish(with: finalContent)
@@ -263,7 +261,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
     init(_ snapshot: AppleMarkdownRenderSnapshot) {
         self.snapshot = snapshot
-        buffer.receive(snapshot.content, isStreaming: snapshot.isStreaming, reduceMotion: true)
+        buffer.receive(snapshot.content, isStreaming: snapshot.isStreaming)
     }
 
     func submit(_ next: AppleMarkdownRenderSnapshot) {
@@ -281,7 +279,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                self.buffer.receive(latest.content, isStreaming: latest.isStreaming, reduceMotion: true)
+                self.buffer.receive(latest.content, isStreaming: latest.isStreaming)
                 self.snapshot = latest
             }
         }
@@ -298,13 +296,13 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 // The original Mac ink reveal: a soft head travels through newly appended
 // glyphs. It affects drawing only; accepted text and layout are never delayed.
 nonisolated enum AppleStreamingRevealTiming {
-    static let duration = 0.52
-    static let completionDuration = 0.16
+    static let duration = 0.22
+    static let completionDuration = 0.09
     static let maximumAnimatedCharacters = 384
     static let glyphsPerDraw = 3
-    static let initialOpacity = 0.08
-    static let rise: CGFloat = 3
-    static let blurRadius: CGFloat = 0.65
+    static let initialOpacity = 0.22
+    static let rise: CGFloat = 0
+    static let blurRadius: CGFloat = 0
     static func remaining(elapsed: TimeInterval, position: Double, completionElapsed: TimeInterval? = nil,
                           precedingElapsed: TimeInterval? = nil) -> Double {
         let elapsed = if let completionElapsed {
@@ -343,16 +341,11 @@ struct AppleInlineAppendRevealState {
             ? [Segment(id: UUID(), range: boundedStart..<text.count, startedAt: now)] : []
     }
 
-    func updating(text newText: String, streaming: Bool, reduceMotion: Bool, at now: Date) -> Self {
+    func updating(text newText: String, streaming: Bool, at now: Date) -> Self {
         var result = self
         result.hasStreamed = hasStreamed || streaming
         result.segments.removeAll {
             now.timeIntervalSince($0.startedAt) >= AppleStreamingRevealTiming.duration
-        }
-        if reduceMotion {
-            result.text = newText
-            result.segments = []
-            return result
         }
         if streaming { result.completedAt = nil }
         else if result.hasStreamed && result.completedAt == nil { result.completedAt = now }
@@ -389,7 +382,6 @@ private struct ApplePhraseTextRenderer: TextRenderer {
     let startedAt: [UUID: Date]
     let segmentOrder: [UUID]
     let completedAt: Date?
-    let reduceMotion: Bool
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         var preceding: [UUID: Date] = [:]
@@ -409,13 +401,13 @@ private struct ApplePhraseTextRenderer: TextRenderer {
         }
         var offsets: [UUID: Int] = [:]
         for line in layout {
-            let active = !reduceMotion && line.contains { run in
+            let active = line.contains { run in
                 guard let mark = run[ApplePhraseRevealAttribute.self], let start = startedAt[mark.id] else { return false }
                 return now.timeIntervalSince(start) < AppleStreamingRevealTiming.duration
             }
             if !active { context.draw(line); continue }
             for run in line {
-                if !reduceMotion, let mark = run[ApplePhraseRevealAttribute.self], let start = startedAt[mark.id] {
+                if let mark = run[ApplePhraseRevealAttribute.self], let start = startedAt[mark.id] {
                     for index in stride(from: run.startIndex, to: run.endIndex, by: AppleStreamingRevealTiming.glyphsPerDraw) {
                         let end = min(run.endIndex, index + AppleStreamingRevealTiming.glyphsPerDraw)
                         let glyphs = run[index..<end]
@@ -437,59 +429,57 @@ private struct ApplePhraseTextRenderer: TextRenderer {
 }
 
 struct AppleStreamingInlineText: View {
-    private struct Update: Hashable { let text: String; let streaming: Bool; let reduceMotion: Bool }
+    private struct Update: Hashable { let text: String; let streaming: Bool }
     let renderedText: String
     let streaming: Bool
-    let reduceMotion: Bool
     let visiblePrefixCount: Int
     let render: ([AppleInlineAppendRevealState.Segment]) -> Text
     @State private var reveal: AppleInlineAppendRevealState?
 
-    init(renderedText: String, streaming: Bool, reduceMotion: Bool, visiblePrefixCount: Int = 0,
+    init(renderedText: String, streaming: Bool, visiblePrefixCount: Int = 0,
          render: @escaping ([AppleInlineAppendRevealState.Segment]) -> Text) {
         self.renderedText = renderedText
         self.streaming = streaming
-        self.reduceMotion = reduceMotion
         self.visiblePrefixCount = visiblePrefixCount
         self.render = render
     }
 
     var body: some View {
-        if streaming || !(reveal?.segments.isEmpty ?? true) { animatedText }
-        else { render([]) }
-    }
-
-    private var animatedText: some View {
-        let projection: AppleInlineAppendRevealState
-        if let current = reveal {
-            if current.text == renderedText,
-               !reduceMotion,
-               streaming == (current.completedAt == nil),
-               current.segments.isEmpty {
-                projection = current
-            } else {
-                projection = current.updating(text: renderedText, streaming: streaming, reduceMotion: reduceMotion, at: Date())
+        let active = streaming || !(reveal?.segments.isEmpty ?? true)
+        let projection: AppleInlineAppendRevealState? = active ? {
+            if let current = reveal {
+                if current.text == renderedText,
+                   streaming == (current.completedAt == nil),
+                   current.segments.isEmpty {
+                    return current
+                }
+                return current.updating(text: renderedText, streaming: streaming, at: Date())
             }
-        } else {
-            projection = AppleInlineAppendRevealState(
+            return AppleInlineAppendRevealState(
                 text: renderedText,
-                streaming: streaming && !reduceMotion,
+                streaming: streaming,
                 visiblePrefixCount: visiblePrefixCount,
                 at: Date()
             )
-        }
-        let starts = Dictionary(uniqueKeysWithValues: projection.segments.map { ($0.id, $0.startedAt) })
-        let segmentOrder = projection.segments.map(\.id)
-        let text = render(projection.segments)
-        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: starts.isEmpty || reduceMotion)) { timeline in
+        }() : nil
+        let segments = projection?.segments ?? []
+        let starts = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0.startedAt) })
+        let segmentOrder = segments.map(\.id)
+        let text = render(segments)
+        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: starts.isEmpty)) { timeline in
             if #available(iOS 18.0, macOS 15.0, *) {
                 text.textRenderer(ApplePhraseTextRenderer(now: timeline.date, startedAt: starts,
-                    segmentOrder: segmentOrder, completedAt: projection.completedAt, reduceMotion: reduceMotion))
+                    segmentOrder: segmentOrder, completedAt: projection?.completedAt))
             } else {
                 text
             }
         }
-        .task(id: Update(text: renderedText, streaming: streaming, reduceMotion: reduceMotion)) {
+        .transaction { $0.animation = nil }
+        .task(id: Update(text: renderedText, streaming: streaming)) {
+            guard let projection else {
+                reveal?.segments = []
+                return
+            }
             reveal = projection
             guard let latest = projection.segments.map(\.startedAt).max() else { return }
             do { try await Task.sleep(for: .seconds(max(0, min(latest.addingTimeInterval(AppleStreamingRevealTiming.duration), projection.completedAt?.addingTimeInterval(AppleStreamingRevealTiming.completionDuration) ?? .distantFuture).timeIntervalSinceNow))) }
@@ -510,9 +500,8 @@ extension EnvironmentValues {
 struct AppleStreamingAttributedText: View {
     let value: AttributedString
     @Environment(\.appleStreamingRevealActive) private var streaming
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        AppleStreamingInlineText(renderedText: String(value.characters), streaming: streaming, reduceMotion: reduceMotion) { segments in
+        AppleStreamingInlineText(renderedText: String(value.characters), streaming: streaming) { segments in
             if segments.isEmpty { return Text(value) }
             let characters = value.characters
             var text = Text("")

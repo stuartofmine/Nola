@@ -283,13 +283,8 @@ enum MacDesignTokens {
 extension View {
     /// A shared, restrained transition for content that is revealed in place.
     /// The parent animates height; fade the contents without scaling text glyphs.
-    @ViewBuilder
-    func macDisclosureTransition(reduceMotion: Bool) -> some View {
-        if reduceMotion {
-            transition(.identity)
-        } else {
-            transition(.opacity)
-        }
+    func macDisclosureTransition() -> some View {
+        transition(.opacity)
     }
 }
 
@@ -578,7 +573,6 @@ private struct MacPanelModifier: ViewModifier {
 
 private struct MacToolbarPressButtonStyle: ButtonStyle {
     var isActive = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -589,7 +583,7 @@ private struct MacToolbarPressButtonStyle: ButtonStyle {
                 in: Capsule(style: .continuous)
             )
             .animation(
-                reduceMotion ? nil : MacDesignTokens.Motion.responsive,
+                MacDesignTokens.Motion.responsive,
                 value: configuration.isPressed
             )
     }
@@ -600,7 +594,6 @@ private struct MacToolbarIconModifier: ViewModifier {
     var fixedWidth = true
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
@@ -621,12 +614,12 @@ private struct MacToolbarIconModifier: ViewModifier {
             .contentShape(Capsule(style: .continuous))
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovering in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover)) {
+                withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
                     isHovered = isEnabled && hovering
                 }
             }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isActive)
+            .animation(MacDesignTokens.Motion.responsive, value: isActive)
     }
 }
 
@@ -746,7 +739,6 @@ extension View {
 private struct MacSelectionHighlightModifier: ViewModifier {
     let isSelected: Bool
     var useCapsule = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
@@ -770,13 +762,12 @@ private struct MacSelectionHighlightModifier: ViewModifier {
                 }
             }
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isSelected)
+            .animation(MacDesignTokens.Motion.responsive, value: isSelected)
     }
 }
 
 private struct MacSelectableListRowModifier: ViewModifier {
     let isSelected: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -787,7 +778,7 @@ private struct MacSelectableListRowModifier: ViewModifier {
             .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
             .listRowBackground(Color.clear)
             .animation(
-                reduceMotion ? nil : MacDesignTokens.Motion.responsive,
+                MacDesignTokens.Motion.responsive,
                 value: isSelected
             )
     }
@@ -817,6 +808,7 @@ extension View {
 
 struct MacPillMenuStyle: MenuStyle {
     var height: CGFloat = 28
+    var maxWidth: CGFloat? = nil
     var isActive = false
     var tint: Color = MacDesignColor.brand
 
@@ -824,9 +816,12 @@ struct MacPillMenuStyle: MenuStyle {
         Menu(configuration)
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .lineLimit(1)
+            .truncationMode(.tail)
             .padding(.leading, 8)
             .padding(.trailing, 20)
             .frame(minHeight: height)
+            .frame(maxWidth: maxWidth, alignment: .leading)
             .overlay(alignment: .trailing) {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
@@ -857,7 +852,6 @@ private struct MacToolbarMenuBody: View {
     let cornerRadius: CGFloat
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Menu(configuration)
@@ -874,7 +868,7 @@ private struct MacToolbarMenuBody: View {
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
             .overlay {
                 MacMenuHitExpandOverlay()
             }
@@ -902,7 +896,6 @@ private struct MacInlineIconButtonBody<Label: View>: View {
     let cornerRadius: CGFloat
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
@@ -918,8 +911,8 @@ private struct MacInlineIconButtonBody<Label: View>: View {
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -994,7 +987,6 @@ private struct MacComposerPillModifier: ViewModifier {
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var fillColor: Color {
@@ -1032,7 +1024,7 @@ private struct MacComposerPillModifier: ViewModifier {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
     }
 }
 
@@ -1077,7 +1069,6 @@ struct MacPageMetric: Identifiable {
 struct MacPageMetricsBar: View {
     let metrics: [MacPageMetric]
     var isWorking: Bool? = nil
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1139,7 +1130,7 @@ struct MacPageMetricsBar: View {
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .animation(
-                        reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection),
+                        .easeOut(duration: MacDesignTokens.Motion.selection),
                         value: metric.value
                     )
                 Text(metric.title)
@@ -1280,7 +1271,6 @@ struct MacInlineNotice: View {
     var action: (() -> Void)? = nil
     var dismiss: (() -> Void)? = nil
     @State private var copiedFailure = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .center, spacing: MacDesignTokens.Spacing.sm) {
@@ -1359,7 +1349,7 @@ struct MacInlineNotice: View {
                 )
         }
         .shadow(color: Color.black.opacity(0.05), radius: 10, y: 3)
-        .macDisclosureTransition(reduceMotion: reduceMotion)
+        .macDisclosureTransition()
         .accessibilityElement(children: .contain)
     }
 }
@@ -1486,7 +1476,6 @@ private struct MacActionButtonBody<Label: View>: View {
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var fillColor: Color {
         if colorScheme == .dark {
@@ -1527,8 +1516,8 @@ private struct MacActionButtonBody<Label: View>: View {
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -1558,7 +1547,6 @@ private struct NolaProminentButtonBody<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlSize) private var controlSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var insets: EdgeInsets {
         switch controlSize {
@@ -1643,8 +1631,8 @@ private struct NolaProminentButtonBody<Label: View>: View {
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled || (colorScheme == .dark && !isDestructive) ? 1 : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -1654,7 +1642,6 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
     @Binding var selection: Option
     let title: (Option) -> String
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var pillFill: Color {
         colorScheme == .dark ? Color.white.opacity(0.13) : Color.white
@@ -1684,7 +1671,7 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
         let isSelected = selection == option
         let pillShape = Capsule(style: .continuous)
         Button {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                 selection = option
             }
         } label: {
@@ -1739,7 +1726,6 @@ private struct MacHorizontalBarButtonBody<Label: View>: View {
     let isExpanded: Bool
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var fillColor: Color {
@@ -1783,8 +1769,8 @@ private struct MacHorizontalBarButtonBody<Label: View>: View {
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -1799,7 +1785,6 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
     let isPressed: Bool
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
@@ -1818,8 +1803,8 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -1827,7 +1812,6 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
 struct MacRowDisclosureStyle: DisclosureGroupStyle {
     var toggleIdentifier = ""
     var isPlain = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1837,7 +1821,7 @@ struct MacRowDisclosureStyle: DisclosureGroupStyle {
 
             if configuration.isExpanded {
                 configuration.content
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
             }
         }
     }
@@ -1845,7 +1829,7 @@ struct MacRowDisclosureStyle: DisclosureGroupStyle {
     @ViewBuilder
     private func disclosureButton(configuration: Configuration) -> some View {
         let button = Button {
-            withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+            withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                 configuration.isExpanded.toggle()
             }
         } label: {
@@ -1950,7 +1934,6 @@ struct MacHorizontalDropdownBar: View {
     @State private var isPressed = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var fillColor: Color {
@@ -2041,8 +2024,8 @@ struct MacHorizontalDropdownBar: View {
                 isPressed = false
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -2197,7 +2180,6 @@ private struct MacSwitchPressButtonStyle: ButtonStyle {
     @Binding var isHovered: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
 
     func makeBody(configuration: Configuration) -> some View {
@@ -2217,9 +2199,9 @@ private struct MacSwitchPressButtonStyle: ButtonStyle {
         .onHover { isHovered = isEnabled && $0 }
         .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
         .opacity(isEnabled ? 1 : 0.52)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isOn)
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: configuration.isPressed)
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+        .animation(MacDesignTokens.Motion.responsive, value: isOn)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: configuration.isPressed)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
     }
 
     private func switchTrack(isPressed: Bool) -> some View {
@@ -2263,11 +2245,10 @@ private struct MacSwitchToggleBody: View {
     let showsLabel: Bool
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
-            withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.responsive) {
+            withAnimation(MacDesignTokens.Motion.responsive) {
                 configuration.isOn.toggle()
             }
         } label: {

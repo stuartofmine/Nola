@@ -2054,8 +2054,6 @@
 "settings.navigation.privacy.detail" = "Lokaler Speicher, Export und Löschen";
 "settings.navigation.plans" = "Pläne";
 "settings.navigation.plans.detail" = "Routinen und anstehende Aktionen";
-"settings.appearance.motionReduced" = "Bewegung reduzieren ist in den iOS-Bedienungshilfen aktiviert.";
-"settings.appearance.motionStandard" = "Animationen folgen den iOS-Bedienungshilfen.";
 "settings.appearance.theme" = "Design";
 "Delegated" = "Delegiert";
 "Model request failed" = "Modellanfrage fehlgeschlagen";

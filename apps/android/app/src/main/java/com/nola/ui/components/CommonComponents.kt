@@ -318,7 +318,6 @@ fun ThinkingBlock(
     initiallyExpanded: Boolean = !finished,
 ) {
     val haptics = rememberNolaHaptics()
-    val reduceMotion = rememberReduceMotionEnabled()
     val isWaiting = thinking.isBlank() && !finished
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     var userChangedExpansion by remember { mutableStateOf(false) }
@@ -327,9 +326,7 @@ fun ThinkingBlock(
         // Restored history still initializes collapsed above.
         expanded = thinkingExpandedAfterStatusChange(expanded, finished, userChangedExpansion)
     }
-    val pulseAlpha = if (
-        continuousStatusAnimationEnabled(active = !finished, reduceMotion = reduceMotion)
-    ) {
+    val pulseAlpha = if (!finished) {
         val pulseTransition = rememberInfiniteTransition(label = "assistant-state-pulse")
         val animatedAlpha by pulseTransition.animateFloat(
             initialValue = 0.12f,
@@ -346,7 +343,7 @@ fun ThinkingBlock(
     }
     val disclosureRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing),
+        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
         label = "thinking-disclosure-rotation"
     )
     val cardBackground by animateColorAsState(
@@ -355,12 +352,12 @@ fun ThinkingBlock(
             expanded -> MaterialTheme.colorScheme.surfaceContainerHigh
             else -> MaterialTheme.colorScheme.surfaceContainer
         },
-        animationSpec = nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing),
+        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
         label = "thinking-card-background"
     )
     val cardBorder by animateColorAsState(
         targetValue = if (!finished) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else NolaColors.hairlineBorder,
-        animationSpec = nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing),
+        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
         label = "thinking-card-border"
     )
     AnimatedVisibility(
@@ -368,8 +365,8 @@ fun ThinkingBlock(
         modifier = modifier.testTag("assistant.reasoning.block").semantics {
             this[ThinkingBodyVisibleCharactersKey] = if (expanded) thinking.length else 0
         },
-        enter = nolaDisclosureEnter(reduceMotion),
-        exit = nolaDisclosureExit(reduceMotion)
+        enter = nolaDisclosureEnter(),
+        exit = nolaDisclosureExit()
     ) {
         Column(
             modifier = Modifier
@@ -442,8 +439,8 @@ fun ThinkingBlock(
             }
             AnimatedVisibility(
                 visible = expanded && thinking.isNotBlank(),
-                enter = nolaDisclosureEnter(reduceMotion),
-                exit = nolaDisclosureExit(reduceMotion)
+                enter = nolaDisclosureEnter(),
+                exit = nolaDisclosureExit()
             ) {
                 ThinkingBody(
                     thinking = thinking,
@@ -541,7 +538,6 @@ fun HostToolCard(
             ).show()
         }
     }
-    val reduceMotion = rememberReduceMotionEnabled()
     val screenshotUri = openableToolUri(screenshotUrl)
     val finalUri = openableToolUri(finalUrl)
     val downloadUri = openableToolUri(downloadUrl)
@@ -617,8 +613,7 @@ fun HostToolCard(
             HostToolStatusGlyph(
                 icon = icon,
                 tint = tint,
-                running = visualKind == HostToolVisualKind.Running,
-                reduceMotion = reduceMotion
+                running = visualKind == HostToolVisualKind.Running
             )
             Spacer(modifier = Modifier.width(9.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -669,10 +664,10 @@ fun HostToolCard(
                                         .padding(horizontal = 8.dp, vertical = 5.dp)
                                 } else Modifier
                             )
-                            .animateContentSize(nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing))
+                            .animateContentSize(nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing))
                     )
                 }
-                AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
+                AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                     Column {
                         if (!containsSensitiveData && fileSummary.isNotBlank()) {
                             HostToolDetailBlock(
@@ -782,7 +777,7 @@ fun HostToolCard(
                     }
                 }
             }
-            NolaDisclosureChevron(expanded, reduceMotion, Modifier.size(18.dp),
+            NolaDisclosureChevron(expanded, Modifier.size(18.dp),
                 stringResource(if (expanded) R.string.common_collapse else R.string.common_expand))
         }
     }
@@ -803,10 +798,9 @@ internal fun hostToolIcon(toolName: String): ImageVector {
 private fun HostToolStatusGlyph(
     icon: ImageVector,
     tint: Color,
-    running: Boolean,
-    reduceMotion: Boolean
+    running: Boolean
 ) {
-    val pulse = if (continuousStatusAnimationEnabled(running, reduceMotion)) {
+    val pulse = if (running) {
         val transition = rememberInfiniteTransition(label = "tool-status")
         val animatedPulse by transition.animateFloat(
             initialValue = 0.88f,
@@ -850,9 +844,6 @@ private fun HostToolStatusGlyph(
         }
     }
 }
-
-internal fun continuousStatusAnimationEnabled(active: Boolean, reduceMotion: Boolean): Boolean =
-    active && !reduceMotion
 
 @Composable
 private fun HostToolDetailBlock(title: String, text: String) {
@@ -1511,7 +1502,6 @@ fun NolaDisclosureBar(
     subtitle: String? = null,
 ) {
     val haptics = rememberNolaHaptics()
-    val reduceMotion = rememberReduceMotionEnabled()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1551,7 +1541,7 @@ fun NolaDisclosureBar(
                 )
             }
         }
-        NolaDisclosureChevron(expanded = expanded, reduceMotion = reduceMotion)
+        NolaDisclosureChevron(expanded = expanded)
     }
 }
 
@@ -1564,7 +1554,6 @@ fun NolaDropdownBar(
     label: String? = null,
     enabled: Boolean = true,
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1600,7 +1589,7 @@ fun NolaDropdownBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        NolaDisclosureChevron(expanded = expanded, reduceMotion = reduceMotion)
+        NolaDisclosureChevron(expanded = expanded)
     }
 }
 

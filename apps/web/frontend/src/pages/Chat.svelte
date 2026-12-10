@@ -3916,7 +3916,7 @@
         text-decoration: none;
         text-align: start;
         font: inherit;
-        font-size: 13px;
+        font-size: 13.5px;
         line-height: 1.4;
         cursor: pointer;
     }
@@ -4082,6 +4082,7 @@
         display: block;
     }
     .workspace-pill-label {
+        max-width: 160px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -4197,12 +4198,6 @@
         50% {
             opacity: 1;
             transform: scale(1.08);
-        }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .bg-tasks-dot {
-            animation: none;
-            opacity: 0.9;
         }
     }
     .chat-stage {
@@ -4455,7 +4450,11 @@
         box-shadow: none;
         color: var(--content);
         font: inherit;
+        font-size: 14.5px;
         line-height: 1.5;
+    }
+    #chat-composer::placeholder {
+        color: var(--ink-muted);
     }
     #chat-composer:focus,
     #chat-composer:hover {

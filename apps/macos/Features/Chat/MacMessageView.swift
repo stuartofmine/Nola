@@ -100,7 +100,6 @@ struct MacMessageView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.uiSurfaceContext) private var messageSourceContext
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsInlinePendingIndicator: Bool {
         // Keep text-only streaming status in the fixed avatar footprint.
@@ -564,7 +563,7 @@ struct MacMessageView: View {
                                 copyMessage()
                             } label: {
                                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                                    .contentTransition(.symbolEffect(.replace))
                                     .frame(width: 28, height: 28)
                                     .contentShape(Rectangle())
                             }
@@ -627,12 +626,8 @@ struct MacMessageView: View {
         .overlay(searchMatchBorder)
         .onHover { hovering in
             guard isHovering != hovering else { return }
-            if reduceMotion {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
                 isHovering = hovering
-            } else {
-                withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
-                    isHovering = hovering
-                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -740,7 +735,7 @@ struct MacMessageView: View {
             return
         }
         copyFeedbackTask?.cancel()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+        withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
             copied = true
         }
         Logger.shared.log(
@@ -752,7 +747,7 @@ struct MacMessageView: View {
         copyFeedbackTask = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(1.8)) }
             catch { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                 copied = false
             }
         }
@@ -946,7 +941,6 @@ private struct MacMessageImageThumbnail<Fallback: View>: View {
     @State private var loadFailed = false
     @State private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -987,12 +981,8 @@ private struct MacMessageImageThumbnail<Fallback: View>: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
-                    if reduceMotion {
+                    withAnimation(.easeOut(duration: 0.14)) {
                         isHovered = hovering
-                    } else {
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            isHovered = hovering
-                        }
                     }
                 }
                 .help(String(
@@ -1111,7 +1101,6 @@ private struct MacAssistantTaskCard: View {
     @State private var guidanceDraft = ""
     @State private var showsCancelConfirmation = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var model: MacCoreTaskUIModel { .init(task: task) }
 
@@ -1125,7 +1114,7 @@ private struct MacAssistantTaskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -1238,7 +1227,7 @@ private struct MacAssistantTaskCard: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))

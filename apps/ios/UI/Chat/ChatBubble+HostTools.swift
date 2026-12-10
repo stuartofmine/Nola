@@ -6,7 +6,6 @@ import SwiftUI
 import UIKit
 
 struct HostToolEventsView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let events: [HostAgentToolEvent]
     let activities: [AgentTraceActivity]
     let canonicalTools: [IOSConversationProjectionV1.ToolPart]
@@ -87,7 +86,7 @@ struct HostToolEventsView: View {
                         activity: activities.first(where: { $0.spanId == event.id }),
                         canonicalTool: canonicalTools.first { $0.toolCallID == event.id }
                     )
-                    .nolaDisclosureTransition(reduceMotion: reduceMotion)
+                    .nolaDisclosureTransition()
                 }
             }
             .padding(.top, 8)
@@ -110,7 +109,7 @@ struct HostToolEventsView: View {
             .accessibilityIdentifier("chat.assistant.tools.toggle")
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle())
-        .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: expanded)
+        .animation(DesignTokens.disclosureAnimation, value: expanded)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.tools")
 
@@ -203,7 +202,6 @@ private struct HostToolScreenshotView: View {
 }
 
 struct HostToolEventCard: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let event: HostAgentToolEvent
     let activity: AgentTraceActivity?
     var canonicalTool: IOSConversationProjectionV1.ToolPart? = nil
@@ -530,7 +528,7 @@ struct HostToolEventCard: View {
             .padding(.top, 8)
         } label: {
             HStack(alignment: .top, spacing: 9) {
-                if event.status == .running && (canonicalTool == nil || canonicalTool?.state == .running) && !reduceMotion {
+                if event.status == .running && (canonicalTool == nil || canonicalTool?.state == .running) {
                     ProgressView()
                         .scaleEffect(0.62)
                         .tint(DesignTokens.infoColor)
@@ -585,7 +583,7 @@ struct HostToolEventCard: View {
                 .frame(width: 2)
                 .padding(.vertical, 8)
         }
-        .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: readingExpansion?.wrappedValue ?? expanded)
+        .animation(DesignTokens.disclosureAnimation, value: readingExpansion?.wrappedValue ?? expanded)
         .onChange(of: event.id) { _, _ in readerSelection = nil }
         .fullScreenCover(item: readingSelection == nil ? $readerSelection : .constant(nil)) { selection in
             HostToolTextReader(snapshot: selection, onClose: { readerSelection = nil })

@@ -2041,8 +2041,6 @@
 "settings.navigation.privacy.detail" = "ローカル保存・書き出し・削除";
 "settings.navigation.plans" = "予定";
 "settings.navigation.plans.detail" = "定期処理と今後のアクション";
-"settings.appearance.motionReduced" = "iOS のアクセシビリティ設定に従い、視差効果を減らしています。";
-"settings.appearance.motionStandard" = "動きは iOS のアクセシビリティ設定に従います。";
 "settings.appearance.theme" = "テーマ";
 "Delegated" = "委任済み";
 "Model request failed" = "モデルリクエストに失敗しました";

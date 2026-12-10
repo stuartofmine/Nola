@@ -357,12 +357,10 @@ extension HubApi {
             downloadBase: URL.downloadsDirectory.appending(path: "huggingface")
         )
         #else
-        guard let cacheDirectory = FileManager.default.urls(
+        let cacheDirectory = FileManager.default.urls(
             for: .cachesDirectory,
             in: .userDomainMask
-        ).first else {
-            preconditionFailure("Unable to locate caches directory for MLX model downloads")
-        }
+        ).first ?? FileManager.default.temporaryDirectory
         return HubApi(
             downloadBase: cacheDirectory.appending(path: "huggingface")
         )

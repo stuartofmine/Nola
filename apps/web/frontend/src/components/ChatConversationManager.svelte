@@ -380,13 +380,13 @@
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
     .conversation-list { display: grid; gap: 3px; }
     .conversation-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; padding: 7px 36px 7px 11px; min-height: 36px; text-align: left; overflow-wrap: anywhere; font-size: 13.5px; }
+    .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); padding: 7px 36px 7px 11px; min-height: 36px; text-align: left; overflow-wrap: anywhere; font-size: 13.5px; }
     .conversation:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
     .conversation[aria-current], .conversation[aria-current]:hover { background: var(--accent-subtle); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 600; }
     .conversation[aria-current] .conversation-heading > span { font-weight: 600; }
     @media (hover: hover) { .conversation:not([aria-current]):not(:disabled):hover { background: var(--composer-pill-hover-bg); border-color: transparent; } .conversation[aria-current]:not(:disabled):hover { background: var(--accent-subtle); } }
     .conversation-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-    .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+    .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .conversation-heading small { flex-shrink: 0; max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
     .page-list { gap: 20px; }
     .page-list .list-heading { min-height: 44px; flex-wrap: wrap; }
@@ -398,7 +398,7 @@
     .page-list .conversation-heading > span { font-size: 17px; line-height: 24px; font-weight: 550; }
     .page-list .conversation :global(.row-details) { padding-right: 44px; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
-    .sidebar-list .list-heading h2 { font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
+    .sidebar-list .list-heading h2 { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
     .sidebar-list .conversation-search { padding-left: 10px; gap: 6px; }
     .sidebar-list .conversation-search > svg { width: 15px; height: 15px; }
     .sidebar-list .conversation-search input { min-height: 34px; font-size: 12.5px; }

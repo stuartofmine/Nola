@@ -22,7 +22,6 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
     let isPressed: Bool
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
@@ -36,9 +35,9 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
             .contentShape(Capsule(style: .continuous))
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isSelected)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isPressed)
+            .animation(MacDesignTokens.Motion.responsive, value: isSelected)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
     }
 }
 
@@ -60,7 +59,6 @@ struct MacSidebarIconButtonBody<Label: View>: View {
     let cornerRadius: CGFloat
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
@@ -78,8 +76,8 @@ struct MacSidebarIconButtonBody<Label: View>: View {
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
             .opacity(isEnabled ? 1 : 0.45)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovering)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: isPressed)
+            .animation(.easeOut(duration: 0.16), value: isHovering)
+            .animation(.easeOut(duration: 0.09), value: isPressed)
     }
 }
 

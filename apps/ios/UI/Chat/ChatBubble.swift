@@ -94,7 +94,6 @@ extension EnvironmentValues {
 struct ChatBubble: View {
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.iosExpertReplyAvailableWidth) private var expertReplyAvailableWidth
     @Environment(\.iosCompactExpertReply) private var compactExpertReply
     @Environment(\.iosSourceAllowsMessageEditing) private var sourceAllowsEditing
@@ -168,7 +167,7 @@ struct ChatBubble: View {
                 }
 
                 .animation(
-                    reduceMotion ? nil : DesignTokens.streamRevealAnimation,
+                    DesignTokens.streamRevealAnimation,
                     value: displayedSourceReferences.map(\.id)
                 )
             }
@@ -1235,7 +1234,7 @@ struct ChatBubble: View {
                 HStack(spacing: 8) {
                     if !basis.isEmpty {
                         Button {
-                            withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                            withAnimation(DesignTokens.disclosureAnimation) {
                                 showAnswerContextDetails.toggle()
                             }
                         } label: {
@@ -1294,7 +1293,7 @@ struct ChatBubble: View {
                     }
                     .padding(11)
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .nolaDisclosureTransition(reduceMotion: reduceMotion)
+                    .nolaDisclosureTransition()
                 }
             }
             .padding(.top, 6)
@@ -1348,7 +1347,7 @@ struct ChatBubble: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(.regularMaterial, in: Capsule())
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
         }
     }
 
@@ -1359,13 +1358,13 @@ struct ChatBubble: View {
         guard UIPasteboard.general.string == text else { showManualCopy = true; return }
         NolaHaptics.success()
         copyFeedbackTask?.cancel()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+        withAnimation(.easeOut(duration: 0.12)) {
             showCopiedHint = true
         }
         copyFeedbackTask = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(1.8)) }
             catch { return }
-            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.16)) {
+            withAnimation(.easeIn(duration: 0.16)) {
                 showCopiedHint = false
             }
         }

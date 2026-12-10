@@ -7,7 +7,6 @@ import SwiftUI
 struct MacOnboardingRootView<Workspace: View>: View {
     var bypass = MacOnboardingPolicy.shouldBypass
     @ViewBuilder let workspace: () -> Workspace
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("nola.mac.onboarding.completed.v2") private var completed = false
 
     var body: some View {
@@ -15,7 +14,7 @@ struct MacOnboardingRootView<Workspace: View>: View {
             workspace()
         } else {
             MacOnboardingView {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                withAnimation(.easeOut(duration: 0.2)) {
                     completed = true
                 }
             }
@@ -69,7 +68,6 @@ struct MacOnboardingView: View {
     }
 
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedPath: SetupPath = .api
     @State private var hoveredPath: SetupPath?
     let isHelpWindow: Bool
@@ -138,7 +136,7 @@ struct MacOnboardingView: View {
         let isSelected = selectedPath == path
         let isHovered = hoveredPath == path
         return Button {
-            withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.responsive) {
+            withAnimation(MacDesignTokens.Motion.responsive) {
                 selectedPath = path
             }
         } label: {

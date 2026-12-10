@@ -189,6 +189,10 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
     case webSearch
     case api
     case feed
+    case rss
+    case sqlite
+    case git
+    case imap
     case calendarFeed
     case file
     case folder
@@ -206,6 +210,14 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
             return NSLocalizedString("data_source.kind.api", value: "API / JSON", comment: "API data source kind")
         case .feed:
             return NSLocalizedString("data_source.kind.feed", value: "RSS / Atom", comment: "Feed data source kind")
+        case .rss:
+            return NSLocalizedString("editor.kind.rss", tableName: "CanonicalDataSourceEditor", value: "RSS / Atom feed", comment: "RSS / Atom feed data source kind")
+        case .sqlite:
+            return NSLocalizedString("editor.kind.sqlite", tableName: "CanonicalDataSourceEditor", value: "Local SQLite database", comment: "Local SQLite database data source kind")
+        case .git:
+            return NSLocalizedString("editor.kind.git", tableName: "CanonicalDataSourceEditor", value: "Local Git repository", comment: "Local Git repository data source kind")
+        case .imap:
+            return NSLocalizedString("editor.kind.imap", tableName: "CanonicalDataSourceEditor", value: "Email (Gmail / IMAP)", comment: "Email (Gmail / IMAP) data source kind")
         case .calendarFeed:
             return NSLocalizedString("data_source.kind.calendar_feed", value: "日历订阅", comment: "Calendar feed data source kind")
         case .file:
@@ -226,7 +238,10 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
         case .website: return "globe"
         case .webSearch: return "magnifyingglass"
         case .api: return "curlybraces"
-        case .feed: return "dot.radiowaves.left.and.right"
+        case .feed, .rss: return "dot.radiowaves.left.and.right"
+        case .sqlite: return "cylinder.split.1x2"
+        case .git: return "arrow.triangle.branch"
+        case .imap: return "envelope.fill"
         case .calendarFeed: return "calendar.badge.clock"
         case .file: return "doc.text"
         case .folder: return "folder"
@@ -246,6 +261,14 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
             return NSLocalizedString("data_source.kind.api.example", value: "JSON API、Webhook 输出、结构化接口", comment: "API source examples")
         case .feed:
             return NSLocalizedString("data_source.kind.feed.example", value: "RSS、Atom、博客/新闻订阅", comment: "Feed source examples")
+        case .rss:
+            return NSLocalizedString("editor.hint.rss", tableName: "CanonicalDataSourceEditor", value: "Fetches RSS/Atom XML items with full-text RAG indexing.", comment: "RSS / Atom source hint")
+        case .sqlite:
+            return NSLocalizedString("editor.hint.sqlite", tableName: "CanonicalDataSourceEditor", value: "Opens local .db/.sqlite read-only to index table schemas and sample rows.", comment: "SQLite source hint")
+        case .git:
+            return NSLocalizedString("editor.hint.git", tableName: "CanonicalDataSourceEditor", value: "Indexes repository documents and recent Git commit history for RAG.", comment: "Git repository source hint")
+        case .imap:
+            return NSLocalizedString("editor.hint.imap", tableName: "CanonicalDataSourceEditor", value: "Read-only IMAP (Gmail App Password, Outlook, iCloud, QQ, 163). Passwords stay in the encrypted local Vault; OTP codes and password-reset links are automatically redacted before reaching AI.", comment: "IMAP source hint")
         case .calendarFeed:
             return NSLocalizedString("data_source.kind.calendar_feed.example", value: "iCalendar、ICS 订阅", comment: "Calendar feed examples")
         case .file:
@@ -259,6 +282,39 @@ public enum DataSourceKind: String, CaseIterable, Codable, Hashable, Sendable {
         case .custom:
             return NSLocalizedString("data_source.kind.custom.example", value: "任何 Nola 可以读取并转成上下文的来源", comment: "Custom source examples")
         }
+    }
+
+    public var locationPlaceholder: String {
+        switch self {
+        case .rss, .feed:
+            return NSLocalizedString("editor.placeholder.rss", tableName: "CanonicalDataSourceEditor", value: "https://example.com/feed.xml", comment: "RSS location placeholder")
+        case .sqlite:
+            return NSLocalizedString("editor.placeholder.sqlite", tableName: "CanonicalDataSourceEditor", value: "~/Documents/app.db", comment: "SQLite location placeholder")
+        case .git:
+            return NSLocalizedString("editor.placeholder.git", tableName: "CanonicalDataSourceEditor", value: "~/Projects/my-repo", comment: "Git repository location placeholder")
+        case .imap:
+            return NSLocalizedString("editor.placeholder.imap", tableName: "CanonicalDataSourceEditor", value: "imap.gmail.com:993", comment: "IMAP server location placeholder")
+        case .file:
+            return "~/Documents/notes.json"
+        case .folder:
+            return "~/Documents/notes"
+        case .website, .webSearch, .api, .calendarFeed:
+            return "https://example.com/data.json"
+        case .localReminder, .system, .custom:
+            return L10n.urlSourcesURLField
+        }
+    }
+
+    public var usesLocalFileImporter: Bool {
+        self == .file || self == .sqlite
+    }
+
+    public var usesLocalFolderImporter: Bool {
+        self == .folder || self == .git
+    }
+
+    public var isLocalPathKind: Bool {
+        usesLocalFileImporter || usesLocalFolderImporter
     }
 }
 

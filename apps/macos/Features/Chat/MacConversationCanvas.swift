@@ -12,7 +12,6 @@ private final class MacTranscriptScrollTrigger {
 }
 
 struct MacConversationCanvas: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: MacWorkspaceModel
     var composerFocused: FocusState<Bool>.Binding
     var composerFocusRequest: Int
@@ -148,7 +147,7 @@ struct MacConversationCanvas: View {
                 VStack(spacing: 0) {
                     if model.isTranscriptSearchVisible {
                         MacConversationSearchBar(model: model)
-                            .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+                            .transition(.move(edge: .top).combined(with: .opacity))
                     }
                     MacExecutionReadinessBanner(location: model.executionLocation)
                     if let expertWorkspace, expertWorkspace.conversationAssociation?.conversationID == model.selectedConversationID {
@@ -502,7 +501,7 @@ struct MacConversationCanvas: View {
                             availableHeight: interruptionMaxHeight
                         )
                         .id(request.presentationIdentity)
-                        .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     if let request = model.selectedPendingUserInputRequest {
                         MacUserInputCard(
@@ -514,7 +513,7 @@ struct MacConversationCanvas: View {
                         )
                         .id(request.id)
                         .disabled(model.resolvingUserInputWaitIDs.contains(request.id))
-                        .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else if let error = model.selectedUserInputSubmissionError {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.circle.fill")
@@ -687,7 +686,7 @@ struct MacConversationCanvas: View {
                         .allowsHitTesting(false)
                 }
             }
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isCanvasDropTargeted)
+            .animation(MacDesignTokens.Motion.responsive, value: isCanvasDropTargeted)
             .onDrop(
                 of: [UTType.fileURL.identifier, UTType.image.identifier],
                 isTargeted: $isCanvasDropTargeted

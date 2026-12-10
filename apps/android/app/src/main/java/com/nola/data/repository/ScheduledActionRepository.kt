@@ -53,12 +53,21 @@ class ScheduledActionRepositoryImpl @Inject constructor(
     private suspend fun save(action: ScheduledActionEntity, expectedRevision: Long? = null) = withContext(Dispatchers.IO) {
         val host = com.nola.core.AndroidAgentPermissionBroker(context).runtimeIdentity("automation-definition").hostId
             ?: error("Automation needs an identified local Host")
+        val dataSourceBindings = when (action.format.lowercase()) {
+            "data_source" -> listOf("data_source" to action.url.ifBlank { "scheduled_source:${action.id}" })
+            else -> listOf("web_source" to "scheduled_source:${action.id}")
+        }
         applicationRuntime.saveAutomationDefinition(action.id, action.name, action.enabled, buildJsonObject {
             put("url", action.url); put("format", action.format); put("frequency", action.scheduleFrequency)
             put("scheduled_time", action.scheduledTimeIso); put("weekday", action.scheduledWeekday)
             put("timezone", action.timezone)
+            action.cron?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cron", it) }
+            action.notifyChannelId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("notify_channel_id", it)
+                put("notifyChannelId", it)
+            }
         }, AndroidAutomationSpec(requireNotNull(action.userPrompt).trim(), host, AndroidAgentPermissionMode.Cautious.wireValue,
-            listOf("web_source" to "scheduled_source:${action.id}"), emptyList()), expectedRevision)
+            dataSourceBindings, emptyList()), expectedRevision)
         actionDao.upsert(action)
     }
     override suspend fun delete(id: String) = definitionWrites.withLock {

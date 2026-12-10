@@ -371,8 +371,5 @@
         0% { transform: translateX(-100%); }
         100% { transform: translateX(260%); }
     }
-    @media (prefers-reduced-motion: reduce) {
-        .progress-bar::after { animation: none; width: 65%; }
-    }
     @media (pointer: coarse) { .setup-actions button, .setup-actions a, .variant-field select { min-height: 44px; } }
 </style>

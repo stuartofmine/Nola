@@ -88,7 +88,6 @@ final class HealthDashboardStore: ObservableObject {
 
 struct HealthDashboardView: View {
     @ObservedObject var store: HealthDashboardStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var activityColumns: [GridItem] {
@@ -112,7 +111,7 @@ struct HealthDashboardView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .animation(reduceMotion ? nil : DesignTokens.revealAnimation, value: store.isLoading)
+        .animation(DesignTokens.revealAnimation, value: store.isLoading)
     }
 
     private func dashboard(_ snapshot: HealthDashboardSnapshot) -> some View {
@@ -237,7 +236,7 @@ struct HealthDashboardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(value)
                     .font(.system(.title2, design: .rounded, weight: .semibold))
-                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .contentTransition(.numericText())
                 Text("\(title) · \(unit)")
                     .font(.caption)
                     .foregroundStyle(.secondary)

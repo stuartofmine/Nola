@@ -26,7 +26,6 @@ import com.nola.R
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaDisclosureChevron
 import com.nola.ui.components.NolaRadius
-import com.nola.ui.components.rememberReduceMotionEnabled
 
 @Composable internal fun reasoningEffortLabel(value: String): String = when (value) {
     "automatic" -> stringResource(R.string.reasoning_effort_automatic)
@@ -49,7 +48,6 @@ import com.nola.ui.components.rememberReduceMotionEnabled
     val menuEfforts = remember(efforts, preference) {
         (listOf("automatic") + efforts + listOfNotNull(preference.takeIf { it.isNotBlank() })).distinct()
     }
-    val reduceMotion = rememberReduceMotionEnabled()
     var open by remember { mutableStateOf(false) }
     val pillShape = RoundedCornerShape(NolaRadius.pill)
     Box {
@@ -77,7 +75,7 @@ import com.nola.ui.components.rememberReduceMotionEnabled
                 style = MaterialTheme.typography.labelMedium,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
             )
-            NolaDisclosureChevron(expanded = open, reduceMotion = reduceMotion)
+            NolaDisclosureChevron(expanded = open)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Text(stringResource(R.string.reasoning_effort_title), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium)

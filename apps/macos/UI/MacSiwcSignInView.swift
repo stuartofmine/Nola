@@ -156,7 +156,6 @@ struct MacSiwcSignInView: View {
     @StateObject private var model: MacSiwcSignInModel
     @State private var name: String
     @State private var copiedLink = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
     init(application: MacApplicationPort, account: MacModelAccountSnapshot?, model: MacSiwcSignInModel? = nil, showAccounts: (() -> Void)? = nil, saved: ((String) -> Void)? = nil) {
@@ -206,7 +205,7 @@ struct MacSiwcSignInView: View {
                 model.cancel()
             }
         ))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.flow?.phase)
+        .animation(.easeInOut(duration: 0.18), value: model.flow?.phase)
         .onChange(of: model.connectionID) { _, id in
             guard let id else { return }
             saved?(id); model.close(); dismiss()

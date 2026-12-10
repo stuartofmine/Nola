@@ -60,7 +60,6 @@ import com.nola.ui.components.NolaDisclosureChevron
 import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
-import com.nola.ui.components.rememberReduceMotionEnabled
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -114,7 +113,6 @@ internal fun ConversationKnowledgeScreen(
     viewModel: ConversationKnowledgeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val reduceMotion = rememberReduceMotionEnabled()
     var query by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = query.trim()
     val allConversations = state.conversations.orEmpty()
@@ -200,7 +198,7 @@ internal fun ConversationKnowledgeScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        NolaDisclosureChevron(expanded = expanded, reduceMotion = reduceMotion)
+                        NolaDisclosureChevron(expanded = expanded)
                     }
                     if (!expanded) {
                         Text(
@@ -213,8 +211,8 @@ internal fun ConversationKnowledgeScreen(
                     }
                     AnimatedVisibility(
                         visible = expanded,
-                        enter = nolaDisclosureEnter(reduceMotion),
-                        exit = nolaDisclosureExit(reduceMotion),
+                        enter = nolaDisclosureEnter(),
+                        exit = nolaDisclosureExit(),
                     ) {
                         SelectionContainer { MarkdownRenderer(conversation.knowledgeCombined(), Modifier.fillMaxWidth()) }
                     }

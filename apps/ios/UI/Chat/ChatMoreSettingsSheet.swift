@@ -10,7 +10,6 @@ import SwiftUI
 
 struct ChatMoreSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let selectedModel: ModelInfo?
     let contextUsage: ConversationContextUsage?
@@ -116,7 +115,7 @@ struct ChatMoreSettingsSheet: View {
             guard statusMessage != nil else { return }
             try? await Task.sleep(for: .seconds(2.6))
             guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            withAnimation(.easeOut(duration: 0.18)) {
                 statusMessage = nil
             }
         }

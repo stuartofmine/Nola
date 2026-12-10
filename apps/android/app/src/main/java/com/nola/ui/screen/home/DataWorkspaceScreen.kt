@@ -17,6 +17,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Folder
@@ -64,6 +67,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -71,6 +75,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -111,6 +116,7 @@ import androidx.compose.ui.unit.sp
 import com.nola.ui.components.nolaPageGutter
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
@@ -126,7 +132,6 @@ import com.nola.domain.model.UnifiedDataSourceKind
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
-import com.nola.ui.components.rememberReduceMotionEnabled
 import com.nola.ui.theme.nolaSurface
 import java.text.NumberFormat
 import java.time.Instant
@@ -144,7 +149,6 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
     onOpenConversation: (String) -> Unit = {}, showSwitcher: Boolean = true,
     backToInformation: Boolean = false) {
     var page by rememberSaveable(initialPage) { mutableIntStateOf(initialPage) }
-    val reduceMotion = rememberReduceMotionEnabled()
 
     Column(
         modifier = Modifier
@@ -171,8 +175,8 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
         AnimatedContent(
             targetState = page,
             transitionSpec = {
-                fadeIn(tween(if (reduceMotion) 0 else NolaMotion.disclosure, easing = NolaMotion.disclosureEasing)) togetherWith
-                    fadeOut(tween(if (reduceMotion) 0 else NolaMotion.disclosure, easing = NolaMotion.disclosureEasing))
+                fadeIn(tween(NolaMotion.disclosure, easing = NolaMotion.disclosureEasing)) togetherWith
+                    fadeOut(tween(NolaMotion.disclosure, easing = NolaMotion.disclosureEasing))
             },
             label = "data-workspace",
             modifier = Modifier
@@ -547,10 +551,9 @@ internal fun WorkspaceSegment(
     modifier: Modifier = Modifier
 ) {
     val haptics = com.nola.ui.components.rememberNolaHaptics()
-    val reduceMotion = rememberReduceMotionEnabled()
     val selectionBackground by animateColorAsState(
         targetValue = if (selected) com.nola.ui.components.NolaColors.segmentSelected else Color.Transparent,
-        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion),
+        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
         label = "workspace-segment-background"
     )
     val contentColor by animateColorAsState(
@@ -559,7 +562,7 @@ internal fun WorkspaceSegment(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion),
+        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
         label = "workspace-segment-content"
     )
     Surface(
@@ -615,6 +618,7 @@ private fun DataSourcesScreen(
         onValidateAndSave = viewModel::validateAndSave,
         onDelete = viewModel::delete,
         onSetEnabled = viewModel::setEnabled,
+        onIndex = viewModel::indexSource,
         onClearError = viewModel::clearOperationError
     )
 }
@@ -627,12 +631,14 @@ internal fun DataSourcesContent(
     onValidateAndSave: (CustomDataSourceConfig, (Boolean) -> Unit) -> Unit = { _, completion -> completion(false) },
     onDelete: (String) -> Unit = {},
     onSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onIndex: (String, (Boolean) -> Unit) -> Unit = { _, completion -> completion(false) },
     onClearError: () -> Unit = {},
     showHeaderTitle: Boolean = true,
 ) {
     var editingSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var showValidationSuccess by rememberSaveable { mutableStateOf(false) }
+    var showIndexSuccess by rememberSaveable { mutableStateOf(false) }
     val editingSource = editingSourceId?.let { id -> state.customSources.firstOrNull { it.id == id } }
     val healthState = remember(state.health, state.isRefreshing) { healthVisualState(state) }
     val readyCount = listOf(
@@ -755,10 +761,13 @@ internal fun DataSourcesContent(
             }
         }
 
-        if (showValidationSuccess) {
+        if (showValidationSuccess || showIndexSuccess) {
             item {
                 Surface(
-                    onClick = { showValidationSuccess = false },
+                    onClick = {
+                        showValidationSuccess = false
+                        showIndexSuccess = false
+                    },
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                     border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
@@ -775,7 +784,10 @@ internal fun DataSourcesContent(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            stringResource(R.string.data_sources_validation_success),
+                            stringResource(
+                                if (showIndexSuccess) R.string.data_sources_success_indexed
+                                else R.string.data_sources_validation_success
+                            ),
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
@@ -812,13 +824,20 @@ internal fun DataSourcesContent(
                         CustomDataSourceCard(
                             source = source,
                             validating = state.validatingSourceId == source.id,
+                            indexing = state.indexingSourceId == source.id,
                             busy = source.id in state.busySourceIds,
                             onOpen = {
                                 onClearError()
                                 editingSourceId = source.id
                                 showEditor = true
                             },
-                            onEnabledChange = { onSetEnabled(source.id, it) }
+                            onEnabledChange = { onSetEnabled(source.id, it) },
+                            onIndex = {
+                                showIndexSuccess = false
+                                onIndex(source.id) { success ->
+                                    if (success) showIndexSuccess = true
+                                }
+                            }
                         )
                     }
                 }
@@ -970,11 +989,10 @@ private fun EmptyCustomSourcesCard(onAdd: () -> Unit) {
 @Composable
 private fun DataSourcePolicyGuide() {
     var isExpanded by rememberSaveable { mutableStateOf(false) }
-    val reduceMotion = rememberReduceMotionEnabled()
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
         animationSpec = tween(
-            durationMillis = if (reduceMotion) 0 else NolaMotion.disclosure,
+            durationMillis = NolaMotion.disclosure,
             easing = NolaMotion.disclosureEasing,
         ),
         label = "data-policy-disclosure-chevron",
@@ -1021,8 +1039,8 @@ private fun DataSourcePolicyGuide() {
             }
             AnimatedVisibility(
                 visible = isExpanded,
-                enter = nolaDisclosureEnter(reduceMotion),
-                exit = nolaDisclosureExit(reduceMotion),
+                enter = nolaDisclosureEnter(),
+                exit = nolaDisclosureExit(),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PolicyGuideRow(
@@ -1100,12 +1118,14 @@ private fun PolicyGuideRow(
 private fun CustomDataSourceCard(
     source: CustomDataSourceConfig,
     validating: Boolean,
+    indexing: Boolean = false,
     busy: Boolean,
     onOpen: () -> Unit,
-    onEnabledChange: (Boolean) -> Unit
+    onEnabledChange: (Boolean) -> Unit,
+    onIndex: () -> Unit = {}
 ) {
     val state = when {
-        validating || busy -> SourceVisualState.Updating
+        validating || indexing || busy -> SourceVisualState.Updating
         !source.enabled -> SourceVisualState.Disabled
         source.isUsable -> SourceVisualState.Ready
         source.lastError != null -> SourceVisualState.Error
@@ -1122,7 +1142,12 @@ private fun CustomDataSourceCard(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(shape = RoundedCornerShape(13.dp), color = sourceTint(state).copy(alpha = 0.10f)) {
-                    Icon(Icons.Filled.Link, null, Modifier.padding(10.dp), tint = sourceTint(state))
+                    Icon(
+                        imageVector = if (source.kind == UnifiedDataSourceKind.Imap) Icons.Filled.Mail else Icons.Filled.Link,
+                        contentDescription = null,
+                        modifier = Modifier.padding(10.dp),
+                        tint = sourceTint(state)
+                    )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1157,6 +1182,7 @@ private fun CustomDataSourceCard(
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 SourceStatusBadge(state)
+                SourceMetadataPill(dataSourceKindDisplayLabel(source.kind))
                 SourceMetadataPill(policyLabel(source.accessPolicy))
                 SourceMetadataPill(
                     text = if (source.allowCloudContext) stringResource(R.string.data_sources_cloud_allowed) else stringResource(R.string.data_sources_cloud_local_only),
@@ -1174,6 +1200,26 @@ private fun CustomDataSourceCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onIndex,
+                    enabled = !validating && !indexing && !busy,
+                    modifier = Modifier.testTag("data.sources.index.${source.id}")
+                ) {
+                    if (indexing) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.data_sources_status_indexing))
+                    } else {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(5.dp))
+                        Text(stringResource(R.string.data_sources_action_index))
+                    }
+                }
             }
         }
     }
@@ -1283,6 +1329,21 @@ private fun DataSourceUsageRow(record: DataSourceUsageRecord) {
     }
 }
 
+private data class ImapProviderPreset(
+    val id: String,
+    val label: String,
+    val server: String,
+    val mailbox: String = "INBOX",
+)
+
+private val IMAP_PROVIDER_PRESETS = listOf(
+    ImapProviderPreset(id = "gmail", label = "Gmail", server = "imap.gmail.com:993"),
+    ImapProviderPreset(id = "outlook", label = "Outlook", server = "outlook.office365.com:993"),
+    ImapProviderPreset(id = "icloud", label = "iCloud", server = "imap.mail.me.com:993"),
+    ImapProviderPreset(id = "qq", label = "QQ", server = "imap.qq.com:993"),
+    ImapProviderPreset(id = "163", label = "163", server = "imap.163.com:993"),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DataSourceEditorDialog(
@@ -1295,15 +1356,26 @@ private fun DataSourceEditorDialog(
     onTestAndSave: (CustomDataSourceConfig) -> Unit
 ) {
     var name by rememberSaveable(source?.id) { mutableStateOf(source?.name.orEmpty()) }
+    var kind by rememberSaveable(source?.id) { mutableStateOf(source?.kind ?: UnifiedDataSourceKind.Url) }
     var location by rememberSaveable(source?.id) { mutableStateOf(source?.location.orEmpty()) }
+    var imapUsername by rememberSaveable(source?.id) { mutableStateOf(source?.imapUsername.orEmpty()) }
+    var imapMailbox by rememberSaveable(source?.id) { mutableStateOf(source?.imapMailbox?.ifBlank { "INBOX" } ?: "INBOX") }
+    var imapAppPassword by rememberSaveable(source?.id) { mutableStateOf("") }
     var policy by rememberSaveable(source?.id) { mutableStateOf(source?.accessPolicy ?: DataSourceAccessPolicy.ConversationOptIn) }
     var allowCloud by rememberSaveable(source?.id) { mutableStateOf(source?.allowCloudContext ?: false) }
     var maxAge by rememberSaveable(source?.id) { mutableStateOf((source?.maximumAgeMinutes ?: 60).toString()) }
     var showDeleteConfirmation by rememberSaveable(source?.id) { mutableStateOf(false) }
     var showDiscardConfirmation by rememberSaveable(source?.id) { mutableStateOf(false) }
-    val valid = name.isNotBlank() && location.isNotBlank() && (maxAge.toIntOrNull() ?: 0) > 0
+    val imapValid = kind != UnifiedDataSourceKind.Imap || (
+        imapUsername.isNotBlank() && (source != null || imapAppPassword.isNotBlank())
+    )
+    val valid = name.isNotBlank() && location.isNotBlank() && (maxAge.toIntOrNull() ?: 0) > 0 && imapValid
     val isDirty = name != source?.name.orEmpty()
+        || kind != (source?.kind ?: UnifiedDataSourceKind.Url)
         || location != source?.location.orEmpty()
+        || imapUsername != source?.imapUsername.orEmpty()
+        || imapMailbox != (source?.imapMailbox?.ifBlank { "INBOX" } ?: "INBOX")
+        || imapAppPassword.isNotEmpty()
         || policy != (source?.accessPolicy ?: DataSourceAccessPolicy.ConversationOptIn)
         || allowCloud != (source?.allowCloudContext ?: false)
         || maxAge != (source?.maximumAgeMinutes ?: 60).toString()
@@ -1420,6 +1492,86 @@ private fun DataSourceEditorDialog(
                     )
                 }
                 item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            stringResource(R.string.data_sources_editor_kind),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                UnifiedDataSourceKind.Url,
+                                UnifiedDataSourceKind.Rss,
+                                UnifiedDataSourceKind.Sqlite,
+                                UnifiedDataSourceKind.Git,
+                                UnifiedDataSourceKind.Imap,
+                            ).forEach { candidate ->
+                                val selected = kind == candidate
+                                FilterChip(
+                                    selected = selected,
+                                    enabled = !validating,
+                                    onClick = {
+                                        kind = candidate
+                                        if (errorMessage != null) onClearError()
+                                    },
+                                    shape = CircleShape,
+                                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                    border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !validating, selected = selected),
+                                    label = { Text(dataSourceKindDisplayLabel(candidate)) },
+                                    modifier = Modifier.testTag("data.sources.editor.kind.${candidate.name}")
+                                )
+                            }
+                        }
+                    }
+                }
+                if (kind == UnifiedDataSourceKind.Imap) {
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.data_sources_imap_presets_label),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                IMAP_PROVIDER_PRESETS.forEach { preset ->
+                                    val selected = location.trim().equals(preset.server, ignoreCase = true)
+                                    FilterChip(
+                                        selected = selected,
+                                        enabled = !validating,
+                                        onClick = {
+                                            if (name.isBlank()) {
+                                                name = preset.label
+                                            }
+                                            location = preset.server
+                                            imapMailbox = preset.mailbox
+                                            if (errorMessage != null) onClearError()
+                                        },
+                                        shape = CircleShape,
+                                        colors = com.nola.ui.components.nolaChoiceChipColors(),
+                                        border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !validating, selected = selected),
+                                        label = { Text(preset.label) },
+                                        modifier = Modifier.testTag("data.sources.editor.imap.preset.${preset.id}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
                     OutlinedTextField(
                         value = location,
                         onValueChange = {
@@ -1427,11 +1579,109 @@ private fun DataSourceEditorDialog(
                             if (errorMessage != null) onClearError()
                         },
                         modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.location"),
-                        label = { Text(stringResource(R.string.data_sources_editor_location)) },
-                        supportingText = { Text(stringResource(R.string.data_sources_editor_location_hint)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (kind == UnifiedDataSourceKind.Imap) R.string.data_sources_imap_server_label
+                                    else R.string.data_sources_editor_location
+                                )
+                            )
+                        },
+                        placeholder = { Text(dataSourceLocationPlaceholder(kind)) },
+                        supportingText = { Text(dataSourceLocationHint(kind)) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (kind == UnifiedDataSourceKind.Url || kind == UnifiedDataSourceKind.Rss) {
+                                KeyboardType.Uri
+                            } else {
+                                KeyboardType.Text
+                            }
+                        ),
                         singleLine = true
                     )
+                }
+                if (kind == UnifiedDataSourceKind.Imap) {
+                    item {
+                        OutlinedTextField(
+                            value = imapUsername,
+                            onValueChange = {
+                                imapUsername = it
+                                if (errorMessage != null) onClearError()
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.email"),
+                            label = { Text(stringResource(R.string.data_sources_imap_email_label)) },
+                            placeholder = { Text("you@gmail.com") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            singleLine = true
+                        )
+                    }
+                    item {
+                        OutlinedTextField(
+                            value = imapMailbox,
+                            onValueChange = {
+                                imapMailbox = it
+                                if (errorMessage != null) onClearError()
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.mailbox"),
+                            label = { Text(stringResource(R.string.data_sources_imap_mailbox_label)) },
+                            placeholder = { Text("INBOX") },
+                            singleLine = true
+                        )
+                    }
+                    item {
+                        OutlinedTextField(
+                            value = imapAppPassword,
+                            onValueChange = {
+                                imapAppPassword = it
+                                if (errorMessage != null) onClearError()
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.password"),
+                            label = { Text(stringResource(R.string.data_sources_imap_password_label)) },
+                            placeholder = { Text(stringResource(R.string.data_sources_imap_password_placeholder)) },
+                            supportingText = { Text(stringResource(R.string.data_sources_imap_password_hint)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            singleLine = true
+                        )
+                    }
+                    item {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("data.sources.editor.imap.security_banner"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(top = 2.dp).size(19.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.data_sources_imap_security_title),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.data_sources_imap_security_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 item {
                     Text(stringResource(R.string.data_sources_editor_policy), style = MaterialTheme.typography.labelLarge)
@@ -1576,7 +1826,10 @@ private fun DataSourceEditorDialog(
                             (source ?: CustomDataSourceConfig(name = name, location = location)).copy(
                                 name = name,
                                 location = location,
-                                kind = UnifiedDataSourceKind.Url,
+                                kind = kind,
+                                imapUsername = imapUsername.trim(),
+                                imapMailbox = imapMailbox.trim().ifBlank { "INBOX" },
+                                imapAppPassword = imapAppPassword,
                                 accessPolicy = policy,
                                 allowCloudContext = allowCloud,
                                 maximumAgeMinutes = maxAge.toIntOrNull()?.coerceIn(
@@ -1602,6 +1855,38 @@ private fun DataSourceEditorDialog(
             }
         }
     }
+}
+
+@Composable
+private fun dataSourceKindDisplayLabel(kind: UnifiedDataSourceKind): String = when (kind) {
+    UnifiedDataSourceKind.Url, UnifiedDataSourceKind.Api -> "HTTP / HTTPS"
+    UnifiedDataSourceKind.Rss -> stringResource(R.string.data_sources_kind_rss)
+    UnifiedDataSourceKind.Sqlite -> stringResource(R.string.data_sources_kind_sqlite)
+    UnifiedDataSourceKind.Git -> stringResource(R.string.data_sources_kind_git)
+    UnifiedDataSourceKind.Imap -> stringResource(R.string.data_sources_kind_imap)
+    UnifiedDataSourceKind.File, UnifiedDataSourceKind.Folder -> stringResource(R.string.data_sources_kind_file)
+    UnifiedDataSourceKind.Health -> stringResource(R.string.data_sources_kind_health)
+    UnifiedDataSourceKind.Mcp -> stringResource(R.string.data_sources_kind_mcp)
+    UnifiedDataSourceKind.UploadedDocument -> stringResource(R.string.data_sources_kind_document)
+    UnifiedDataSourceKind.WebHost -> stringResource(R.string.data_sources_kind_host)
+    else -> stringResource(R.string.data_sources_kind_external)
+}
+
+private fun dataSourceLocationPlaceholder(kind: UnifiedDataSourceKind): String = when (kind) {
+    UnifiedDataSourceKind.Rss -> "https://example.com/feed.xml"
+    UnifiedDataSourceKind.Sqlite -> "/path/to/database.sqlite"
+    UnifiedDataSourceKind.Git -> "/path/to/repository"
+    UnifiedDataSourceKind.Imap -> "imap.gmail.com:993"
+    else -> "https://example.com/data.json"
+}
+
+@Composable
+private fun dataSourceLocationHint(kind: UnifiedDataSourceKind): String = when (kind) {
+    UnifiedDataSourceKind.Rss -> stringResource(R.string.data_sources_form_rss_hint)
+    UnifiedDataSourceKind.Sqlite -> stringResource(R.string.data_sources_form_sqlite_hint)
+    UnifiedDataSourceKind.Git -> stringResource(R.string.data_sources_form_git_hint)
+    UnifiedDataSourceKind.Imap -> stringResource(R.string.data_sources_form_imap_hint)
+    else -> stringResource(R.string.data_sources_editor_location_hint)
 }
 
 @Composable

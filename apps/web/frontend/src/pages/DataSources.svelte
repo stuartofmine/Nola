@@ -10,7 +10,7 @@
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
     import { conversationHref } from '../lib/conversations';
-    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, mobileInformationTabs } from '../lib/dataSources';
+    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
     import type { DataSource, SourceUsage } from '../lib/dataSources';
     import RefreshButton from '../components/RefreshButton.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
@@ -143,9 +143,35 @@
     function policyKey(policy: string, hint = false) { return `data_sources.policy.${policyKeys[policy]}${hint ? '_hint' : ''}`; }
     function sourceKindLabel(kind: string) {
         if (kind === 'http') return 'HTTP / HTTPS';
+        if (kind === 'rss') return t($locale, 'data_sources.kind.rss');
+        if (kind === 'sqlite') return t($locale, 'data_sources.kind.sqlite');
+        if (kind === 'git') return t($locale, 'data_sources.kind.git');
+        if (kind === 'imap') return t($locale, 'data_sources.kind.imap');
         if (kind === 'localFile') return t($locale, 'data_sources.kind.local');
         if (kind === 'localFolder' || kind === 'directory') return t($locale, 'data_sources.kind.folder');
         return kind;
+    }
+    function locationPlaceholder(kind: string) {
+        if (kind === 'http') return 'https://example.com/data.json';
+        if (kind === 'rss') return 'https://example.com/feed.xml';
+        if (kind === 'sqlite') return '~/data/app.sqlite';
+        if (kind === 'git') return '~/projects/my-repo';
+        if (kind === 'imap') return 'imap.gmail.com:993';
+        if (kind === 'localFolder' || kind === 'directory') return '~/Documents/notes';
+        return '~/Documents/notes.json';
+    }
+    function locationHintKey(kind: string) {
+        if (kind === 'http') return 'data_sources.form.http_hint';
+        if (kind === 'rss') return 'data_sources.form.rss_hint';
+        if (kind === 'sqlite') return 'data_sources.form.sqlite_hint';
+        if (kind === 'git') return 'data_sources.form.git_hint';
+        if (kind === 'imap') return 'data_sources.form.imap_hint';
+        return 'data_sources.form.local_hint';
+    }
+    function applyImapPreset(preset: typeof imapProviderPresets[number]) {
+        if (!draft.name.trim()) draft.name = preset.label;
+        draft.location = preset.host;
+        draft.imapMailbox = preset.mailbox;
     }
     async function loadSources() {
         if (disposed) return;
@@ -200,9 +226,9 @@
         }
         closeNow();
     }
-    async function mutate(kind: 'save' | 'test' | 'delete', source?: DataSource) {
+    async function mutate(kind: 'save' | 'test' | 'index' | 'delete', source?: DataSource) {
         if (busy || disposed) return;
-        const id = kind === 'test' ? source?.id : editorId;
+        const id = kind === 'test' || kind === 'index' ? source?.id : editorId;
         if (!id) return;
         let payload;
         if (kind === 'save') {
@@ -217,7 +243,8 @@
         cancelReads(); operation = kind; formError = undefined; notice = '';
         try {
             const path = `/api/data-sources/${encodeURIComponent(id)}`;
-            const response = await api(kind === 'save' && !existing ? '/api/data-sources' : path + (kind === 'test' ? '/test' : ''), {
+            const suffix = kind === 'test' ? '/test' : kind === 'index' ? '/index' : '';
+            const response = await api(kind === 'save' && !existing ? '/api/data-sources' : path + suffix, {
                 method: kind === 'delete' ? 'DELETE' : kind === 'save' && existing ? 'PATCH' : 'POST',
                 ...(payload ? { body: JSON.stringify(payload) } : {}),
             });
@@ -225,8 +252,10 @@
             if (kind === 'delete') {
                 deletionReceipt(response, id); sources = sources.filter(item => item.id !== id);
                 notice = 'data_sources.success.deleted';
+            } else if (kind === 'index') {
+                notice = 'data_sources.success.indexed';
             } else { sources = replaceSource(sources, sourceReceipt(response, id)); notice = 'data_sources.success.saved'; }
-            if (kind !== 'test') closeNow();
+            if (kind !== 'test' && kind !== 'index') closeNow();
         } catch (cause) {
             if (!disposed) { formError = cause; notice = 'data_sources.error.mutation'; }
         } finally {
@@ -269,13 +298,14 @@
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if sourcesLoading && !sourcesLoaded}<p role="status">{t($locale, 'data_sources.status.loading')}</p>{/if}
         {#if operation === 'test'}<p role="status">{t($locale, 'data_sources.status.testing')}</p>{/if}
+        {#if operation === 'index'}<p role="status">{t($locale, 'data_sources.status.indexing')}</p>{/if}
         {#if sourcesLoaded}
             {#each sources as source (source.id)}
                 <article class="source">
                     <div class="row between"><div><h2>{source.name}</h2><p class="muted location">{source.location}</p></div><span>{t($locale, `data_sources.state.${sourceState(source)}`)}</span></div>
                     <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind)}</p>
                     {#if source.validationContract}<p class="muted">{source.validationContract.recordCount} {t($locale, 'data_sources.contract.records')} · {resultTime(source.validationContract.validatedAt, $locale)}</p>{/if}
-                    <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button></div>
+                    <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button><button type="button" disabled={busy} onclick={() => mutate('index', source)}>{t($locale, 'data_sources.action.index')}</button></div>
                 </article>
             {:else}<h2>{t($locale, 'data_sources.empty.title')}</h2><p class="muted">{t($locale, 'data_sources.empty.body')}</p>{/each}
         {/if}
@@ -296,9 +326,31 @@
         {#if operation}<p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>{/if}
         <fieldset disabled={busy}>
             <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
-            <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
-            <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={draft.kind === 'http' ? 'https://example.com/data.json' : draft.kind === 'localFolder' || draft.kind === 'directory' ? '~/Documents/notes' : '~/Documents/notes.json'} /></label>
-            <p class="muted">{t($locale, draft.kind === 'http' ? 'data_sources.form.http_hint' : 'data_sources.form.local_hint')}</p>
+            <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
+            {#if draft.kind === 'imap'}
+                <div class="imap-presets">
+                    <span class="imap-presets-label">{t($locale, 'data_sources.form.imap_presets')}</span>
+                    <div class="imap-preset-pills">
+                        {#each imapProviderPresets as preset}
+                            <button type="button" class="imap-preset-pill" class:active={draft.location.trim().toLowerCase() === preset.host} onclick={() => applyImapPreset(preset)}>{preset.label}</button>
+                        {/each}
+                    </div>
+                </div>
+            {/if}
+            <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={locationPlaceholder(draft.kind)} /></label>
+            {#if draft.kind === 'imap'}
+                <div class="fields">
+                    <label>{t($locale, 'data_sources.form.imap_username')}<input type="email" bind:value={draft.imapUsername} required autocomplete="off" placeholder="you@gmail.com" /></label>
+                    <label>{t($locale, 'data_sources.form.imap_mailbox')}<input bind:value={draft.imapMailbox} autocomplete="off" placeholder="INBOX" /></label>
+                </div>
+                <label>{t($locale, 'data_sources.form.imap_password')}<input type="password" bind:value={draft.imapPassword} autocomplete="new-password" placeholder={existing?.metadata?.hasSecret ? t($locale, 'data_sources.form.imap_password_saved') : 'xxxx xxxx xxxx xxxx'} required={!existing?.metadata?.hasSecret} /></label>
+                <div class="imap-security-note" role="note">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></svg>
+                    <p>{t($locale, 'data_sources.form.imap_hint')}</p>
+                </div>
+            {:else}
+                <p class="muted">{t($locale, locationHintKey(draft.kind))}</p>
+            {/if}
             <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
             {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="muted">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
         </fieldset>
@@ -318,6 +370,14 @@
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
     dialog { max-width: 760px; } p { margin: 0; } .source h2 { font-size: 16px; }
+    .imap-presets { display: grid; gap: 8px; }
+    .imap-presets-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
+    .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+    .imap-preset-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
+    .imap-preset-pill.active { background: var(--accent-subtle); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--hairline); background: var(--panel); color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .imap-security-note svg { flex: none; margin-top: 2px; color: var(--success); }
     .information-back { padding: 4px 16px 0; }
     .information-back button { display: flex; gap: 8px; align-items: center; min-height: 44px; padding: 4px; background: transparent; border: 0; }
     .information-navigation { display: grid; gap: 0; overflow: visible; border-top: 1px solid var(--border); }

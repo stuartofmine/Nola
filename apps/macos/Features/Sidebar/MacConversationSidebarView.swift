@@ -16,7 +16,6 @@ struct MacConversationSidebar: View {
     var onOpenSettings: (() -> Void)? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSearchHovering = false
     @FocusState private var isSearchFocused: Bool
     @State private var deletionTarget: MacConversation?
@@ -132,8 +131,8 @@ struct MacConversationSidebar: View {
                 }
                 .contentShape(Capsule(style: .continuous))
                 .onHover { isSearchHovering = $0 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSearchHovering)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSearchFocused)
+                .animation(.easeOut(duration: 0.16), value: isSearchHovering)
+                .animation(.easeOut(duration: 0.16), value: isSearchFocused)
 
 
             }

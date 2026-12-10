@@ -18,9 +18,11 @@ chrono = { workspace = true }
 hex = { workspace = true }
 ignore = { workspace = true }
 libc = { workspace = true }
+native-tls = "0.2"
 regex = { workspace = true }
 reqwest = { workspace = true }
 ring = { workspace = true }
+rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

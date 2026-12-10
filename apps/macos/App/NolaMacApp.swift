@@ -928,7 +928,6 @@ struct MacSettingsView: View {
     @AppStorage(MacDebugLoggingConfiguration.enabledKey) private var debugLoggingEnabled = false
     @AppStorage(MacDebugLoggingConfiguration.levelKey) private var debugLoggingLevel = "debug"
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
@@ -955,7 +954,7 @@ struct MacSettingsView: View {
                     MacPermissionsAndDataSettingsView()
                         .id(selectedCategory.navigationCategory)
                         .transition(.opacity)
-                        .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: selectedCategory)
+                        .animation(MacDesignTokens.Motion.reveal, value: selectedCategory)
                         .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
                         .frame(maxWidth: .infinity, alignment: .top)
                 } else {
@@ -964,7 +963,7 @@ struct MacSettingsView: View {
                     }
                     .id(selectedCategory)
                     .transition(.opacity)
-                    .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: selectedCategory)
+                    .animation(MacDesignTokens.Motion.reveal, value: selectedCategory)
                     .formStyle(.grouped)
                     .scrollContentBackground(.hidden)
                     .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
@@ -980,7 +979,7 @@ struct MacSettingsView: View {
             minHeight: 540,
             idealHeight: 620
         )
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: settingsError)
+        .animation(.easeOut(duration: 0.18), value: settingsError)
         .onAppear { selectedCategory = selectedCategory.navigationCategory }
         .onChange(of: initialCategory, initial: true) { _, category in
             if let category, let destination = MacSettingsCategory(rawValue: category) {
@@ -1121,7 +1120,7 @@ struct MacSettingsView: View {
                     }
                     .scrollIndicators(.hidden)
                     .onChange(of: selectedCategory) { _, category in
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.responsive) {
+                        withAnimation(MacDesignTokens.Motion.responsive) {
                             reader.scrollTo(category.id, anchor: .center)
                         }
                     }
@@ -1155,7 +1154,7 @@ struct MacSettingsView: View {
                     category: category,
                     isSelected: selectedCategory == category
                 ) {
-                    withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.responsive) {
+                    withAnimation(MacDesignTokens.Motion.responsive) {
                         selectedCategory = category
                     }
                 }
@@ -1281,7 +1280,7 @@ struct MacSettingsView: View {
             ZStack {
                 Circle()
                     .fill(hostStatusColor.opacity(0.12))
-                if checkingHost && !reduceMotion {
+                if checkingHost {
                     ProgressView()
                         .controlSize(.small)
                 } else {
@@ -1401,7 +1400,7 @@ struct MacSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(managedServerStatusTitle)
                         .font(.callout.weight(.semibold))
-                        .contentTransition(reduceMotion ? .identity : .opacity)
+                        .contentTransition(.opacity)
                     switch managedServer.state {
                     case .ready(let info):
                         HStack(spacing: 6) {
@@ -1450,7 +1449,7 @@ struct MacSettingsView: View {
                             .task(id: serverCopyRevision) {
                                 guard serverCopyFeedback != nil else { return }
                                 do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
-                                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) { serverCopyFeedback = nil }
+                                withAnimation(MacDesignTokens.Motion.reveal) { serverCopyFeedback = nil }
                             }
                             .onDisappear { serverCopyFeedback = nil }
                     case .failed(let message):
@@ -1477,7 +1476,7 @@ struct MacSettingsView: View {
                 }
                 Spacer(minLength: 8)
             }
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.reveal, value: managedServer.state)
+            .animation(MacDesignTokens.Motion.reveal, value: managedServer.state)
             if managedServerPermissionModeIsEditable {
                 Picker(macSettingsText("mac.settings.server.permission_mode", "Server permission mode"),
                        selection: $managedServerPermissionProfile) {
@@ -1879,7 +1878,7 @@ struct MacSettingsView: View {
         connectionPasteboard.clearContents()
         guard connectionPasteboard.setString(value, forType: .string) else { return }
         serverCopyRevision &+= 1
-        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) { serverCopyFeedback = feedback }
+        withAnimation(MacDesignTokens.Motion.reveal) { serverCopyFeedback = feedback }
     }
 
     private var managedServerPermissionMode: MacPermissionMode? {
@@ -2831,7 +2830,7 @@ struct MacSettingsView: View {
                 activeWorkspaceIsScratch = false
                 activeSharedRootDirs = []
                 workspaceSwitchFeedback = nil
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
+                withAnimation(MacDesignTokens.Motion.reveal) {
                     hostConnectionState = .notConfigured
                 }
             }
@@ -3002,7 +3001,7 @@ struct MacSettingsView: View {
             activeSharedRootDirs = report.sharedRootDirs
             activeRecentWorkspaces = report.recentWorkspaces
             workspaceSwitchFeedback = nil
-            withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
+            withAnimation(MacDesignTokens.Motion.reveal) {
                 hostConnectionState = .connected(report)
             }
             probeInactiveSavedHosts()
@@ -3041,7 +3040,7 @@ struct MacSettingsView: View {
         activeWorkspaceRoot = nil
         activeWorkspaceIsScratch = false
         activeSharedRootDirs = []
-        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.reveal) {
+        withAnimation(MacDesignTokens.Motion.reveal) {
             hostConnectionState = .notConfigured
         }
     }
@@ -3244,7 +3243,7 @@ struct MacSettingsView: View {
                 }
                 LabeledContent(macSettingsText("mac.settings.agent.default_permission", "Default permission mode")) {
                     Button(macSettingsText("mac.settings.agent.manage_permissions_button", "Manage in Permissions & Data →")) {
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.responsive) {
+                        withAnimation(MacDesignTokens.Motion.responsive) {
                             selectedCategory = .permissions
                         }
                     }
@@ -3597,7 +3596,7 @@ struct MacSettingsView: View {
                         action: openNotificationSystemSettings,
                         dismiss: { self.notificationFeedback = nil }
                     )
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
                 } else {
                     MacInlineNotice(
                         title: macSettingsText("mac.notifications.status.disabled", "Notifications disabled"),
@@ -3605,7 +3604,7 @@ struct MacSettingsView: View {
                         kind: .warning,
                         dismiss: { self.notificationFeedback = nil }
                     )
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
                 }
             }
             Toggle(isOn: $notificationsEnabled) {
@@ -3720,7 +3719,7 @@ struct MacSettingsView: View {
                 .stroke(notificationAuthorizationTint.opacity(0.14), lineWidth: 0.5)
         }
         .animation(
-            reduceMotion ? nil : MacDesignTokens.Motion.responsive,
+            MacDesignTokens.Motion.responsive,
             value: notificationAuthorizationStatus.rawValue
         )
     }
@@ -3848,7 +3847,6 @@ private struct MacSettingsSidebarRow: View {
     let isSelected: Bool
     let action: () -> Void
     @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -3874,15 +3872,11 @@ private struct MacSettingsSidebarRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            if reduceMotion {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
                 isHovered = hovering
-            } else {
-                withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
-                    isHovered = hovering
-                }
             }
         }
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isSelected)
+        .animation(MacDesignTokens.Motion.responsive, value: isSelected)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -3893,7 +3887,6 @@ private struct MacSettingsDestinationCard: View {
     let tint: Color
     let action: () -> Void
     @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -3924,12 +3917,8 @@ private struct MacSettingsDestinationCard: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            if reduceMotion {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
                 isHovered = hovering
-            } else {
-                withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
-                    isHovered = hovering
-                }
             }
         }
     }

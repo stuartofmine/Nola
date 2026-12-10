@@ -8,7 +8,6 @@ import SwiftUI
 
 struct MacInspectorContextSummaryView: View {
     @Bindable var model: MacWorkspaceModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct RingSegment: Identifiable {
         let id: String
@@ -166,7 +165,7 @@ struct MacInspectorContextSummaryView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
                                 .padding(.leading, 12)
-                                .contentTransition(reduceMotion ? .identity : .numericText())
+                                .contentTransition(.numericText())
                         }
                     }
                 }
@@ -344,7 +343,7 @@ struct MacInspectorContextSummaryView: View {
                     .font(.system(size: 17, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
-                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .contentTransition(.numericText())
                 Text(compactTokenRatioText)
                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                     .monospacedDigit()
@@ -355,7 +354,7 @@ struct MacInspectorContextSummaryView: View {
             .padding(.horizontal, 12)
         }
         .padding(strokeWidth / 2)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: breakdown)
+        .animation(.easeInOut(duration: 0.25), value: breakdown)
     }
 
     private var cacheHitRateCard: some View {
@@ -372,7 +371,7 @@ struct MacInspectorContextSummaryView: View {
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(model.cacheHitRateValue == nil ? .secondary : .primary)
-                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .contentTransition(.numericText())
             }
             if let subtext = cacheTokensSubtext {
                 Text(subtext)

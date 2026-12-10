@@ -85,7 +85,6 @@ struct MacTranscriptView: View {
     @State private var compactionNavigationID: UUID?
     @State private var knownMessageIDs: [UUID]?
     @State private var knownMessageConversationID: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let transcriptWindow = MacTranscriptWindowPolicy.project(
@@ -165,12 +164,12 @@ struct MacTranscriptView: View {
                     ForEach(transcriptWindow.messages) { message in
                         let isEntering = !enteringMessageIDs.isEmpty && enteringMessageIDs.contains(message.id)
                         messageRow(message, transcriptWidth: transcriptWidth, lastMessageID: lastMessageID)
-                            .transition(isEntering && !reduceMotion
+                            .transition(isEntering
                                 ? .opacity
                                 : .identity)
                             .transaction { transaction in
                                 if isEntering {
-                                    transaction.animation = reduceMotion ? nil : .easeOut(duration: 0.19)
+                                    transaction.animation = .easeOut(duration: 0.19)
                                 }
                             }
                     }
@@ -294,12 +293,8 @@ struct MacTranscriptView: View {
                 Task { @MainActor in
                     await Task.yield()
                     guard scrollController.acceptsNavigation(navigationGeneration) else { return }
-                    if reduceMotion {
+                    withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo(targetID, anchor: .center)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            proxy.scrollTo(targetID, anchor: .center)
-                        }
                     }
                 }
             }
@@ -311,7 +306,7 @@ struct MacTranscriptView: View {
             }
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: compactionSourceNotice)
+        .animation(.easeOut(duration: 0.18), value: compactionSourceNotice)
     }
 
     private func messageRow(_ message: MacChatMessage, transcriptWidth: CGFloat, lastMessageID: UUID?) -> some View {
@@ -408,7 +403,6 @@ private struct MacEquatableMessageRow: View, Equatable {
 struct MacTranscriptFollowControl: View {
     let controller: MacTranscriptScrollController
     let bottomClearance: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -426,10 +420,10 @@ struct MacTranscriptFollowControl: View {
                 .padding(.bottom, bottomClearance + 8)
                 .help(String(localized: "Go to Latest Message"))
                 .accessibilityLabel(String(localized: "Go to Latest Message"))
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
+                .transition(.scale(scale: 0.94).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: controller.followsLatest)
+        .animation(.easeOut(duration: 0.16), value: controller.followsLatest)
     }
 }
 

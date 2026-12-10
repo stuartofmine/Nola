@@ -117,7 +117,7 @@
             document.getElementById(`message-${messageId}`);
         if (!target) return;
         target.scrollIntoView({
-            behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            behavior: 'smooth',
             block: 'center',
         });
         target.animate?.(

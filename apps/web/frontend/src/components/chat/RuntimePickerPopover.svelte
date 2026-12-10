@@ -359,7 +359,8 @@
         gap: 5px;
         height: 30px;
         min-height: 30px;
-        max-width: 196px;
+        max-width: 184px;
+        overflow: hidden;
         padding: 0 11px;
         border-radius: 999px;
         border: 1px solid transparent;
@@ -389,9 +390,9 @@
         flex: none;
         animation: runtimePulse 2.4s ease-in-out infinite;
     }
-    .runtime-engine-name { font-weight: 600; color: var(--runtime-tone, #0d9488); white-space: nowrap; }
-    .runtime-sep { color: var(--muted); }
-    .runtime-model-name { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .runtime-engine-name { font-weight: 600; color: var(--runtime-tone, #0d9488); min-width: 0; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .runtime-sep { color: var(--muted); flex: none; }
+    .runtime-model-name { min-width: 0; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .runtime-effort-badge {
         font-size: .7rem;
         padding: 1px 6px;
@@ -496,9 +497,5 @@
     @keyframes runtimePulse {
         0%, 100% { opacity: 1; transform: scale(1); }
         50% { opacity: 0.45; transform: scale(0.82); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .runtime-popover, .runtime-live-dot { animation: none; }
-        .runtime-pill-trigger, .runtime-caret { transition: none; }
     }
 </style>

@@ -88,9 +88,10 @@ internal fun TaskChildDetailSheet(load: suspend (Long?) -> ConversationProjectio
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error); TextButton(onClick = { request++ }) { Text(stringResource(R.string.common_retry)) } }
             if (hasMore && !loading) TextButton(onClick = { request++ }) { Text(stringResource(R.string.chat_task_details_earlier)) }
-            messages.forEachIndexed { index, message -> key(conversationId, message.messageId) {
+            val activeConversationId = conversationId
+            if (activeConversationId != null) messages.forEachIndexed { index, message -> key(activeConversationId, message.messageId) {
                 var activityChoices by remember { mutableStateOf(CanonicalActivityDisclosureChoices()) }
-                CanonicalPartReaderBoundary(checkNotNull(conversationId), message.messageId, message.parts) { onReadText ->
+                CanonicalPartReaderBoundary(activeConversationId, message.messageId, message.parts) { onReadText ->
                 NolaCardCompact(Modifier.testTag("chat.task.detail.message.${message.messageId}")) {
                     val roleLabel = when (message.role) {
                         ConversationProjectionV1.Role.User -> stringResource(R.string.chat_role_user)

@@ -181,15 +181,9 @@ private fun MarkdownTextSegments(
     streamInProgress: Boolean,
 ) {
     val segments = remember(text) { streamingMarkdownProjection(text, complete = true).committedBlocks }
-    val hasScrollableContent = segments.any {
-        val source = it.markdown.trimStart()
-        source.startsWith("```") || source.startsWith("~~~") ||
-            hasEstablishedMarkdownTable(source.lines())
-    }
-    if (!hasScrollableContent) {
-        RichMarkdownRenderer(text, modifier.clearAndSetSemantics { this.text = AnnotatedString(text) }, revealAppendedText, streamInProgress)
-        return
-    }
+    // Always keep the same Column + key(segment.id) tree regardless of whether a
+    // code block or table has appeared yet, so earlier prose blocks never unmount
+    // and lose their measured height mid-stream.
     Column(modifier.fillMaxWidth()) {
         segments.forEach { segment ->
             key(segment.id) {
@@ -1173,11 +1167,11 @@ private class MeasuredMarkdownTextView(
     private inner class WaterInk(val ink: Ink) : android.text.style.CharacterStyle() {
         override fun updateDrawState(paint: android.text.TextPaint) {
             val remaining = remaining(ink, android.os.SystemClock.uptimeMillis())
-            val density = resources.displayMetrics.density
-            paint.alpha = (paint.alpha * (1f - .92f * remaining)).toInt()
-            // Positive baselineShift starts below the final baseline. CharacterStyle
-            // changes drawing only, so existing text never reflows with the wave.
-            paint.baselineShift += (3f * density * remaining).toInt()
+            // Opacity-only reveal: glyphs start at their exact final (x, y) position
+            // with zero baselineShift so streaming text never jumps or relayouts.
+            val alphaScale = WaterSurfaceReveal.initialAlpha +
+                (1f - WaterSurfaceReveal.initialAlpha) * (1f - remaining)
+            paint.alpha = (paint.alpha * alphaScale).toInt().coerceIn(0, 255)
         }
     }
     override fun onDetachedFromWindow() {
@@ -1633,8 +1627,6 @@ fun SmoothStreamingMarkdownRenderer(
     isStreaming: Boolean = true,
     revealOnFirstComposition: Boolean = false,
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
-
     var hasStreamed by remember { mutableStateOf(isStreaming || revealOnFirstComposition) }
     LaunchedEffect(isStreaming) { if (isStreaming) hasStreamed = true }
     val presentationInProgress = isStreaming
@@ -1662,7 +1654,7 @@ fun SmoothStreamingMarkdownRenderer(
                     // Final Markdown normalization may turn the mutable tail into a
                     // committed block. Never replay its entrance animation after the
                     // user has already watched that text arrive.
-                    reduceMotion = reduceMotion || !hasStreamed,
+                    revealAppendedText = hasStreamed,
                     streamInProgress = presentationInProgress,
                     enableMermaid = block.committed && !presentationInProgress,
                 )
@@ -1674,13 +1666,13 @@ fun SmoothStreamingMarkdownRenderer(
 @Composable
 private fun StreamingMarkdownBlockRenderer(
     markdown: String,
-    reduceMotion: Boolean,
+    revealAppendedText: Boolean,
     streamInProgress: Boolean,
     enableMermaid: Boolean,
 ) {
     // Native ink adapter only: accepted text and layout are never paced by animation.
     MarkdownRenderer(text = markdown, modifier = Modifier.fillMaxWidth(), enableMermaid = enableMermaid,
-        revealAppendedText = !reduceMotion, streamInProgress = streamInProgress)
+        revealAppendedText = revealAppendedText, streamInProgress = streamInProgress)
 
 }
 
@@ -2053,7 +2045,6 @@ fun MarkdownParagraph(block: MarkdownBlock.Paragraph) {
 fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     val clipboard = LocalClipboardManager.current
     val haptics = rememberNolaHaptics()
-    val reduceMotion = rememberReduceMotionEnabled()
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -2092,8 +2083,8 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                     AnimatedContent(
                         targetState = copied,
                         transitionSpec = {
-                            fadeIn(nolaTween(NolaMotion.fast, reduceMotion)) togetherWith
-                                fadeOut(nolaTween(NolaMotion.fast, reduceMotion))
+                            fadeIn(nolaTween(NolaMotion.fast)) togetherWith
+                                fadeOut(nolaTween(NolaMotion.fast))
                         },
                         label = "code-block-copy-icon",
                     ) { isCopied ->
@@ -2196,9 +2187,18 @@ fun MarkdownHR() {
 @Composable
 private fun MarkdownTableCell(text: String, width: Int, header: Boolean) {
     val normalized = remember(text) { normalizeHtmlLineBreaks(text) }
-    val modifier = Modifier.width(width.dp).padding(horizontal = 8.dp)
-    val style = if (header) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-        else MaterialTheme.typography.bodySmall
+    val modifier = Modifier.width(width.dp).padding(horizontal = 12.dp)
+    val style = if (header) {
+        MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        MaterialTheme.typography.bodySmall.copy(
+            fontFeatureSettings = "tnum",
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
     // Ordinary labels and numeric columns need neither a native TextView nor a Markdown parser.
     if (normalized.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !normalized.contains("://")) {
         Text(normalized, modifier = modifier, style = style)
@@ -2212,18 +2212,21 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
     val scrollState = rememberScrollState()
     val widths = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
     val tableWidth = widths.sum().dp
+    val shape = RoundedCornerShape(14.dp)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape)
             .horizontalScroll(scrollState)
     ) {
         // Header
         Row(
             modifier = Modifier
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                .padding(vertical = 8.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                .padding(vertical = 10.dp)
         ) {
             widths.forEachIndexed { col, w ->
                 MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true)
@@ -2232,17 +2235,13 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
         androidx.compose.material3.HorizontalDivider(
             modifier = Modifier.width(tableWidth),
             thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
         )
         // Rows
         block.rows.forEachIndexed { i, row ->
             Row(
                 modifier = Modifier
-                    .background(
-                        if (i % 2 == 0) Color.Transparent
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-                    )
-                    .padding(vertical = 6.dp)
+                    .padding(vertical = 9.dp)
             ) {
                 widths.forEachIndexed { col, w ->
                     MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false)
@@ -2252,7 +2251,7 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
                 androidx.compose.material3.HorizontalDivider(
                     modifier = Modifier.width(tableWidth),
                     thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                 )
             }
         }

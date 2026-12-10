@@ -50,17 +50,127 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
-    enum Frequency: String, CaseIterable, Codable, Identifiable, Sendable {
-        case hourly
-        case daily
-        case weekly
+    enum Format: String, CaseIterable, Codable, Identifiable, Sendable {
+        case agent
+        case dataSource = "data_source"
+        case webhook
+        case html
+        case search
+        case rss
+        case json
+        case icalendar
+        case file
+        case folder
+        case script
+        case reminder
+        case prompt
+        case conversation
+        case assistant
+        case custom
 
         var id: String { rawValue }
+
+        static var editableCases: [Format] {
+            [.agent, .dataSource, .webhook]
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            self = Self(rawValue: raw) ?? .custom
+        }
+
         var title: String {
             switch self {
-            case .hourly: return String(localized: "Hourly")
-            case .daily: return String(localized: "Daily")
-            case .weekly: return String(localized: "Weekly")
+            case .agent: return String(localized: "Agent task", table: "AutomationCenter")
+            case .dataSource: return String(localized: "Data source sync", table: "AutomationCenter")
+            case .webhook: return String(localized: "Outbound webhook", table: "AutomationCenter")
+            case .html: return "HTML"
+            case .search: return String(localized: "Web search", table: "AutomationCenter")
+            case .rss: return "RSS / Atom"
+            case .json: return "JSON"
+            case .icalendar: return "iCalendar"
+            case .file: return String(localized: "Local File", table: "AutomationCenter")
+            case .folder: return String(localized: "Local Folder", table: "AutomationCenter")
+            case .script: return String(localized: "Script", table: "AutomationCenter")
+            case .reminder: return String(localized: "Reminder", table: "AutomationCenter")
+            case .prompt: return String(localized: "Prompt", table: "AutomationCenter")
+            case .conversation: return String(localized: "Conversation", table: "AutomationCenter")
+            case .assistant: return String(localized: "Assistant", table: "AutomationCenter")
+            case .custom: return String(localized: "Custom", table: "AutomationCenter")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .dataSource: return "cylinder.split.1x2"
+            case .webhook: return "paperplane"
+            case .rss: return "dot.radiowaves.up.forward"
+            case .file: return "doc.text"
+            case .folder: return "folder"
+            case .script: return "terminal"
+            default: return "sparkles"
+            }
+        }
+    }
+
+    enum Frequency: String, CaseIterable, Codable, Identifiable, Sendable {
+        case daily
+        case weekdays
+        case weekly
+        case monthly
+        case hourly
+        case every30m = "every_30m"
+        case every15m = "every_15m"
+        case every5m = "every_5m"
+        case customCron = "custom_cron"
+        case manual
+
+        var id: String { rawValue }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            switch raw {
+            case "daily": self = .daily
+            case "weekdays", "weekday": self = .weekdays
+            case "weekly": self = .weekly
+            case "monthly": self = .monthly
+            case "hourly": self = .hourly
+            case "every_30m", "30m": self = .every30m
+            case "every_15m", "15m": self = .every15m
+            case "every_5m", "5m": self = .every5m
+            case "custom_cron", "cron": self = .customCron
+            case "manual", "on_demand", "webhook": self = .manual
+            default: self = .daily
+            }
+        }
+
+        var needsTime: Bool {
+            switch self {
+            case .daily, .weekdays, .weekly, .monthly:
+                return true
+            case .hourly, .every30m, .every15m, .every5m, .customCron, .manual:
+                return false
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .daily: return String(localized: "Daily", table: "AutomationCenter")
+            case .weekdays: return String(localized: "Weekdays (Mon–Fri)", table: "AutomationCenter")
+            case .weekly: return String(localized: "Weekly", table: "AutomationCenter")
+            case .monthly: return String(localized: "Monthly (1st)", table: "AutomationCenter")
+            case .hourly: return String(localized: "Hourly", table: "AutomationCenter")
+            case .every30m: return String(localized: "Every 30 minutes", table: "AutomationCenter")
+            case .every15m: return String(localized: "Every 15 minutes", table: "AutomationCenter")
+            case .every5m: return String(localized: "Every 5 minutes", table: "AutomationCenter")
+            case .customCron: return String(localized: "Custom Cron", table: "AutomationCenter")
+            case .manual: return String(localized: "Manual / Webhook only", table: "AutomationCenter")
             }
         }
     }
@@ -85,12 +195,27 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     var orchestrationKey: String? = nil
     /// Canonical authority is retained verbatim; nil exists only for editor drafts.
     var executionSpec: MacAutomationExecutionSpec? = nil
+    var format: Format? = nil
+    var cron: String? = nil
+    var notifyChannelId: String? = nil
 
+    var effectiveFormat: Format { format ?? .agent }
     var effectiveContextSources: Set<ContextSource> { contextSources ?? [] }
     var effectiveMaximumDataAgeMinutes: Int { max(5, maximumDataAgeMinutes ?? 60) }
     var effectiveTimeoutMinutes: Int { min(720, max(1, timeoutMinutes ?? 30)) }
     var effectiveRetryCount: Int { min(3, max(0, retryCount ?? 0)) }
     var effectiveRunWhenDataChanges: Bool { runWhenDataChanges ?? false }
+
+    static func isValidCronExpression(_ expression: String) -> Bool {
+        let fields = expression
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+        guard fields.count == 5 else { return false }
+        let allowed = CharacterSet(charactersIn: "0123456789*/,-")
+        return fields.allSatisfy { field in
+            !field.isEmpty && field.unicodeScalars.allSatisfy { allowed.contains($0) }
+        }
+    }
 
     var dataDependencyDescription: String? {
         let names = effectiveContextSources.map(\.title).sorted()
@@ -101,16 +226,33 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
 
     var scheduleDescription: String {
         let time = String(format: "%02d:%02d", hour, minute)
-        if frequency == .hourly {
+        switch frequency {
+        case .hourly:
             return String(format: String(localized: "Hourly at minute %d"), minute)
-        } else if frequency == .daily {
+        case .daily:
             return String(format: String(localized: "Daily at %@"), time)
+        case .weekdays:
+            return String(format: String(localized: "Weekdays at %@", table: "AutomationCenter"), time)
+        case .weekly:
+            return String(
+                format: String(localized: "%1$@ at %2$@"),
+                Self.weekdayNames[max(0, min(6, weekday))],
+                time
+            )
+        case .monthly:
+            return String(format: String(localized: "Monthly (1st) at %@", table: "AutomationCenter"), time)
+        case .every30m:
+            return frequency.title
+        case .every15m:
+            return frequency.title
+        case .every5m:
+            return frequency.title
+        case .customCron:
+            let trimmed = cron?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? frequency.title : "Cron · \(trimmed)"
+        case .manual:
+            return frequency.title
         }
-        return String(
-            format: String(localized: "%1$@ at %2$@"),
-            Self.weekdayNames[max(0, min(6, weekday))],
-            time
-        )
     }
 
     var nextRun: Date? {
@@ -118,12 +260,24 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     }
 
     func computeNextRun(using port: MacApplicationPort = .shared) -> Date? {
+        if frequency == .manual { return nil }
         let now = Date()
-        let input: MacCanonicalJSONValue = .object(["automation_id": .string(id.uuidString),
-            "timezone": .string(TimeZone.current.identifier), "frequency": .string(frequency.rawValue),
-            "time": .string(String(format: "%02d:%02d", hour, minute)), "weekday": .signedInteger(Int64((weekday + 6) % 7 + 1)),
-            "once_at_ms": .null, "after_ms": .signedInteger(Int64(now.timeIntervalSince1970 * 1000)),
-            "through_ms": .signedInteger(Int64(now.addingTimeInterval(8 * 86400).timeIntervalSince1970 * 1000)), "limit": .signedInteger(1)])
+        let trimmedCron = cron?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var inputFields: [String: MacCanonicalJSONValue] = [
+            "automation_id": .string(id.uuidString),
+            "timezone": .string(TimeZone.current.identifier),
+            "frequency": .string(frequency.rawValue),
+            "time": .string(String(format: "%02d:%02d", hour, minute)),
+            "weekday": .signedInteger(Int64((weekday + 6) % 7 + 1)),
+            "once_at_ms": .null,
+            "after_ms": .signedInteger(Int64(now.timeIntervalSince1970 * 1000)),
+            "through_ms": .signedInteger(Int64(now.addingTimeInterval(35 * 86400).timeIntervalSince1970 * 1000)),
+            "limit": .signedInteger(1)
+        ]
+        if let trimmedCron, !trimmedCron.isEmpty {
+            inputFields["cron"] = .string(trimmedCron)
+        }
+        let input: MacCanonicalJSONValue = .object(inputFields)
         if let value = try? port.executeAgentRoomEnvelope(.object(["type": .string("query_automation_occurrences"), "input": input])) {
             struct Page: Decodable { struct Item: Decodable { let scheduled_for_ms: Int64 }; let occurrences: [Item] }
             if let page = try? JSONDecoder().decode(Page.self, from: JSONEncoder().encode(value)), let item = page.occurrences.first {
@@ -131,14 +285,19 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
             }
         }
         // Fallback directly to Core's 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
-        let corePlan = appleCorePlanAutomation([
+        var coreRequest: [String: Any] = [
             "frequency": frequency.rawValue,
             "time": String(format: "%02d:%02d", hour, minute),
             "weekday": (weekday + 6) % 7 + 1,
             "now_ms": Int64(now.timeIntervalSince1970 * 1000),
             "timezone_offset_secs": TimeZone.current.secondsFromGMT(for: now),
             "count": 1
-        ])
+        ]
+        if let trimmedCron, !trimmedCron.isEmpty {
+            coreRequest["cron"] = trimmedCron
+            coreRequest["schedule"] = trimmedCron
+        }
+        let corePlan = appleCorePlanAutomation(coreRequest)
         if let nextMs = (corePlan?["next_run_ms"] as? NSNumber)?.doubleValue {
             return Date(timeIntervalSince1970: nextMs / 1000.0)
         }
@@ -161,9 +320,15 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
 final class MacAutomationStore {
     static let shared: MacAutomationStore = {
         do {
-            return try MacAutomationStore()
+            return try MacAutomationStore(allowDegradedStartup: true)
         } catch {
-            fatalError("Unable to initialize the canonical automation store: \(error.localizedDescription)")
+            Logger.shared.log(
+                .error,
+                "MacAutomationStore",
+                "Failed to initialize canonical automation store; entering degraded mode",
+                metadata: ["error": error.localizedDescription]
+            )
+            return MacAutomationStore(degradedError: error)
         }
     }()
 
@@ -263,7 +428,8 @@ final class MacAutomationStore {
         automationClient: (any MacAutomationApplicationClient)? = nil,
         skillCatalogClient: (any MacSkillCatalogApplicationClient)? = nil,
         runtime: any MacLocalAgentRuntime = MacAgentHostRuntime.shared,
-        executionEventObserver: ((MacLocalAgentEvent) -> Void)? = nil
+        executionEventObserver: ((MacLocalAgentEvent) -> Void)? = nil,
+        allowDegradedStartup: Bool = false
     ) throws {
         let resolvedSupportDirectory = baseDirectory
             ?? appEnvironment.supportRoot.appendingPathComponent("Automations", isDirectory: true)
@@ -319,16 +485,93 @@ final class MacAutomationStore {
                 self?.refreshDataContexts()
             }
         }
-        try MacBuiltInSkillRegistry.synchronizeCatalog(
-            overridesRootURL: appEnvironment.configDirectory
-                .appendingPathComponent("built-in-skill-overrides", isDirectory: true),
-            store: self.skillCatalogClient
-        )
-        try load()
+        if allowDegradedStartup {
+            do {
+                try MacBuiltInSkillRegistry.synchronizeCatalog(
+                    overridesRootURL: appEnvironment.configDirectory
+                        .appendingPathComponent("built-in-skill-overrides", isDirectory: true),
+                    store: self.skillCatalogClient
+                )
+            } catch {
+                Logger.shared.log(
+                    .error,
+                    "MacAutomationStore",
+                    "Failed to synchronize built-in skill catalog during startup",
+                    metadata: ["error": error.localizedDescription]
+                )
+            }
+            do {
+                try load()
+            } catch {
+                self.errorMessage = error.localizedDescription
+                Logger.shared.log(
+                    .error,
+                    "MacAutomationStore",
+                    "Failed to load automations during startup",
+                    metadata: ["error": error.localizedDescription]
+                )
+            }
+        } else {
+            try MacBuiltInSkillRegistry.synchronizeCatalog(
+                overridesRootURL: appEnvironment.configDirectory
+                    .appendingPathComponent("built-in-skill-overrides", isDirectory: true),
+                store: self.skillCatalogClient
+            )
+            try load()
+        }
         refreshNextRuns()
         Task { @MainActor [weak self] in await self?.recoverExecutionNotifications() }
         if synchronizeSystemJobs {
             synchronizeLaunchAgents()
+        }
+    }
+
+    private init(degradedError: Error) {
+        let appEnvironment = MacAppEnvironment.shared
+        let fileManager = FileManager.default
+        let resolvedApplicationPort = MacApplicationPort.shared
+        self.fileManager = fileManager
+        self.appEnvironment = appEnvironment
+        self.supportDirectory = appEnvironment.supportRoot.appendingPathComponent("Automations", isDirectory: true)
+        self.canonicalDatabaseURL = resolvedApplicationPort.databaseURL
+        self.automationClient = resolvedApplicationPort
+        self.applicationPort = resolvedApplicationPort
+        self.runtime = MacAgentHostRuntime.shared
+        self.executionEventObserver = nil
+        self.skillCatalogClient = resolvedApplicationPort
+        self.launchAgentDirectory = fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        self.synchronizeSystemJobs = false
+        self.authorizationResolver = { url in
+            MacSecurityScopedBookmarkStore.shared.isAuthorizedWorkspace(url)
+        }
+        self.activityStore = .shared
+        self.dataSourceRegistry = .shared
+        self.platformDataService = .shared
+        self.injectedWebSourceStore = nil
+        self.completionNotifier = { name, receipt in
+            try await MacRunNotificationService.shared.notifyAutomationCompletion(
+                name: name,
+                receipt: receipt
+            )
+        }
+        self.errorMessage = degradedError.localizedDescription
+    }
+
+    @MainActor
+    func reloadFromStore() {
+        do {
+            try load()
+            errorMessage = nil
+            refreshNextRuns()
+        } catch {
+            errorMessage = error.localizedDescription
+            Logger.shared.log(
+                .error,
+                "MacAutomationStore",
+                "Failed to reload automations",
+                metadata: ["error": error.localizedDescription]
+            )
         }
     }
 
@@ -1138,8 +1381,27 @@ final class MacAutomationStore {
     }
 
     private func load() throws {
-        automations = try automationClient.listAutomations().filter { $0.scheduleFormat == "nola.mac.automation.v1" }.map { record in
-            try Self.decodeDefinition(record)
+        let records = try automationClient.listAutomations().filter { $0.scheduleFormat == "nola.mac.automation.v1" }
+        var decoded: [MacAutomation] = []
+        var firstDecodeError: Error?
+        for record in records {
+            do {
+                decoded.append(try Self.decodeDefinition(record))
+            } catch {
+                if firstDecodeError == nil {
+                    firstDecodeError = error
+                }
+                Logger.shared.log(
+                    .error,
+                    "MacAutomationStore",
+                    "Skipped unreadable automation record",
+                    metadata: ["id": record.id, "error": error.localizedDescription]
+                )
+            }
+        }
+        automations = decoded
+        if decoded.isEmpty, let firstDecodeError {
+            throw firstDecodeError
         }
     }
 
@@ -1207,6 +1469,9 @@ final class MacAutomationStore {
         fields["webSourceIDs"] = spec.contextRefs.filter { $0.kind == "web_source" }.map(\.id)
         if let skill = spec.skillRefs.first { fields["skillID"] = skill }
         else { fields.removeValue(forKey: "skillID") }
+        if fields["notifyChannelId"] == nil, let snakeChannel = fields["notify_channel_id"] as? String {
+            fields["notifyChannelId"] = snakeChannel
+        }
         let automation = try JSONDecoder().decode(MacAutomation.self, from: JSONSerialization.data(withJSONObject: fields))
         try validateExecutionSpec(spec, for: automation)
         return automation

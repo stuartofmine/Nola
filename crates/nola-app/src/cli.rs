@@ -47,8 +47,9 @@ use crate::config::{
     default_vault_path, discover_config_path, load_active_config,
     parse_applied_config_json, read_config_file_safe, redacted_applied_llm_config,
     resolve_fallback_routes, resolve_model_route, save_applied_config, strip_jsonc, AppliedConfig,
-    ConnectionConfig, DefaultModelSelection, ModelEntry,
+    ConnectionConfig, DefaultModelSelection, ModelEntry, DEFAULT_CONFIG_TEMPLATE,
 };
+use crate::tui::i18n::TuiLocale;
 use crate::tui::TuiLaunchOptions;
 
 mod domain_cmds;
@@ -67,35 +68,7 @@ use model_siwc::*;
 use plugin_cmd::*;
 use run_turn::*;
 
-const EXAMPLE_CONFIG_JSONC: &str = r#"{
-  // Nola v2 configuration template (supports JSONC comments & trailing commas)
-  "llm": {
-    "default_model": {
-      "connection": "openai",
-      "model": "gpt-6.2-sol",
-    },
-    "connections": [
-      {
-        "id": "openai",
-        "endpoint": "https://api.openai.com/v1",
-        "protocol": "responses",
-        // Prefer api_key_env over inline secrets!
-        "api_key_env": "OPENAI_API_KEY",
-        "models": [
-          {
-            "id": "gpt-6.2-sol",
-            "context_window": 1050000,
-            "max_output_tokens": 128000,
-          },
-        ],
-      },
-    ],
-  },
-  "network_policy": "allow",
-  "max_iterations": 0,
-  "instructions": [],
-}
-"#;
+const EXAMPLE_CONFIG_JSONC: &str = DEFAULT_CONFIG_TEMPLATE;
 
 #[derive(Debug, Default)]
 struct CliOptions {
@@ -145,6 +118,7 @@ fn is_known_subcommand(cmd: &str) -> bool {
             | "web"
             | "tui"
             // Internal host/app runtime bridges (not advertised as user CLI shortcuts):
+            | "session"
             | "server"
             | "daemon"
             | "run"
@@ -390,8 +364,15 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
 
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
         match cmd {
-            "config" => return handle_config_cmd(&store, &workspace, &opts.positional[1..]),
-            "sessions" => {
+            "config" => {
+                return handle_config_cmd(
+                    &store,
+                    &workspace,
+                    &opts.positional[1..],
+                    opts.lang.as_deref(),
+                )
+            }
+            "sessions" | "session" => {
                 return handle_sessions_cmd(&store, &suite, &opts.positional[1..], opts.json_mode)
             }
             "web" => {
@@ -547,6 +528,7 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
                     | "model-siwc-bridge"
                     | "memory"
                     | "sessions"
+                    | "session"
                     | "plugin"
                     | "update"
                     | "web"
@@ -839,6 +821,12 @@ fn validate_config_file(path: &Path) -> Result<AppliedConfig, String> {
     }
 
     let Some(def) = &cfg.llm.default_model else {
+        if cfg.llm.connections.is_empty() {
+            return Err(format!(
+                "no active model configured in '{}' (example template is commented out; run 'nola config' for interactive setup or uncomment a model)",
+                path.display()
+            ));
+        }
         return Err("missing required 'llm.default_model' selection".into());
     };
     let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == def.connection) else {
@@ -908,20 +896,393 @@ fn handle_init_cmd(workspace: &Path, args: &[String]) -> Result<u8, String> {
         json!({
             "ok": true,
             "created": true,
-            "path": config_path.display().to_string()
+            "commented_template": true,
+            "path": config_path.display().to_string(),
+            "message": "created commented config template (example model: gpt-6.2-sol); run 'nola config' for interactive setup or uncomment a connection"
         })
     );
     Ok(0)
 }
 
-fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String]) -> Result<u8, String> {
+struct WizardPreset {
+    id: &'static str,
+    label: &'static str,
+    endpoint: &'static str,
+    protocol: &'static str,
+    model: &'static str,
+    env_var: &'static str,
+    context_window: usize,
+    max_output_tokens: usize,
+}
+
+const WIZARD_PRESETS: [WizardPreset; 4] = [
+    WizardPreset {
+        id: "openai",
+        label: "OpenAI (gpt-6.2-sol, responses)",
+        endpoint: "https://api.openai.com/v1",
+        protocol: "responses",
+        model: "gpt-6.2-sol",
+        env_var: "OPENAI_API_KEY",
+        context_window: 1_050_000,
+        max_output_tokens: 128_000,
+    },
+    WizardPreset {
+        id: "anthropic",
+        label: "Anthropic (claude-sonnet-4-6)",
+        endpoint: "https://api.anthropic.com/v1",
+        protocol: "anthropic",
+        model: "claude-sonnet-4-6",
+        env_var: "ANTHROPIC_API_KEY",
+        context_window: 200_000,
+        max_output_tokens: 64_000,
+    },
+    WizardPreset {
+        id: "gemini",
+        label: "Gemini (gemini-2.5-pro)",
+        endpoint: "https://generativelanguage.googleapis.com/v1beta",
+        protocol: "gemini",
+        model: "gemini-2.5-pro",
+        env_var: "GEMINI_API_KEY",
+        context_window: 1_048_576,
+        max_output_tokens: 65_536,
+    },
+    WizardPreset {
+        id: "custom",
+        label: "OpenAI-Compatible / Custom (chat_completions)",
+        endpoint: "https://api.openai.com/v1",
+        protocol: "chat_completions",
+        model: "gpt-6.2-sol",
+        env_var: "OPENAI_API_KEY",
+        context_window: 128_000,
+        max_output_tokens: 16_384,
+    },
+];
+
+fn is_env_var_identifier(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_uppercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn prompt_wizard_line(
+    reader: &mut dyn BufRead,
+    prompt: &str,
+    default: Option<&str>,
+) -> Result<String, String> {
+    let mut stdout = io::stdout();
+    if let Some(def) = default {
+        write!(stdout, "{prompt} [{def}]: ").map_err(|e| e.to_string())?;
+    } else {
+        write!(stdout, "{prompt}: ").map_err(|e| e.to_string())?;
+    }
+    stdout.flush().map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("configuration cancelled (EOF)".into());
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        Ok(default.unwrap_or("").to_string())
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn render_wizard_config_jsonc(
+    conn_id: &str,
+    endpoint: &str,
+    protocol: &str,
+    model_id: &str,
+    context_window: usize,
+    max_output_tokens: usize,
+    api_key_env: Option<&str>,
+    stored_in_vault: bool,
+) -> String {
+    let auth_line = if let Some(env_name) = api_key_env {
+        format!(
+            "        \"api_key_env\": {},\n",
+            serde_json::to_string(env_name).unwrap_or_else(|_| "\"OPENAI_API_KEY\"".into())
+        )
+    } else if stored_in_vault {
+        "        // API key is stored securely in Nola's encrypted Vault.\n".to_string()
+    } else {
+        String::new()
+    };
+    format!(
+        "{{\n  // Generated by `nola config` interactive setup (JSONC supported)\n  \"llm\": {{\n    \"default_model\": {{\n      \"connection\": {conn_json},\n      \"model\": {model_json},\n    }},\n    \"connections\": [\n      {{\n        \"id\": {conn_json},\n        \"endpoint\": {endpoint_json},\n        \"protocol\": {protocol_json},\n{auth_line}        \"models\": [\n          {{\n            \"id\": {model_json},\n            \"context_window\": {context_window},\n            \"max_output_tokens\": {max_output_tokens},\n          }},\n        ],\n      }},\n    ],\n  }},\n  \"network_policy\": \"allow\",\n  \"max_iterations\": 0,\n  \"instructions\": [],\n}}\n",
+        conn_json = serde_json::to_string(conn_id).unwrap_or_else(|_| "\"openai\"".into()),
+        model_json = serde_json::to_string(model_id).unwrap_or_else(|_| "\"gpt-6.2-sol\"".into()),
+        endpoint_json = serde_json::to_string(endpoint).unwrap_or_else(|_| "\"https://api.openai.com/v1\"".into()),
+        protocol_json = serde_json::to_string(protocol).unwrap_or_else(|_| "\"responses\"".into()),
+    )
+}
+
+fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8, String> {
+    let mut reader = BufReader::new(io::stdin());
+    println!(
+        "\n{}",
+        locale.pick([
+            "No model is configured yet. Let's set up your first model:",
+            "当前尚未配置模型，下面将引导你完成首个模型配置：",
+            "目前尚未設定模型，以下將引導你完成第一個模型設定：",
+            "モデルがまだ設定されていません。最初のモデルを設定しましょう：",
+            "아직 설정된 모델이 없습니다. 첫 번째 모델을 설정합니다:",
+            "Es ist noch kein Modell konfiguriert. Richten wir dein erstes Modell ein:",
+            "Aún no hay ningún modelo configurado. Configuremos tu primer modelo:",
+            "Aucun modèle n'est encore configuré. Configurons votre premier modèle :",
+            "Модель ещё не настроена. Настроим вашу первую модель:",
+        ])
+    );
+    for (idx, preset) in WIZARD_PRESETS.iter().enumerate() {
+        println!("  {}. {}", idx + 1, preset.label);
+    }
+
+    let choice_raw = prompt_wizard_line(
+        &mut reader,
+        locale.pick([
+            "Choose provider (1-4)",
+            "选择服务商 (1-4)",
+            "選擇服務商 (1-4)",
+            "プロバイダーを選択 (1-4)",
+            "공급자 선택 (1-4)",
+            "Anbieter wählen (1-4)",
+            "Elige proveedor (1-4)",
+            "Choisissez le fournisseur (1-4)",
+            "Выберите провайдера (1-4)",
+        ]),
+        Some("1"),
+    )?;
+    let preset_idx = choice_raw
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=WIZARD_PRESETS.len()).contains(n))
+        .map(|n| n - 1)
+        .unwrap_or(0);
+    let preset = &WIZARD_PRESETS[preset_idx];
+
+    let endpoint = prompt_wizard_line(
+        &mut reader,
+        locale.pick([
+            "API Endpoint",
+            "API 接口地址 (Endpoint)",
+            "API 端點位址 (Endpoint)",
+            "API エンドポイント",
+            "API 엔드포인트",
+            "API-Endpunkt",
+            "Endpoint de API",
+            "Point de terminaison API",
+            "URL API (Endpoint)",
+        ]),
+        Some(preset.endpoint),
+    )?;
+    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        return Err(format!(
+            "invalid API endpoint '{endpoint}' (must start with http:// or https://)"
+        ));
+    }
+
+    let model_id = prompt_wizard_line(
+        &mut reader,
+        locale.pick([
+            "Model ID",
+            "模型 ID",
+            "模型 ID",
+            "モデル ID",
+            "모델 ID",
+            "Modell-ID",
+            "ID del modelo",
+            "ID du modèle",
+            "ID модели",
+        ]),
+        Some(preset.model),
+    )?;
+    if model_id.trim().is_empty() {
+        return Err("model id must not be empty".into());
+    }
+
+    let auth_input = prompt_wizard_line(
+        &mut reader,
+        locale.pick([
+            "API Key or env var name",
+            "API Key 或环境变量名",
+            "API Key 或環境變數名稱",
+            "API キーまたは環境変数名",
+            "API 키 또는 환경 변수 이름",
+            "API-Schlüssel oder Umgebungsvariable",
+            "Clave API o nombre de variable de entorno",
+            "Clé API ou nom de variable d'environnement",
+            "API-ключ или имя переменной окружения",
+        ]),
+        Some(preset.env_var),
+    )?;
+
+    let (api_key_env, api_key) = if let Some(var) = auth_input
+        .strip_prefix("env:")
+        .or_else(|| auth_input.strip_prefix('$'))
+    {
+        (Some(var.trim().to_string()), None)
+    } else if is_env_var_identifier(&auth_input) {
+        (Some(auth_input.clone()), None)
+    } else {
+        (None, Some(auth_input.clone()))
+    };
+
+    let mut applied = load_active_config(store);
+    applied.llm.connections.retain(|c| c.id != preset.id);
+    applied.llm.connections.push(ConnectionConfig {
+        id: preset.id.to_string(),
+        endpoint: endpoint.clone(),
+        protocol: Some(preset.protocol.to_string()),
+        provider: Some(preset.id.to_string()),
+        api_key: api_key.clone(),
+        api_key_env: api_key_env.clone(),
+        models: vec![ModelEntry {
+            id: model_id.clone(),
+            context_window: Some(preset.context_window),
+            max_output_tokens: Some(preset.max_output_tokens),
+            ..Default::default()
+        }],
+    });
+    applied.llm.default_model = Some(DefaultModelSelection {
+        connection: preset.id.to_string(),
+        model: model_id.clone(),
+    });
+    save_applied_config(store, &applied)?;
+
+    let config_path = default_config_path();
+    reject_if_symlink(&config_path)?;
+    if let Some(parent) = config_path.parent() {
+        reject_if_symlink(parent)?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+    }
+    let jsonc = render_wizard_config_jsonc(
+        preset.id,
+        &endpoint,
+        preset.protocol,
+        &model_id,
+        preset.context_window,
+        preset.max_output_tokens,
+        api_key_env.as_deref(),
+        api_key.is_some(),
+    );
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&config_path)
+        .map_err(|e| format!("failed to write '{}': {e}", config_path.display()))?;
+    file.write_all(jsonc.as_bytes())
+        .map_err(|e| format!("failed to write '{}': {e}", config_path.display()))?;
+
+    println!(
+        "\n{} {} ({}/{})",
+        locale.pick([
+            "Saved and applied model config:",
+            "已保存并生效模型配置：",
+            "已儲存並套用模型設定：",
+            "モデル設定を保存して適用しました：",
+            "모델 설정을 저장하고 적용했습니다:",
+            "Modellkonfiguration gespeichert und angewendet:",
+            "Configuración de modelo guardada y aplicada:",
+            "Configuration du modèle enregistrée et appliquée :",
+            "Конфигурация модели сохранена и применена:",
+        ]),
+        config_path.display(),
+        preset.id,
+        model_id,
+    );
+    if let Some(env_name) = &api_key_env {
+        if std::env::var(env_name)
+            .ok()
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+        {
+            println!(
+                "{} export {env_name}=\"<your-api-key>\"",
+                locale.pick([
+                    "Hint: export your key before chatting:",
+                    "提示：对话前请先设置环境变量：",
+                    "提示：對話前請先設定環境變數：",
+                    "ヒント：会話前に環境変数を設定してください：",
+                    "팁: 대화 전에 환경 변수를 설정하세요:",
+                    "Hinweis: API-Schlüssel vor dem Chat exportieren:",
+                    "Sugerencia: exporta tu clave antes de chatear:",
+                    "Astuce : exportez votre clé avant de discuter :",
+                    "Подсказка: задайте переменную окружения перед началом чата:",
+                ])
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn handle_config_cmd(
+    store: &Store,
+    workspace: &Path,
+    args: &[String],
+    lang: Option<&str>,
+) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("init") => handle_init_cmd(workspace, &args[1..]),
         Some("example") => {
             print!("{EXAMPLE_CONFIG_JSONC}");
             Ok(0)
         }
-        Some("check") | None => {
+        None => {
+            let path = resolve_default_config_path(workspace);
+            if path.exists() {
+                if let Ok(cfg) = validate_config_file(&path) {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "valid": true,
+                            "path": path.display().to_string(),
+                            "default_model": cfg.llm.default_model,
+                            "connections": cfg.llm.connections.len()
+                        }))
+                        .unwrap()
+                    );
+                    return Ok(0);
+                }
+            }
+            let active = load_active_config(store);
+            if !active.llm.connections.is_empty() && active.llm.default_model.is_some() {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "valid": true,
+                        "source": "store",
+                        "default_model": active.llm.default_model,
+                        "connections": active.llm.connections.len()
+                    }))
+                    .unwrap()
+                );
+                return Ok(0);
+            }
+            let force_interactive = std::env::var("NOLA_FORCE_INTERACTIVE_CONFIG")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty() && v.trim() != "0");
+            if io::stdin().is_terminal() || force_interactive {
+                let locale = TuiLocale::from_env_or_override(lang, None);
+                return run_interactive_config_wizard(store, locale);
+            }
+            Err(format!(
+                "no active model configured (run 'nola config' in an interactive terminal or edit '{}')",
+                path.display()
+            ))
+        }
+        Some("check") => {
             let path = args
                 .get(1)
                 .map(PathBuf::from)

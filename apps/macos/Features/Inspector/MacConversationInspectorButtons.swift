@@ -7,7 +7,6 @@ struct MacConversationInspectorButtons: View {
     var showsLabels: Bool = true
     let select: (MacChatInspector.InspectorTab) -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var trackFill: Color {
         MacDesignColor.glassSurface
@@ -33,7 +32,7 @@ struct MacConversationInspectorButtons: View {
         let hovered = !active && hoveredGroup == group
         let pillShape = Capsule(style: .continuous)
         Button {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                 select(selection.area == group ? selection : group.sections[0])
             }
         } label: {

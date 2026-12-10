@@ -15,7 +15,6 @@ private func macHealthText(_ key: String, _ fallback: String) -> String {
 struct MacHealthSummaryView: View {
     @State private var store = MacHealthSyncStore.shared
     @State private var syncFeedback: MacHealthSyncFeedback?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let navigationAction: (() -> Void)?
 
     init(navigationAction: (() -> Void)? = nil) {
@@ -56,7 +55,7 @@ struct MacHealthSummaryView: View {
                         .font(.system(size: 11.5, weight: .medium))
                     Spacer(minLength: 8)
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) { self.syncFeedback = nil }
+                        withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) { self.syncFeedback = nil }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .semibold))
@@ -166,7 +165,7 @@ struct MacHealthSummaryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(value).font(.system(size: 17, weight: .semibold)).contentTransition(reduceMotion ? .identity : .numericText())
+                    Text(value).font(.system(size: 17, weight: .semibold)).contentTransition(.numericText())
                     Text(unit).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
@@ -256,7 +255,7 @@ struct MacHealthSummaryView: View {
                 tint: .blue
             )
         }
-        withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.disclosure)) { syncFeedback = feedback }
+        withAnimation(.easeOut(duration: MacDesignTokens.Motion.disclosure)) { syncFeedback = feedback }
     }
 }
 

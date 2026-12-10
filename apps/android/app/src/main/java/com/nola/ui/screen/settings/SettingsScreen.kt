@@ -146,12 +146,11 @@ fun SettingsScreen(
         activeScreen = null
     }
 
-    val reduceMotion = com.nola.ui.components.rememberReduceMotionEnabled()
     AnimatedContent(
         targetState = activeScreen,
         transitionSpec = {
-            fadeIn(com.nola.ui.components.nolaTween(com.nola.ui.components.NolaMotion.controlState, reduceMotion)) togetherWith
-                fadeOut(com.nola.ui.components.nolaTween(com.nola.ui.components.NolaMotion.fast, reduceMotion))
+            fadeIn(com.nola.ui.components.nolaTween(com.nola.ui.components.NolaMotion.controlState)) togetherWith
+                fadeOut(com.nola.ui.components.nolaTween(com.nola.ui.components.NolaMotion.fast))
         },
         label = "settings-active-screen",
     ) { screen ->
@@ -384,7 +383,6 @@ internal fun SettingsContent(
         )
     }
 
-    val reduceMotion = com.nola.ui.components.rememberReduceMotionEnabled()
     val settingsScrollOffsets = rememberSaveable(
         saver = androidx.compose.runtime.saveable.mapSaver(
             save = { map -> map.toMap() },
@@ -394,8 +392,8 @@ internal fun SettingsContent(
     AnimatedContent(
         targetState = detailSection,
         transitionSpec = {
-            fadeIn(tween(if (reduceMotion) 0 else com.nola.ui.components.NolaMotion.controlState)) togetherWith
-                fadeOut(tween(if (reduceMotion) 0 else com.nola.ui.components.NolaMotion.fast))
+            fadeIn(tween(com.nola.ui.components.NolaMotion.controlState)) togetherWith
+                fadeOut(tween(com.nola.ui.components.NolaMotion.fast))
         },
         label = "settings-detail-section"
     ) { activeDetail ->

@@ -8,7 +8,6 @@ import com.nola.ui.components.GithubSkillSourceLink
 import com.nola.ui.components.DiscardChangesDialog
 
 import androidx.compose.animation.animateColorAsState
-import com.nola.ui.components.rememberReduceMotionEnabled
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -748,10 +747,9 @@ private fun IntelligenceSectionChoice(
 
 @Composable
 private fun selectionBackground(selected: Boolean): Color {
-    val reduceMotion = rememberReduceMotionEnabled()
     val color by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion),
+        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
         label = "intelligence-selection-background"
     )
     return color
@@ -832,13 +830,12 @@ private fun MemorySectionCard(
     onEdit: (Int, String) -> Unit,
     onDelete: (Int) -> Unit
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
         modifier = Modifier.animateContentSize(
-            animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion)
+            animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base)
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {

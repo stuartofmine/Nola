@@ -27,7 +27,6 @@ struct MacDataManagementView: View {
     @State private var pendingRestore: PendingRestore?
     @State private var isRefreshing = false
     @State private var isExporting = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var operationInProgress: Bool {
         service.isWorking || isRefreshing || isExporting
@@ -160,11 +159,11 @@ struct MacDataManagementView: View {
             restorePreview(pending)
         }
         .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.18),
+            .easeOut(duration: 0.18),
             value: service.statusMessage
         )
         .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.18),
+            .easeOut(duration: 0.18),
             value: service.errorMessage
         )
     }

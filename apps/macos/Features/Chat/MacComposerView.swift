@@ -650,15 +650,13 @@ struct MacComposerTextEditor: NSViewRepresentable {
 private struct MacCircularComposerButtonStyle: ButtonStyle {
     var baseFill: Color = Color.primary.opacity(0.055)
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         MacCircularComposerButtonBody(
             label: configuration.label,
             baseFill: baseFill,
             isPressed: configuration.isPressed,
-            isEnabled: isEnabled,
-            reduceMotion: reduceMotion
+            isEnabled: isEnabled
         )
     }
 }
@@ -668,7 +666,6 @@ private struct MacCircularComposerButtonBody<Label: View>: View {
     let baseFill: Color
     let isPressed: Bool
     let isEnabled: Bool
-    let reduceMotion: Bool
     @State private var isHovering = false
 
     var body: some View {
@@ -689,8 +686,8 @@ private struct MacCircularComposerButtonBody<Label: View>: View {
             .opacity(isEnabled ? (isPressed ? 0.86 : 1) : 0.45)
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
 }
 
@@ -721,7 +718,6 @@ struct MacComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var attachmentThumbnails: [MacAttachment.ID: NSImage] = [:]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.macOpenFileReference) private var openFileReference
 
     var body: some View {
@@ -793,9 +789,9 @@ struct MacComposerView: View {
             interactive: false
         )
         .onHover { isInputHovered = $0 }
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: dropTargeted)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: composerFocused.wrappedValue)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: isInputHovered)
+        .animation(MacDesignTokens.Motion.responsive, value: dropTargeted)
+        .animation(MacDesignTokens.Motion.responsive, value: composerFocused.wrappedValue)
+        .animation(MacDesignTokens.Motion.responsive, value: isInputHovered)
         .fileImporter(
             isPresented: $fileImporterPresented,
             allowedContentTypes: [.item],
@@ -1130,8 +1126,8 @@ struct MacComposerView: View {
             }
         } label: {
             Image(systemName: showsStopAction ? "stop.fill" : "arrow.up")
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection), value: showsStopAction)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(.easeOut(duration: MacDesignTokens.Motion.selection), value: showsStopAction)
                 .font(.system(size: showsStopAction ? 11.5 : 13, weight: .bold))
                 .foregroundStyle(buttonForeground)
         }

@@ -28,9 +28,10 @@ nonisolated struct IOSUserTaskSpec: Codable, Equatable, Sendable {
         let daysOfWeek: [UInt32]?
         let daysOfMonth: [UInt32]?
         let monthsOfYear: [UInt32]?
+        let cron: String?
         let endsAtMs: Int64?
         enum CodingKeys: String, CodingKey {
-            case frequency, interval, daysOfWeek = "days_of_week", daysOfMonth = "days_of_month"
+            case frequency, interval, cron, daysOfWeek = "days_of_week", daysOfMonth = "days_of_month"
             case monthsOfYear = "months_of_year", endsAtMs = "ends_at_ms"
         }
     }
@@ -62,7 +63,7 @@ nonisolated struct IOSUserTaskSpec: Codable, Equatable, Sendable {
         targetAtMs = time(task.targetDate)
         if task.isRecurring {
             guard let rule = task.recurrenceRule, let interval = UInt32(exactly: rule.interval), interval > 0 else { throw CocoaError(.coderInvalidValue) }
-            recurrence = try .init(frequency: rule.frequency.rawValue, interval: interval, daysOfWeek: values(rule.daysOfWeek), daysOfMonth: values(rule.daysOfMonth), monthsOfYear: values(rule.monthsOfYear), endsAtMs: time(rule.endDate))
+            recurrence = try .init(frequency: rule.frequency.rawValue, interval: interval, daysOfWeek: values(rule.daysOfWeek), daysOfMonth: values(rule.daysOfMonth), monthsOfYear: values(rule.monthsOfYear), cron: rule.cron, endsAtMs: time(rule.endDate))
         } else { recurrence = nil }
         relatedPerson = task.relatedPerson
         amountDecimal = task.amount.map { NSDecimalNumber(decimal: $0).stringValue }
@@ -78,7 +79,7 @@ nonisolated struct IOSUserTaskSpec: Codable, Equatable, Sendable {
         let rule: RecurrenceRule?
         if let recurrence {
             guard let frequency = RecurrenceFrequency(rawValue: recurrence.frequency), recurrence.interval > 0 else { throw CocoaError(.coderInvalidValue) }
-            rule = .init(frequency: frequency, interval: Int(recurrence.interval), daysOfWeek: recurrence.daysOfWeek?.map(Int.init), daysOfMonth: recurrence.daysOfMonth?.map(Int.init), monthsOfYear: recurrence.monthsOfYear?.map(Int.init), endDate: date(recurrence.endsAtMs))
+            rule = .init(frequency: frequency, interval: Int(recurrence.interval), daysOfWeek: recurrence.daysOfWeek?.map(Int.init), daysOfMonth: recurrence.daysOfMonth?.map(Int.init), monthsOfYear: recurrence.monthsOfYear?.map(Int.init), cron: recurrence.cron, endDate: date(recurrence.endsAtMs))
         } else { rule = nil }
         let amount = amountDecimal.flatMap { Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX")) }
         guard amountDecimal == nil || amount != nil else { throw CocoaError(.coderInvalidValue) }
@@ -97,9 +98,36 @@ nonisolated struct IOSAutomationExecutionSpec: Codable, Equatable, Sendable {
     let modelSelection: String
     let contextRefs: [ContextRef]
     let skillRefs: [String]
+    let format: String?
+    let cron: String?
+    let notifyChannelId: String?
+
+    init(
+        prompt: String,
+        executionScope: IOSAutomationExecutionScope,
+        permissionProfile: String,
+        modelSelection: String,
+        contextRefs: [ContextRef],
+        skillRefs: [String],
+        format: String? = nil,
+        cron: String? = nil,
+        notifyChannelId: String? = nil
+    ) {
+        self.prompt = prompt
+        self.executionScope = executionScope
+        self.permissionProfile = permissionProfile
+        self.modelSelection = modelSelection
+        self.contextRefs = contextRefs
+        self.skillRefs = skillRefs
+        self.format = format
+        self.cron = cron
+        self.notifyChannelId = notifyChannelId
+    }
+
     enum CodingKeys: String, CodingKey {
-        case prompt, executionScope = "execution_scope", permissionProfile = "permission_profile"
+        case prompt, format, cron, executionScope = "execution_scope", permissionProfile = "permission_profile"
         case modelSelection = "model_selection", contextRefs = "context_refs", skillRefs = "skill_refs"
+        case notifyChannelId = "notify_channel_id"
     }
 }
 
@@ -128,12 +156,16 @@ nonisolated enum IOSAutomationExecutionScope: Codable, Equatable, Sendable {
 
 nonisolated enum IOSAutomationDefinitionSpec: Codable, Equatable, Sendable {
     case agent(IOSAutomationExecutionSpec)
+    case dataSource(IOSAutomationExecutionSpec)
+    case webhook(IOSAutomationExecutionSpec)
     case userTask(IOSUserTaskSpec)
     enum CodingKeys: String, CodingKey { case kind, spec, task }
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         switch try fields.decode(String.self, forKey: .kind) {
         case "agent": self = .agent(try fields.decode(IOSAutomationExecutionSpec.self, forKey: .spec))
+        case "data_source": self = .dataSource(try fields.decode(IOSAutomationExecutionSpec.self, forKey: .spec))
+        case "webhook": self = .webhook(try fields.decode(IOSAutomationExecutionSpec.self, forKey: .spec))
         case "user_task": self = .userTask(try fields.decode(IOSUserTaskSpec.self, forKey: .task))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: fields, debugDescription: "Unknown automation definition kind")
         }
@@ -143,6 +175,12 @@ nonisolated enum IOSAutomationDefinitionSpec: Codable, Equatable, Sendable {
         switch self {
         case .agent(let spec):
             try fields.encode("agent", forKey: .kind)
+            try fields.encode(spec, forKey: .spec)
+        case .dataSource(let spec):
+            try fields.encode("data_source", forKey: .kind)
+            try fields.encode(spec, forKey: .spec)
+        case .webhook(let spec):
+            try fields.encode("webhook", forKey: .kind)
             try fields.encode(spec, forKey: .spec)
         case .userTask(let task):
             try fields.encode("user_task", forKey: .kind)

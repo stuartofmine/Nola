@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use nola_modules::{test_data_source_connection, ModulesSuite};
+use nola_modules::ModulesSuite;
 use nola_tools::extract_document_text_from_bytes;
 use nola_types::{sha256_hex, MediaAttachment};
 use serde_json::{json, Value};
@@ -237,7 +237,22 @@ pub(super) fn probe_and_attach_data_source_validation(
             }
         }
     }
-    let probe = test_data_source_connection(&probe_rec);
+    let vault_secret = if matches!(kind_lc.as_str(), "imap" | "imaps" | "gmail" | "email") {
+        let vault_path = crate::config::resolve_vault_path_for_store(&suite.store);
+        nola_store::Vault::open(vault_path)
+            .ok()
+            .and_then(|v| {
+                v.get_secret(&nola_modules::data_sources::data_source_vault_key(id))
+                    .ok()
+                    .flatten()
+            })
+    } else {
+        None
+    };
+    let probe = nola_modules::data_sources::test_data_source_connection_with_secret(
+        &probe_rec,
+        vault_secret.as_deref(),
+    );
     let ok = probe.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
     let state = probe
         .get("status")
@@ -246,7 +261,10 @@ pub(super) fn probe_and_attach_data_source_validation(
     let raw_sample = probe.get("preview").and_then(|v| v.as_str()).unwrap_or("");
     let sample = redact_secrets_in_text(raw_sample);
     let record_count = probe
-        .get("entryCount")
+        .get("messageCount")
+        .or_else(|| probe.get("itemCount"))
+        .or_else(|| probe.get("tableCount"))
+        .or_else(|| probe.get("entryCount"))
         .or_else(|| probe.get("bytesRead"))
         .or_else(|| probe.get("sizeBytes"))
         .and_then(|v| v.as_u64())

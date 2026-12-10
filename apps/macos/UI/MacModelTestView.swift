@@ -169,7 +169,6 @@ struct MacModelTestView: View {
     @State private var providerRefreshTask: Task<Void, Never>?
     @State private var providerRefreshGeneration = 0
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -224,7 +223,7 @@ struct MacModelTestView: View {
             }
             .id(compactPane)
             .transition(.opacity)
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.pageChange, value: compactPane)
+            .animation(MacDesignTokens.Motion.pageChange, value: compactPane)
         }
     }
 

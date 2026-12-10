@@ -131,7 +131,6 @@ struct MacChatInspector: View {
     @State private var chrome: MacInspectorChromeModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var navigation: MacInspectorNavigationState
     private var selectedTab: InspectorTab {
         get { navigation.selectedTab }
@@ -230,7 +229,7 @@ struct MacChatInspector: View {
                     // Wait for newly expanded content to enter the layout tree.
                     await Task.yield()
                     guard !Task.isCancelled, selectedTab.area == area else { return }
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                    withAnimation(.smooth(duration: 0.24)) {
                         reader.scrollTo(navigation.revealID, anchor: .top)
                     }
                 }

@@ -1177,7 +1177,6 @@ struct IOSAgentRoomTimeline: View {
     private var identityGap: CGFloat { compactExpertLayout ? 8 : 10 }
     private var timelineInset: CGFloat { compactExpertLayout ? 16 : 20 }
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var followsBottom = true
     @State private var userScrolling = false
     @State private var distanceFromBottom: CGFloat = 0
@@ -1428,7 +1427,7 @@ struct IOSAgentRoomTimeline: View {
                         NolaHaptics.selection()
                         userScrolling = false
                         followsBottom = true
-                        withAnimation(reduceMotion ? nil : DesignTokens.responsiveAnimation) {
+                        withAnimation(DesignTokens.responsiveAnimation) {
                             proxy.scrollTo("room-bottom", anchor: .bottom)
                         }
                     } label: {
@@ -1442,10 +1441,10 @@ struct IOSAgentRoomTimeline: View {
                     .padding(12)
                     .accessibilityLabel(Text("room.latest"))
                     .accessibilityIdentifier("chat.scroll.latest")
-                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
-            .animation(reduceMotion ? nil : DesignTokens.responsiveAnimation, value: showsJumpToLatest)
+            .animation(DesignTokens.responsiveAnimation, value: showsJumpToLatest)
         }
         }
         }

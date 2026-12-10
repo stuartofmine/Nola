@@ -77,7 +77,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.TweenSpec
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -205,12 +204,9 @@ object NolaMotion {
     const val maximumVisualBacklog = 320
     const val followInterval = 16
     const val followPasses = 12
-    const val reducedMotionFollowInterval = 16
-    const val reducedMotionFollowPasses = 2
     const val tactileControlScale = 0.94f
     const val tactileRowScale = 0.98f
     const val tactilePressedAlpha = 0.88f
-    const val tactileReducedMotionAlpha = 0.92f
     const val tactileSpringDamping = 0.72f
     const val tactileSpringStiffness = 550f
     val emphasizedEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
@@ -221,14 +217,11 @@ object NolaMotion {
 
 internal fun resolveTactilePressTargets(
     pressed: Boolean,
-    reduceMotion: Boolean,
     pressedScale: Float = NolaMotion.tactileControlScale,
     pressedAlpha: Float = NolaMotion.tactilePressedAlpha,
 ): Pair<Float, Float> {
     if (!pressed) return 1f to 1f
-    val targetScale = if (reduceMotion) 1f else pressedScale
-    val targetAlpha = if (reduceMotion) pressedAlpha.coerceAtLeast(NolaMotion.tactileReducedMotionAlpha) else pressedAlpha
-    return targetScale to targetAlpha
+    return pressedScale to pressedAlpha
 }
 
 @Composable
@@ -238,35 +231,25 @@ fun Modifier.nolaTactilePress(
     pressedAlpha: Float = NolaMotion.tactilePressedAlpha,
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
-    val reduceMotion = rememberReduceMotionEnabled()
     val (targetScale, targetAlpha) = resolveTactilePressTargets(
         pressed = pressed,
-        reduceMotion = reduceMotion,
         pressedScale = pressedScale,
         pressedAlpha = pressedAlpha,
     )
     val scale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = if (reduceMotion) {
-            snap()
-        } else {
-            spring(
-                dampingRatio = NolaMotion.tactileSpringDamping,
-                stiffness = NolaMotion.tactileSpringStiffness,
-            )
-        },
+        animationSpec = spring(
+            dampingRatio = NolaMotion.tactileSpringDamping,
+            stiffness = NolaMotion.tactileSpringStiffness,
+        ),
         label = "nola-tactile-press-scale",
     )
     val alphaVal by animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = if (reduceMotion) {
-            nolaTween(NolaMotion.fast, reduceMotion = true)
-        } else {
-            spring(
-                dampingRatio = NolaMotion.tactileSpringDamping,
-                stiffness = NolaMotion.tactileSpringStiffness,
-            )
-        },
+        animationSpec = spring(
+            dampingRatio = NolaMotion.tactileSpringDamping,
+            stiffness = NolaMotion.tactileSpringStiffness,
+        ),
         label = "nola-tactile-press-alpha",
     )
     return this.graphicsLayer {
@@ -278,10 +261,9 @@ fun Modifier.nolaTactilePress(
 
 fun <T> nolaTween(
     durationMs: Int,
-    reduceMotion: Boolean,
     easing: Easing = NolaMotion.easing,
 ): TweenSpec<T> = tween(
-    durationMillis = if (reduceMotion) 0 else durationMs,
+    durationMillis = durationMs,
     easing = easing,
 )
 
@@ -289,13 +271,12 @@ fun <T> nolaTween(
 @Composable
 fun NolaDisclosureChevron(
     expanded: Boolean,
-    reduceMotion: Boolean,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing),
+        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
         label = "reply-disclosure-chevron",
     )
     Icon(Icons.Filled.ExpandMore, contentDescription = contentDescription,
@@ -303,17 +284,17 @@ fun NolaDisclosureChevron(
         tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-fun nolaDisclosureEnter(reduceMotion: Boolean): EnterTransition =
-    fadeIn(nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing)) +
+fun nolaDisclosureEnter(): EnterTransition =
+    fadeIn(nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing)) +
         expandVertically(
-            animationSpec = nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing),
+            animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
             expandFrom = Alignment.Top,
         )
 
-fun nolaDisclosureExit(reduceMotion: Boolean): ExitTransition =
-    fadeOut(nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing)) +
+fun nolaDisclosureExit(): ExitTransition =
+    fadeOut(nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing)) +
         shrinkVertically(
-            animationSpec = nolaTween(NolaMotion.disclosure, reduceMotion, NolaMotion.disclosureEasing),
+            animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
             shrinkTowards = Alignment.Top,
         )
 
