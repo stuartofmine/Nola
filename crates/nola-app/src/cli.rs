@@ -73,7 +73,9 @@ const EXAMPLE_CONFIG_JSONC: &str = DEFAULT_CONFIG_TEMPLATE;
 #[derive(Debug, Default)]
 struct CliOptions {
     project: Option<PathBuf>,
+    config_file: Option<PathBuf>,
     db_path: Option<PathBuf>,
+    atif_trajectory: Option<PathBuf>,
     json_mode: bool,
     json_schema: Option<String>,
     yes: bool,
@@ -629,6 +631,19 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
                 i += 1;
                 opts.project = Some(PathBuf::from(
                     args.get(i).ok_or("--project requires a directory")?,
+                ));
+            }
+            "--config" => {
+                i += 1;
+                opts.config_file = Some(PathBuf::from(
+                    args.get(i).ok_or("--config requires a file path")?,
+                ));
+            }
+            "--atif-trajectory" => {
+                i += 1;
+                opts.atif_trajectory = Some(PathBuf::from(
+                    args.get(i)
+                        .ok_or("--atif-trajectory requires a file path")?,
                 ));
             }
             "--db" | "--database" => {

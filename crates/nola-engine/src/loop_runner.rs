@@ -805,6 +805,7 @@ pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, Stor
 
 pub struct AgentEngine {
     check_source: Option<SourceDeliveryCheck>,
+    atif: Option<Arc<crate::atif::AtifRecorder>>,
     store: Store,
     registry: Arc<ToolRegistry>,
     caller: Arc<dyn ModelCaller>,
@@ -817,11 +818,17 @@ impl AgentEngine {
             registry,
             caller,
             check_source: None,
+            atif: None,
         }
     }
 
     pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self {
         self.check_source = Some(check);
+        self
+    }
+
+    pub fn with_atif_recorder(mut self, recorder: Arc<crate::atif::AtifRecorder>) -> Self {
+        self.atif = Some(recorder);
         self
     }
 
@@ -1067,6 +1074,12 @@ impl AgentEngine {
             },
             &mut on_event,
         );
+        if let Some(ref atif) = self.atif {
+            if !atif.is_subagent() {
+                atif.set_session_id(&session_id);
+                atif.record_user_step(user_prompt);
+            }
+        }
 
         // Append new user message (preserving any multimodal image/media attachments)
         history.push(HistoryMessage::User {
@@ -1389,6 +1402,23 @@ impl AgentEngine {
                             },
                             &mut on_event,
                         );
+                        if let Some(ref atif) = self.atif {
+                            atif.record_system_step(
+                                &format!(
+                                    "[Nola compaction] {} -> {} tokens (micro_tools={}, summary_messages={})",
+                                    comp.tokens_before,
+                                    comp.tokens_after,
+                                    comp.micro_compacted_tools,
+                                    comp.summary_compacted_messages
+                                ),
+                                Some(json!({
+                                    "tokens_before": comp.tokens_before,
+                                    "tokens_after": comp.tokens_after,
+                                    "micro_tools": comp.micro_compacted_tools,
+                                    "summary_messages": comp.summary_compacted_messages
+                                })),
+                            );
+                        }
                     }
                 }
             }
@@ -1682,6 +1712,24 @@ impl AgentEngine {
                                     },
                                     &mut on_event,
                                 );
+                                if let Some(ref atif) = self.atif {
+                                    atif.record_system_step(
+                                        &format!(
+                                            "[Nola compaction] {} -> {} tokens (micro_tools={}, summary_messages={})",
+                                            before,
+                                            last_tokens_after,
+                                            total_micro_tools,
+                                            total_summary_messages
+                                        ),
+                                        Some(json!({
+                                            "tokens_before": before,
+                                            "tokens_after": last_tokens_after,
+                                            "micro_tools": total_micro_tools,
+                                            "summary_messages": total_summary_messages,
+                                            "reason": "context_overflow_recovery"
+                                        })),
+                                    );
+                                }
                             }
                         }
                         token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
@@ -1803,6 +1851,23 @@ impl AgentEngine {
             }
             accumulate_usage(&mut total_usage, &step_usage);
             accumulate_usage(&mut session_usage, &step_usage);
+
+            let atif_step_idx = self.atif.as_ref().map(|atif| {
+                let extra = (resp.stop_reason == ModelStopReason::OutputLimit)
+                    .then(|| json!({ "stop_reason": "output_limit" }));
+                atif.record_agent_step(
+                    &active_route.model,
+                    nola_llm::normalized_wire_reasoning_effort(
+                        active_route.reasoning_effort.as_deref(),
+                    ),
+                    &resp.content,
+                    resp.reasoning.as_deref(),
+                    &resp.tool_calls,
+                    &step_usage,
+                    active_route.protocol,
+                    extra,
+                )
+            });
 
             // Record assistant turn verbatim (merging into a trailing Assistant message on
             // OutputLimit/empty retries so we never leave consecutive Assistant entries).
@@ -2101,6 +2166,27 @@ impl AgentEngine {
                     },
                     &mut on_event,
                 );
+                if let (Some(ref atif), Some(step_idx)) = (&self.atif, atif_step_idx) {
+                    let referenced_task_id = if matches!(
+                        tc.name.as_str(),
+                        "spawn_agent" | "delegate_expert" | "task_control"
+                    ) {
+                        effective_payload
+                            .to_model_value()
+                            .get("task_id")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    } else {
+                        None
+                    };
+                    atif.record_tool_observation(
+                        step_idx,
+                        &tc.call_id,
+                        effective_payload.to_model_string(),
+                        out.result.is_error,
+                        referenced_task_id.as_deref(),
+                    );
+                }
                 history.push(HistoryMessage::Tool {
                     call_id: tc.call_id.clone(),
                     tool_name: tc.name.clone(),

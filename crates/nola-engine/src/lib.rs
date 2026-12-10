@@ -6,6 +6,7 @@
 //! - Two-tier compaction (Tier-1 zero-cost micro-compaction committing partial savings -> Tier-2 summary)
 //! - Parallel read-only tool batches + clean loop guard + cancellation safety.
 
+pub mod atif;
 pub mod catalog;
 pub mod compaction;
 pub mod expert_executor;
@@ -18,6 +19,7 @@ pub mod policy;
 pub mod runtime;
 pub mod subagents;
 
+pub use atif::AtifRecorder;
 pub use catalog::{ForceToolSet, ToolCatalog};
 pub use compaction::{
     compact_history, compact_history_force, CompactionLoopBreaker, CompactionReport,
