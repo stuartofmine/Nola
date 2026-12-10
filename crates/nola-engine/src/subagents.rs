@@ -138,6 +138,7 @@ pub struct SubagentManager {
     approval_callback: Mutex<Option<ApprovalCallback>>,
     tool_factory: Mutex<Option<SubagentToolFactory>>,
     source_delivery_check: Mutex<Option<SourceDeliveryCheck>>,
+    atif_recorder: Mutex<Option<Arc<crate::atif::AtifRecorder>>>,
     observer: Mutex<Option<SubagentObserver>>,
     tasks: Mutex<BTreeMap<String, Arc<SubagentEntry>>>,
     reserved_slots: AtomicUsize,
@@ -159,6 +160,7 @@ impl SubagentManager {
             approval_callback: Mutex::new(None),
             tool_factory: Mutex::new(None),
             source_delivery_check: Mutex::new(None),
+            atif_recorder: Mutex::new(None),
             observer: Mutex::new(None),
             tasks: Mutex::new(BTreeMap::new()),
             reserved_slots: AtomicUsize::new(0),
@@ -211,6 +213,12 @@ impl SubagentManager {
     /// Attach a source-delivery authorization check propagated into every child `AgentEngine`.
     pub fn with_source_delivery_check(self, check: SourceDeliveryCheck) -> Self {
         *self.source_delivery_check.lock().unwrap() = Some(check);
+        self
+    }
+
+    /// Attach an ATIF trajectory recorder so spawned subagents embed their trajectories.
+    pub fn with_atif_recorder(self, recorder: Arc<crate::atif::AtifRecorder>) -> Self {
+        *self.atif_recorder.lock().unwrap() = Some(recorder);
         self
     }
 
@@ -694,6 +702,15 @@ impl SubagentManager {
         let signal_done = Arc::clone(&self.completion_signal);
         let allowed_tools = options.allowed_tools;
         let source_delivery_check = *self.source_delivery_check.lock().unwrap();
+        let child_atif = self.atif_recorder.lock().unwrap().as_ref().map(|parent| {
+            parent.spawn_subagent(
+                format!("subagent-{task_id}"),
+                session_id.clone(),
+                role.clone(),
+                route.model.clone(),
+                &task_prompt,
+            )
+        });
         let run_child = move || {
             let done_observer = live_observer.clone();
             let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -722,6 +739,9 @@ impl SubagentManager {
                 let mut engine = AgentEngine::new(store, child_registry, caller);
                 if let Some(check) = source_delivery_check {
                     engine = engine.with_source_delivery_check(check);
+                }
+                if let Some(rec) = child_atif {
+                    engine = engine.with_atif_recorder(rec);
                 }
                 if parent_cancel
                     .as_ref()

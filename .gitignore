@@ -138,3 +138,4 @@ apps/web/app/static/ui-tests/
 *.bak
 *.tmp
 *.tsbuildinfo
+/dist/
