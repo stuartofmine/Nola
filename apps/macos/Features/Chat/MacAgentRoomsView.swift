@@ -240,7 +240,6 @@ struct MacUnifiedExpertTranscript: View {
     @State private var scrollController = MacTranscriptScrollController()
     @State private var compactionSourceNotice: String?
     @State private var compactionNavigationID: UUID?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var rows: [MacRoomTranscriptRow] {
         MacExpertTranscriptProjector.rows(conversationID: model.selectedConversationID ?? "",
@@ -294,7 +293,7 @@ struct MacUnifiedExpertTranscript: View {
                     }
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: compactionSourceNotice)
+        .animation(.easeOut(duration: 0.18), value: compactionSourceNotice)
     }
 
     private func handleSearchNavigation(proxy: ScrollViewProxy) {
@@ -302,12 +301,8 @@ struct MacUnifiedExpertTranscript: View {
         _ = scrollController.beginNavigation()
         Task { @MainActor in
             await Task.yield()
-            if reduceMotion {
+            withAnimation(.easeOut(duration: 0.18)) {
                 proxy.scrollTo(targetID, anchor: .center)
-            } else {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    proxy.scrollTo(targetID, anchor: .center)
-                }
             }
         }
     }

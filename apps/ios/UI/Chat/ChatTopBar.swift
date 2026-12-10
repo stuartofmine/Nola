@@ -21,7 +21,6 @@ struct ChatTopBar: View {
     var presentation: Presentation = .full
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     let showsHistoryToggle: Bool
@@ -269,6 +268,7 @@ struct ChatTopBar: View {
                                 .foregroundStyle(presentation == .composer ? DesignTokens.contentColor : (selectedModel == nil ? modelTint : DesignTokens.contentColor))
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .truncationMode(.tail)
+                                .frame(maxWidth: presentation == .composer ? 132 : 220, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)
@@ -307,7 +307,7 @@ struct ChatTopBar: View {
                     modelConnectionLabel
                 )
             )
-            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: currentModelShortLabel)
+            .animation(.snappy(duration: 0.24), value: currentModelShortLabel)
     }
 
     var actionsMenu: some View {

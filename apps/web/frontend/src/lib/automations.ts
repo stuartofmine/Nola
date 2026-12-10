@@ -1,8 +1,13 @@
 import { executionConversationLink } from './results.ts';
 import { randomId } from './randomId.ts';
-export const automationFormats = ['agent', 'html', 'search', 'rss', 'json', 'icalendar', 'file', 'folder', 'script'] as const;
+export const automationFormats = ['agent', 'data_source', 'webhook', 'html', 'search', 'rss', 'json', 'icalendar', 'file', 'folder', 'script'] as const;
+export const automationFrequencies = ['daily', 'weekdays', 'weekly', 'monthly', 'hourly', 'every_30m', 'every_15m', 'every_5m', 'custom_cron', 'manual'] as const;
 export const automationPermissionProfiles = ['workspace_auto', 'cautious', 'allow_all'] as const;
 export type AutomationFormat = typeof automationFormats[number];
+export type AutomationFrequency = typeof automationFrequencies[number];
+export function automationFrequencyNeedsTime(frequency: string): boolean {
+    return ['daily', 'weekdays', 'weekly', 'monthly', 'hourly'].includes(frequency);
+}
 export const automationDisplayFormats = [...automationFormats, 'reminder', 'prompt', 'conversation', 'assistant'] as const;
 export function automationFormatKnown(format: string): boolean {
     return (automationDisplayFormats as readonly string[]).includes(format);
@@ -11,6 +16,7 @@ export interface Automation {
     executionSpec?: unknown;
     id: string; name: string; url: string; format: string; userPrompt: string; revision?: number;
     frequency: string; weekday: number | null; time: string; timezone: string;
+    cron?: string; notifyChannelId?: string;
     enabled: boolean; updatedAt: string; scriptApproved: boolean | null;
     scriptCwd: string | null; latestResult: { resultId: string; status: string; createdAt: string } | null;
 }
@@ -18,7 +24,7 @@ export interface AutomationDraft {
     skillIds: string[];
     workspaceRoot: string; permissionProfile: string;
     name: string; format: string; source: string; prompt: string; script: string; cwd: string;
-    frequency: string; weekday: number; time: string;
+    frequency: string; weekday: number; time: string; cron: string; notifyChannelId: string;
 }
 export interface AutomationCapabilities { manualRun: boolean; scheduledDispatch: boolean; promptAutomations: boolean }
 export function automationCapabilities(value: unknown): AutomationCapabilities {
@@ -27,7 +33,7 @@ export function automationCapabilities(value: unknown): AutomationCapabilities {
 }
 export function automationCanApprove(action: Automation): boolean { return !!automationScript(action) && Number.isSafeInteger(action.revision) && action.revision! > 0; }
 export function newAutomationDraft(): AutomationDraft {
-    return { skillIds: [], workspaceRoot: '', permissionProfile: '', name: '', format: 'agent', source: '', prompt: '', script: '', cwd: '', frequency: 'daily', weekday: 1, time: '09:00' };
+    return { skillIds: [], workspaceRoot: '', permissionProfile: '', name: '', format: 'agent', source: '', prompt: '', script: '', cwd: '', frequency: 'daily', weekday: 1, time: '09:00', cron: '', notifyChannelId: '' };
 }
 export function parseAutomations(value: unknown): Automation[] {
     const obj = value as { actions?: unknown; automations?: unknown; items?: unknown } | null | undefined;
@@ -47,8 +53,10 @@ export function isAbsoluteWorkspaceRoot(value: string): boolean {
 export function automationCreateRequest(draft: AutomationDraft): Record<string, unknown> {
     if (!Array.isArray(draft.skillIds) || draft.skillIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(draft.skillIds).size !== draft.skillIds.length) throw new Error('automation.invalidDraft');
     if (!isAbsoluteWorkspaceRoot(draft.workspaceRoot) || /[\u0000-\u001f]/.test(draft.workspaceRoot) || !draft.prompt.trim() || !(automationPermissionProfiles as readonly string[]).includes(draft.permissionProfile)) throw new Error('automation.invalidDraft');
-    if (!automationFormats.includes(draft.format as AutomationFormat) || !['daily', 'weekly'].includes(draft.frequency) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time) || (draft.frequency === 'weekly' && (!Number.isInteger(draft.weekday) || draft.weekday < 1 || draft.weekday > 7)) || !draft.name.trim()) throw new Error('automation.invalidDraft');
-    const body: Record<string, unknown> = { name: draft.name.trim(), format: draft.format, userPrompt: draft.prompt, frequency: draft.frequency, time: draft.time, timezone: 'local' };
+    if (!automationFormats.includes(draft.format as AutomationFormat) || !(automationFrequencies as readonly string[]).includes(draft.frequency) || (automationFrequencyNeedsTime(draft.frequency) && !/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)) || (draft.frequency === 'weekly' && (!Number.isInteger(draft.weekday) || draft.weekday < 1 || draft.weekday > 7)) || (draft.frequency === 'custom_cron' && draft.cron.trim().split(/\s+/).length !== 5) || !draft.name.trim()) throw new Error('automation.invalidDraft');
+    const body: Record<string, unknown> = { name: draft.name.trim(), format: draft.format, userPrompt: draft.prompt, frequency: draft.frequency, time: draft.time || '09:00', timezone: 'local' };
+    if (draft.frequency === 'custom_cron') body.cron = draft.cron.trim();
+    if (draft.notifyChannelId?.trim()) body.notifyChannelId = draft.notifyChannelId.trim();
     body.executionSpec = { kind: 'agent', spec: { prompt: draft.prompt,
         execution_scope: { kind: 'local_workspace', root: draft.workspaceRoot.trim() },
         permission_profile: draft.permissionProfile, model_selection: 'use_current_default_at_admission',
@@ -59,7 +67,7 @@ export function automationCreateRequest(draft: AutomationDraft): Record<string, 
         body.script = draft.script; body.cwd = draft.cwd.trim();
     } else if (draft.format !== 'agent') {
         if (!draft.source.trim()) throw new Error('automation.invalidDraft');
-        body[draft.format === 'search' ? 'query' : ['file', 'folder'].includes(draft.format) ? 'path' : 'url'] = draft.source.trim();
+        body[draft.format === 'search' ? 'query' : draft.format === 'data_source' ? 'sourceId' : ['file', 'folder'].includes(draft.format) ? 'path' : 'url'] = draft.source.trim();
     }
     return body;
 }
@@ -81,7 +89,7 @@ export function automationEditDraft(action: Automation): AutomationDraft {
     if (action.format === 'script' && !script) throw new Error('automation.scriptUnavailable');
     const draft = { ...newAutomationDraft(), name: action.name, format: action.format, source: action.url,
         prompt: execution.prompt, workspaceRoot: execution.root, permissionProfile: execution.permission,
-        script: script?.script ?? '', cwd: script?.cwd ?? '', frequency: action.frequency, weekday: action.weekday ?? 1, time: action.time, skillIds: [...spec.skill_refs] as string[] };
+        script: script?.script ?? '', cwd: script?.cwd ?? '', frequency: action.frequency, weekday: action.weekday ?? 1, time: action.time, cron: action.cron ?? '', notifyChannelId: action.notifyChannelId ?? '', skillIds: [...spec.skill_refs] as string[] };
     automationCreateRequest(draft);
     return draft;
 }

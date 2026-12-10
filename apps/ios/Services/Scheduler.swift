@@ -581,7 +581,13 @@ public final class Scheduler {
 
         var best: Date? = nil
         for source in scheduledSources {
-            if source.scheduleFrequency == "once",
+            guard let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else {
+                continue
+            }
+            if freq == "manual" {
+                continue
+            }
+            if freq == "once",
                let targetDate = source.scheduledDate {
                 let toleranceSec: TimeInterval = 5 * 60
                 if let lastFetch = source.lastFetchDate,
@@ -595,37 +601,40 @@ public final class Scheduler {
                 continue
             }
 
-            guard let freq = source.scheduleFrequency, let timeISO = source.scheduledTimeISO else {
-                container.logger.log(.warn, "Scheduler", "Scheduled source missing frequency/time", metadata: [
-                    "sourceName": source.name,
-                    "sourceId": source.id.uuidString,
-                    "freq": source.scheduleFrequency ?? "nil",
-                    "timeISO": source.scheduledTimeISO ?? "nil"
-                ])
-                continue
-            }
-
-            guard let hm = ScheduledTimeParser.parseHourMinute(timeISO) else {
-                container.logger.log(.warn, "Scheduler", "Failed to parse scheduledTimeISO", metadata: [
-                    "sourceName": source.name,
-                    "sourceId": source.id.uuidString,
-                    "freq": freq,
-                    "timeISO": timeISO
-                ])
-                continue
+            if ScheduledTimeParser.frequencyRequiresTime(freq) {
+                guard let timeISO = source.scheduledTimeISO,
+                      ScheduledTimeParser.parseHourMinute(timeISO) != nil else {
+                    container.logger.log(.warn, "Scheduler", "Scheduled source missing/invalid time", metadata: [
+                        "sourceName": source.name,
+                        "sourceId": source.id.uuidString,
+                        "freq": freq,
+                        "timeISO": source.scheduledTimeISO ?? "nil"
+                    ])
+                    continue
+                }
+            } else if freq == "custom_cron" {
+                guard let cron = source.scheduleCron, ScheduledTimeParser.isValidCronExpression(cron) else {
+                    container.logger.log(.warn, "Scheduler", "Scheduled source missing/invalid cron", metadata: [
+                        "sourceName": source.name,
+                        "sourceId": source.id.uuidString,
+                        "freq": freq,
+                        "cron": source.scheduleCron ?? "nil"
+                    ])
+                    continue
+                }
             }
 
             guard let candidate = try? canonicalOccurrenceDates(source, after: now,
-                through: now.addingTimeInterval(8*86400), limit: 1).first else { continue }
-            let candidateToday=candidate
-            let rolled=freq
-
+                through: now.addingTimeInterval(35*86400), limit: 1).first else { continue }
+            let candidateToday = candidate
+            let rolled = freq
 
             container.logger.log(.debug, "Scheduler", "Scheduled URL candidate", metadata: [
                 "sourceName": source.name,
                 "sourceId": source.id.uuidString,
                 "freq": freq,
-                "timeISO": timeISO,
+                "timeISO": source.scheduledTimeISO ?? "none",
+                "cron": source.scheduleCron ?? "none",
                 "candidateToday": iso.string(from: candidateToday),
                 "candidateFinal": iso.string(from: candidate),
                 "rolled": rolled,
@@ -1253,14 +1262,21 @@ public final class Scheduler {
     /// - Always fetch scheduled URL sources when due (so summary can include the events).
     /// - Generate report + notify + history best-effort (skips on quiet hours / failures).
     private func canonicalOccurrenceDates(_ source:URLDataSource,after:Date,through:Date,limit:Int) throws -> [Date] {
+        let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) ?? "daily"
+        if freq == "manual" { return [] }
         let weekday=source.scheduledWeekday ?? Calendar.current.component(.weekday,from:Date())
         let time=source.scheduledTimeISO.flatMap(ScheduledTimeParser.parseHourMinute).map {String(format:"%02d:%02d",$0.hour,$0.minute)}
-        if let runtime=IOSApplicationRuntime.shared,
-           let result=try? runtime.executeAgentCommand(.object(["type":.string("query_automation_occurrences"),"input":.object([
+        let trimmedCron = source.scheduleCron?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validCron = trimmedCron.flatMap { ScheduledTimeParser.isValidCronExpression($0) ? $0 : nil }
+        var queryInput: [String: AgentCoreJSONValue] = [
             "automation_id":.string(source.id.uuidString),"timezone":.string(TimeZone.current.identifier),
-            "frequency":.string(source.scheduleFrequency ?? "daily"),"time":time.map(AgentCoreJSONValue.string) ?? .null,
+            "frequency":.string(freq),"time":time.map(AgentCoreJSONValue.string) ?? .null,
             "weekday":.signedInteger(Int64((weekday+5)%7+1)),"once_at_ms":source.scheduledDate.map { .signedInteger(epochMilliseconds($0)) } ?? .null,
-            "after_ms":.signedInteger(epochMilliseconds(after)),"through_ms":.signedInteger(epochMilliseconds(through)),"limit":.signedInteger(Int64(limit))])])) {
+            "after_ms":.signedInteger(epochMilliseconds(after)),"through_ms":.signedInteger(epochMilliseconds(through)),"limit":.signedInteger(Int64(limit))
+        ]
+        if let validCron { queryInput["cron"] = .string(validCron) }
+        if let runtime=IOSApplicationRuntime.shared,
+           let result=try? runtime.executeAgentCommand(.object(["type":.string("query_automation_occurrences"),"input":.object(queryInput)])) {
             struct Page:Decodable {struct Item:Decodable {let scheduled_for_ms:Int64};let occurrences:[Item]}
             if let page = try? JSONDecoder().decode(Page.self,from:JSONEncoder().encode(result)) {
                 return page.occurrences.map {Date(timeIntervalSince1970:Double($0.scheduled_for_ms)/1000)}
@@ -1268,13 +1284,14 @@ public final class Scheduler {
         }
         // Fallback directly to Rust Core's 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
         var coreReq: [String: Any] = [
-            "frequency": source.scheduleFrequency ?? "daily",
+            "frequency": freq,
             "weekday": (weekday + 5) % 7 + 1,
             "now_ms": epochMilliseconds(after),
             "timezone_offset_secs": TimeZone.current.secondsFromGMT(for: after),
             "count": max(1, min(limit, 20))
         ]
         if let time { coreReq["time"] = time }
+        if let validCron { coreReq["cron"] = validCron }
         if let plan = appleCorePlanAutomation(coreReq),
            let runs = plan["upcoming_runs_ms"] as? [NSNumber] {
             let throughMs = epochMilliseconds(through)
@@ -1283,6 +1300,11 @@ public final class Scheduler {
                 guard ms <= throughMs else { return nil }
                 return Date(timeIntervalSince1970: Double(ms) / 1000.0)
             }
+        }
+        if freq == "custom_cron", let validCron,
+           let next = ScheduledTimeParser.nextCronDate(expression: validCron, after: after),
+           next <= through {
+            return [next]
         }
         throw IOSApplicationRuntimeError.invalidResponse
     }
@@ -1347,7 +1369,8 @@ public final class Scheduler {
             let executionSpec = IOSAutomationExecutionSpec(
                 prompt: ScheduledURLActionAgentRequest.configuredPrompt(userPrompt: source.userPrompt, sourceDescription: source.sourceDescription),
                 executionScope: .deviceLocal(hostID: "ios-device"), permissionProfile: "cautious",
-                modelSelection: "use_current_default_at_admission", contextRefs: [.init(kind: "web_source", id: actionId)], skillRefs: [])
+                modelSelection: "use_current_default_at_admission", contextRefs: [.init(kind: "web_source", id: actionId)], skillRefs: [],
+                format: source.format.rawValue, cron: source.scheduleCron, notifyChannelId: source.notifyChannelId)
             let definition: IOSCanonicalAutomationDefinition
             let executionIdentity: IOSAutomationExecutionIdentity
             do {

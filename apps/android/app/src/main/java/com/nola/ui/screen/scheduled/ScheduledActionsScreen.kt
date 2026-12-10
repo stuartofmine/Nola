@@ -629,7 +629,7 @@ private fun ScheduledActionsFilterBar(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onFilterChange(filter) },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = CircleShape,
                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                     border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                     label = { Text("${stringResource(label)} ($count)") }
@@ -1215,7 +1215,10 @@ private fun resultStatusLabel(status: String): String =
 @Composable
 private fun resultFormatLabel(format: String): String =
     when (format.lowercase(Locale.ROOT)) {
-        "html" -> stringResource(R.string.scheduled_result_format_web)
+        "agent" -> stringResource(R.string.scheduled_result_format_agent)
+        "data_source" -> stringResource(R.string.scheduled_result_format_data_source)
+        "webhook" -> stringResource(R.string.scheduled_result_format_webhook)
+        "html", "url" -> stringResource(R.string.scheduled_result_format_web)
         "search" -> stringResource(R.string.scheduled_result_format_search)
         "script" -> stringResource(R.string.scheduled_result_format_script)
         "file" -> stringResource(R.string.scheduled_result_format_file)
@@ -1231,48 +1234,25 @@ internal fun nextScheduledAt(
     now: Long = System.currentTimeMillis()
 ): Long? {
     if (!action.enabled) return null
-    val rawTime = action.scheduledTimeIso?.trim().orEmpty()
-    if (action.scheduleFrequency == "once") {
-        if (rawTime.isBlank()) return null
-        val zone = runCatching {
-            java.time.ZoneId.of(action.timezone.ifBlank { java.time.ZoneId.systemDefault().id })
-        }.getOrElse { java.time.ZoneId.systemDefault() }
-        val normalized = rawTime.replace(' ', 'T')
-        val targetMillis = runCatching { java.time.ZonedDateTime.parse(normalized).toInstant().toEpochMilli() }.getOrNull()
-            ?: runCatching { java.time.OffsetDateTime.parse(normalized).toInstant().toEpochMilli() }.getOrNull()
-            ?: runCatching { java.time.LocalDateTime.parse(normalized).atZone(zone).toInstant().toEpochMilli() }.getOrNull()
-        return targetMillis?.takeIf { it > now }
-    }
-    if (action.scheduleFrequency != "daily" && action.scheduleFrequency != "weekly") return null
-    val match = Regex("""(\d{1,2}):(\d{2})""").findAll(rawTime).lastOrNull() ?: return null
-    val hour = match.groupValues[1].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
-    val minute = match.groupValues[2].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
-    val zone = TimeZone.getTimeZone(action.timezone.ifBlank { TimeZone.getDefault().id })
-    val next = Calendar.getInstance(zone).apply {
-        timeInMillis = now
-        set(Calendar.HOUR_OF_DAY, hour)
-        set(Calendar.MINUTE, minute)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-        if (action.scheduleFrequency == "weekly") {
-            val isoWeekday = action.scheduledWeekday
-                ?.coerceIn(1, 7)
-                ?: calendarWeekdayToIso(firstDayOfWeek)
-            set(Calendar.DAY_OF_WEEK, isoWeekdayToCalendarWeekday(isoWeekday))
-        }
-        if (timeInMillis <= now) {
-            add(
-                if (action.scheduleFrequency == "weekly") Calendar.WEEK_OF_YEAR else Calendar.DAY_OF_YEAR,
-                1
-            )
-        }
-    }
-    return next.timeInMillis
+    val zone = runCatching {
+        java.time.ZoneId.of(action.timezone.ifBlank { java.time.ZoneId.systemDefault().id })
+    }.getOrElse { java.time.ZoneId.systemDefault() }
+    return com.nola.work.computeNextOccurrenceLocally(
+        action = action,
+        zone = zone,
+        nowInstant = java.time.Instant.ofEpochMilli(now)
+    )?.toInstant()?.toEpochMilli()
 }
 
 @Composable
 private fun scheduleDescription(action: ScheduledActionEntity): String {
-    return scheduleFrequencyLabel(action.scheduleFrequency)
+    val base = scheduleFrequencyLabel(action.scheduleFrequency)
+    val cron = action.cron?.trim().orEmpty()
+    return if (action.scheduleFrequency == "custom_cron" && cron.isNotEmpty()) {
+        "$base · $cron"
+    } else {
+        base
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1287,16 +1267,19 @@ fun ScheduledActionEditorSheet(
 ) {
     val initialName = existing?.name ?: ""
     val initialUrl = existing?.url ?: ""
-    val format = existing?.format ?: "url"
+    val initialFormat = existing?.format ?: "url"
     val initialPrompt = existing?.userPrompt.orEmpty()
     var userPrompt by rememberSaveable(existing?.id) { mutableStateOf(initialPrompt) }
     val initialFrequency = existing?.scheduleFrequency?.takeUnless { it == "none" } ?: "once"
     val initialWeekday = existing?.scheduledWeekday?.toString() ?: ""
     val initialTime = existing?.scheduledTimeIso ?: ""
     val initialTimezone = existing?.timezone?.takeIf { it.isNotBlank() } ?: TimeZone.getDefault().id
+    val initialCron = existing?.cron.orEmpty()
+    val initialNotifyChannelId = existing?.notifyChannelId.orEmpty()
     val draftId = rememberSaveable(existing?.id) { existing?.id ?: java.util.UUID.randomUUID().toString() }
     val focusManager = LocalFocusManager.current
     var name by rememberSaveable(existing?.id) { mutableStateOf(initialName) }
+    var format by rememberSaveable(existing?.id) { mutableStateOf(initialFormat) }
     var url by rememberSaveable(existing?.id) { mutableStateOf(initialUrl) }
     var scheduleFrequency by rememberSaveable(existing?.id) {
         mutableStateOf(initialFrequency)
@@ -1304,16 +1287,25 @@ fun ScheduledActionEditorSheet(
     var scheduledWeekday by rememberSaveable(existing?.id) { mutableStateOf(initialWeekday) }
     var scheduledTimeIso by rememberSaveable(existing?.id) { mutableStateOf(initialTime) }
     var timezone by rememberSaveable(existing?.id) { mutableStateOf(initialTimezone) }
+    var cron by rememberSaveable(existing?.id) { mutableStateOf(initialCron) }
+    var notifyChannelId by rememberSaveable(existing?.id) { mutableStateOf(initialNotifyChannelId) }
     var showDiscardConfirmation by rememberSaveable(existing?.id) { mutableStateOf(false) }
     val isDirty = name != initialName
+        || format != initialFormat
         || userPrompt != initialPrompt
         || url != initialUrl
         || scheduleFrequency != initialFrequency
         || scheduledWeekday != initialWeekday
         || scheduledTimeIso != initialTime
         || timezone != initialTimezone
+        || cron != initialCron
+        || notifyChannelId != initialNotifyChannelId
     val timeValidation = validateScheduleTime(scheduleFrequency, scheduledTimeIso, timezone)
-    val isUrlValid = isValidOptionalAutomationUrl(url)
+    val isUrlValid = when (format.lowercase(Locale.ROOT)) {
+        "data_source" -> url.isNotBlank()
+        else -> isValidOptionalAutomationUrl(url)
+    }
+    val isCronValid = scheduleFrequency != "custom_cron" || com.nola.work.isValidCronExpression(cron)
     val isTimeValid = timeValidation is ScheduleTimeValidation.Valid
     val isTimezoneValid = runCatching { java.time.ZoneId.of(timezone) }.isSuccess
     val weekdayLabels = remember {
@@ -1400,14 +1392,57 @@ fun ScheduledActionEditorSheet(
             }
 
             item {
+                Text(stringResource(R.string.scheduled_result_format), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("url", "agent", "data_source", "webhook", "rss", "json").forEach { candidate ->
+                        val selected = format.equals(candidate, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            enabled = !isSaving,
+                            shape = CircleShape,
+                            colors = com.nola.ui.components.nolaChoiceChipColors(),
+                            border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = selected),
+                            onClick = { format = candidate },
+                            label = { Text(resultFormatLabel(candidate)) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            item {
+                val isDataSourceFormat = format.equals("data_source", ignoreCase = true)
+                val isWebhookFormat = format.equals("webhook", ignoreCase = true)
                 androidx.compose.material3.OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
                     enabled = !isSaving,
                     isError = !isUrlValid,
-                    supportingText = if (!isUrlValid) { { Text(stringResource(R.string.models_endpoint_invalid_url)) } } else null,
-                    label = { Text(stringResource(R.string.scheduled_url)) },
-                    placeholder = { Text(stringResource(R.string.scheduled_url_placeholder)) },
+                    supportingText = when {
+                        !isUrlValid && !isDataSourceFormat -> { { Text(stringResource(R.string.models_endpoint_invalid_url)) } }
+                        isWebhookFormat -> { { Text(stringResource(R.string.scheduled_webhook_trigger_hint)) } }
+                        else -> null
+                    },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (isDataSourceFormat) R.string.scheduled_data_source_id
+                                else R.string.scheduled_url
+                            )
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            stringResource(
+                                if (isDataSourceFormat) R.string.scheduled_data_source_id_placeholder
+                                else R.string.scheduled_url_placeholder
+                            )
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -1424,13 +1459,21 @@ fun ScheduledActionEditorSheet(
                     listOf(
                         "once" to stringResource(R.string.scheduled_once),
                         "daily" to stringResource(R.string.scheduled_daily),
-                        "weekly" to stringResource(R.string.scheduled_weekly)
+                        "weekdays" to stringResource(R.string.scheduled_weekdays),
+                        "weekly" to stringResource(R.string.scheduled_weekly),
+                        "monthly" to stringResource(R.string.scheduled_monthly),
+                        "hourly" to stringResource(R.string.scheduled_hourly),
+                        "every_30m" to stringResource(R.string.scheduled_every_30m),
+                        "every_15m" to stringResource(R.string.scheduled_every_15m),
+                        "every_5m" to stringResource(R.string.scheduled_every_5m),
+                        "custom_cron" to stringResource(R.string.scheduled_custom_cron),
+                        "manual" to stringResource(R.string.scheduled_manual),
                     ).forEach { (value, label) ->
                         val freqSelected = scheduleFrequency == value
                         FilterChip(
                             selected = freqSelected,
                             enabled = !isSaving,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             colors = com.nola.ui.components.nolaChoiceChipColors(),
                             border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = freqSelected),
                             onClick = {
@@ -1439,9 +1482,11 @@ fun ScheduledActionEditorSheet(
                                         val time = scheduleLocalTime(scheduledTimeIso, timezone)
                                         time?.let { java.time.LocalDate.now(runCatching { java.time.ZoneId.of(timezone) }
                                             .getOrDefault(java.time.ZoneId.systemDefault())).atTime(it).toString() }.orEmpty()
-                                    } else {
+                                    } else if (automationFrequencyNeedsTime(value)) {
                                         scheduleLocalTime(scheduledTimeIso, timezone)
                                             ?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")).orEmpty()
+                                    } else {
+                                        ""
                                     }
                                     scheduleFrequency = value
                                 }
@@ -1450,7 +1495,7 @@ fun ScheduledActionEditorSheet(
                         )
                     }
                 }
-                if (scheduleFrequency in setOf("once", "daily", "weekly")) {
+                if (scheduleFrequency in SUPPORTED_AUTOMATION_FREQUENCIES) {
                     Spacer(Modifier.height(8.dp))
                     if (scheduleFrequency == "weekly") {
                         Text(
@@ -1466,7 +1511,7 @@ fun ScheduledActionEditorSheet(
                                 FilterChip(
                                     selected = daySelected,
                                     enabled = !isSaving,
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                                     border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = daySelected),
                                     onClick = { scheduledWeekday = day.toString() },
@@ -1476,14 +1521,48 @@ fun ScheduledActionEditorSheet(
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    ScheduleTimeFields(scheduleFrequency, scheduledTimeIso, timezone, enabled = !isSaving) { time, zone ->
-                        scheduledTimeIso = time
-                        timezone = zone
+                    if (scheduleFrequency == "custom_cron") {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = cron,
+                            onValueChange = { cron = it },
+                            enabled = !isSaving,
+                            isError = cron.isNotBlank() && !isCronValid,
+                            label = { Text(stringResource(R.string.scheduled_cron_label)) },
+                            placeholder = { Text("0 */2 * * 1-5") },
+                            supportingText = if (cron.isNotBlank() && !isCronValid) {
+                                { Text(stringResource(R.string.scheduled_cron_invalid)) }
+                            } else null,
+                            modifier = Modifier.fillMaxWidth().testTag("schedule-cron"),
+                            singleLine = true
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (scheduleFrequency == "manual") {
+                        Text(
+                            stringResource(R.string.scheduled_webhook_trigger_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        ScheduleTimeFields(scheduleFrequency, scheduledTimeIso, timezone, enabled = !isSaving) { time, zone ->
+                            scheduledTimeIso = time
+                            timezone = zone
+                        }
                     }
                 } else {
                     Text(stringResource(R.string.scheduled_frequency_unsupported, scheduleFrequency),
                         color = MaterialTheme.colorScheme.error)
                 }
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = notifyChannelId,
+                    onValueChange = { notifyChannelId = it },
+                    enabled = !isSaving,
+                    label = { Text(stringResource(R.string.scheduled_notify_channel_id)) },
+                    placeholder = { Text(stringResource(R.string.scheduled_notify_channel_id_placeholder)) },
+                    modifier = Modifier.fillMaxWidth().testTag("schedule-notify-channel"),
+                    singleLine = true
+                )
                 Spacer(Modifier.height(16.dp))
             }
 
@@ -1499,6 +1578,7 @@ fun ScheduledActionEditorSheet(
                     && userPrompt.isNotBlank()
                     && isUrlValid
                     && isTimeValid
+                    && isCronValid
                     && isTimezoneValid
                     && (scheduleFrequency != "weekly" || scheduledWeekday.toIntOrNull() in 1..7)
                 if (!canSave && !isSaving) {
@@ -1520,8 +1600,10 @@ fun ScheduledActionEditorSheet(
                             userPrompt = userPrompt.trim().takeIf { it.isNotBlank() },
                             scheduleFrequency = scheduleFrequency,
                             scheduledWeekday = scheduledWeekday.toIntOrNull(),
-                            scheduledTimeIso = (timeValidation as? ScheduleTimeValidation.Valid)?.wireValue,
+                            scheduledTimeIso = (timeValidation as? ScheduleTimeValidation.Valid)?.wireValue?.takeIf { it.isNotBlank() },
                             timezone = timezone,
+                            cron = cron.trim().takeIf { scheduleFrequency == "custom_cron" && it.isNotEmpty() },
+                            notifyChannelId = notifyChannelId.trim().takeIf { it.isNotEmpty() },
                             enabled = existing?.enabled ?: true,
                             backendSourceId = existing?.backendSourceId,
                             createdAt = existing?.createdAt ?: System.currentTimeMillis()
@@ -1553,7 +1635,15 @@ internal fun scheduleFrequencyLabelRes(value: String): Int =
     when (value) {
         "once" -> R.string.scheduled_once
         "daily" -> R.string.scheduled_daily
+        "weekdays" -> R.string.scheduled_weekdays
         "weekly" -> R.string.scheduled_weekly
+        "monthly" -> R.string.scheduled_monthly
+        "hourly" -> R.string.scheduled_hourly
+        "every_30m" -> R.string.scheduled_every_30m
+        "every_15m" -> R.string.scheduled_every_15m
+        "every_5m" -> R.string.scheduled_every_5m
+        "custom_cron" -> R.string.scheduled_custom_cron
+        "manual" -> R.string.scheduled_manual
         else -> R.string.scheduled_frequency_unsupported
     }
 

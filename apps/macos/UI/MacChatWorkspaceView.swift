@@ -460,7 +460,6 @@ struct MacChatWorkspaceView: View {
     @FocusState private var titleFocused: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     init(
@@ -586,10 +585,10 @@ struct MacChatWorkspaceView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .top)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.structure, value: columnVisibility)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.structure, value: showsInspector)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.structure, value: activeOverlay)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.pageChange, value: selectedSection)
+        .animation(MacDesignTokens.Motion.structure, value: columnVisibility)
+        .animation(MacDesignTokens.Motion.structure, value: showsInspector)
+        .animation(MacDesignTokens.Motion.structure, value: activeOverlay)
+        .animation(MacDesignTokens.Motion.pageChange, value: selectedSection)
         .toolbar(removing: .sidebarToggle)
         .controlSize(.regular)
         .font(.system(size: 13))
@@ -1110,7 +1109,7 @@ struct MacChatWorkspaceView: View {
             .fill((isSidebarDividerHovered || sidebarDragStartWidth != nil) ? MacDesignColor.controlOutline : MacDesignColor.borderSubtle)
             .frame(width: 1)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover),
+                .easeOut(duration: MacDesignTokens.Motion.hover),
                 value: isSidebarDividerHovered || sidebarDragStartWidth != nil
             )
             .overlay {
@@ -1186,7 +1185,7 @@ struct MacChatWorkspaceView: View {
             .fill((isInspectorDividerHovered || inspectorDragStartWidth != nil) ? MacDesignColor.controlOutline : MacDesignColor.borderSubtle)
             .frame(width: 1)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover),
+                .easeOut(duration: MacDesignTokens.Motion.hover),
                 value: isInspectorDividerHovered || inspectorDragStartWidth != nil
             )
             .overlay {
@@ -1254,7 +1253,7 @@ struct MacChatWorkspaceView: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.structure) {
+                        withAnimation(MacDesignTokens.Motion.structure) {
                             self.activeOverlay = nil
                         }
                     }
@@ -1290,7 +1289,7 @@ struct MacChatWorkspaceView: View {
             }
             .transition(.opacity)
             .onExitCommand {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.structure) {
+                withAnimation(MacDesignTokens.Motion.structure) {
                     self.activeOverlay = nil
                 }
             }
@@ -1898,14 +1897,14 @@ struct MacChatWorkspaceView: View {
                     Text(model.usesSessionSandbox ? String(localized: "Temporary Workspace") : model.workspaceDisplayName)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .frame(maxWidth: 168, alignment: .leading)
                 } icon: {
                     conversationMenuIcon("nola-folder")
                 }
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary.opacity(0.84))
             }
-            .menuStyle(MacPillMenuStyle(height: 32))
+            .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 176))
+            .frame(maxWidth: 176)
             .help(model.effectiveWorkspaceURL.path)
             .accessibilityLabel(
                 "\(String(localized: "Workspace")): \(model.workspaceDisplayName)"
@@ -2001,6 +2000,8 @@ struct MacChatWorkspaceView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 120)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -2297,15 +2298,14 @@ struct MacChatWorkspaceView: View {
                 Text(modelSelectorTitle)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 136)
             } icon: {
                 Image(systemName: model.executionHost == .remote ? "network" : "cpu")
             }
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
         }
-        .menuStyle(MacPillMenuStyle(height: 32))
-        .frame(minWidth: 72)
+        .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 176))
+        .frame(minWidth: 72, maxWidth: 176)
         .layoutPriority(1)
         .help({
             if usesNolaModelBackend,
@@ -2700,7 +2700,7 @@ struct MacChatWorkspaceView: View {
     }
 
     private func toggleSidebar() {
-        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.structure) {
+        withAnimation(MacDesignTokens.Motion.structure) {
             if layoutMode == .compactOverlay {
                 activeOverlay = activeOverlay == .sidebar ? nil : .sidebar
             } else {
@@ -2711,7 +2711,7 @@ struct MacChatWorkspaceView: View {
     }
 
     private func toggleInspector() {
-        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.structure) {
+        withAnimation(MacDesignTokens.Motion.structure) {
             if layoutMode == .threeColumn {
                 activeOverlay = nil
                 if showsInspector {
@@ -2749,7 +2749,7 @@ struct MacChatWorkspaceView: View {
             blockedFileReference = reference
             return
         }
-        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.structure) {
+        withAnimation(MacDesignTokens.Motion.structure) {
             codeReference = reference
             showsInspector = true
             if layoutMode != .threeColumn {

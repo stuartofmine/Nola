@@ -1873,7 +1873,6 @@ private struct MacJournalFailureView: View {
 
 @MainActor
 private struct MacJournalCompletedToolsView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let reference: MacJournalMessageReference
     let parts: [MacAssistantJournalPart]
     var stage: MacExecutionStage? = nil
@@ -1922,10 +1921,10 @@ private struct MacJournalCompletedToolsView: View {
                         }
                     }
                 }.padding(.top, 6)
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
             }
         }
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation, value: expanded)
+        .animation(MacDesignTokens.Motion.disclosureAnimation, value: expanded)
     }
 }
 
@@ -2054,7 +2053,6 @@ struct MacJournalToolView: View {
         }
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewBuilder
     private var toolStatusIcon: some View {
@@ -2070,18 +2068,11 @@ struct MacJournalToolView: View {
                 .foregroundStyle(MacDesignColor.danger)
                 .frame(width: 18, height: 18)
         case "running", "pending", "cancelling":
-            if reduceMotion {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(MacDesignColor.info)
-                    .frame(width: 18, height: 18)
-            } else {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.85)
-                    .tint(MacDesignColor.info)
-                    .frame(width: 18, height: 18)
-            }
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.85)
+                .tint(MacDesignColor.info)
+                .frame(width: 18, height: 18)
         case "waiting_for_permission", "waiting_for_input":
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 13.5, weight: .medium))
@@ -2214,7 +2205,6 @@ struct MacJournalToolView: View {
 
 @MainActor
 struct MacJournalProcessView<Content: View>: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let partIDs: [String]
     let delivery: MacChatMessage.DeliveryState?
     let requiresAttention: Bool
@@ -2283,7 +2273,7 @@ struct MacJournalProcessView<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     if let owner { for id in partIDs { owner.processChoices[id] = next } }
                     else { for id in partIDs { localChoices[id] = next } }
                 }
@@ -2291,19 +2281,12 @@ struct MacJournalProcessView<Content: View>: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         if delivery == .running {
-                            if reduceMotion {
-                                Circle()
-                                    .fill(MacDesignColor.info)
-                                    .frame(width: 7, height: 7)
-                                    .accessibilityHidden(true)
-                            } else {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .scaleEffect(0.82)
-                                    .tint(MacDesignColor.info)
-                                    .frame(width: 14, height: 14)
-                                    .accessibilityHidden(true)
-                            }
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.82)
+                                .tint(MacDesignColor.info)
+                                .frame(width: 14, height: 14)
+                                .accessibilityHidden(true)
                         } else {
                             Image(systemName: reasoningOnly ? "sparkles" : "checkmark.circle")
                                 .font(.system(size: 12, weight: .medium))
@@ -2444,7 +2427,7 @@ struct MacJournalProcessView<Content: View>: View {
                             }
                         }
                     }
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
                 } else {
                     ScrollView(.vertical, showsIndicators: completedContentHeight > 320) {
                         VStack(alignment: .leading, spacing: 6) { content() }
@@ -2460,7 +2443,7 @@ struct MacJournalProcessView<Content: View>: View {
                     }
                     .frame(height: completedContentHeight > 0 ? min(completedContentHeight, 320) : nil)
                     .frame(maxHeight: 320, alignment: .topLeading)
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
                 }
             }
         }
@@ -2484,7 +2467,6 @@ struct MacJournalProcessView<Content: View>: View {
 
 @MainActor
 private struct MacJournalActivityView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let reference: MacJournalMessageReference
     let part: MacAssistantJournalPart
     let activity: MacAssistantJournalMetadata.Activity
@@ -2532,13 +2514,13 @@ private struct MacJournalActivityView: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
                 .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning.toggle" : "chat.journal.step.toggle")
-                if expanded { details.macDisclosureTransition(reduceMotion: reduceMotion) }
+                if expanded { details.macDisclosureTransition() }
             } else {
                 activityLabel
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation, value: expanded)
+        .animation(MacDesignTokens.Motion.disclosureAnimation, value: expanded)
         .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning" : "chat.journal.step")
         .onChange(of: activity.isRunning, initial: true) { _, running in
             expansion.observe(isRunning: running)
@@ -2820,7 +2802,6 @@ struct MacJournalArtifactImageThumbnail<Fallback: View>: View {
     @State private var loadFailed = false
     @State private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -2870,12 +2851,8 @@ struct MacJournalArtifactImageThumbnail<Fallback: View>: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
-                    if reduceMotion {
+                    withAnimation(.easeOut(duration: 0.14)) {
                         isHovered = hovering
-                    } else {
-                        withAnimation(.easeOut(duration: 0.14)) {
-                            isHovered = hovering
-                        }
                     }
                 }
                 .help(name)

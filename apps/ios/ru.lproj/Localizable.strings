@@ -2055,8 +2055,6 @@
 "settings.navigation.privacy.detail" = "Локальное хранение, экспорт и удаление";
 "settings.navigation.plans" = "Планы";
 "settings.navigation.plans.detail" = "Регулярные и предстоящие действия";
-"settings.appearance.motionReduced" = "Уменьшение движения включено в настройках универсального доступа iOS.";
-"settings.appearance.motionStandard" = "Анимация следует настройкам универсального доступа iOS.";
 "settings.appearance.theme" = "Тема";
 "Delegated" = "Делегировано";
 "Model request failed" = "Ошибка запроса к модели";

@@ -65,7 +65,7 @@ use crate::config::{
     resolve_fallback_routes, resolve_model_route, AppliedConfig, DefaultModelSelection,
 };
 
-mod i18n;
+pub(crate) mod i18n;
 use i18n::{slash_command_description, TuiLocale};
 
 const MAX_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;

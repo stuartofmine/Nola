@@ -128,11 +128,19 @@
         padding: 0 11px;
         border-radius: 10px;
         border: 1px solid transparent;
-        color: var(--muted);
+        color: var(--content);
         text-decoration: none;
         font-size: 13.5px;
-        font-weight: 500;
+        font-weight: 400;
         transition: background-color 140ms ease, color 140ms ease;
+    }
+    a :global(svg) {
+        color: var(--muted);
+        transition: color 140ms ease;
+    }
+    a:hover :global(svg),
+    a[aria-current='page'] :global(svg) {
+        color: var(--content);
     }
     .primary-quick-nav.compact a {
         justify-content: center;

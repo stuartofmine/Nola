@@ -33,12 +33,12 @@ class ScheduledActionScheduler @Inject constructor(
 
     fun schedule(action: ScheduledActionEntity) {
         cancel(action.id)
-        if (!action.enabled) return
+        if (!action.enabled || action.scheduleFrequency == "manual") return
         enqueue(action, ExistingWorkPolicy.REPLACE)
     }
 
     fun scheduleNext(action: ScheduledActionEntity) {
-        if (!action.enabled || action.scheduleFrequency !in setOf("daily", "weekly")) return
+        if (!action.enabled || action.scheduleFrequency !in RECURRING_AUTOMATION_FREQUENCIES) return
         enqueue(action, ExistingWorkPolicy.KEEP)
     }
 
@@ -95,9 +95,11 @@ class ScheduledActionScheduler @Inject constructor(
                 put("frequency", action.scheduleFrequency)
                 put("time", action.scheduledTimeIso?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
                 put("weekday", action.scheduledWeekday?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+                action.cron?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cron", it) }
                 put("once_at_ms", onceTarget?.toInstant()?.toEpochMilli()?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
                 put("after_ms", if (action.scheduleFrequency == "once") (onceTarget?.toInstant()?.toEpochMilli() ?: error("Invalid one-time date")) - 1 else now)
-                put("through_ms", if (action.scheduleFrequency == "once") maxOf(now, onceTarget?.toInstant()?.toEpochMilli() ?: now) else now + 8 * 86_400_000L)
+                val horizonDays = if (action.scheduleFrequency in setOf("monthly", "custom_cron")) 35L else 8L
+                put("through_ms", if (action.scheduleFrequency == "once") maxOf(now, onceTarget?.toInstant()?.toEpochMilli() ?: now) else now + horizonDays * 86_400_000L)
                 put("limit", 1)
             })
         }).jsonObject
@@ -118,6 +120,113 @@ class ScheduledActionScheduler @Inject constructor(
     }
 }
 
+internal val RECURRING_AUTOMATION_FREQUENCIES = setOf(
+    "daily",
+    "weekdays",
+    "weekly",
+    "monthly",
+    "hourly",
+    "every_30m",
+    "every_15m",
+    "every_5m",
+    "custom_cron",
+)
+
+internal fun isValidCronExpression(expression: String): Boolean {
+    val fields = expression.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (fields.size != 5) return false
+    val bounds = listOf(0..59, 0..23, 1..31, 1..12, 0..7)
+    return fields.zip(bounds).all { (field, range) -> parseCronField(field, range) != null }
+}
+
+private fun parseCronField(field: String, range: IntRange): Set<Int>? {
+    if (field.isBlank()) return null
+    val result = mutableSetOf<Int>()
+    for (part in field.split(',')) {
+        val slashParts = part.split('/')
+        if (slashParts.size > 2) return null
+        val step = if (slashParts.size == 2) {
+            slashParts[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        } else 1
+        val base = slashParts[0]
+        val (start, end) = when {
+            base == "*" -> range.first to range.last
+            '-' in base -> {
+                val bounds = base.split('-')
+                if (bounds.size != 2) return null
+                val a = bounds[0].toIntOrNull() ?: return null
+                val b = bounds[1].toIntOrNull() ?: return null
+                if (a !in range || b !in range || a > b) return null
+                a to b
+            }
+            else -> {
+                val single = base.toIntOrNull() ?: return null
+                if (single !in range) return null
+                if (slashParts.size == 2) single to range.last else single to single
+            }
+        }
+        var v = start
+        while (v <= end) {
+            result.add(v)
+            v += step
+        }
+    }
+    return result.takeIf { it.isNotEmpty() }
+}
+
+private fun nextCronOccurrence(expression: String?, nowZoned: ZonedDateTime): ZonedDateTime? {
+    val raw = expression?.trim().orEmpty()
+    val fields = raw.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (fields.size != 5) return null
+    val minutes = parseCronField(fields[0], 0..59) ?: return null
+    val hours = parseCronField(fields[1], 0..23) ?: return null
+    val daysOfMonth = parseCronField(fields[2], 1..31) ?: return null
+    val months = parseCronField(fields[3], 1..12) ?: return null
+    val rawDow = parseCronField(fields[4], 0..7) ?: return null
+    // Normalize Sunday (0 or 7) to ISO 7; Mon..Sat are 1..6.
+    val isoDow = rawDow.map { if (it == 0) 7 else it }.toSet()
+    val domWildcard = fields[2] == "*"
+    val dowWildcard = fields[4] == "*"
+
+    var candidate = nowZoned.withSecond(0).withNano(0).plusMinutes(1)
+    val limit = nowZoned.plusYears(1)
+    while (candidate.isBefore(limit)) {
+        if (candidate.monthValue !in months) {
+            candidate = candidate.plusMonths(1).withDayOfMonth(1).withHour(0).withMinute(0)
+            continue
+        }
+        val domMatch = candidate.dayOfMonth in daysOfMonth
+        val dowMatch = candidate.dayOfWeek.value in isoDow
+        val dayMatches = when {
+            domWildcard && dowWildcard -> true
+            domWildcard -> dowMatch
+            dowWildcard -> domMatch
+            else -> domMatch || dowMatch
+        }
+        if (!dayMatches) {
+            candidate = candidate.plusDays(1).withHour(0).withMinute(0)
+            continue
+        }
+        if (candidate.hour !in hours) {
+            candidate = candidate.plusHours(1).withMinute(0)
+            continue
+        }
+        if (candidate.minute !in minutes) {
+            candidate = candidate.plusMinutes(1)
+            continue
+        }
+        return candidate
+    }
+    return null
+}
+
+private fun nextMinuteStepOccurrence(stepMinutes: Int, nowZoned: ZonedDateTime): ZonedDateTime {
+    val base = nowZoned.withSecond(0).withNano(0)
+    val remainder = base.minute % stepMinutes
+    val delta = if (remainder == 0) stepMinutes else stepMinutes - remainder
+    return base.plusMinutes(delta.toLong())
+}
+
 internal fun computeNextOccurrenceLocally(
     action: ScheduledActionEntity,
     zone: ZoneId,
@@ -134,6 +243,17 @@ internal fun computeNextOccurrenceLocally(
             }
             candidate
         }
+        "weekdays" -> {
+            val time = parseScheduleClock(action.scheduledTimeIso) ?: return null
+            var candidate = ZonedDateTime.of(nowZoned.toLocalDate(), time, zone)
+            if (!candidate.toInstant().isAfter(nowInstant)) {
+                candidate = candidate.plusDays(1)
+            }
+            while (candidate.dayOfWeek == DayOfWeek.SATURDAY || candidate.dayOfWeek == DayOfWeek.SUNDAY) {
+                candidate = candidate.plusDays(1)
+            }
+            candidate
+        }
         "weekly" -> {
             val time = parseScheduleClock(action.scheduledTimeIso) ?: return null
             val isoWeekday = action.scheduledWeekday?.takeIf { it in 1..7 } ?: return null
@@ -145,6 +265,27 @@ internal fun computeNextOccurrenceLocally(
             }
             candidate
         }
+        "monthly" -> {
+            val time = parseScheduleClock(action.scheduledTimeIso) ?: return null
+            var candidate = ZonedDateTime.of(nowZoned.toLocalDate().withDayOfMonth(1), time, zone)
+            if (!candidate.toInstant().isAfter(nowInstant)) {
+                candidate = candidate.plusMonths(1)
+            }
+            candidate
+        }
+        "hourly" -> {
+            val minute = parseScheduleClock(action.scheduledTimeIso)?.minute ?: 0
+            var candidate = nowZoned.withMinute(minute).withSecond(0).withNano(0)
+            if (!candidate.toInstant().isAfter(nowInstant)) {
+                candidate = candidate.plusHours(1)
+            }
+            candidate
+        }
+        "every_30m" -> nextMinuteStepOccurrence(30, nowZoned)
+        "every_15m" -> nextMinuteStepOccurrence(15, nowZoned)
+        "every_5m" -> nextMinuteStepOccurrence(5, nowZoned)
+        "custom_cron" -> nextCronOccurrence(action.cron, nowZoned)
+        "manual" -> null
         else -> null
     }
 }

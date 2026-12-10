@@ -599,7 +599,6 @@ struct ChatCanonicalExecutionProcess: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let parts: [IOSConversationProjectionV1.Part]
     let events: [HostAgentToolEvent]
     let activities: [AgentTraceActivity]
@@ -827,18 +826,11 @@ struct ChatCanonicalExecutionProcess: View {
             HStack(spacing: 8) {
                 Group {
                     if isLive {
-                        if reduceMotion {
-                            Circle()
-                                .fill(DesignTokens.infoColor)
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                        } else {
-                            ProgressView()
-                                .scaleEffect(0.72)
-                                .tint(DesignTokens.infoColor)
-                                .frame(width: 16, height: 16)
-                                .accessibilityHidden(true)
-                        }
+                        ProgressView()
+                            .scaleEffect(0.72)
+                            .tint(DesignTokens.infoColor)
+                            .frame(width: 16, height: 16)
+                            .accessibilityHidden(true)
                     } else {
                         Image(systemName: toolStages.last?.iconName ?? (containsTools ? "list.bullet" : "sparkles"))
                             .font(.callout.weight(.medium))
@@ -1105,7 +1097,6 @@ enum ChatThinkingDisclosurePolicy {
 }
 
 struct ChatThinkingProcessView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     let isFinished: Bool
     let isRetrieving: Bool
@@ -1198,7 +1189,7 @@ struct ChatThinkingProcessView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.thinking")
-        .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: isExpanded)
+        .animation(DesignTokens.disclosureAnimation, value: isExpanded)
         .onChange(of: isFinished) { _, finished in
             // Completion updates the status, not the user's reading position.
             // Previously finished messages still initialize collapsed.
@@ -1210,12 +1201,11 @@ struct ChatThinkingProcessView: View {
 
 struct ChatThinkingStatusIcon: View {
     let isFinished: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
 
     private var isPaused: Bool {
-        reduceMotion || scenePhase != .active || !isVisible
+        scenePhase != .active || !isVisible
     }
 
     var body: some View {

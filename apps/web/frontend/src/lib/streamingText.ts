@@ -1,6 +1,6 @@
-/** Presentation-only water reveal. Accepted text and line layout are never paced. */
-export const TEXT_REVEAL_MS = 520;
-export const TEXT_COMPLETION_MS = 160;
+/** Presentation-only ink reveal. Accepted text and line layout are never paced. */
+export const TEXT_REVEAL_MS = 220;
+export const TEXT_COMPLETION_MS = 90;
 export const MAX_REVEAL_PIECES = 32;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;
@@ -46,14 +46,14 @@ export class TextReveal {
     private streaming = false;
     private completedAt: number | undefined;
 
-    update(text: string, visiblePrefix: number, streaming: boolean, now: number, reduceMotion = false): RevealView {
+    update(text: string, visiblePrefix: number, streaming: boolean, now: number): RevealView {
         const finishing = this.streaming && !streaming;
         if (streaming) this.completedAt = undefined;
         else if (finishing) this.completedAt = now;
         this.advance(now);
-        if (reduceMotion || !text.startsWith(this.text) || (!streaming && !finishing)) {
+        if (!text.startsWith(this.text) || (!streaming && !finishing)) {
             // An unchanged completed stream retains only its already-running tail.
-            if (reduceMotion || text !== this.text || this.completedAt === undefined) {
+            if (text !== this.text || this.completedAt === undefined) {
                 this.settled = text;
                 this.pieces = [];
             }

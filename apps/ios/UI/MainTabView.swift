@@ -26,7 +26,6 @@ struct MainTabView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var container: ServiceContainer
     @SceneStorage("main.selectedTab") private var selectedTabRawValue = NolaTab.chat.rawValue
     @State private var overrideSelectedTab: NolaTab?
@@ -350,14 +349,13 @@ private struct MainTabBottomBar: View {
     let selectedTabBinding: Binding<NolaTab>
     @Namespace private var tabPillNamespace
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach([NolaTab.chat, .activity, .information, .settings], id: \.self) { tab in
                 let isSelected = selectedTab == tab
                 Button {
-                    withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                    withAnimation(DesignTokens.disclosureAnimation) {
                         selectedTabBinding.wrappedValue = tab
                     }
                 } label: {
@@ -376,17 +374,13 @@ private struct MainTabBottomBar: View {
                             let pillFill = colorScheme == .dark
                                 ? Color(red: 42 / 255, green: 42 / 255, blue: 45 / 255)
                                 : Color.black.opacity(0.07)
-                            let pill = Capsule(style: .continuous)
+                            Capsule(style: .continuous)
                                 .fill(pillFill)
                                 .overlay {
                                     Capsule(style: .continuous)
                                         .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
                                 }
-                            if reduceMotion {
-                                pill
-                            } else {
-                                pill.matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
-                            }
+                                .matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
                         }
                     }
                     .contentShape(Capsule(style: .continuous))
@@ -397,7 +391,7 @@ private struct MainTabBottomBar: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
+        .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
         .padding(5)
         .frame(height: 56)
         .glassSurface(in: Capsule(style: .continuous), strong: true)

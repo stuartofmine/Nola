@@ -145,7 +145,6 @@ struct MacExtensionsCenterView: View {
     @State private var workspaceURL: URL?
     @State private var chromeSnapshot = MacChromeMessagingService.shared.snapshot()
     @State private var isChromeManagerPresented = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let store: MacApplicationPort
     private let activeWorkspaceURL: URL?
@@ -269,7 +268,7 @@ struct MacExtensionsCenterView: View {
         .onDisappear {
             catalog.invalidate()
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: errorMessage)
+        .animation(.easeOut(duration: 0.18), value: errorMessage)
     }
 
     private var catalogContent: some View {
@@ -958,7 +957,6 @@ private struct MacExtensionGalleryCard: View {
     let onEnabledChange: ((Bool) -> Void)?
     let action: () -> Void
     @State private var isHovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -1055,7 +1053,7 @@ private struct MacExtensionGalleryCard: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            withAnimation(.easeOut(duration: 0.16)) {
                 isHovering = hovering
             }
         }
@@ -1100,7 +1098,6 @@ private struct MacExtensionGalleryCard: View {
 
 private struct MacChromeExtensionManagerView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var snapshot = MacChromeMessagingService.shared.snapshot()
     @State private var errorMessage: String?
@@ -1356,7 +1353,7 @@ private struct MacChromeExtensionManagerView: View {
             refresh()
         }
         .task { refresh() }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: errorMessage)
+        .animation(.easeOut(duration: 0.18), value: errorMessage)
     }
 
     private var phaseTitle: String {
@@ -1537,7 +1534,6 @@ private struct MacExtensionDetail: View {
     @StateObject private var exitState = MacExtensionEditorExitState()
     @State private var showsSavedConfirmation = false
     @State private var feedbackID = UUID()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hasUnsavedChanges: Bool {
         document?.isEditable == true && draft != savedContent
@@ -1678,7 +1674,7 @@ private struct MacExtensionDetail: View {
                 exitState.cancel()
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visibleErrorMessage)
+        .animation(.easeOut(duration: 0.18), value: visibleErrorMessage)
     }
 
     private var visibleErrorMessage: String? {

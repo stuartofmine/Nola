@@ -88,7 +88,6 @@ import com.nola.ui.screen.models.ModelsScreen
 import com.nola.ui.components.rememberNolaHaptics
 import com.nola.ui.screen.settings.SettingsScreen
 import com.nola.ui.components.NolaColors
-import com.nola.ui.components.rememberReduceMotionEnabled
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.nolaTactilePress
 import com.nola.ui.components.nolaTween
@@ -229,7 +228,6 @@ internal fun NolaBottomNavigation(
     activityPendingCount: Int = 0,
 ) {
     val haptics = rememberNolaHaptics()
-    val reduceMotion = rememberReduceMotionEnabled()
     val largeLabels = LocalDensity.current.fontScale > 1.3f
     val isDark = NolaColors.isDark
     val capsuleShape = RoundedCornerShape(999.dp)
@@ -283,12 +281,12 @@ internal fun NolaBottomNavigation(
                 val selected = selectedTab == tab
                 val containerColor by animateColorAsState(
                     targetValue = if (selected) activePillColor else Color.Transparent,
-                    animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
+                    animationSpec = nolaTween(NolaMotion.fast),
                     label = "bottom-nav-container",
                 )
                 val tint by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = nolaTween(NolaMotion.fast, reduceMotion),
+                    animationSpec = nolaTween(NolaMotion.fast),
                     label = "bottom-nav-tint",
                 )
                 val tabShape = RoundedCornerShape(999.dp)
@@ -347,11 +345,10 @@ private fun NolaWideNavigation(
     activityPendingCount: Int = 0,
 ) {
     val haptics = rememberNolaHaptics()
-    val reduceMotion = com.nola.ui.components.rememberReduceMotionEnabled()
     val navigationWidth by animateDpAsState(
         targetValue = if (expanded) 216.dp else 76.dp,
         animationSpec = tween(
-            durationMillis = if (reduceMotion) 0 else NolaMotion.base,
+            durationMillis = NolaMotion.base,
             easing = NolaMotion.emphasizedEasing
         ),
         label = "sideNavigationWidth"
@@ -398,8 +395,8 @@ private fun NolaWideNavigation(
                     }
                     AnimatedVisibility(
                         visible = expanded,
-                        enter = fadeIn(tween(if (reduceMotion) 0 else NolaMotion.base, easing = NolaMotion.emphasizedEasing)),
-                        exit = fadeOut(tween(if (reduceMotion) 0 else NolaMotion.fast))
+                        enter = fadeIn(tween(NolaMotion.base, easing = NolaMotion.emphasizedEasing)),
+                        exit = fadeOut(tween(NolaMotion.fast))
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                         Spacer(Modifier.width(12.dp))
@@ -459,10 +456,9 @@ private fun NolaSideNavigationItem(
     showBadgeDot: Boolean = false,
     onClick: () -> Unit
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val selectionBackground by animateColorAsState(
         targetValue = if (selected) NolaColors.sideNavSelectionPill else Color.Transparent,
-        animationSpec = tween(durationMillis = if (reduceMotion) 0 else NolaMotion.fast),
+        animationSpec = tween(durationMillis = NolaMotion.fast),
         label = "sideNavigationBackground"
     )
     val contentColor = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
@@ -498,8 +494,8 @@ private fun NolaSideNavigationItem(
         )
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(tween(if (reduceMotion) 0 else NolaMotion.base, easing = NolaMotion.emphasizedEasing)),
-            exit = fadeOut(tween(if (reduceMotion) 0 else NolaMotion.fast))
+            enter = fadeIn(tween(NolaMotion.base, easing = NolaMotion.emphasizedEasing)),
+            exit = fadeOut(tween(NolaMotion.fast))
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.width(14.dp))
@@ -566,15 +562,14 @@ private fun NolaNavigationHost(
             restoreState = true
         }
     }
-    val reduceMotion = rememberReduceMotionEnabled()
     NavHost(
         navController = navController,
         startDestination = NolaTab.Chat.route,
         modifier = modifier,
-        enterTransition = { fadeIn(tween(if (reduceMotion) 0 else NolaMotion.controlState)) },
-        exitTransition = { fadeOut(tween(if (reduceMotion) 0 else NolaMotion.fast)) },
-        popEnterTransition = { fadeIn(tween(if (reduceMotion) 0 else NolaMotion.controlState)) },
-        popExitTransition = { fadeOut(tween(if (reduceMotion) 0 else NolaMotion.fast)) },
+        enterTransition = { fadeIn(tween(NolaMotion.controlState)) },
+        exitTransition = { fadeOut(tween(NolaMotion.fast)) },
+        popEnterTransition = { fadeIn(tween(NolaMotion.controlState)) },
+        popExitTransition = { fadeOut(tween(NolaMotion.fast)) },
     ) {
             composable(NolaTab.Chat.route) {
                 ChatScreen(

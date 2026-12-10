@@ -13,19 +13,22 @@
     font-display: swap;
 }
 :root {
-    --font-interface: 'Nola Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
-    --font-display: ui-serif, 'New York', 'Songti SC', 'Noto Serif CJK SC', Georgia, serif;
-    --font-code: 'Nola Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --font-interface: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+    --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, sans-serif;
+    --font-code: ui-monospace, 'SF Mono', 'Nola Code', Menlo, Consolas, monospace;
     --a2ui-font-family: var(--font-interface);
     --a2ui-font-family-monospace: var(--font-code);
     font-family: var(--font-interface);
     font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     color-scheme: light dark;
     --content: #111113;
     color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
-    --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #EFEFF2; --panel: #EFEFF2; --border: #DFDFE6; --muted: #4A4A54; --ink-muted: #575762;
-    --hairline: rgba(0, 0, 0, 0.07); --dashed-border: rgba(0, 0, 0, 0.16);
-    --glass-bg: rgba(255, 255, 255, 0.72); --glass-rim: rgba(0, 0, 0, 0.08);
+    --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #F6F6F8; --panel: #EFEFF2; --border: #E5E5EA; --muted: #52525B; --ink-muted: #565660;
+    --hairline: rgba(0, 0, 0, 0.08); --dashed-border: rgba(0, 0, 0, 0.16);
+    --glass-bg: rgba(255, 255, 255, 0.80); --glass-rim: rgba(0, 0, 0, 0.10);
     --glass-specular-top: rgba(255, 255, 255, 0.90);
     --glass-specular-bottom: rgba(0, 0, 0, 0.08);
     --glass-border-top: var(--glass-specular-top);
@@ -49,7 +52,7 @@
     --primary-bg: #18181B; --primary-border: #18181B; --primary-hover-bg: #27272A; --primary-hover-border: #27272A; --primary-active-bg: #3F3F46;
     --action: var(--primary); --on-action: var(--on-primary);
     --accent: #18181B; --on-accent: #FFFFFF; --accent-subtle: #E8E8ED; --outline: #71717A;
-    --switch-on: #166E43; --switch-off: #E5E5EA; --switch-off-border: #D4D4D8;
+    --switch-on: #166E43; --switch-off: #E4E4E9; --switch-off-border: #C4C4CC;
     --hover: var(--accent-subtle);
     --control-bg: var(--surface); --control-border: var(--border); --control-hover-bg: var(--accent-subtle); --control-hover-border: var(--outline); --control-active-bg: color-mix(in srgb, var(--accent-subtle) 82%, var(--border));
     --choice-bg: #F2F2F7; --choice-border: rgba(0, 0, 0, 0.08); --choice-hover-bg: #E8E8ED; --choice-hover-border: rgba(0, 0, 0, 0.16); --choice-active-bg: #DFDFE6;
@@ -65,7 +68,7 @@
     --surface-shadow: none;
     --control-shadow: none;
     --control-hit-size: 34px;
-    --text-title: 1.75rem; --text-section: 1rem; --text-body: 1rem; --text-detail: .875rem;
+    --text-title: 1.5rem; --text-section: 0.9375rem; --text-body: 0.9375rem; --text-detail: .8125rem;
     --section-space: 28px;
     --radius-control: 12px; --radius-panel: 16px; --radius-card: 20px; --radius-message: 22px; --radius-floating: 26px;
     --success: #166E43; --warning: #94540A; --info: #2563EB;
@@ -84,9 +87,9 @@
         color-scheme: dark;
     }
     :root:not([data-appearance="light"]) {
-        --content: #F5F5F7; --canvas: #000000; --surface: #111114; --surface-subtle: #0C0C0F; --surface-elevated: #1A1A1F; --rail: #0E0E11; --panel: #131317; --border: rgba(255, 255, 255, 0.09); --muted: #A1A1AA; --ink-muted: #8E8E98;
-        --hairline: rgba(255, 255, 255, 0.065); --dashed-border: rgba(255, 255, 255, 0.16);
-        --glass-bg: rgba(20, 20, 23, 0.84); --glass-rim: rgba(255, 255, 255, 0.09);
+        --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #1A1A1E; --surface-elevated: #242426; --rail: #000000; --panel: #1C1C1E; --border: #262629; --muted: #A1A1AA; --ink-muted: #A8A8B4;
+        --hairline: rgba(255, 255, 255, 0.12); --dashed-border: rgba(255, 255, 255, 0.16);
+        --glass-bg: rgba(28, 28, 30, 0.78); --glass-rim: rgba(255, 255, 255, 0.16);
         --glass-specular-top: transparent;
         --glass-specular-bottom: transparent;
         --glass-border-top: var(--glass-rim);
@@ -104,11 +107,11 @@
         --scrim-top: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 58%, rgba(0, 0, 0, 0) 100%);
         --scrim-bottom: linear-gradient(0deg, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.75) 60%, rgba(0, 0, 0, 0) 100%);
         --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.58), 0 1px 2px rgba(0, 0, 0, 0.32), var(--glass-inset-highlight);
-        --user-bubble: #2C2C2E; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #3A3A3D; --user-bubble-ink: #F5F5F7;
-        --primary: #F5F5F7; --on-primary: #111113;
+        --user-bubble: #2C2C2E; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #3E3E44; --user-bubble-ink: #F5F5F7;
+        --primary: #F5F5F7; --on-primary: #000000;
         --primary-bg: #F5F5F7; --primary-border: #F5F5F7; --primary-hover-bg: #E4E4E7; --primary-hover-border: #E4E4E7; --primary-active-bg: #D4D4D8;
-        --action: var(--primary); --on-action: var(--on-primary); --accent: #F5F5F7; --on-accent: #111113; --accent-subtle: #2A2A2D; --outline: #71717A;
-        --switch-on: #2e8b57; --switch-off: #2c2c32; --switch-off-border: #3f3f48;
+        --action: var(--primary); --on-action: var(--on-primary); --accent: #F5F5F7; --on-accent: #000000; --accent-subtle: #2A2A2D; --outline: #71717A;
+        --switch-on: #58C98A; --switch-off: #2E2E35; --switch-off-border: #484852;
         --hover: var(--accent-subtle);
         --control-bg: rgba(255, 255, 255, .055); --control-border: rgba(255, 255, 255, .09); --control-hover-bg: rgba(255, 255, 255, .10); --control-hover-border: rgba(255, 255, 255, .16); --control-active-bg: rgba(255, 255, 255, .14);
         --choice-bg: rgba(255, 255, 255, 0.09); --choice-border: rgba(255, 255, 255, 0.16); --choice-hover-bg: rgba(255, 255, 255, 0.15); --choice-hover-border: rgba(255, 255, 255, 0.24); --choice-active-bg: rgba(255, 255, 255, 0.20);
@@ -121,15 +124,12 @@
         --surface-highlight: transparent;
         --surface-shadow: none;
         --control-shadow: none;
-        --danger: #FF6961; --danger-bg: rgba(255, 69, 58, 0.14); --danger-border: rgba(255, 69, 58, 0.28); --danger-hover-bg: rgba(255, 69, 58, 0.22); --danger-active-bg: rgba(255, 69, 58, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
+        --danger: #EB7A7A; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
         --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
         --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-accent); --a2ui-color-accent: var(--accent);
         --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
         --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
     }
-}
-@media (prefers-reduced-motion: reduce) {
-    :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --motion-selection: 0ms; }
 }
 :root { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 * { box-sizing: border-box; }
@@ -356,10 +356,6 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     .card, dialog { padding: 16px; }
 }
 @media (pointer: coarse) { :root { --control-hit-size: 44px; } }
-@media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
-    button:active, .button:active, a:active, summary:active, [role="button"]:active, .tactile-press:active { transform: none !important; }
-}
 @media (forced-colors: active) { :focus-visible { outline-color: Highlight; } button, .button, input, select, textarea { border-color: ButtonText; } }
 
 @media (max-width: 760px) { .management-content form.card { padding: 16px; } .management-content { padding-top: 4px; } }
@@ -369,9 +365,9 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     color-scheme: dark;
 }
 :root[data-appearance="dark"] {
-    --content: #F5F5F7; --canvas: #000000; --surface: #111114; --surface-subtle: #0C0C0F; --surface-elevated: #1A1A1F; --rail: #0E0E11; --panel: #131317; --border: rgba(255, 255, 255, 0.09); --muted: #A1A1AA; --ink-muted: #8E8E98;
-    --hairline: rgba(255, 255, 255, 0.065); --dashed-border: rgba(255, 255, 255, 0.16);
-    --glass-bg: rgba(20, 20, 23, 0.84); --glass-rim: rgba(255, 255, 255, 0.09);
+    --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #1A1A1E; --surface-elevated: #242426; --rail: #000000; --panel: #1C1C1E; --border: #262629; --muted: #A1A1AA; --ink-muted: #A8A8B4;
+    --hairline: rgba(255, 255, 255, 0.12); --dashed-border: rgba(255, 255, 255, 0.16);
+    --glass-bg: rgba(28, 28, 30, 0.78); --glass-rim: rgba(255, 255, 255, 0.16);
     --glass-specular-top: transparent;
     --glass-specular-bottom: transparent;
     --glass-border-top: var(--glass-rim);
@@ -389,11 +385,11 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     --scrim-top: linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.68) 58%, rgba(0, 0, 0, 0) 100%);
     --scrim-bottom: linear-gradient(0deg, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.75) 60%, rgba(0, 0, 0, 0) 100%);
     --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.58), 0 1px 2px rgba(0, 0, 0, 0.32), var(--glass-inset-highlight);
-    --user-bubble: #2C2C2E; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #3A3A3D; --user-bubble-ink: #F5F5F7;
-    --primary: #F5F5F7; --on-primary: #111113;
+    --user-bubble: #2C2C2E; --user-bubble-bg: var(--user-bubble); --user-bubble-border: #3E3E44; --user-bubble-ink: #F5F5F7;
+    --primary: #F5F5F7; --on-primary: #000000;
     --primary-bg: #F5F5F7; --primary-border: #F5F5F7; --primary-hover-bg: #E4E4E7; --primary-hover-border: #E4E4E7; --primary-active-bg: #D4D4D8;
-    --action: var(--primary); --on-action: var(--on-primary); --accent: #F5F5F7; --on-accent: #111113; --accent-subtle: #2A2A2D; --outline: #71717A;
-    --switch-on: #2e8b57; --switch-off: #2c2c32; --switch-off-border: #3f3f48;
+    --action: var(--primary); --on-action: var(--on-primary); --accent: #F5F5F7; --on-accent: #000000; --accent-subtle: #2A2A2D; --outline: #71717A;
+    --switch-on: #58C98A; --switch-off: #2E2E35; --switch-off-border: #484852;
     --hover: var(--accent-subtle);
     --control-bg: rgba(255, 255, 255, .055); --control-border: rgba(255, 255, 255, .09); --control-hover-bg: rgba(255, 255, 255, .10); --control-hover-border: rgba(255, 255, 255, .16); --control-active-bg: rgba(255, 255, 255, .14);
     --choice-bg: rgba(255, 255, 255, 0.09); --choice-border: rgba(255, 255, 255, 0.16); --choice-hover-bg: rgba(255, 255, 255, 0.15); --choice-hover-border: rgba(255, 255, 255, 0.24); --choice-active-bg: rgba(255, 255, 255, 0.20);
@@ -406,7 +402,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     --surface-highlight: transparent;
     --surface-shadow: none;
     --control-shadow: none;
-    --danger: #FF6961; --danger-bg: rgba(255, 69, 58, 0.14); --danger-border: rgba(255, 69, 58, 0.28); --danger-hover-bg: rgba(255, 69, 58, 0.22); --danger-active-bg: rgba(255, 69, 58, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
+    --danger: #EB7A7A; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
     --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-accent); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);

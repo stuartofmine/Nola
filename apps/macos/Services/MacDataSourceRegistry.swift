@@ -4,6 +4,7 @@
 
 import Foundation
 import Observation
+import Security
 
 nonisolated enum MacDataSourceAccessPolicy: String, CaseIterable, Codable, Identifiable, Sendable {
     case defaultEnabled
@@ -231,8 +232,18 @@ final class MacDataSourceRegistry {
     private(set) var policies: [String: MacDataSourceAccessPolicy] = [:]
     private(set) var usageRecords: [MacDataSourceUsageRecord] = []
     private(set) var accessRecords: [String: MacDataSourceAccessRecord] = [:]
+    private(set) var canonicalSources: [MacCanonicalDataSource] = []
     private(set) var persistenceError: String?
     private(set) var overrideDisplayRevision: UInt64 = 0
+
+    var customCanonicalSources: [MacCanonicalDataSource] {
+        canonicalSources.filter { record in
+            record.kind != .platform
+                && record.kind != .web
+                && !record.id.hasPrefix("platform:")
+                && !record.id.hasPrefix("web:")
+        }
+    }
 
     private let dataSourceClient: (any MacDataSourceApplicationClient)?
 
@@ -522,6 +533,8 @@ final class MacDataSourceRegistry {
                 deletedAtMs: Self.timestamp(.now)
             )
             persistenceError = nil
+            canonicalSources.removeAll { $0.id == sourceID }
+            Self.deleteKeychainSecret(account: Self.secretReference(for: sourceID))
             return true
         } catch {
             persistenceError = error.localizedDescription
@@ -631,10 +644,127 @@ final class MacDataSourceRegistry {
         }
     }
 
+    func reloadCanonicalSources() {
+        loadCanonical()
+    }
+
+    @discardableResult
+    func upsertCanonicalSource(
+        id: String? = nil,
+        name: String,
+        kind: MacCanonicalDataSourceKind,
+        location: String,
+        policy: MacDataSourceAccessPolicy = .conversationOptIn,
+        maximumAgeMinutes: Int = 60,
+        imapUsername: String? = nil,
+        imapMailbox: String? = nil,
+        imapPassword: String? = nil
+    ) -> MacCanonicalDataSource? {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLocation = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, !trimmedLocation.isEmpty else { return nil }
+        let sourceID = id ?? "ds:\(UUID().uuidString.lowercased())"
+        ensureOwnedResource(sourceID, persist: false)
+        policies[sourceID] = policy
+        do {
+            guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
+            let existing = try dataSourceClient.dataSource(id: sourceID)
+            var envelope = existing.flatMap(metadata(from:)) ?? MacCanonicalDataSourceMetadata()
+            envelope.accessRecord = accessRecords[sourceID] ?? envelope.accessRecord
+            let now = Self.timestamp(.now)
+            var parameters: [String: MacCanonicalJSONValue] = [
+                "metadataJSON": .string(try Self.encoder.encodeString(envelope))
+            ]
+            var secretReferences: [String] = []
+            if kind == .imap {
+                let trimmedUsername = imapUsername?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let trimmedMailbox = imapMailbox?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let effectiveMailbox = trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox
+                let trimmedPassword = imapPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !trimmedUsername.isEmpty {
+                    parameters["username"] = .string(trimmedUsername)
+                }
+                parameters["mailbox"] = .string(effectiveMailbox)
+                let secretRef = Self.secretReference(for: sourceID)
+                let existingHasSecret = Self.hasStoredSecret(in: existing)
+                if !trimmedPassword.isEmpty {
+                    Self.saveKeychainSecret(trimmedPassword, account: secretRef)
+                    parameters["hasSecret"] = .bool(true)
+                    secretReferences = [secretRef]
+                } else if existingHasSecret {
+                    parameters["hasSecret"] = .bool(true)
+                    let existingRefs = existing?.configuration.secretReferences ?? []
+                    secretReferences = existingRefs.isEmpty ? [secretRef] : existingRefs
+                }
+            }
+            let configuration = MacCanonicalDataSourceConfiguration(
+                connectorID: Self.defaultConnectorID(for: kind),
+                locationKind: Self.locationKind(for: kind),
+                location: trimmedLocation,
+                parameters: parameters,
+                secretReferences: secretReferences
+            )
+            let authorization = MacCanonicalDataSourceAuthorization(
+                state: .notRequired,
+                capability: nil,
+                observedAtMs: now
+            )
+            let freshness = MacCanonicalDataSourceFreshnessPolicy(
+                maximumAgeMinutes: UInt64(max(1, maximumAgeMinutes)),
+                allowStaleFallback: false
+            )
+            let privacyScope = (kind.isRemoteURL || kind == .imap) ? "cloud_reference" : "local"
+            let saved: MacCanonicalDataSource
+            if let existing {
+                saved = try dataSourceClient.updateDataSourceConfiguration(
+                    id: sourceID,
+                    expectedRevision: existing.revision,
+                    input: MacCanonicalDataSourceConfigurationUpdate(
+                        name: trimmedName,
+                        kind: kind,
+                        configuration: configuration,
+                        accessPolicy: policy.rawValue,
+                        authorization: authorization,
+                        freshnessPolicy: freshness,
+                        capabilities: ["read", "context"],
+                        privacy: privacyScope,
+                        updatedAtMs: now
+                    )
+                )
+            } else {
+                saved = try dataSourceClient.createDataSourceDraft(MacCanonicalDataSourceDraft(
+                    id: sourceID,
+                    name: trimmedName,
+                    kind: kind,
+                    configuration: configuration,
+                    accessPolicy: policy.rawValue,
+                    authorization: authorization,
+                    freshnessPolicy: freshness,
+                    capabilities: ["read", "context"],
+                    privacy: privacyScope,
+                    createdAtMs: now,
+                    updatedAtMs: now
+                ))
+            }
+            if let index = canonicalSources.firstIndex(where: { $0.id == saved.id }) {
+                canonicalSources[index] = saved
+            } else {
+                canonicalSources.append(saved)
+            }
+            overrideDisplayRevision &+= 1
+            persistenceError = nil
+            return saved
+        } catch {
+            persistenceError = error.localizedDescription
+            return nil
+        }
+    }
+
     private func loadCanonical() {
         guard let dataSourceClient else { return }
         do {
             let records = try dataSourceClient.listDataSources()
+            canonicalSources = records
             for record in records {
                 if let contract = record.validation.contract {
                     contracts[record.id] = contract
@@ -717,12 +847,14 @@ final class MacDataSourceRegistry {
     ) throws {
         guard let dataSourceClient else { throw MacApplicationPortError.serviceUnavailable }
         let now = Self.timestamp(.now)
+        var parameters = existing?.configuration.parameters ?? [:]
+        parameters["metadataJSON"] = .string(try Self.encoder.encodeString(metadata))
         let configuration = MacCanonicalDataSourceConfiguration(
             connectorID: connectorID,
             locationKind: locationKind,
             location: location,
-            parameters: ["metadataJSON": .string(try Self.encoder.encodeString(metadata))],
-            secretReferences: []
+            parameters: parameters,
+            secretReferences: existing?.configuration.secretReferences ?? []
         )
         let authorization = MacCanonicalDataSourceAuthorization(
             state: kind == .platform
@@ -735,6 +867,7 @@ final class MacDataSourceRegistry {
             maximumAgeMinutes: UInt64(max(1, contract?.maximumAgeMinutes ?? 60)),
             allowStaleFallback: false
         )
+        let privacyScope = (kind.isRemoteURL || kind == .imap) ? "cloud_reference" : "local"
         let staged: MacCanonicalDataSource
         if let existing {
             staged = try dataSourceClient.updateDataSourceConfiguration(
@@ -748,7 +881,7 @@ final class MacDataSourceRegistry {
                     authorization: authorization,
                     freshnessPolicy: freshness,
                     capabilities: ["read", "context"],
-                    privacy: kind == .web ? "cloud_reference" : "local",
+                    privacy: privacyScope,
                     updatedAtMs: now
                 )
             )
@@ -762,10 +895,15 @@ final class MacDataSourceRegistry {
                 authorization: authorization,
                 freshnessPolicy: freshness,
                 capabilities: ["read", "context"],
-                privacy: kind == .web ? "cloud_reference" : "local",
+                privacy: privacyScope,
                 createdAtMs: now,
                 updatedAtMs: now
             ))
+        }
+        if let index = canonicalSources.firstIndex(where: { $0.id == staged.id }) {
+            canonicalSources[index] = staged
+        } else {
+            canonicalSources.append(staged)
         }
         guard let contract else { return }
         let pending = try dataSourceClient.requestDataSourceValidation(
@@ -825,7 +963,7 @@ final class MacDataSourceRegistry {
         }
         if let existingKind {
             switch existingKind {
-            case .http, .localFile, .directory, .web:
+            case .http, .localFile, .localFolder, .directory, .web, .rss, .sqlite, .git, .imap, .database:
                 return existingKind
             default:
                 break
@@ -834,21 +972,77 @@ final class MacDataSourceRegistry {
         return .localFile
     }
 
+    private static func defaultConnectorID(
+        for kind: MacCanonicalDataSourceKind
+    ) -> String {
+        switch kind {
+        case .localFile: return "local_file"
+        case .localFolder, .directory: return "local_folder"
+        case .http, .web: return "http"
+        case .rss: return "rss"
+        case .sqlite: return "sqlite"
+        case .git: return "git"
+        case .imap: return "imap"
+        case .platform: return "mac.platform"
+        case .database: return "database"
+        case .mcp: return "mcp"
+        case .custom: return "custom"
+        }
+    }
+
     private static func locationKind(
         for kind: MacCanonicalDataSourceKind
     ) -> MacCanonicalDataSourceLocationKind {
         switch kind {
-        case .http, .web: return .httpURL
-        case .localFile, .directory: return .localPath
+        case .http, .web, .rss: return .httpURL
+        case .localFile, .localFolder, .directory, .sqlite, .git: return .localPath
         case .platform: return .platformResource
         case .database: return .databaseReference
         case .mcp: return .mcpCapability
-        case .custom: return .opaqueReference
+        case .imap, .custom: return .opaqueReference
         }
     }
 
     private static func timestamp(_ date: Date) -> Int64 {
         Int64(date.timeIntervalSince1970 * 1_000)
+    }
+
+    private static let keychainService = "com.nola.mac.data-source"
+
+    private static func secretReference(for sourceID: String) -> String {
+        "data_source_secret:\(sourceID)"
+    }
+
+    private static func hasStoredSecret(in existing: MacCanonicalDataSource?) -> Bool {
+        guard let existing else { return false }
+        if case .bool(true)? = existing.configuration.parameters["hasSecret"] {
+            return true
+        }
+        return !existing.configuration.secretReferences.isEmpty
+    }
+
+    private static func saveKeychainSecret(_ secret: String, account: String) {
+        guard !MacProcessRuntimePolicy.isRunningTests else { return }
+        deleteKeychainSecret(account: account)
+        guard let data = secret.data(using: .utf8), !data.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        _ = SecItemAdd(query as CFDictionary, nil)
+    }
+
+    private static func deleteKeychainSecret(account: String) {
+        guard !MacProcessRuntimePolicy.isRunningTests else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account
+        ]
+        _ = SecItemDelete(query as CFDictionary)
     }
 }
 

@@ -17,12 +17,11 @@ struct MacExpertChildrenDisclosure: View {
     @State private var requestID = UUID()
     @State private var request: Task<Void, Never>?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     expanded.toggle()
                 }
                 if expanded { reload() }

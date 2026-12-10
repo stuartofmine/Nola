@@ -131,8 +131,6 @@ struct DesignTokens {
     static let maximumVisualBacklog = 0.32
     static let followIntervalNanoseconds: UInt64 = 16_000_000
     static let followPasses = 12
-    static let reducedMotionFollowIntervalNanoseconds: UInt64 = 16_000_000
-    static let reducedMotionFollowPasses = 2
 
     static var disclosureAnimation: Animation {
         .timingCurve(0.20, 0.74, 0.24, 1.00, duration: motionBase)
@@ -152,14 +150,9 @@ struct DesignTokens {
 }
 
 extension View {
-    /// Content stays on its reading axis; reduced motion removes the fade.
-    @ViewBuilder
-    func nolaDisclosureTransition(reduceMotion: Bool) -> some View {
-        if reduceMotion {
-            transition(.identity)
-        } else {
-            transition(.opacity)
-        }
+    /// Content stays on its reading axis.
+    func nolaDisclosureTransition() -> some View {
+        transition(.opacity)
     }
 }
 
@@ -167,7 +160,6 @@ extension View {
 /// pages. Keeping expansion in our design system avoids relying on the
 /// OS-version-specific animation used by `DisclosureGroup`.
 struct NolaDisclosure<Label: View, Content: View>: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding private var isExpanded: Bool
     private let label: Label
     private let content: Content
@@ -185,7 +177,7 @@ struct NolaDisclosure<Label: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                withAnimation(DesignTokens.disclosureAnimation) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -207,7 +199,7 @@ struct NolaDisclosure<Label: View, Content: View>: View {
 
             if isExpanded {
                 content
-                    .nolaDisclosureTransition(reduceMotion: reduceMotion)
+                    .nolaDisclosureTransition()
             }
         }
     }
@@ -241,7 +233,6 @@ enum NolaHaptics {
 }
 
 struct NolaPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = DesignTokens.radius_md
@@ -282,17 +273,16 @@ struct NolaPrimaryButtonStyle: ButtonStyle {
                 shape.strokeBorder(borderColor, lineWidth: 1)
             )
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast),
+                .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
             )
     }
 }
 
 struct NolaSecondaryButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = DesignTokens.radius_md
@@ -322,25 +312,23 @@ struct NolaSecondaryButtonStyle: ButtonStyle {
                 )
             )
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .opacity(isEnabled ? (configuration.isPressed ? 0.88 : 1) : 0.5)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast),
+                .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
             )
     }
 }
 
 struct NolaPressableButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
             .background(configuration.isPressed ? DesignTokens.rowFillColor : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
             .animation(
-                reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast),
+                .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
             )
     }
@@ -366,7 +354,6 @@ struct NolaTactilePressStyle: ButtonStyle {
         }
     }
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let preset: Preset
 
     init(preset: Preset = .control) {
@@ -376,10 +363,10 @@ struct NolaTactilePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let isPressed = configuration.isPressed
         configuration.label
-            .scaleEffect(isPressed && !reduceMotion ? preset.pressedScale : 1)
+            .scaleEffect(isPressed ? preset.pressedScale : 1)
             .opacity(isPressed ? preset.pressedOpacity : 1)
             .animation(
-                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+                .spring(response: 0.22, dampingFraction: 0.72),
                 value: isPressed
             )
     }
@@ -546,14 +533,12 @@ struct NolaCard<Content: View>: View {
 }
 
 struct NolaPressableStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
             .background(configuration.isPressed ? DesignTokens.rowFillColor : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
-            .animation(reduceMotion ? nil : DesignTokens.responsiveAnimation, value: configuration.isPressed)
+            .animation(DesignTokens.responsiveAnimation, value: configuration.isPressed)
     }
 }
 
@@ -813,12 +798,11 @@ struct NolaSwitchToggleStyle: ToggleStyle {
 /// The title, chevron and trailing whitespace are one accessible disclosure action.
 struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     var isPlain: Bool = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             let toggleButton = Button {
-                withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                withAnimation(DesignTokens.disclosureAnimation) {
                     configuration.isExpanded.toggle()
                 }
             } label: {
@@ -841,7 +825,7 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
                 toggleButton.buttonStyle(NolaActionButtonStyle())
             }
             if configuration.isExpanded {
-                configuration.content.nolaDisclosureTransition(reduceMotion: reduceMotion)
+                configuration.content.nolaDisclosureTransition()
             }
         }
     }

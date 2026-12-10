@@ -23,7 +23,6 @@ struct MacThinkingProcessRow: View {
     @State private var isExpanded: Bool
     @State private var hasExplicitDisclosureChoice: Bool
     @State private var historyEndID: UUID?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         traces: [MacAssistantTrace],
@@ -141,7 +140,7 @@ struct MacThinkingProcessRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Button {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     let nextValue = !showsTimeline
                     hasExplicitDisclosureChoice = true
                     isExpanded = nextValue
@@ -256,7 +255,7 @@ struct MacThinkingProcessRow: View {
                     }
                 }
                 .padding(.leading, 18)
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -357,7 +356,6 @@ struct MacThinkingProcessRow: View {
 private struct MacGroupedToolTraceRow: View {
     let group: MacAssistantTraceGroup
     @State private var isExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var trace: MacAssistantTrace { group.representative }
 
@@ -375,7 +373,7 @@ private struct MacGroupedToolTraceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -415,7 +413,7 @@ private struct MacGroupedToolTraceRow: View {
                     }
                 }
                 .padding(.leading, 18)
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -428,7 +426,6 @@ struct MacThinkingPhaseRow: View {
     let trace: MacAssistantTrace
     let summary: String
     @State private var localExpanded: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.journalPresentationOwner) private var journalOwner
     @Environment(\.journalProcessPartIDs) private var processPartIDs
 
@@ -452,7 +449,7 @@ struct MacThinkingPhaseRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     isExpanded.toggle()
                     if isExpanded { journalOwner?.retainProcessExpansion(partIDs: trace.externalID.map { [$0] } ?? [], in: processPartIDs) }
                 }
@@ -489,7 +486,7 @@ struct MacThinkingPhaseRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 24)
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

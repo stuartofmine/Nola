@@ -358,12 +358,11 @@ fun ChatMoreSettingsScreen(
         )
     }
 
-    val reduceMotion = com.nola.ui.components.rememberReduceMotionEnabled()
     AnimatedContent(
         targetState = showModelParameters && selectedModel != null,
         transitionSpec = {
-            fadeIn(tween(if (reduceMotion) 0 else com.nola.ui.components.NolaMotion.controlState)) togetherWith
-                fadeOut(tween(if (reduceMotion) 0 else com.nola.ui.components.NolaMotion.fast))
+            fadeIn(tween(com.nola.ui.components.NolaMotion.controlState)) togetherWith
+                fadeOut(tween(com.nola.ui.components.NolaMotion.fast))
         },
         label = "chat-more-settings-step"
     ) { showingParameters ->

@@ -49,6 +49,10 @@ internal class AndroidCanonicalDataSources(
                 UnifiedDataSourceKind.File, UnifiedDataSourceKind.UploadedDocument -> "local_file"
                 UnifiedDataSourceKind.Folder -> "directory"
                 UnifiedDataSourceKind.Database -> "database"
+                UnifiedDataSourceKind.Rss -> "rss"
+                UnifiedDataSourceKind.Sqlite -> "sqlite"
+                UnifiedDataSourceKind.Git -> "git"
+                UnifiedDataSourceKind.Imap -> "imap"
                 UnifiedDataSourceKind.Mcp -> "mcp"
                 UnifiedDataSourceKind.Health, UnifiedDataSourceKind.Calendar, UnifiedDataSourceKind.Reminder -> "platform"
                 UnifiedDataSourceKind.Custom -> existing?.kind ?: "custom"
@@ -68,6 +72,10 @@ internal class AndroidCanonicalDataSources(
                     existing?.configuration?.parameters?.forEach { (key, value) -> put(key, value) }
                     if (source.kind != UnifiedDataSourceKind.Custom || existing == null)
                         put("source_kind", source.kind.name.replaceFirstChar { it.lowercase() })
+                    if (source.kind == UnifiedDataSourceKind.Imap) {
+                        source.imapUsername.trim().takeIf { it.isNotEmpty() }?.let { put("username", it) }
+                        source.imapMailbox.trim().takeIf { it.isNotEmpty() }?.let { put("mailbox", it) }
+                    }
                 },
             ),
             accessPolicy = source.accessPolicy.name.replaceFirstChar { it.lowercase() },
@@ -149,11 +157,15 @@ internal class AndroidCanonicalDataSources(
             id = source.id, name = source.name, location = source.configuration.location,
             kind = UnifiedDataSourceKind.entries.firstOrNull {
                 it.name.equals(source.configuration.parameters["source_kind"]?.jsonPrimitive?.contentOrNull, ignoreCase = true)
-            } ?: when (source.kind) {
-                "http", "web" -> UnifiedDataSourceKind.Url
-                "local_file" -> UnifiedDataSourceKind.File
-                "directory" -> UnifiedDataSourceKind.Folder
-                "database" -> UnifiedDataSourceKind.Database
+            } ?: when (source.kind.lowercase()) {
+                "http", "https", "url", "web", "api", "rest", "webpage" -> UnifiedDataSourceKind.Url
+                "rss", "atom", "feed" -> UnifiedDataSourceKind.Rss
+                "sqlite", "sqlite3" -> UnifiedDataSourceKind.Sqlite
+                "git", "git_repo", "gitrepo", "repository" -> UnifiedDataSourceKind.Git
+                "imap", "imaps", "gmail", "email" -> UnifiedDataSourceKind.Imap
+                "local_file", "localfile", "file" -> UnifiedDataSourceKind.File
+                "directory", "local_folder", "localfolder", "folder" -> UnifiedDataSourceKind.Folder
+                "database", "db" -> UnifiedDataSourceKind.Database
                 "mcp" -> UnifiedDataSourceKind.Mcp
                 else -> UnifiedDataSourceKind.Custom
             },
@@ -168,6 +180,8 @@ internal class AndroidCanonicalDataSources(
             lastError = if (source.readState["status"].present()?.jsonPrimitive?.contentOrNull in setOf("failed", "denied", "unavailable"))
                 source.readState["diagnostic"].present()?.jsonPrimitive?.contentOrNull else source.validation.diagnostic,
             createdAt = source.createdAtMs, updatedAt = source.updatedAtMs, canonicalRevision = source.revision,
+            imapUsername = source.configuration.parameters["username"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            imapMailbox = source.configuration.parameters["mailbox"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "INBOX",
         )
     }
 

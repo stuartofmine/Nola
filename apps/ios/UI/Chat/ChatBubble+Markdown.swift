@@ -187,12 +187,11 @@ extension AppleStreamingMarkdownRenderBlock {
 }
 
 private struct ChatStreamingActivityIndicator: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
 
     private var isPaused: Bool {
-        reduceMotion || scenePhase != .active || !isVisible
+        scenePhase != .active || !isVisible
     }
 
     var body: some View {
@@ -491,7 +490,6 @@ private struct ChatMarkdownListItemView: View {
 
 private struct ChatMarkdownCodeBlock: View {
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let language: String?
     let text: String
     @State private var showCopiedHint = false
@@ -584,12 +582,12 @@ private struct ChatMarkdownCodeBlock: View {
         UIPasteboard.general.string = text
         NolaHaptics.success()
         copyFeedbackTask?.cancel()
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+        withAnimation(.easeOut(duration: 0.12)) {
             showCopiedHint = true
         }
         copyFeedbackTask = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(1.1)) } catch { return }
-            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.16)) {
+            withAnimation(.easeIn(duration: 0.16)) {
                 showCopiedHint = false
             }
         }

@@ -20,7 +20,9 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext ctx: Context): NolaDatabase =
-        Room.databaseBuilder(ctx, NolaDatabase::class.java, "nola.db").build()
+        Room.databaseBuilder(ctx, NolaDatabase::class.java, "nola.db")
+            .addMigrations(NolaDatabase.MIGRATION_1_2)
+            .build()
 
     @Provides fun provideScheduledActionDao(db: NolaDatabase): ScheduledActionDao = db.scheduledActionDao()
     @Provides fun provideExecutionResultDao(db: NolaDatabase): ExecutionResultDao = db.executionResultDao()

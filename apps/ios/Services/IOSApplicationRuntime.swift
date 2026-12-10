@@ -73,7 +73,46 @@ nonisolated enum IOSCanonicalDataSourceKind: String, Codable {
     case web
     case database
     case mcp
+    case rss
+    case sqlite
+    case git
+    case imap
     case custom
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        if let exact = Self(rawValue: raw) {
+            self = exact
+            return
+        }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "http", "https", "url", "api", "rest", "webpage":
+            self = .http
+        case "localfile", "local_file", "file", "local":
+            self = .localFile
+        case "directory", "dir", "folder", "localfolder", "local_folder":
+            self = .directory
+        case "platform", "system":
+            self = .platform
+        case "web":
+            self = .web
+        case "database", "db":
+            self = .database
+        case "mcp":
+            self = .mcp
+        case "rss", "atom", "feed":
+            self = .rss
+        case "sqlite", "sqlite3":
+            self = .sqlite
+        case "git", "git_repo", "gitrepo", "repository":
+            self = .git
+        case "imap", "imaps", "gmail", "email":
+            self = .imap
+        default:
+            self = .custom
+        }
+    }
 }
 
 nonisolated enum IOSCanonicalDataSourceLocationKind: String, Codable {
@@ -2914,6 +2953,18 @@ extension URLDataSource {
         case .folder:
             canonicalKind = .directory
             locationKind = .localPath
+        case .sqlite:
+            canonicalKind = .sqlite
+            locationKind = .databaseReference
+        case .git:
+            canonicalKind = .git
+            locationKind = .localPath
+        case .imap:
+            canonicalKind = .imap
+            locationKind = .opaqueReference
+        case .rss:
+            canonicalKind = .rss
+            locationKind = .httpURL
         case .system:
             canonicalKind = .platform
             locationKind = .platformResource
@@ -2924,6 +2975,19 @@ extension URLDataSource {
             canonicalKind = .custom
             locationKind = .opaqueReference
         }
+        var parameters: [String: AgentCoreDataSourceJSON] = [
+            "metadataJSON": .string(metadataJSON)
+        ]
+        var secretReferences: [String] = []
+        if kind == .imap {
+            let trimmedUsername = (imapUsername ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedUsername.isEmpty {
+                parameters["username"] = .string(trimmedUsername)
+            }
+            let trimmedMailbox = (imapMailbox ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            parameters["mailbox"] = .string(trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox)
+            secretReferences = ["datasource:\(id.uuidString)"]
+        }
         let timestamp = Int64(updatedAt.timeIntervalSince1970 * 1_000)
         return IOSCanonicalDataSourceSubmission(
             draft: IOSCanonicalDataSourceDraft(
@@ -2931,11 +2995,11 @@ extension URLDataSource {
                 name: name,
                 kind: canonicalKind,
                 configuration: IOSCanonicalDataSourceConfiguration(
-                    connectorID: validationContract?.connectorID ?? "ios.url-fetcher",
+                    connectorID: validationContract?.connectorID ?? (kind == .imap ? "imap" : "ios.url-fetcher"),
                     locationKind: locationKind,
                     location: url,
-                    parameters: ["metadataJSON": .string(metadataJSON)],
-                    secretReferences: []
+                    parameters: parameters,
+                    secretReferences: secretReferences
                 ),
                 accessPolicy: accessPolicy.rawValue,
                 authorization: IOSCanonicalDataSourceAuthorization(

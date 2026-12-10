@@ -107,10 +107,10 @@
         margin-bottom: 24px;
     }
     .empty-state h1 {
-        font-size: clamp(28px, 3.6vw, 34px);
+        font-size: clamp(24px, 2.6vw, 30px);
         font-weight: 700;
-        letter-spacing: -0.03em;
-        line-height: 1.18;
+        letter-spacing: -0.025em;
+        line-height: 1.2;
         margin: 0 0 10px;
         color: var(--content);
     }

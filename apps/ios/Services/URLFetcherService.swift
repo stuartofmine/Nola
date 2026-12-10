@@ -30,6 +30,8 @@ public enum URLDataFormat: String, Codable {
     case rss            // RSS/Atom feed
     case html           // HTML pages (attempt JSON-LD or metadata extraction)
     case search         // Web/search result source, usually backed by a configured search URL or API
+    case dataSource = "data_source" // Data source sync / monitoring automation format
+    case webhook        // Outbound webhook automation format
 }
 
 public enum URLDataSourceAccessPolicy: String, CaseIterable, Codable, Hashable, Identifiable {
@@ -273,11 +275,15 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
     public var promptTemplateID: UUID?
     // Scheduling
     public var scheduledTimeISO: String? // ISO8601 string for time component
-    public var scheduleFrequency: String? // none/daily/weekly
+    public var scheduleFrequency: String? // none/once/daily/weekdays/weekly/monthly/hourly/every_30m/every_15m/every_5m/custom_cron/manual
     /// For weekly schedules, which weekday to run on (Calendar weekday 1...7).
     public var scheduledWeekday: Int?
     /// Exact execution date for a one-off automation.
     public var scheduledDate: Date?
+    /// Optional 5-field cron expression when `scheduleFrequency == "custom_cron"`.
+    public var scheduleCron: String?
+    /// Optional notification channel ID for automation delivery.
+    public var notifyChannelId: String?
     /// Last modification time — used for server-side conflict resolution during sync.
     public var updatedAt: Date
     /// Default access behavior. A conversation may persist an explicit override.
@@ -287,6 +293,10 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
     public var accessOwnerID: String?
     public var accessRevision: UInt64
     public var accessGrants: [AgentCoreResourceGrant]
+    /// IMAP account username (email address) when `kind == .imap`.
+    public var imapUsername: String?
+    /// IMAP mailbox / label (e.g. `INBOX`) when `kind == .imap`.
+    public var imapMailbox: String?
 
     /// Application projection revision. Never encoded into source metadata.
     public var canonicalRevision: Int64? = nil
@@ -312,12 +322,18 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         case scheduleFrequency
         case scheduledWeekday
         case scheduledDate
+        case scheduleCron
+        case cron
+        case notifyChannelId
+        case notifyChannelIdSnake = "notify_channel_id"
         case updatedAt
         case accessPolicy
         case validationContract
         case accessOwnerID
         case accessRevision
         case accessGrants
+        case imapUsername
+        case imapMailbox
     }
 
     public init(
@@ -345,6 +361,8 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         self.scheduleFrequency = nil
         self.scheduledWeekday = nil
         self.scheduledDate = nil
+        self.scheduleCron = nil
+        self.notifyChannelId = nil
         self.userPrompt = nil
         self.promptTemplateID = nil
         self.history = []
@@ -354,6 +372,8 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         self.accessOwnerID = nil
         self.accessRevision = 1
         self.accessGrants = []
+        self.imapUsername = nil
+        self.imapMailbox = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -378,12 +398,18 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         self.scheduleFrequency = try container.decodeIfPresent(String.self, forKey: .scheduleFrequency)
         self.scheduledWeekday = try container.decodeIfPresent(Int.self, forKey: .scheduledWeekday)
         self.scheduledDate = try container.decodeIfPresent(Date.self, forKey: .scheduledDate)
+        self.scheduleCron = try container.decodeIfPresent(String.self, forKey: .scheduleCron)
+            ?? container.decodeIfPresent(String.self, forKey: .cron)
+        self.notifyChannelId = try container.decodeIfPresent(String.self, forKey: .notifyChannelId)
+            ?? container.decodeIfPresent(String.self, forKey: .notifyChannelIdSnake)
         self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         self.accessPolicy = try container.decode(URLDataSourceAccessPolicy.self, forKey: .accessPolicy)
         self.validationContract = try container.decodeIfPresent(URLDataSourceValidationContract.self, forKey: .validationContract)
         self.accessOwnerID = try container.decodeIfPresent(String.self, forKey: .accessOwnerID)
         self.accessRevision = try container.decode(UInt64.self, forKey: .accessRevision)
         self.accessGrants = try container.decode([AgentCoreResourceGrant].self, forKey: .accessGrants)
+        self.imapUsername = try container.decodeIfPresent(String.self, forKey: .imapUsername)
+        self.imapMailbox = try container.decodeIfPresent(String.self, forKey: .imapMailbox)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -408,29 +434,39 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         try container.encodeIfPresent(scheduleFrequency, forKey: .scheduleFrequency)
         try container.encodeIfPresent(scheduledWeekday, forKey: .scheduledWeekday)
         try container.encodeIfPresent(scheduledDate, forKey: .scheduledDate)
+        try container.encodeIfPresent(scheduleCron, forKey: .scheduleCron)
+        try container.encodeIfPresent(notifyChannelId, forKey: .notifyChannelId)
         try container.encode(updatedAt, forKey: .updatedAt)
         try container.encode(accessPolicy, forKey: .accessPolicy)
         try container.encodeIfPresent(validationContract, forKey: .validationContract)
         try container.encodeIfPresent(accessOwnerID, forKey: .accessOwnerID)
         try container.encode(accessRevision, forKey: .accessRevision)
         try container.encode(accessGrants, forKey: .accessGrants)
+        try container.encodeIfPresent(imapUsername, forKey: .imapUsername)
+        try container.encodeIfPresent(imapMailbox, forKey: .imapMailbox)
     }
 
     public static func inferKind(format: URLDataFormat, url: String) -> DataSourceKind {
-        if url.hasPrefix("file://") {
+        let lowerURL = url.lowercased()
+        if lowerURL.hasPrefix("file://") {
+            if lowerURL.hasSuffix(".db") || lowerURL.hasSuffix(".sqlite") || lowerURL.hasSuffix(".sqlite3") {
+                return .sqlite
+            }
             return url.hasSuffix("/") ? .folder : .file
         }
         switch format {
-        case .json:
+        case .json, .webhook:
             return .api
         case .icalendar:
             return .calendarFeed
         case .rss:
-            return .feed
+            return .rss
         case .html:
             return .website
         case .search:
             return .webSearch
+        case .dataSource:
+            return .custom
         }
     }
 }
@@ -450,8 +486,16 @@ public extension URLDataSource {
     }
 
     var hasScheduleConfiguration: Bool {
-        guard let freq = scheduleFrequency, !freq.isEmpty, freq != "none" else { return false }
-        return scheduledTimeISO != nil
+        guard let freq = ScheduledTimeParser.normalizeFrequency(scheduleFrequency) else { return false }
+        if freq == "manual" { return true }
+        if freq == "once" { return scheduledDate != nil }
+        if freq == "custom_cron" {
+            return scheduleCron.map(ScheduledTimeParser.isValidCronExpression) ?? false
+        }
+        if ScheduledTimeParser.frequencyRequiresTime(freq) {
+            return scheduledTimeISO != nil
+        }
+        return true
     }
 
     var isScheduledAutomation: Bool {
@@ -459,7 +503,7 @@ public extension URLDataSource {
     }
 
     var isLocalReadableSource: Bool {
-        kind == .file || kind == .folder || url.hasPrefix("file://")
+        kind == .file || kind == .folder || kind == .sqlite || kind == .git || url.hasPrefix("file://")
     }
 
     func resolvedLocalURL() throws -> URL {
@@ -571,7 +615,7 @@ extension URLFetcherService {
             case .html:
                 preview = try parseHTML(data, baseURL: url)
                 description = L10n.format("url_fetcher.format.html_found", preview.count)
-            case .search:
+            case .search, .dataSource, .webhook:
                 throw URLFetcherError.parseError(message: L10n.format("url_fetcher.error.parse_failed", format.rawValue.uppercased()))
             }
             
@@ -636,41 +680,72 @@ public final class URLFetcherService: ObservableObject {
         var changed = false
 
         let freqNorm = ScheduledTimeParser.normalizeFrequency(updated.scheduleFrequency)
-        if freqNorm == nil {
-            if updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil || updated.scheduledWeekday != nil {
+        guard let freqNorm else {
+            if updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil || updated.scheduledWeekday != nil || updated.scheduleCron != nil {
                 changed = true
             }
             updated.scheduleFrequency = nil
             updated.scheduledTimeISO = nil
             updated.scheduledWeekday = nil
+            updated.scheduleCron = nil
             return (updated, changed)
         }
 
-        // Frequency is enabled; require a valid time.
-        guard let rawTime = updated.scheduledTimeISO,
-              let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime)
-        else {
-            if updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil {
-                logger.log(.warn, "URLFetcher", "Invalid scheduledTimeISO; clearing schedule", metadata: [
+        if freqNorm == "custom_cron" {
+            let trimmedCron = updated.scheduleCron?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard ScheduledTimeParser.isValidCronExpression(trimmedCron) else {
+                logger.log(.warn, "URLFetcher", "Invalid scheduleCron; clearing schedule", metadata: [
                     "name": updated.name,
                     "id": updated.id.uuidString,
-                    "freq": updated.scheduleFrequency ?? "nil",
-                    "timeISO": updated.scheduledTimeISO ?? "nil"
+                    "cron": updated.scheduleCron ?? "nil"
                 ])
+                updated.scheduleFrequency = nil
+                updated.scheduledTimeISO = nil
+                updated.scheduledWeekday = nil
+                updated.scheduleCron = nil
+                return (updated, true)
+            }
+            if updated.scheduleCron != trimmedCron {
+                updated.scheduleCron = trimmedCron
                 changed = true
             }
-            updated.scheduleFrequency = nil
-            updated.scheduledTimeISO = nil
-            updated.scheduledWeekday = nil
-            return (updated, changed)
+        } else if updated.scheduleCron != nil {
+            updated.scheduleCron = nil
+            changed = true
+        }
+
+        if ScheduledTimeParser.frequencyRequiresTime(freqNorm) {
+            guard let rawTime = updated.scheduledTimeISO,
+                  let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime)
+            else {
+                if updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil {
+                    logger.log(.warn, "URLFetcher", "Invalid scheduledTimeISO; clearing schedule", metadata: [
+                        "name": updated.name,
+                        "id": updated.id.uuidString,
+                        "freq": updated.scheduleFrequency ?? "nil",
+                        "timeISO": updated.scheduledTimeISO ?? "nil"
+                    ])
+                    changed = true
+                }
+                updated.scheduleFrequency = nil
+                updated.scheduledTimeISO = nil
+                updated.scheduledWeekday = nil
+                updated.scheduleCron = nil
+                return (updated, changed)
+            }
+            if updated.scheduledTimeISO != timeNorm {
+                updated.scheduledTimeISO = timeNorm
+                changed = true
+            }
+        } else if let rawTime = updated.scheduledTimeISO, let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime) {
+            if updated.scheduledTimeISO != timeNorm {
+                updated.scheduledTimeISO = timeNorm
+                changed = true
+            }
         }
 
         if updated.scheduleFrequency != freqNorm {
             updated.scheduleFrequency = freqNorm
-            changed = true
-        }
-        if updated.scheduledTimeISO != timeNorm {
-            updated.scheduledTimeISO = timeNorm
             changed = true
         }
 
@@ -1301,7 +1376,7 @@ public final class URLFetcherService: ObservableObject {
             events = try parseRSS(data)
         case .html:
             events = try parseHTML(data, baseURL: url)
-        case .search:
+        case .search, .dataSource, .webhook:
             events = []
         }
 
@@ -1438,17 +1513,11 @@ public final class URLFetcherService: ObservableObject {
     /// Check if a source should be fetched now based on its schedule
     public func shouldFetchNow(_ source: URLDataSource) -> Bool {
         guard source.enabled else { return false }
-        guard let freq = source.scheduleFrequency, freq != "none" else { return false }
-        guard let timeISO = source.scheduledTimeISO else { return false }
-        
+        guard let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else { return false }
+        if freq == "manual" { return false }
+
         let now = Date()
         let calendar = Calendar.current
-        
-        // Parse scheduled time (prefer "HH:mm" but tolerate common variants)
-        guard let hm = ScheduledTimeParser.parseHourMinute(timeISO) else { return false }
-        let scheduledHour = hm.hour
-        let scheduledMinute = hm.minute
-
         // Allow running slightly before the target (e.g. OS wakes us a few minutes early).
         let toleranceSec: TimeInterval = 5 * 60
 
@@ -1458,6 +1527,31 @@ public final class URLFetcherService: ObservableObject {
             return lastFetch < targetDate.addingTimeInterval(-toleranceSec)
         }
 
+        if freq == "custom_cron" {
+            guard let cron = source.scheduleCron,
+                  let mostRecent = ScheduledTimeParser.mostRecentCronDate(
+                      expression: cron,
+                      atOrBefore: now.addingTimeInterval(toleranceSec),
+                      calendar: calendar
+                  ) else { return false }
+            guard let lastFetch = source.lastFetchDate else { return true }
+            return lastFetch < mostRecent.addingTimeInterval(-toleranceSec)
+        }
+
+        if freq == "every_30m" || freq == "every_15m" || freq == "every_5m" {
+            let intervalMinutes: Double = freq == "every_30m" ? 30 : (freq == "every_15m" ? 15 : 5)
+            let intervalSec = intervalMinutes * 60
+            let slotStart = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / intervalSec) * intervalSec)
+            guard let lastFetch = source.lastFetchDate else { return true }
+            return lastFetch < slotStart
+        }
+
+        // Parse scheduled time (prefer "HH:mm" but tolerate common variants)
+        guard let timeISO = source.scheduledTimeISO,
+              let hm = ScheduledTimeParser.parseHourMinute(timeISO) else { return false }
+        let scheduledHour = hm.hour
+        let scheduledMinute = hm.minute
+
         func mostRecentDailyOccurrence() -> Date? {
             var comps = calendar.dateComponents([.year, .month, .day], from: now)
             comps.hour = scheduledHour
@@ -1466,6 +1560,21 @@ public final class URLFetcherService: ObservableObject {
             guard let today = calendar.date(from: comps) else { return nil }
             if now >= today.addingTimeInterval(-toleranceSec) { return today }
             return calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        }
+
+        func mostRecentWeekdaysOccurrence() -> Date? {
+            for offset in 0..<7 {
+                guard let day = calendar.date(byAdding: .day, value: -offset, to: now) else { continue }
+                let wd = calendar.component(.weekday, from: day)
+                guard (2...6).contains(wd) else { continue }
+                var comps = calendar.dateComponents([.year, .month, .day], from: day)
+                comps.hour = scheduledHour
+                comps.minute = scheduledMinute
+                comps.second = 0
+                guard let candidate = calendar.date(from: comps) else { continue }
+                if now >= candidate.addingTimeInterval(-toleranceSec) { return candidate }
+            }
+            return nil
         }
 
         func mostRecentWeeklyOccurrence(targetWeekday: Int) -> Date? {
@@ -1481,13 +1590,39 @@ public final class URLFetcherService: ObservableObject {
             return calendar.date(byAdding: .day, value: -7, to: candidate) ?? candidate
         }
 
+        func mostRecentMonthlyOccurrence() -> Date? {
+            var comps = calendar.dateComponents([.year, .month], from: now)
+            comps.day = 1
+            comps.hour = scheduledHour
+            comps.minute = scheduledMinute
+            comps.second = 0
+            guard let thisMonth = calendar.date(from: comps) else { return nil }
+            if now >= thisMonth.addingTimeInterval(-toleranceSec) { return thisMonth }
+            return calendar.date(byAdding: .month, value: -1, to: thisMonth)
+        }
+
+        func mostRecentHourlyOccurrence() -> Date? {
+            var comps = calendar.dateComponents([.year, .month, .day, .hour], from: now)
+            comps.minute = scheduledMinute
+            comps.second = 0
+            guard let thisHour = calendar.date(from: comps) else { return nil }
+            if now >= thisHour.addingTimeInterval(-toleranceSec) { return thisHour }
+            return calendar.date(byAdding: .hour, value: -1, to: thisHour)
+        }
+
         let scheduledMostRecent: Date? = {
             switch freq {
             case "daily":
                 return mostRecentDailyOccurrence()
+            case "weekdays":
+                return mostRecentWeekdaysOccurrence()
             case "weekly":
                 let wd = source.scheduledWeekday ?? calendar.component(.weekday, from: now)
                 return mostRecentWeeklyOccurrence(targetWeekday: wd)
+            case "monthly":
+                return mostRecentMonthlyOccurrence()
+            case "hourly":
+                return mostRecentHourlyOccurrence()
             default:
                 return nil
             }

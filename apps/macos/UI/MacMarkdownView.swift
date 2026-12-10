@@ -758,12 +758,13 @@ struct MacInlineMarkdownContent {
 private struct MacStreamingInlineText: View {
     let content: MacInlineMarkdownContent
     let streaming: Bool
-    let reduceMotion: Bool
+    var suppressReveal = false
     var visiblePrefixCount = 0
 
     var body: some View {
-        AppleStreamingInlineText(renderedText: content.renderedText, streaming: streaming,
-            reduceMotion: reduceMotion, visiblePrefixCount: visiblePrefixCount) {
+        AppleStreamingInlineText(renderedText: content.renderedText,
+            streaming: streaming && !suppressReveal,
+            visiblePrefixCount: visiblePrefixCount) {
             content.text(reveals: $0)
         }
     }
@@ -775,7 +776,6 @@ struct MacMarkdownView: View {
     let animatesAppends: Bool
     var animatesInitialContent = true
     var suppressReveal = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hasMounted = false
     @StateObject private var presentation: AppleMarkdownPresentationScheduler
 
@@ -800,7 +800,7 @@ struct MacMarkdownView: View {
                     repairsIncompleteInlineSyntax: block.isMutableTail,
                     animatesAppends: animatesAppends,
                     animatesInitialContent: hasMounted || animatesInitialContent,
-                    reduceMotion: reduceMotion || suppressReveal)
+                    suppressReveal: suppressReveal)
                 .equatable()
             }
         }
@@ -825,7 +825,6 @@ struct MacAssistantPresentationView: View {
     var suppressReveal = false
     var previouslyRevealedNodeIDs: Set<UUID> = []
     var mutableNodeID: UUID? = nil
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
@@ -881,7 +880,7 @@ struct MacAssistantPresentationView: View {
             MacMermaidBlockView(source: node.text, isStreaming: !contentIsFinal && node.id == mutableNodeID)
                 .modifier(MacStreamingBlockRevealModifier(
                     shouldAnimate: animateNewNodes && !previouslyRevealedNodeIDs.contains(node.id),
-                    reduceMotion: reduceMotion || suppressReveal))
+                    suppressReveal: suppressReveal))
         }
     }
 }
@@ -890,20 +889,20 @@ struct MacAssistantPresentationView: View {
 /// without affecting measurement; textual blocks use append-range rendering.
 private struct MacStreamingBlockRevealModifier: ViewModifier {
     let shouldAnimate: Bool
-    let reduceMotion: Bool
+    let suppressReveal: Bool
     @State private var isVisible: Bool
 
-    init(shouldAnimate: Bool, reduceMotion: Bool) {
+    init(shouldAnimate: Bool, suppressReveal: Bool) {
         self.shouldAnimate = shouldAnimate
-        self.reduceMotion = reduceMotion
-        _isVisible = State(initialValue: !shouldAnimate || reduceMotion)
+        self.suppressReveal = suppressReveal
+        _isVisible = State(initialValue: !shouldAnimate || suppressReveal)
     }
 
     func body(content: Content) -> some View {
         content
-            .opacity(isVisible || reduceMotion ? 1 : MacStreamingPresentationTiming.initialRevealOpacity)
+            .opacity(isVisible || suppressReveal ? 1 : MacStreamingPresentationTiming.initialRevealOpacity)
             .onAppear {
-                guard shouldAnimate, !reduceMotion, !isVisible else {
+                guard shouldAnimate, !suppressReveal, !isVisible else {
                     isVisible = true
                     return
                 }
@@ -911,7 +910,7 @@ private struct MacStreamingBlockRevealModifier: ViewModifier {
                     isVisible = true
                 }
             }
-            .onChange(of: reduceMotion) { _, enabled in
+            .onChange(of: suppressReveal) { _, enabled in
                 if enabled { isVisible = true }
             }
     }
@@ -974,7 +973,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
     let repairsIncompleteInlineSyntax: Bool
     let animatesAppends: Bool
     var animatesInitialContent = true
-    var reduceMotion = false
+    var suppressReveal = false
     var parsedBlocks: [MacMarkdownTextBlock]? = nil
 
     private var blocks: [MacMarkdownTextBlock] {
@@ -1062,7 +1061,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
                 AppleSafeSvgDiagramView(source: source)
             } else {
                 MacCodeBlockView(language: language, source: source, streaming: animatesAppends,
-                                 animatesInitialContent: animatesInitialContent, suppressReveal: reduceMotion)
+                                 animatesInitialContent: animatesInitialContent, suppressReveal: suppressReveal)
             }
 
         case .mermaid(let source):
@@ -1087,7 +1086,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
             mode: repairsIncompleteInlineSyntax ? .streaming : .document
         )
         return MacStreamingInlineText(content: content, streaming: animatesAppends,
-                                      reduceMotion: reduceMotion,
+                                      suppressReveal: suppressReveal,
                                       visiblePrefixCount: animatesInitialContent ? 0 : content.renderedText.count)
     }
 
@@ -1095,7 +1094,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         AnyView(MacMarkdownDocumentView(source: "", cacheable: cacheable,
             repairsIncompleteInlineSyntax: repairsIncompleteInlineSyntax,
             animatesAppends: animatesAppends, animatesInitialContent: animatesInitialContent,
-            reduceMotion: reduceMotion, parsedBlocks: children))
+            suppressReveal: suppressReveal, parsedBlocks: children))
     }
 
     private func listRow(marker: String, text: String, depth: Int) -> some View {
@@ -1125,7 +1124,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(Array(headers.enumerated()), id: \.offset) { index, header in
-                    tableCell(header, width: widths[index], isHeader: true, showsLeadingBorder: index > 0)
+                    tableCell(header, width: widths[index], isHeader: true, isLastRow: rows.isEmpty)
                 }
             }
 
@@ -1137,7 +1136,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
                             width: widths[index],
                             isHeader: false,
                             isAlternatingRow: !rowIndex.isMultiple(of: 2),
-                            showsLeadingBorder: index > 0
+                            isLastRow: rowIndex == rows.count - 1
                         )
                     }
                 }
@@ -1155,39 +1154,38 @@ private struct MacMarkdownDocumentView: View, Equatable {
         width: CGFloat,
         isHeader: Bool,
         isAlternatingRow: Bool = false,
-        showsLeadingBorder: Bool = false
+        isLastRow: Bool = false
     ) -> some View {
         inlineText(MacMarkdownInlinePreprocessor.normalizeTableCell(source))
-            .font(.system(size: MacMarkdownTypography.secondaryBodySize, weight: isHeader ? .semibold : .regular))
-            .foregroundStyle(.primary)
+            .font(.system(
+                size: isHeader ? 12.5 : 13.5,
+                weight: isHeader ? .semibold : .regular
+            ).monospacedDigit())
+            .foregroundStyle(isHeader ? .secondary : .primary)
+            .lineSpacing(isHeader ? 1.5 : 3)
             .lineLimit(nil)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9.5)
+            .padding(.horizontal, 14)
+            .padding(.vertical, isHeader ? 9 : 10.5)
             .frame(width: width, alignment: .topLeading)
             .frame(minHeight: 36, alignment: .topLeading)
             .gridCellAnchor(.topLeading)
             .background {
                 if isHeader {
-                    Color.primary.opacity(0.065)
+                    Color.primary.opacity(0.035)
                 } else if isAlternatingRow {
-                    Color.primary.opacity(0.028)
+                    Color.primary.opacity(0.018)
                 } else {
                     Color.clear
                 }
             }
-            .overlay(alignment: .leading) {
-                if showsLeadingBorder {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.055))
-                        .frame(width: 0.5)
-                }
-            }
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.primary.opacity(isHeader ? 0.11 : 0.06))
-                    .frame(height: isHeader ? 0.75 : 0.5)
+                if !isLastRow {
+                    Rectangle()
+                        .fill(Color.primary.opacity(isHeader ? 0.10 : 0.06))
+                        .frame(height: isHeader ? 0.75 : 0.5)
+                }
             }
     }
 
@@ -1596,13 +1594,13 @@ private struct MacTableBlockView<GridContent: View>: View {
                 .foregroundStyle(Color.secondary)
                 .help(String(localized: "Expand"))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .frame(minHeight: 30)
-            .background(Color.primary.opacity(0.032))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .frame(minHeight: 32)
+            .background(Color.clear)
 
             Rectangle()
-                .fill(Color.primary.opacity(0.08))
+                .fill(MacDesignColor.hairline)
                 .frame(height: 0.5)
 
             ScrollView(.horizontal, showsIndicators: true) {
@@ -1610,11 +1608,11 @@ private struct MacTableBlockView<GridContent: View>: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-        .background(Color.primary.opacity(0.014))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(MacDesignColor.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.primary.opacity(0.11), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(MacDesignColor.hairline, lineWidth: 0.75)
         }
         .sheet(isPresented: $isExpanded) {
             VStack(spacing: 0) {
@@ -1939,7 +1937,6 @@ private struct MacCodeBlockView: View {
     @State private var feedbackID = UUID()
     @State private var highlightCache = MacInlineCodeHighlightCache()
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var fileExtension: String {
         switch language.lowercased() {
@@ -1974,7 +1971,7 @@ private struct MacCodeBlockView: View {
                 Button {
                     NSPasteboard.general.clearContents()
                     guard NSPasteboard.general.setString(source, forType: .string) else { copied = false; feedbackID = UUID(); copyFailed = true; return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+                    withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                         copied = true
                     }
                     feedbackID = UUID()
@@ -1982,7 +1979,7 @@ private struct MacCodeBlockView: View {
                     Task { @MainActor in
                         do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
                         guard feedbackID == feedback else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+                        withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                             copied = false
                         }
                     }
@@ -1992,7 +1989,7 @@ private struct MacCodeBlockView: View {
                         systemImage: copied ? "checkmark" : "doc.on.doc"
                     )
                         .font(.system(size: 10.5, weight: .medium))
-                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(MacActionButtonStyle())
                 .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
@@ -2010,7 +2007,7 @@ private struct MacCodeBlockView: View {
                 let attributed = highlightCache.text(source: source, fileExtension: fileExtension,
                                                      dark: colorScheme == .dark, streaming: streaming)
                 MacStreamingInlineText(content: MacInlineMarkdownContent(pieces: [.attributed(attributed)]),
-                                       streaming: streaming, reduceMotion: reduceMotion || suppressReveal,
+                                       streaming: streaming, suppressReveal: suppressReveal,
                                        visiblePrefixCount: animatesInitialContent ? 0 : attributed.characters.count)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: true, vertical: true)

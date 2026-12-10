@@ -739,30 +739,34 @@ fn hydrate_secrets_from_vault(store: &Store, cfg: &mut AppliedConfig) {
 /// Default commented starter template created once on first run when neither
 /// `$NOLA_HOME/config.jsonc` nor `$NOLA_HOME/config.json` exists.
 pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"{
-  // Nola configuration template (JSONC — comments are supported).
+  // Nola v2 configuration template (supports JSONC comments & trailing commas).
+  // Uncomment and fill in a model connection below, or run `nola config` for interactive setup.
   // Docs: https://github.com/stuartofmine/Nola
   "llm": {
-    // Example default model selection:
-    // "default_model": { "connection": "antigravity", "model": "gemini-4-neon-high" },
+    // "default_model": {
+    //   "connection": "openai",
+    //   "model": "gpt-6.2-sol",
+    // },
     "connections": [
-      // Example 1: Antigravity ACP (uses local `agy acp --login` OAuth, no API key needed)
-      // Run `nola model antigravity connect --default` to auto-populate all live models.
-      // {
-      //   "id": "antigravity",
-      //   "endpoint": "agy://local",
-      //   "protocol": "antigravity_acp",
-      //   "models": [{ "id": "gemini-4-neon-high" }]
-      // },
-      // Example 2: OpenAI-compatible / DeepSeek / OpenRouter
       // {
       //   "id": "openai",
       //   "endpoint": "https://api.openai.com/v1",
       //   "protocol": "responses",
+      //   // Prefer api_key_env over inline secrets!
       //   "api_key_env": "OPENAI_API_KEY",
-      //   "models": [{ "id": "gpt-6.2-sol" }]
-      // }
-    ]
-  }
+      //   "models": [
+      //     {
+      //       "id": "gpt-6.2-sol",
+      //       "context_window": 1050000,
+      //       "max_output_tokens": 128000,
+      //     },
+      //   ],
+      // },
+    ],
+  },
+  "network_policy": "allow",
+  "max_iterations": 0,
+  "instructions": [],
 }
 "#;
 

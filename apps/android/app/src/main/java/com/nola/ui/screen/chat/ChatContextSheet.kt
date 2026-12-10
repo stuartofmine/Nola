@@ -104,7 +104,6 @@ import com.nola.ui.components.NolaTopAppBar
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.rememberNolaHaptics
-import com.nola.ui.components.rememberReduceMotionEnabled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -155,7 +154,6 @@ fun ChatContextScreen(
     dismissAttemptTick: Int = 0,
     onBack: () -> Unit
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val haptics = rememberNolaHaptics()
     var localSessionMemory by rememberSaveable(conversationId, sessionMemory) { mutableStateOf(sessionMemory) }
     var localKnowledgePoints by rememberSaveable(conversationId) { mutableStateOf(knowledgePoints) }
@@ -449,8 +447,8 @@ fun ChatContextScreen(
             val statusMessage = errorMessage ?: noticeMessage
             AnimatedVisibility(
                 visible = statusMessage != null,
-                enter = nolaDisclosureEnter(reduceMotion),
-                exit = nolaDisclosureExit(reduceMotion),
+                enter = nolaDisclosureEnter(),
+                exit = nolaDisclosureExit(),
             ) {
                 Row(
                     modifier = Modifier
@@ -1152,7 +1150,7 @@ fun ChatContextScreen(
                                 }
                                 NolaSwitch(checked = skill.enabled, onCheckedChange = { onSkillToggle(skill, it) })
                                 IconButton(onClick = toggleSkill) {
-                                    NolaDisclosureChevron(expanded = isExpanded, reduceMotion = reduceMotion)
+                                    NolaDisclosureChevron(expanded = isExpanded)
                                 }
                             }
                             if (!isExpanded && skill.content.isNotBlank()) {
@@ -1170,8 +1168,8 @@ fun ChatContextScreen(
                             }
                             AnimatedVisibility(
                                 visible = isExpanded,
-                                enter = nolaDisclosureEnter(reduceMotion),
-                                exit = nolaDisclosureExit(reduceMotion),
+                                enter = nolaDisclosureEnter(),
+                                exit = nolaDisclosureExit(),
                             ) {
                                 Column {
                                     Spacer(Modifier.height(NolaSpacing.sm))
@@ -1388,6 +1386,10 @@ private fun dataSourceKindLabel(source: UnifiedDataSource): String = when (sourc
     com.nola.domain.model.UnifiedDataSourceKind.Health -> stringResource(R.string.data_sources_kind_health)
     com.nola.domain.model.UnifiedDataSourceKind.UploadedDocument -> stringResource(R.string.data_sources_kind_document)
     com.nola.domain.model.UnifiedDataSourceKind.Mcp -> stringResource(R.string.data_sources_kind_mcp)
+    com.nola.domain.model.UnifiedDataSourceKind.Rss -> stringResource(R.string.data_sources_kind_rss)
+    com.nola.domain.model.UnifiedDataSourceKind.Sqlite -> stringResource(R.string.data_sources_kind_sqlite)
+    com.nola.domain.model.UnifiedDataSourceKind.Git -> stringResource(R.string.data_sources_kind_git)
+    com.nola.domain.model.UnifiedDataSourceKind.Imap -> stringResource(R.string.data_sources_kind_imap)
     com.nola.domain.model.UnifiedDataSourceKind.File,
     com.nola.domain.model.UnifiedDataSourceKind.Folder -> stringResource(R.string.data_sources_kind_file)
     com.nola.domain.model.UnifiedDataSourceKind.WebHost -> stringResource(R.string.data_sources_kind_host)

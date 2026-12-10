@@ -1,5 +1,0 @@
-# The repository root ignores Markdown documentation by default.
-!README.md
-
-# Re-materializable upstream benchmark tasks (see materialize.py).
-tasks/

@@ -40,7 +40,13 @@ enum PromptTemplates {
             }
         }
 
-        preconditionFailure("Required SharedPrompts resource is missing: \(name).txt")
+        Logger.shared.log(
+            .error,
+            "PromptTemplates",
+            "Missing SharedPrompts resource; falling back to empty prompt template",
+            metadata: ["name": name]
+        )
+        return ""
     }
 
     // System prompt for summarization

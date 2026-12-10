@@ -407,7 +407,6 @@ private enum IOSPermissionsTab: String, CaseIterable, Identifiable {
 
 struct IOSPermissionsAndDataView: View {
     @EnvironmentObject var container: ServiceContainer
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: IOSPermissionsTab = .dataBoundary
     @State private var policy = IOSSecurityPolicyState.localFallback()
     @State private var isLoading = false
@@ -478,7 +477,7 @@ struct IOSPermissionsAndDataView: View {
                             .foregroundStyle(DesignTokens.contentColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button {
-                            withAnimation(reduceMotion ? nil : DesignTokens.responsiveAnimation) {
+                            withAnimation(DesignTokens.responsiveAnimation) {
                                 self.operationMessage = nil
                             }
                         } label: {

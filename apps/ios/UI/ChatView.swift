@@ -614,7 +614,6 @@ struct ChatView: View {
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var messages: [ChatMessage] = []
     @State private var scrollToBottomTrigger: Int = 0
@@ -1347,7 +1346,7 @@ struct ChatView: View {
             .receive(on: DispatchQueue.main)
             .removeDuplicates()
             .sink { notice in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) {
+                withAnimation(.easeOut(duration: 0.20)) {
                     modelConfigurationNotice = notice
                 }
             }

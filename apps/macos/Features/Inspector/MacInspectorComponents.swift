@@ -56,7 +56,6 @@ struct MacInspectorDocumentEditor: View {
         let minHeight: CGFloat
         @FocusState private var isFocused: Bool
         @Environment(\.colorScheme) private var colorScheme
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var borderColor: Color {
             if colorScheme == .dark {
@@ -94,14 +93,13 @@ struct MacInspectorDocumentEditor: View {
                 RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
                     .strokeBorder(isFocused ? borderColor : MacDesignColor.glassRim, lineWidth: 1)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection), value: isFocused)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.selection), value: isFocused)
         }
     }
 
 struct MacConversationRecallRow: View {
         let result: MacConversationRecallResult
         @State private var isExpanded = false
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private var sourceTitle: String {
             switch result.source {
@@ -123,7 +121,7 @@ struct MacConversationRecallRow: View {
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                    withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                         isExpanded.toggle()
                     }
                 } label: {
@@ -168,7 +166,7 @@ struct MacConversationRecallRow: View {
                         .textSelection(.enabled)
                         .padding(.horizontal, 8)
                         .padding(.bottom, 4)
-                        .macDisclosureTransition(reduceMotion: reduceMotion)
+                        .macDisclosureTransition()
                 }
             }
         }
@@ -181,7 +179,6 @@ struct MacInspectorToggleRow: View {
         @Binding var isOn: Bool
         @State private var isHovered = false
         @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         init(
             symbol: String,
@@ -239,8 +236,8 @@ struct MacInspectorToggleRow: View {
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .contentShape(Rectangle())
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection), value: isOn)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.selection), value: isOn)
         }
     }
 

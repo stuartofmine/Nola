@@ -26,6 +26,7 @@ struct ScheduledActionsView: View {
     @State private var couldNotCreateConversation = false
     @State private var searchText = ""
     @State private var selectedFilter: ScheduledActionFilter = .all
+    @State private var editingSource: URLDataSource? = nil
 
     private var enabledCount: Int {
         scheduledActions.filter { $0.source.enabled }.count
@@ -47,6 +48,13 @@ struct ScheduledActionsView: View {
         }
         .alert(Text("chat.history.create_failed"), isPresented: $couldNotCreateConversation) {
             Button(L10n.ok, role: .cancel) {}
+        }
+        .sheet(item: $editingSource) { source in
+            ScheduledActionEditorSheet(source: source) {
+                refreshNonce += 1
+                scheduleLoadLatestRuns()
+            }
+            .environmentObject(container)
         }
         .onAppear {
             refreshNonce += 1
@@ -151,6 +159,9 @@ struct ScheduledActionsView: View {
                             nextRun: entry.nextRun,
                             latestRun: entry.latestRun,
                             latestSummary: entry.latestSummary,
+                            onEdit: {
+                                editingSource = entry.source
+                            },
                             onToggleEnabled: {
                                 container.urlFetcher?.toggleSource(id: entry.source.id)
                                 container.scheduler.scheduleNextRefresh()
@@ -250,30 +261,101 @@ struct ScheduledActionsView: View {
     }
 
     private func nextExecutionDate(for source: URLDataSource, now: Date = Date()) -> Date? {
-        guard source.enabled, let frequency = source.scheduleFrequency else { return nil }
+        guard source.enabled,
+              let frequency = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else { return nil }
+        if frequency == "manual" {
+            return nil
+        }
         if frequency == "once" {
             guard let target = source.scheduledDate, target > now else { return nil }
             return target
         }
-        guard frequency == "daily" || frequency == "weekly",
-              let rawTime = source.scheduledTimeISO,
-              let (hour, minute) = Self.clockTime(from: rawTime) else {
-            return nil
+        if frequency == "custom_cron" {
+            guard let cron = source.scheduleCron else { return nil }
+            return ScheduledTimeParser.nextCronDate(expression: cron, after: now)
+        }
+        if frequency == "every_30m" || frequency == "every_15m" || frequency == "every_5m" {
+            let intervalSec: TimeInterval = frequency == "every_30m" ? 1800 : (frequency == "every_15m" ? 900 : 300)
+            let nextSlot = (floor(now.timeIntervalSince1970 / intervalSec) + 1) * intervalSec
+            return Date(timeIntervalSince1970: nextSlot)
         }
 
-        var components = DateComponents()
-        components.hour = hour
-        components.minute = minute
-        if frequency == "weekly", let weekday = source.scheduledWeekday, (1...7).contains(weekday) {
-            components.weekday = weekday
+        let parsedTime = source.scheduledTimeISO.flatMap { Self.clockTime(from: $0) }
+        let calendar = Calendar.current
+
+        switch frequency {
+        case "hourly":
+            var components = DateComponents()
+            components.minute = parsedTime?.1 ?? 0
+            return calendar.nextDate(
+                after: now,
+                matching: components,
+                matchingPolicy: .nextTime,
+                repeatedTimePolicy: .first,
+                direction: .forward
+            )
+        case "daily":
+            guard let (hour, minute) = parsedTime else { return nil }
+            var components = DateComponents()
+            components.hour = hour
+            components.minute = minute
+            return calendar.nextDate(
+                after: now,
+                matching: components,
+                matchingPolicy: .nextTime,
+                repeatedTimePolicy: .first,
+                direction: .forward
+            )
+        case "weekdays":
+            guard let (hour, minute) = parsedTime else { return nil }
+            var cursor = now
+            for _ in 0..<8 {
+                var components = DateComponents()
+                components.hour = hour
+                components.minute = minute
+                guard let candidate = calendar.nextDate(
+                    after: cursor,
+                    matching: components,
+                    matchingPolicy: .nextTime,
+                    repeatedTimePolicy: .first,
+                    direction: .forward
+                ) else { return nil }
+                let wd = calendar.component(.weekday, from: candidate)
+                if (2...6).contains(wd) { return candidate }
+                cursor = candidate
+            }
+            return nil
+        case "weekly":
+            guard let (hour, minute) = parsedTime else { return nil }
+            var components = DateComponents()
+            components.hour = hour
+            components.minute = minute
+            if let weekday = source.scheduledWeekday, (1...7).contains(weekday) {
+                components.weekday = weekday
+            }
+            return calendar.nextDate(
+                after: now,
+                matching: components,
+                matchingPolicy: .nextTime,
+                repeatedTimePolicy: .first,
+                direction: .forward
+            )
+        case "monthly":
+            guard let (hour, minute) = parsedTime else { return nil }
+            var components = DateComponents()
+            components.day = 1
+            components.hour = hour
+            components.minute = minute
+            return calendar.nextDate(
+                after: now,
+                matching: components,
+                matchingPolicy: .nextTime,
+                repeatedTimePolicy: .first,
+                direction: .forward
+            )
+        default:
+            return nil
         }
-        return Calendar.current.nextDate(
-            after: now,
-            matching: components,
-            matchingPolicy: .nextTime,
-            repeatedTimePolicy: .first,
-            direction: .forward
-        )
     }
 
     static func clockTime(from raw: String, calendar: Calendar = .current) -> (Int, Int)? {
@@ -643,36 +725,51 @@ private struct ScheduledActionSimpleRow: View {
     let nextRun: Date?
     let latestRun: LocalJSONStorage.ScheduledActionRunRecord?
     let latestSummary: String?
+    let onEdit: () -> Void
     let onToggleEnabled: () -> Void
 
     private var scheduleText: String {
-        guard let freq = source.scheduleFrequency, let time = source.scheduledTimeISO else {
+        guard let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else {
             return L10n.scheduledActionsScheduleNotSet
         }
-        let freqLabel: String = {
-            switch freq {
-            case "once":
-                return NSLocalizedString("scheduled.actions.frequency.once", value: "Once", comment: "One-off scheduled action frequency")
-            case "daily":
-                return NSLocalizedString("common.frequency.daily", value: "Daily", comment: "Daily frequency")
-            case "weekly":
-                return NSLocalizedString("common.frequency.weekly", value: "Weekly", comment: "Weekly frequency")
-            default:
-                return freq
-            }
-        }()
+        let freqLabel = ScheduledTimeParser.localizedFrequencyLabel(freq)
 
-        if freq == "weekly", let wd = source.scheduledWeekday, (1...7).contains(wd) {
-            let symbols = DateFormatter().weekdaySymbols ?? []
-            let dayName = (symbols.count == 7) ? symbols[wd - 1] : "\(wd)"
-            return "\(freqLabel) · \(dayName) · \(time)"
+        if freq == "manual" {
+            return freqLabel
+        }
+
+        if freq == "custom_cron", let cron = source.scheduleCron, !cron.isEmpty {
+            return "\(freqLabel) · \(cron)"
         }
 
         if freq == "once", let targetDate = source.scheduledDate {
             return "\(freqLabel) · \(targetDate.formatted(date: .abbreviated, time: .shortened))"
         }
 
-        return "\(freqLabel) · \(time)"
+        if freq == "weekly", let wd = source.scheduledWeekday, (1...7).contains(wd),
+           let time = source.scheduledTimeISO, !time.isEmpty {
+            let symbols = DateFormatter().weekdaySymbols ?? []
+            let dayName = (symbols.count == 7) ? symbols[wd - 1] : "\(wd)"
+            return "\(freqLabel) · \(dayName) · \(time)"
+        }
+
+        if ScheduledTimeParser.frequencyRequiresTime(freq),
+           let time = source.scheduledTimeISO, !time.isEmpty {
+            return "\(freqLabel) · \(time)"
+        }
+
+        return freqLabel
+    }
+
+    private var formatBadgeText: String? {
+        switch source.format {
+        case .dataSource:
+            return NSLocalizedString("format.data_source", tableName: "AutomationCenter", value: "Data source sync", comment: "Data source sync format")
+        case .webhook:
+            return NSLocalizedString("format.webhook", tableName: "AutomationCenter", value: "Outbound webhook", comment: "Outbound webhook format")
+        default:
+            return nil
+        }
     }
 
     var body: some View {
@@ -703,6 +800,9 @@ private struct ScheduledActionSimpleRow: View {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 7) {
                                 metadataBadge(scheduleText, systemImage: "repeat", tint: .secondary)
+                                if let formatBadgeText {
+                                    metadataBadge(formatBadgeText, systemImage: source.format == .webhook ? "paperplane" : "externaldrive", tint: .secondary)
+                                }
                                 if let nextRun {
                                     metadataBadge(
                                         "\(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label")) · \(nextRun.formatted(date: .abbreviated, time: .shortened))",
@@ -713,6 +813,9 @@ private struct ScheduledActionSimpleRow: View {
                             }
                             VStack(alignment: .leading, spacing: 7) {
                                 metadataBadge(scheduleText, systemImage: "repeat", tint: .secondary)
+                                if let formatBadgeText {
+                                    metadataBadge(formatBadgeText, systemImage: source.format == .webhook ? "paperplane" : "externaldrive", tint: .secondary)
+                                }
                                 if let nextRun {
                                     metadataBadge(
                                         "\(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label")) · \(nextRun.formatted(date: .abbreviated, time: .shortened))",
@@ -773,8 +876,20 @@ private struct ScheduledActionSimpleRow: View {
                     .accessibilityIdentifier("scheduled.action.toggle.\(source.id.uuidString)")
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
+                Button(action: onEdit) {
+                    Label(
+                        NSLocalizedString("Edit", tableName: "AutomationCenter", value: "Edit", comment: "Edit automation"),
+                        systemImage: "slider.horizontal.3"
+                    )
+                    .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(NolaSecondaryButtonStyle())
+                .controlSize(.regular)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("scheduled.action.edit.\(source.id.uuidString)")
+
                 NavigationLink {
                     ScheduledActionRunsView(
                         actionId: source.id.uuidString,
@@ -874,5 +989,192 @@ private struct ScheduledActionInfoBadge: View {
                 Capsule()
                     .fill(tint.opacity(DesignTokens.overlaySoftOpacity))
             )
+    }
+}
+
+private struct ScheduledActionEditorSheet: View {
+    @EnvironmentObject var container: ServiceContainer
+    @Environment(\.dismiss) private var dismiss
+
+    let source: URLDataSource
+    let onSaved: () -> Void
+
+    @State private var frequency: String
+    @State private var weekday: Int
+    @State private var scheduledTime: Date
+    @State private var cronExpression: String
+    @State private var format: URLDataFormat
+    @State private var notifyChannelId: String
+    @State private var isSaving = false
+    @State private var errorMessage: String? = nil
+
+    init(source: URLDataSource, onSaved: @escaping () -> Void) {
+        self.source = source
+        self.onSaved = onSaved
+        let normalizedFreq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) ?? "daily"
+        _frequency = State(initialValue: normalizedFreq)
+        _weekday = State(initialValue: source.scheduledWeekday ?? Calendar.current.component(.weekday, from: Date()))
+        let hm = source.scheduledTimeISO.flatMap(ScheduledTimeParser.parseHourMinute) ?? (9, 0)
+        var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        comps.hour = hm.hour
+        comps.minute = hm.minute
+        _scheduledTime = State(initialValue: Calendar.current.date(from: comps) ?? Date())
+        _cronExpression = State(initialValue: source.scheduleCron ?? "")
+        _format = State(initialValue: source.format)
+        _notifyChannelId = State(initialValue: source.notifyChannelId ?? "")
+    }
+
+    private var isCronInvalid: Bool {
+        frequency == "custom_cron" && !ScheduledTimeParser.isValidCronExpression(cronExpression)
+    }
+
+    private var canSave: Bool {
+        !isSaving && !isCronInvalid
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.callout)
+                            .foregroundStyle(DesignTokens.dangerColor)
+                    }
+                }
+
+                Section(NSLocalizedString("Frequency", tableName: "AutomationCenter", value: "Frequency", comment: "Frequency section")) {
+                    Picker(
+                        NSLocalizedString("Frequency", tableName: "AutomationCenter", value: "Frequency", comment: "Frequency picker"),
+                        selection: $frequency
+                    ) {
+                        ForEach(ScheduledTimeParser.allAutomationFrequencies, id: \.self) { freq in
+                            Text(ScheduledTimeParser.localizedFrequencyLabel(freq)).tag(freq)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("scheduled.action.editor.frequency")
+
+                    if frequency == "weekly" {
+                        Picker(
+                            NSLocalizedString("Weekday", tableName: "AutomationCenter", value: "Weekday", comment: "Weekday picker"),
+                            selection: $weekday
+                        ) {
+                            let symbols = DateFormatter().weekdaySymbols ?? []
+                            ForEach(1...7, id: \.self) { day in
+                                let label = symbols.count == 7 ? symbols[day - 1] : "\(day)"
+                                Text(label).tag(day)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+
+                    if ScheduledTimeParser.frequencyRequiresTime(frequency) {
+                        DatePicker(
+                            NSLocalizedString("Time", tableName: "AutomationCenter", value: "Time", comment: "Time picker"),
+                            selection: $scheduledTime,
+                            displayedComponents: .hourAndMinute
+                        )
+                    }
+
+                    if frequency == "custom_cron" {
+                        TextField(
+                            NSLocalizedString("cron.expression", tableName: "AutomationCenter", value: "5-field Cron expression", comment: "Cron expression field"),
+                            text: $cronExpression
+                        )
+                        .font(.body.monospaced())
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("scheduled.action.editor.cron")
+
+                        if isCronInvalid {
+                            Text(NSLocalizedString("cron.invalid", tableName: "AutomationCenter", value: "Enter a valid 5-field Cron expression (e.g. */15 * * * *).", comment: "Invalid cron expression"))
+                                .font(.caption)
+                                .foregroundStyle(DesignTokens.dangerColor)
+                        }
+                    }
+
+                    if frequency == "manual" || format == .webhook {
+                        Text(NSLocalizedString("webhook.trigger_hint", tableName: "AutomationCenter", value: "External systems can trigger via POST /api/automations/{id}/trigger.", comment: "Webhook trigger hint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section(NSLocalizedString("format.section", tableName: "AutomationCenter", value: "Format & Delivery", comment: "Format and delivery section")) {
+                    Picker(
+                        NSLocalizedString("format.label", tableName: "AutomationCenter", value: "Format", comment: "Automation format picker"),
+                        selection: $format
+                    ) {
+                        Text(L10n.urlSourcesFormatHTML).tag(URLDataFormat.html)
+                        Text(L10n.urlSourcesFormatRSS).tag(URLDataFormat.rss)
+                        Text(L10n.urlSourcesFormatJSON).tag(URLDataFormat.json)
+                        Text(L10n.urlSourcesFormatiCalendar).tag(URLDataFormat.icalendar)
+                        Text(NSLocalizedString("format.data_source", tableName: "AutomationCenter", value: "Data source sync", comment: "Data source sync format")).tag(URLDataFormat.dataSource)
+                        Text(NSLocalizedString("format.webhook", tableName: "AutomationCenter", value: "Outbound webhook", comment: "Outbound webhook format")).tag(URLDataFormat.webhook)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("scheduled.action.editor.format")
+
+                    TextField(
+                        NSLocalizedString("notify.channel_id", tableName: "AutomationCenter", value: "Notification channel ID (optional)", comment: "Optional notification channel ID"),
+                        text: $notifyChannelId
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("scheduled.action.editor.notifyChannelId")
+                }
+            }
+            .nolaGroupedSurface()
+            .navigationTitle(NSLocalizedString("Edit Automation", tableName: "AutomationCenter", value: "Edit Automation", comment: "Edit automation title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(NSLocalizedString("Cancel", tableName: "AutomationCenter", value: "Cancel", comment: "Cancel")) {
+                        dismiss()
+                    }
+                    .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(NSLocalizedString("Save", tableName: "AutomationCenter", value: "Save", comment: "Save")) {
+                        saveChanges()
+                    }
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("scheduled.action.editor.save")
+                }
+            }
+        }
+    }
+
+    private func saveChanges() {
+        guard let fetcher = container.urlFetcher, !isSaving else { return }
+        isSaving = true
+        errorMessage = nil
+
+        var updated = source
+        updated.scheduleFrequency = frequency
+        updated.format = format
+        updated.scheduledWeekday = frequency == "weekly" ? weekday : nil
+        if ScheduledTimeParser.frequencyRequiresTime(frequency) {
+            updated.scheduledTimeISO = ScheduledTimeParser.formatHHmm(from: scheduledTime)
+        } else {
+            updated.scheduledTimeISO = nil
+        }
+        let trimmedCron = cronExpression.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.scheduleCron = (frequency == "custom_cron" && !trimmedCron.isEmpty) ? trimmedCron : nil
+        let trimmedChannel = notifyChannelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.notifyChannelId = trimmedChannel.isEmpty ? nil : trimmedChannel
+
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                _ = try await fetcher.saveSource(updated)
+                container.scheduler.scheduleNextRefresh()
+                onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }

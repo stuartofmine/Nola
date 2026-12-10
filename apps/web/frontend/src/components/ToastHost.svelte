@@ -1,21 +1,10 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
     import { fade, fly } from 'svelte/transition';
     import { locale, t } from '../lib/i18n';
     import { toasts, dismissToast } from '../lib/toast';
 
     let { hasMobileNav = false }: { hasMobileNav?: boolean } = $props();
     let hostEl = $state<HTMLDivElement>();
-
-    let reducedMotion = $state(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
-    onMount(() => {
-        if (typeof matchMedia !== 'function') return;
-        const preference = matchMedia('(prefers-reduced-motion: reduce)');
-        const update = () => { reducedMotion = preference.matches; };
-        update();
-        preference.addEventListener('change', update);
-        return () => preference.removeEventListener('change', update);
-    });
 
     $effect(() => {
         const el = hostEl;
@@ -45,7 +34,7 @@
 >
     {#each $toasts as item (item.id)}
         <div class="toast" data-tone={item.tone} role={item.tone === 'error' ? 'alert' : 'status'}
-            in:fly={{ y: -8, duration: reducedMotion ? 0 : 180 }} out:fade={{ duration: reducedMotion ? 0 : 100 }}>
+            in:fly={{ y: -8, duration: 180 }} out:fade={{ duration: 100 }}>
             <span>{item.message}</span>
             <button type="button" class="toast-close" aria-label={t($locale, 'shell.dismiss')} onclick={() => dismissToast(item.id)}>×</button>
         </div>

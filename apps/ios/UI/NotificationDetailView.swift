@@ -16,7 +16,6 @@ import SwiftUI
 struct NotificationDetailView: View {
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let dedupeKey: String
     let notificationId: String?
     let initialEntity: NotificationEntity?
@@ -488,7 +487,7 @@ struct NotificationDetailView: View {
                     .padding(.bottom, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8), value: showUndoBanner)
+                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showUndoBanner)
             }
         }
         .task {

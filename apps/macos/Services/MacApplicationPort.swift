@@ -143,15 +143,152 @@ nonisolated struct MacCanonicalConversationPlan: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated enum MacCanonicalDataSourceKind: String, Codable, Sendable {
+nonisolated enum MacCanonicalDataSourceKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case http
     case localFile = "local_file"
+    case localFolder = "local_folder"
     case directory
+    case rss
+    case sqlite
+    case git
+    case imap
     case platform
     case web
     case database
     case mcp
     case custom
+
+    var id: String { rawValue }
+
+    /// Canonical user-configurable connector kinds matching Rust Core & Web.
+    static var userConfigurableKinds: [MacCanonicalDataSourceKind] {
+        [.localFile, .localFolder, .http, .rss, .sqlite, .git, .imap]
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        switch raw.lowercased() {
+        case "http", "https", "url", "api", "rest", "webpage":
+            self = .http
+        case "localfile", "local_file", "file", "local":
+            self = .localFile
+        case "localfolder", "local_folder", "folder":
+            self = .localFolder
+        case "directory", "dir":
+            self = .directory
+        case "rss", "atom", "feed":
+            self = .rss
+        case "sqlite", "sqlite3":
+            self = .sqlite
+        case "git", "git_repo", "gitrepo", "repository":
+            self = .git
+        case "imap", "imaps", "gmail", "email":
+            self = .imap
+        case "platform":
+            self = .platform
+        case "web":
+            self = .web
+        case "database", "db":
+            self = .database
+        case "mcp":
+            self = .mcp
+        default:
+            self = .custom
+        }
+    }
+
+    var isLocalPath: Bool {
+        switch self {
+        case .localFile, .localFolder, .directory, .sqlite, .git:
+            return true
+        case .http, .rss, .imap, .platform, .web, .database, .mcp, .custom:
+            return false
+        }
+    }
+
+    var isRemoteURL: Bool {
+        switch self {
+        case .http, .rss, .web:
+            return true
+        case .localFile, .localFolder, .directory, .sqlite, .git, .imap, .platform, .database, .mcp, .custom:
+            return false
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .localFile: return "doc.text"
+        case .localFolder, .directory: return "folder"
+        case .http, .web: return "network"
+        case .rss: return "dot.radiowaves.up.forward"
+        case .sqlite, .database: return "cylinder.split.1x2"
+        case .git: return "chevron.left.forwardslash.chevron.right"
+        case .imap: return "envelope.fill"
+        case .platform: return "square.stack.3d.up"
+        case .mcp: return "puzzlepiece.extension"
+        case .custom: return "tray.full"
+        }
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .localFile:
+            return String(localized: "mac.data_sources.kind.local_file", defaultValue: "Local File")
+        case .localFolder, .directory:
+            return String(localized: "mac.data_sources.kind.local_folder", defaultValue: "Local Folder")
+        case .http, .web:
+            return "HTTP / HTTPS"
+        case .rss:
+            return String(localized: "mac.data_sources.kind.rss", defaultValue: "RSS / Atom feed")
+        case .sqlite:
+            return String(localized: "mac.data_sources.kind.sqlite", defaultValue: "Local SQLite database")
+        case .git:
+            return String(localized: "mac.data_sources.kind.git", defaultValue: "Local Git repository")
+        case .imap:
+            return String(localized: "mac.data_sources.kind.imap", defaultValue: "Email (Gmail / IMAP)")
+        case .platform:
+            return String(localized: "mac.data_sources.kind.platform", defaultValue: "Platform")
+        case .database:
+            return String(localized: "mac.data_sources.kind.database", defaultValue: "Database")
+        case .mcp:
+            return "MCP"
+        case .custom:
+            return String(localized: "mac.data_sources.kind.custom", defaultValue: "Custom")
+        }
+    }
+
+    var locationPlaceholder: String {
+        switch self {
+        case .localFile: return "~/Documents/notes.json"
+        case .localFolder, .directory: return "~/Documents/notes"
+        case .http, .web: return "https://example.com/data.json"
+        case .rss: return "https://example.com/feed.xml"
+        case .sqlite, .database: return "~/data/app.sqlite"
+        case .git: return "~/Projects/my-repo"
+        case .imap: return "imap.gmail.com:993"
+        case .platform, .mcp, .custom: return ""
+        }
+    }
+
+    var locationHint: String {
+        switch self {
+        case .localFile, .localFolder, .directory:
+            return String(localized: "mac.data_sources.form.local_hint", defaultValue: "Reads local files or folders inside authorized paths for retrieval.")
+        case .http, .web:
+            return String(localized: "mac.data_sources.form.http_hint", defaultValue: "Fetches JSON, text, or HTML from an HTTP/HTTPS endpoint.")
+        case .rss:
+            return String(localized: "mac.data_sources.form.rss_hint", defaultValue: "Fetches RSS/Atom XML items with full-text RAG indexing.")
+        case .sqlite, .database:
+            return String(localized: "mac.data_sources.form.sqlite_hint", defaultValue: "Opens local .db/.sqlite read-only to index table schemas and sample rows.")
+        case .git:
+            return String(localized: "mac.data_sources.form.git_hint", defaultValue: "Indexes repository documents and recent Git commit history for RAG.")
+        case .imap:
+            return String(localized: "mac.data_sources.form.imap_hint", defaultValue: "Read-only IMAP (Gmail App Password, Outlook, iCloud, QQ, 163). Passwords stay in the encrypted local Vault; OTP codes and password-reset links are automatically redacted before reaching AI.")
+        case .platform, .mcp, .custom:
+            return ""
+        }
+    }
 }
 
 nonisolated enum MacCanonicalDataSourceLocationKind: String, Codable, Sendable {
@@ -161,6 +298,12 @@ nonisolated enum MacCanonicalDataSourceLocationKind: String, Codable, Sendable {
     case databaseReference = "database_reference"
     case mcpCapability = "mcp_capability"
     case opaqueReference = "opaque_reference"
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = Self(rawValue: raw) ?? .opaqueReference
+    }
 }
 
 nonisolated struct MacCanonicalDataSourceConfiguration: Codable, Equatable, Sendable {

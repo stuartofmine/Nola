@@ -15,7 +15,6 @@ struct SettingsView: View {
     var ownsNavigationStack = true
     var rootFooter: AnyView? = nil
     @EnvironmentObject var container: ServiceContainer
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
@@ -243,9 +242,6 @@ struct SettingsView: View {
             AppleAppearancePicker()
                 .labelsHidden()
                 .pickerStyle(.segmented)
-            let motionKey = reduceMotion ? "settings.appearance.motionReduced" : "settings.appearance.motionStandard"
-            Text(LocalizedStringKey(motionKey))
-                .font(.footnote).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -316,7 +312,7 @@ struct SettingsView: View {
             .disabled(!notificationsAreUsable)
             .opacity(notificationsAreUsable ? 1 : 0.64)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: notificationsAreUsable)
+        .animation(.easeInOut(duration: 0.2), value: notificationsAreUsable)
     }
 
     private var notificationsAreUsable: Bool {

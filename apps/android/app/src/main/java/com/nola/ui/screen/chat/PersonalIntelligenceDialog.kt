@@ -73,7 +73,6 @@ import com.nola.core.PersonalIntelligenceCore
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.nolaTween
-import com.nola.ui.components.rememberReduceMotionEnabled
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -84,7 +83,6 @@ import kotlinx.serialization.json.jsonPrimitive
 
 @Composable
 fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val intelligence = remember(context) { PersonalIntelligenceCore.from(context) }
@@ -203,7 +201,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
 
                     Column(
                         modifier = Modifier.animateContentSize(
-                            animationSpec = nolaTween(NolaMotion.base, reduceMotion)
+                            animationSpec = nolaTween(NolaMotion.base)
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {

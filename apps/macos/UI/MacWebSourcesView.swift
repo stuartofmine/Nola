@@ -17,7 +17,6 @@ struct MacWebSourcesView: View {
     @State private var showsEditor = false
     @State private var pendingDeletion: MacWebSource?
     @State private var successNotice: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let navigationAction: (() -> Void)?
 
     init(store: MacWebSourceStore? = nil, navigationAction: (() -> Void)? = nil) {
@@ -49,7 +48,7 @@ struct MacWebSourcesView: View {
 
             if let successNotice {
                 MacInlineNotice(message: successNotice, kind: .success, dismiss: {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
                         self.successNotice = nil
                     }
                 })
@@ -85,7 +84,7 @@ struct MacWebSourcesView: View {
             MacWebSourceEditor(source: editingSource) { source in
                 try await store.validateAndUpsert(source)
                 selectedID = source.id
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                withAnimation(.easeInOut(duration: 0.2)) {
                     successNotice = String(
                         format: macWebSourcesText("mac.web_sources.success.ready", "%@ was tested and is ready."),
                         source.name
@@ -109,7 +108,7 @@ struct MacWebSourcesView: View {
         } message: {
             Text(macWebSourcesText("mac.web_sources.delete.detail", "Cached content and run history for this source will be removed from this Mac."))
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: store.errorMessage)
+        .animation(.easeInOut(duration: 0.18), value: store.errorMessage)
     }
 
     private var selectedSource: MacWebSource? {
@@ -493,7 +492,6 @@ struct MacWebSourceEditor: View {
     @State private var showsDiscardConfirmation = false
     @State private var allowsDiscardClose = false
     @FocusState private var nameFocused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(source: MacWebSource?, save: @escaping (MacWebSource) async throws -> Void, cancel: @escaping () -> Void) {
         original = source
@@ -656,7 +654,7 @@ struct MacWebSourceEditor: View {
             nameFocused = true
         }
         .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.18),
+            .easeOut(duration: 0.18),
             value: inputValidationMessage
         )
     }

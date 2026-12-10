@@ -62,7 +62,7 @@ pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
 }
 
 /// Check every comma-separated member with the same grammar used by the scheduler.
-pub(crate) fn valid_cron_expression(expression: &str) -> bool {
+pub fn valid_cron_expression(expression: &str) -> bool {
     let mut fields = expression.split_whitespace();
     for (min, max, weekday) in [(0, 59, false), (0, 23, false), (1, 31, false),
                                (1, 12, false), (0, 7, true)] {
@@ -148,6 +148,8 @@ pub fn derive_cron_from_frequency(
 ) -> String {
     let (hour, minute) = parse_hh_mm(time_str.unwrap_or("09:00"));
     match frequency.trim().to_ascii_lowercase().as_str() {
+        "manual" | "on_demand" | "webhook" => String::new(),
+        "every_1m" | "1m" => "* * * * *".into(),
         "every_5m" | "5m" => "*/5 * * * *".into(),
         "every_15m" | "15m" => "*/15 * * * *".into(),
         "every_30m" | "30m" => "*/30 * * * *".into(),
@@ -222,13 +224,17 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
     }
 
     let id = a.str_trimmed("id")?.to_string();
-    let schedule = a
-        .str_trimmed("schedule")
-        .filter(|s| s.split_whitespace().count() == 5)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            derive_cron_from_frequency(a.str_or("frequency", "daily"), a.str("time"), raw.get("weekday"))
-        });
+    let freq_norm = a.str_or("frequency", "daily").trim().to_ascii_lowercase();
+    let schedule = if matches!(freq_norm.as_str(), "manual" | "on_demand" | "webhook") {
+        String::new()
+    } else {
+        a.str_any_trimmed(&["cron", "schedule"])
+            .filter(|s| valid_cron_expression(s))
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                derive_cron_from_frequency(&freq_norm, a.str("time"), raw.get("weekday"))
+            })
+    };
     let workspace_root = a
         .str_any_trimmed(&["workspace_root", "workspaceRoot", "scriptCwd"])
         .map(str::to_string)

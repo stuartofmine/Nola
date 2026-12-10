@@ -6,19 +6,19 @@ final class URLHistoryStore: @unchecked Sendable {
     static let shared = URLHistoryStore()
 
     private let keyPrefix = "url.history."
-    private let applicationRuntime: IOSApplicationRuntime
+    private let injectedRuntime: IOSApplicationRuntime?
+    private var applicationRuntime: IOSApplicationRuntime? {
+        injectedRuntime ?? IOSApplicationRuntime.shared
+    }
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
     private convenience init() {
-        guard let store = IOSApplicationRuntime.shared else {
-            preconditionFailure("Nola Application runtime is unavailable")
-        }
-        self.init(applicationRuntime: store)
+        self.init(applicationRuntime: nil)
     }
 
-    init(applicationRuntime: IOSApplicationRuntime) {
-        self.applicationRuntime = applicationRuntime
+    init(applicationRuntime: IOSApplicationRuntime?) {
+        self.injectedRuntime = applicationRuntime
         decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         encoder = JSONEncoder()
@@ -33,9 +33,10 @@ final class URLHistoryStore: @unchecked Sendable {
         if !entries.contains(where: { $0.dedupeKey == entry.dedupeKey }) {
             entries.append(entry)
         }
-        guard let data = try? encoder.encode(entries),
+        guard let runtime = applicationRuntime,
+              let data = try? encoder.encode(entries),
               let json = String(data: data, encoding: .utf8) else { return false }
-        return (try? applicationRuntime.putProductSetting(
+        return (try? runtime.putProductSetting(
             key: keyPrefix + sourceID,
             valueJSON: json,
             updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
@@ -43,7 +44,8 @@ final class URLHistoryStore: @unchecked Sendable {
     }
 
     func load(sourceID: String) -> [URLDataSource.HistoryEntry] {
-        guard let setting = try? applicationRuntime.productSetting(key: keyPrefix + sourceID),
+        guard let runtime = applicationRuntime,
+              let setting = try? runtime.productSetting(key: keyPrefix + sourceID),
               let data = setting.valueJSON.data(using: .utf8),
               let entries = try? decoder.decode([URLDataSource.HistoryEntry].self, from: data) else {
             return []

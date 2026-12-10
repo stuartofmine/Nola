@@ -25,9 +25,29 @@ internal fun scheduleLocalTime(value: String, zone: String): LocalTime? =
     runCatching { LocalTime.parse(value) }.getOrNull()
         ?: scheduleLocalDateTime(value, zone)?.toLocalTime()
 
+internal val SUPPORTED_AUTOMATION_FREQUENCIES = setOf(
+    "once",
+    "daily",
+    "weekdays",
+    "weekly",
+    "monthly",
+    "hourly",
+    "every_30m",
+    "every_15m",
+    "every_5m",
+    "custom_cron",
+    "manual",
+)
+
+internal fun automationFrequencyNeedsTime(frequency: String): Boolean =
+    frequency in setOf("once", "daily", "weekdays", "weekly", "monthly", "hourly")
+
 internal fun validateScheduleTime(frequency: String, value: String, zone: String): ScheduleTimeValidation {
     val zoneId = runCatching { ZoneId.of(zone) }.getOrNull() ?: return ScheduleTimeValidation.Invalid
-    if (frequency in setOf("daily", "weekly")) {
+    if (frequency in setOf("every_30m", "every_15m", "every_5m", "custom_cron", "manual")) {
+        return ScheduleTimeValidation.Valid(value.trim())
+    }
+    if (frequency in setOf("daily", "weekdays", "weekly", "monthly", "hourly")) {
         // Recurring schedules are wall times, never attach today's date or offset.
         val time = runCatching { LocalTime.parse(value) }.getOrNull() ?: return ScheduleTimeValidation.Invalid
         return ScheduleTimeValidation.Valid(time.format(DateTimeFormatter.ofPattern("HH:mm")))

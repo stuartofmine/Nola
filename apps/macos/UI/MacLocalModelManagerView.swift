@@ -32,7 +32,6 @@ struct MacLocalModelManagerView: View {
     @State private var deletionTarget: ModelDownloader.ModelType?
     @State private var errorMessage: String?
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var openingChatID: String?
     @State private var selectedModelID: String
     @State private var startingModel: ModelDownloader.ModelType?
@@ -569,7 +568,7 @@ struct MacLocalModelManagerView: View {
                     Text(runtimeStatusDetail(runtime))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
-                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .contentTransition(.numericText())
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text(runtimeElapsedText(runtime, now: context.date))
                             .font(.system(size: 10, design: .monospaced))

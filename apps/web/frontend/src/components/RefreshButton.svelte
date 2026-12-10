@@ -15,7 +15,6 @@
     button { display: inline-grid; place-items: center; }
     button > span { grid-area: 1 / 1; }
     .pending { opacity: 0; }
-    .spinner { width: 1em; height: 1em; border: 2px solid var(--border); border-top-color: currentColor; border-radius: 50%; }
-    @media (prefers-reduced-motion: no-preference) { .spinner { animation: rotate .85s linear infinite; } }
+    .spinner { width: 1em; height: 1em; border: 2px solid var(--border); border-top-color: currentColor; border-radius: 50%; animation: rotate .85s linear infinite; }
     @keyframes rotate { to { transform: rotate(1turn); } }
 </style>

@@ -6316,7 +6316,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crypto_tok,
             );
         }
-        (Method::Post, "/api/scheduled-actions") => {
+        (Method::Post, "/api/scheduled-actions") | (Method::Post, "/api/automations") => {
+            if body.str_any(&["frequency"]).is_some_and(|f| f.eq_ignore_ascii_case("custom_cron")) {
+                let cron_str = body.str_any(&["cron", "schedule"]).unwrap_or("").trim();
+                if !nola_modules::scheduler::valid_cron_expression(cron_str) {
+                    reply_err_msg(
+                        req,
+                        400,
+                        "invalid_cron",
+                        "frequency 'custom_cron' requires a valid 5-field cron expression",
+                        crypto_tok,
+                    );
+                    return;
+                }
+            }
             let norm = normalize_automation_record(&body);
             let id = norm["id"].as_str().unwrap_or("").to_string();
             match suite.upsert_record("automation", &id, &norm) {
@@ -6522,12 +6535,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Post, p)
-            if p.starts_with("/api/scheduled-actions/") && p.ends_with("/run-now") =>
+            if (p.starts_with("/api/scheduled-actions/") && p.ends_with("/run-now"))
+                || (p.starts_with("/api/automations/") && p.ends_with("/trigger")) =>
         {
-            let action_id = percent_decode_path(
-                p.trim_start_matches("/api/scheduled-actions/")
-                    .trim_end_matches("/run-now"),
-            );
+            let action_id = if p.starts_with("/api/automations/") {
+                percent_decode_path(
+                    p.trim_start_matches("/api/automations/")
+                        .trim_end_matches("/trigger"),
+                )
+            } else {
+                percent_decode_path(
+                    p.trim_start_matches("/api/scheduled-actions/")
+                        .trim_end_matches("/run-now"),
+                )
+            };
             let crypto_tok_owned = crypto_tok.map(ToString::to_string);
             let Some(mut action) = suite
                 .list_records::<Value>("automation")
@@ -6593,16 +6614,26 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|v| v.as_str())
                 .and_then(|s| PermissionProfile::parse_strict(s).ok())
                 .unwrap_or(PermissionProfile::WorkspaceAuto);
-            let prompt = exec_spec
-                .and_then(|s| s.get("prompt"))
-                .and_then(|v| v.as_str())
+            let base_prompt = body
+                .str_any(&["promptOverride", "prompt_override"])
                 .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    exec_spec
+                        .and_then(|s| s.get("prompt"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
                 .or_else(|| {
                     action.str_any(&["userPrompt", "prompt"])
                         .filter(|s| !s.trim().is_empty())
                 })
                 .unwrap_or("Run scheduled automation check")
                 .to_string();
+            let prompt = if let Some(trigger_payload) = body.get("payload").filter(|v| !v.is_null()) {
+                format!("{base_prompt}\n\nTrigger payload:\n{trigger_payload}")
+            } else {
+                base_prompt
+            };
             let schedule = nola_modules::scheduler::parse_automation_value(&action, &ws_root_path)
                 .map(|r| r.schedule)
                 .unwrap_or_else(|| "0 9 * * *".into());
@@ -6655,7 +6686,61 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     run_automation_bash_script(&script_body, &script_cwd)
                         .map(|out| (out, "action_completed"))
                 }
+            } else if format == "webhook" {
+                let target_url = action.str_or(&["url"], "").trim().to_string();
+                if target_url.is_empty() {
+                    Err("webhook automation missing target URL".into())
+                } else {
+                    nola_tools::web::resolve_and_validate_public_url(&target_url).and_then(
+                        |(parsed, host, addrs)| {
+                            let client = reqwest::blocking::Client::builder()
+                                .timeout(std::time::Duration::from_secs(15))
+                                .redirect(reqwest::redirect::Policy::none())
+                                .resolve_to_addrs(&host, &addrs)
+                                .user_agent("Nola/2.0")
+                                .build()
+                                .map_err(|e| e.to_string())?;
+                            let resp = client
+                                .post(parsed)
+                                .json(&json!({
+                                    "automationId": action_id,
+                                    "name": name,
+                                    "prompt": prompt,
+                                    "payload": body.get("payload").cloned().unwrap_or(Value::Null),
+                                    "triggeredAt": now_iso,
+                                }))
+                                .send()
+                                .map_err(|e| e.to_string())?;
+                            let status = resp.status();
+                            let resp_text = resp.text().unwrap_or_default();
+                            let preview: String = resp_text.chars().take(1024).collect();
+                            if status.is_success() {
+                                Ok((format!("HTTP {}: {}", status.as_u16(), preview), "action_completed"))
+                            } else {
+                                Err(format!("webhook returned HTTP {}: {}", status.as_u16(), preview))
+                            }
+                        },
+                    )
+                }
             } else {
+                let mut effective_prompt = prompt.clone();
+                if format == "data_source" {
+                    let ds_id = action.str_or(&["url"], "").trim();
+                    if !ds_id.is_empty() {
+                        match nola_modules::data_sources::index_data_source(&store, ds_id) {
+                            Ok(chunks) => {
+                                effective_prompt.push_str(&format!(
+                                    "\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]"
+                                ));
+                            }
+                            Err(e) => {
+                                effective_prompt.push_str(&format!(
+                                    "\n\n[DataSource '{ds_id}' refresh note: {e}]"
+                                ));
+                            }
+                        }
+                    }
+                }
                 let cfg = load_active_config(&store);
                 resolve_model_route(&cfg).and_then(|route| {
                     let caller: Arc<dyn ModelCaller> =
@@ -6696,7 +6781,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         inbox: None,
                     };
                     let res = engine
-                        .run(&ctx, &prompt, run_cfg, |_| {})
+                        .run(&ctx, &effective_prompt, run_cfg, |_| {})
                         .map_err(|e| e.to_string())?;
                     Ok((res.final_text, "answered"))
                 })
@@ -6741,6 +6826,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     });
                     let norm_action = normalize_automation_record(&action);
                     let _ = suite.upsert_record("automation", &action_id, &norm_action);
+                    // Optional outbound notification to a configured MessagingChannel
+                    if let Some(ch_id) = action.str_non_empty(&["notifyChannelId", "notify_channel_id"]) {
+                        if let Ok(Some(ch)) = suite.get_record::<nola_types::MessagingChannel>(
+                            nola_modules::automations_messaging::KIND_MESSAGING,
+                            ch_id,
+                        ) {
+                            let vault_path = crate::config::resolve_vault_path_for_store(&store);
+                            let secret = nola_store::Vault::open(vault_path)
+                                .ok()
+                                .and_then(|v| v.get_secret(&format!("messaging_channel_secret:{ch_id}")).ok().flatten());
+                            let msg = format!("[Nola Automation: {name}]\n{}", summary.chars().take(1500).collect::<String>());
+                            let _ = nola_modules::automations_messaging::send_channel_message(
+                                &ch,
+                                &msg,
+                                None,
+                                secret.as_deref(),
+                            );
+                        }
+                    }
                     let binding = json!({
                         "occurrence_id": occ_id,
                         "definition_revision": rev,
@@ -6791,6 +6895,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     });
                     let norm_action = normalize_automation_record(&action);
                     let _ = suite.upsert_record("automation", &action_id, &norm_action);
+                    // Optional outbound notification to a configured MessagingChannel
+                    if let Some(ch_id) = action.str_non_empty(&["notifyChannelId", "notify_channel_id"]) {
+                        if let Ok(Some(ch)) = suite.get_record::<nola_types::MessagingChannel>(
+                            nola_modules::automations_messaging::KIND_MESSAGING,
+                            ch_id,
+                        ) {
+                            let vault_path = crate::config::resolve_vault_path_for_store(&store);
+                            let secret = nola_store::Vault::open(vault_path)
+                                .ok()
+                                .and_then(|v| v.get_secret(&format!("messaging_channel_secret:{ch_id}")).ok().flatten());
+                            let msg = format!("[Nola Automation Failed: {name}]\n{}", e.chars().take(1500).collect::<String>());
+                            let _ = nola_modules::automations_messaging::send_channel_message(
+                                &ch,
+                                &msg,
+                                None,
+                                secret.as_deref(),
+                            );
+                        }
+                    }
                     let _ = respond_api_json(
                         req,
                         400,
@@ -6801,7 +6924,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
 
-        // --- Data Sources (Real Usage + Real Connection Probing) ---
+        // --- Data Sources (Real Usage + Real Connection Probing + Connector Presets) ---
+        (Method::Get, "/api/data-sources/presets") => {
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({"presets": nola_modules::imap_source::builtin_connector_presets()}),
+                crypto_tok,
+            );
+        }
         (Method::Get, "/api/data-sources/usage") => {
             let sources: Vec<Value> = suite.list_records("data_source").unwrap_or_default();
             let title_by_id: BTreeMap<String, String> = sources
@@ -6886,6 +7017,26 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             let id = ds_body["id"].as_str().unwrap_or("").to_string();
+            if let Some(raw_secret) = body
+                .str_non_empty(&["secret", "password", "appPassword", "app_password"])
+                .or_else(|| {
+                    body.get("metadata").and_then(|m| {
+                        m.str_non_empty(&["secret", "password", "appPassword", "app_password"])
+                    })
+                })
+            {
+                let vault_path = crate::config::resolve_vault_path_for_store(&store);
+                if let Ok(vault) = nola_store::Vault::open(vault_path) {
+                    let _ = vault.set_secret(
+                        &nola_modules::data_sources::data_source_vault_key(&id),
+                        raw_secret,
+                    );
+                }
+                if !ds_body["metadata"].is_object() {
+                    ds_body["metadata"] = json!({});
+                }
+                ds_body["metadata"]["hasSecret"] = json!(true);
+            }
             let (ok, probe) = probe_and_attach_data_source_validation(&suite, &id, &mut ds_body);
             let ds_body = normalize_data_source_record(&ds_body);
             match suite.upsert_record("data_source", &id, &ds_body) {
@@ -6934,6 +7085,26 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 return;
             }
+            if let Some(raw_secret) = body
+                .str_non_empty(&["secret", "password", "appPassword", "app_password"])
+                .or_else(|| {
+                    body.get("metadata").and_then(|m| {
+                        m.str_non_empty(&["secret", "password", "appPassword", "app_password"])
+                    })
+                })
+            {
+                let vault_path = crate::config::resolve_vault_path_for_store(&store);
+                if let Ok(vault) = nola_store::Vault::open(vault_path) {
+                    let _ = vault.set_secret(
+                        &nola_modules::data_sources::data_source_vault_key(&id),
+                        raw_secret,
+                    );
+                }
+                if !ds_body["metadata"].is_object() {
+                    ds_body["metadata"] = json!({});
+                }
+                ds_body["metadata"]["hasSecret"] = json!(true);
+            }
             let (ok, probe) = probe_and_attach_data_source_validation(&suite, &id, &mut ds_body);
             let ds_body = normalize_data_source_record(&ds_body);
             match suite.upsert_record("data_source", &id, &ds_body) {
@@ -6958,6 +7129,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = percent_decode_path(p.trim_start_matches("/api/data-sources/"));
             let deleted = suite.delete_record("data_source", &id).unwrap_or(false);
             let _ = store.delete_source_chunks(&id);
+            let vault_path = crate::config::resolve_vault_path_for_store(&store);
+            if let Ok(vault) = nola_store::Vault::open(vault_path) {
+                let _ = vault.delete_secret(&nola_modules::data_sources::data_source_vault_key(&id));
+            }
             let _ = respond_api_json(req, 200, &json!({"deleted": deleted, "id": id}), crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {

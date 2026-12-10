@@ -17,7 +17,6 @@ private struct MacMessageActionButtonBody<Label: View>: View {
     let isPressed: Bool
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
@@ -27,8 +26,8 @@ private struct MacMessageActionButtonBody<Label: View>: View {
             .opacity(!isEnabled ? 0.45 : isPressed ? 0.65 : 1)
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isHovering)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: isPressed)
+            .animation(.easeOut(duration: 0.10), value: isHovering)
+            .animation(.easeOut(duration: 0.10), value: isPressed)
     }
 }
 
@@ -46,7 +45,6 @@ private struct MacPressFeedbackButtonBody<Label: View>: View {
     let contentInsets: EdgeInsets
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
@@ -59,10 +57,10 @@ private struct MacPressFeedbackButtonBody<Label: View>: View {
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
             .animation(
-                reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.12),
+                .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.12),
                 value: isPressed
             )
-            .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
+            .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
             .contentShape(Rectangle())
     }
 }
@@ -72,13 +70,12 @@ private struct MacPressFeedbackButtonBody<Label: View>: View {
 struct MacFlowingStatusText: View {
     let text: Text
     var isRunning = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         if isRunning {
             MacStatusTimelineText(text: text, isRunning: true,
-                isActive: scenePhase == .active, reduceMotion: reduceMotion)
+                isActive: scenePhase == .active)
         } else {
             // Preserve the caller's semantic color, including failures.
             text
@@ -90,12 +87,11 @@ struct MacStatusTimelineText: View {
     let text: Text
     let isRunning: Bool
     let isActive: Bool
-    let reduceMotion: Bool
     @State private var isVisible = false
 
     var body: some View {
         let animates = isRunning && macContinuousStatusAnimationEnabled(
-            isActive: isActive, reduceMotion: reduceMotion, isVisible: isVisible)
+            isActive: isActive, isVisible: isVisible)
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !animates)) { context in
             MacStatusTextFrame(text: text,
                 phase: context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4,
@@ -135,7 +131,6 @@ struct MacStatusTextFrame: View {
 struct MacBreathingStatusLight: View {
     let diameter: CGFloat
     var dotScale: CGFloat = 1
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
@@ -150,7 +145,6 @@ struct MacBreathingStatusLight: View {
         // surface. Keep geometry fixed and invalidate only this small subtree.
         let animates = macContinuousStatusAnimationEnabled(
             isActive: scenePhase == .active,
-            reduceMotion: reduceMotion,
             isVisible: isVisible
         )
         TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !animates)) { context in

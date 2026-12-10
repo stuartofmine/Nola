@@ -45,17 +45,14 @@ private nonisolated struct ChatTimelineMessageIdentity: Hashable, Sendable {
 }
 
 enum ChatTimelineFollowPolicy {
-    static func trailingPasses(reduceMotion: Bool) -> Int {
+    static var trailingPasses: Int {
         // Follow committed geometry at display cadence, including a short
         // trailing layout window. Ink animation never delays accepted text.
-        // Reduced Motion only needs the two post-layout frames.
-        reduceMotion ? DesignTokens.reducedMotionFollowPasses : DesignTokens.followPasses
+        DesignTokens.followPasses
     }
 
-    static func intervalNanoseconds(reduceMotion: Bool) -> UInt64 {
-        reduceMotion
-            ? DesignTokens.reducedMotionFollowIntervalNanoseconds
-            : DesignTokens.followIntervalNanoseconds
+    static var intervalNanoseconds: UInt64 {
+        DesignTokens.followIntervalNanoseconds
     }
 
     static func acceptsAsyncResult(
@@ -317,7 +314,6 @@ private struct ChatReadingPosition18: ViewModifier {
 
 struct ChatMessageTimeline: View {
     @EnvironmentObject var container: ServiceContainer
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let bottomAnchorID = "chat-message-timeline-bottom-anchor"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followsLatest = true
@@ -569,7 +565,7 @@ struct ChatMessageTimeline: View {
             }
             .overlay(alignment: .bottom) {
                 latestMessageButton(with: proxy)
-                    .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: showsLatestButton)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.84), value: showsLatestButton)
             }
             .onDisappear {
                 if let conversationID, restoredReadingPosition {
@@ -615,7 +611,7 @@ struct ChatMessageTimeline: View {
         userScrolling = false
         reengageFollowAtLatestOnDeceleration = false
         followsLatest = false
-        withAnimation(reduceMotion ? nil : DesignTokens.responsiveAnimation) {
+        withAnimation(DesignTokens.responsiveAnimation) {
             proxy.scrollTo(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: messageID), anchor: .center)
         }
     }
@@ -645,7 +641,7 @@ struct ChatMessageTimeline: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .containerRelativeFrame(.vertical, alignment: .center)
                 .padding(.horizontal, 16)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98)))
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         } else {
             let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
@@ -683,12 +679,12 @@ struct ChatMessageTimeline: View {
 
                     }
                     .id(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: message.id))
-                    .transition(enteringIDs.contains(message.id) && !reduceMotion
+                    .transition(enteringIDs.contains(message.id)
                         ? .opacity.combined(with: .offset(y: 8))
                         : .identity)
                     .transaction { transaction in
                         if enteringIDs.contains(message.id) {
-                            transaction.animation = reduceMotion ? nil : .easeOut(duration: 0.19)
+                            transaction.animation = .easeOut(duration: 0.19)
                         }
                     }
                 }
@@ -733,7 +729,7 @@ struct ChatMessageTimeline: View {
             .padding(.bottom, 8)
             .accessibilityLabel(NSLocalizedString("chat.scroll.latest", value: "Jump to latest message", comment: "Jump to latest chat message"))
             .accessibilityIdentifier("chat.scroll.latest")
-            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.88)))
+            .transition(.opacity.combined(with: .scale(scale: 0.88)))
         }
     }
 
@@ -787,7 +783,7 @@ struct ChatMessageTimeline: View {
             proxy.scrollTo(bottomAnchorID, anchor: .bottom)
             return
         }
-        withAnimation(reduceMotion ? nil : DesignTokens.responsiveAnimation) {
+        withAnimation(DesignTokens.responsiveAnimation) {
             proxy.scrollTo(bottomAnchorID, anchor: .bottom)
         }
     }
@@ -811,14 +807,10 @@ struct ChatMessageTimeline: View {
                     // blocks after the canonical message changes. Track that
                     // visual reveal long enough for a terminal multi-block
                     // answer instead of stopping while its tail is offscreen.
-                    trailingPasses = ChatTimelineFollowPolicy.trailingPasses(
-                        reduceMotion: reduceMotion
-                    )
+                    trailingPasses = ChatTimelineFollowPolicy.trailingPasses
                 }
                 try? await Task.sleep(
-                    nanoseconds: ChatTimelineFollowPolicy.intervalNanoseconds(
-                        reduceMotion: reduceMotion
-                    )
+                    nanoseconds: ChatTimelineFollowPolicy.intervalNanoseconds
                 )
                 guard !Task.isCancelled, followGeneration == generation, followsLatest, !userScrolling else { return }
                 if !isAtLatest {
@@ -918,7 +910,6 @@ struct ChatLearningFeedbackDraft {
 
 private struct ChatLearningFeedbackSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     let message: ChatMessage
     let onSave: (String, Bool) -> Bool
@@ -956,7 +947,7 @@ private struct ChatLearningFeedbackSheet: View {
                         HStack(spacing: 8) {
                             ForEach(ChatLearningFocus.allCases) { item in
                                 Button {
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { draft.focus = item }
+                                    withAnimation(.easeOut(duration: 0.18)) { draft.focus = item }
                                 } label: {
                                     Text(item.title)
                                         .font(.subheadline.weight(.medium))

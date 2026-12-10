@@ -1947,8 +1947,6 @@
 "settings.navigation.privacy.detail" = "Local storage, export and deletion";
 "settings.navigation.plans" = "Plans";
 "settings.navigation.plans.detail" = "Routines and upcoming actions";
-"settings.appearance.motionReduced" = "Reduce Motion is enabled in iOS accessibility settings.";
-"settings.appearance.motionStandard" = "Motion follows iOS accessibility settings.";
 "settings.appearance.theme" = "Theme";
 "Task conversation · Read only" = "Task conversation · Read only";
 "Load earlier messages" = "이전 메시지 불러오기";
