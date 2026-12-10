@@ -2018,7 +2018,6 @@ struct MacAddRemoteModelSheet: View {
     let onAdd: (MacAddRemoteModelResult) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var catalogSelection: String
     @State private var modelID: String
     @State private var displayName: String
@@ -2090,7 +2089,7 @@ struct MacAddRemoteModelSheet: View {
             }
             .id(step)
             .transition(.opacity)
-            .animation(reduceMotion ? nil : MacDesignTokens.Motion.pageChange, value: step)
+            .animation(MacDesignTokens.Motion.pageChange, value: step)
 
             Divider().opacity(0.55)
             HStack(spacing: 8) {
@@ -2110,7 +2109,7 @@ struct MacAddRemoteModelSheet: View {
                 .accessibilityIdentifier("model-add.cancel")
                 if step == .requestBehavior {
                 Button(String(localized: "Back")) {
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.pageChange) {
+                        withAnimation(MacDesignTokens.Motion.pageChange) {
                             step = .identity
                         }
                     }
@@ -2128,7 +2127,7 @@ struct MacAddRemoteModelSheet: View {
         }
         .frame(minWidth: 480, idealWidth: 620, maxWidth: 760, minHeight: 440, idealHeight: 680, maxHeight: 780)
         .background(MacPageBackground())
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: currentValidationMessage)
+        .animation(.easeOut(duration: 0.18), value: currentValidationMessage)
         .interactiveDismissDisabled(hasUnsavedChanges)
         .confirmationDialog(String(localized: "Discard unsaved changes?", table: "ModelCenter"), isPresented: $showsDiscardConfirmation, titleVisibility: .visible) {
             Button(String(localized: "Discard Changes", table: "ModelCenter"), role: .destructive) { dismiss() }
@@ -2279,7 +2278,7 @@ struct MacAddRemoteModelSheet: View {
     private var advancedParametersDisclosure: some View {
         VStack(spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                     showsAdvancedParameters.toggle()
                 }
             } label: {
@@ -2328,7 +2327,7 @@ struct MacAddRemoteModelSheet: View {
                     )
                 }
                 .padding(.top, 12)
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
     }
@@ -2375,7 +2374,7 @@ struct MacAddRemoteModelSheet: View {
             Text(value)
                 .fontWeight(.semibold)
                 .monospacedDigit()
-                .contentTransition(reduceMotion ? .identity : .numericText())
+                .contentTransition(.numericText())
         }
         .font(.caption)
         .padding(.horizontal, 8)
@@ -2384,7 +2383,7 @@ struct MacAddRemoteModelSheet: View {
             Color.primary.opacity(0.045),
             in: Capsule(style: .continuous)
         )
-        .animation(reduceMotion ? nil : MacDesignTokens.Motion.responsive, value: value)
+        .animation(MacDesignTokens.Motion.responsive, value: value)
     }
 
     private func compactTokenCount(_ value: Int) -> String {

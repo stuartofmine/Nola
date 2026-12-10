@@ -111,7 +111,6 @@ private struct MacLocalActivitySummariesView: View {
     @State private var isRefreshing = false
     @State private var compactDetailIsPresented = false
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let navigationAction: (() -> Void)?
     let navigationLabel: String?
 
@@ -170,7 +169,7 @@ private struct MacLocalActivitySummariesView: View {
                 )
                 .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
                 .padding(.vertical, MacDesignTokens.Spacing.sm)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             if !store.entries.isEmpty {
@@ -219,7 +218,7 @@ private struct MacLocalActivitySummariesView: View {
         } message: {
             Text("This removes the local history list. Conversation and automation logs are not deleted.")
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.disclosure), value: store.lastError)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.disclosure), value: store.lastError)
     }
 
     private var regularContent: some View {
@@ -591,7 +590,6 @@ struct MacActivityDetail: View {
     @State private var copiedOutput = false
     @State private var feedbackID = UUID()
     @State private var manuallyCopyOutput = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -637,7 +635,7 @@ struct MacActivityDetail: View {
                                         manuallyCopyOutput = true
                                         return
                                     }
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+                                    withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                                         copiedOutput = true
                                     }
                                     feedbackID = UUID()
@@ -645,7 +643,7 @@ struct MacActivityDetail: View {
                                     Task { @MainActor in
                                         do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
                                         guard feedbackID == feedback else { return }
-                                        withAnimation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection)) {
+                                        withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                                             copiedOutput = false
                                         }
                                     }
@@ -654,7 +652,7 @@ struct MacActivityDetail: View {
                                         copiedOutput ? "Copied" : "Copy",
                                         systemImage: copiedOutput ? "checkmark" : "doc.on.doc"
                                     )
-                                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                                    .contentTransition(.symbolEffect(.replace))
                                 }
                                 .buttonStyle(MacActionButtonStyle())
                                 .controlSize(.small)

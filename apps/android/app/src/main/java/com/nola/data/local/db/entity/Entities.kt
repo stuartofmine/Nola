@@ -19,6 +19,8 @@ data class ScheduledActionEntity(
     val scheduledWeekday: Int? = null,
     val scheduledTimeIso: String? = null,
     val timezone: String = "UTC",
+    val cron: String? = null,
+    val notifyChannelId: String? = null,
     val enabled: Boolean = true,
     val backendSourceId: String? = null,
     val createdAt: Long = System.currentTimeMillis()

@@ -1947,8 +1947,6 @@
 "settings.navigation.privacy.detail" = "本地存儲、導出與刪除";
 "settings.navigation.plans" = "計劃";
 "settings.navigation.plans.detail" = "例行安排與待執行動作";
-"settings.appearance.motionReduced" = "已跟隨 iOS 輔助功能減少動態效果。";
-"settings.appearance.motionStandard" = "動態效果跟隨 iOS 輔助功能設置。";
 "settings.appearance.theme" = "主題";
 "Task conversation · Read only" = "任務對話 · 只讀";
 "Load earlier messages" = "載入更早的訊息";

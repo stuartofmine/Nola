@@ -17,7 +17,6 @@ struct ModelsView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var apiDraft = IOSModelSetupDraft()
@@ -260,7 +259,7 @@ struct ModelsView: View {
 
     private func sourceTabButton(_ value: Int, title: String) -> some View {
         let isSelected = sourceTab == value
-        return Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { sourceTab = value } } label: {
+        return Button { withAnimation(.snappy(duration: 0.22)) { sourceTab = value } } label: {
             Text(title)
                 .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
@@ -1030,7 +1029,6 @@ enum IOSHostConnectionDraftPolicy {
 
 struct WebHostConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     let existingModel: ModelInfo?
@@ -1907,11 +1905,9 @@ struct WebHostConfigurationView: View {
             Group {
                 if isConnecting {
                     HStack(spacing: 8) {
-                        if !reduceMotion {
-                            ProgressView().controlSize(.small)
-                                .tint(prominent ? DesignTokens.onActionColor : nil)
-                                .accessibilityHidden(true)
-                        }
+                        ProgressView().controlSize(.small)
+                            .tint(prominent ? DesignTokens.onActionColor : nil)
+                            .accessibilityHidden(true)
                         Text("model.web_host.checking")
                     }
                 } else {

@@ -268,11 +268,6 @@
             transform: scale(0.85);
         }
     }
-    @media (prefers-reduced-motion: reduce) {
-        .exec-live-dot {
-            animation: none;
-        }
-    }
     .exec-narrative {
         font-weight: 550;
         color: var(--content);

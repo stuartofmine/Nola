@@ -7,7 +7,6 @@ struct PersonalIntelligenceDashboardView: View {
     var showsCloseButton = false
     var embedded = false
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: ServiceContainer
     @State private var snapshot: [String: AgentCoreJSONValue] = [:]
     @State private var canonicalMemories: [IOSCanonicalMemoryRecord] = []
@@ -297,7 +296,7 @@ struct PersonalIntelligenceDashboardView: View {
                 .foregroundStyle(accent)
             Text("\(value.formatted())\(suffix)")
                 .font(.title3.monospacedDigit().weight(.bold))
-                .contentTransition(reduceMotion ? .identity : .numericText())
+                .contentTransition(.numericText())
             Text(title)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -360,7 +359,7 @@ struct PersonalIntelligenceDashboardView: View {
                 .background {
                     Capsule()
                         .fill(selected ? DesignTokens.accentSubtleColor : Color.clear)
-                        .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: selected)
+                        .animation(DesignTokens.disclosureAnimation, value: selected)
                 }
                 .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
         }
@@ -421,7 +420,7 @@ struct PersonalIntelligenceDashboardView: View {
                     Spacer()
                     Text("\(Int(confidence * 100))%")
                         .monospacedDigit()
-                        .contentTransition(reduceMotion ? .identity : .numericText())
+                        .contentTransition(.numericText())
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -664,7 +663,6 @@ private enum PersonalCapabilityDeleteTarget: Identifiable {
 }
 
 struct PersonalCapabilitiesLibraryView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var hostSkills: [UserUploadedContextItem] = []
     var onUseSkill: ((String) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -958,8 +956,7 @@ struct PersonalCapabilitiesLibraryView: View {
         .disabled(openingPluginHost)
         .accessibilityIdentifier("intelligence.harness.plugins")
         if openingPluginHost {
-            if reduceMotion { Text("model.web_host.checking") }
-            else { ProgressView().accessibilityLabel(Text("model.web_host.checking")) }
+            ProgressView().accessibilityLabel(Text("model.web_host.checking"))
         }
     }
 
@@ -998,7 +995,7 @@ struct PersonalCapabilitiesLibraryView: View {
             Label(notice, systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
-                .transition(reduceMotion ? .identity : .opacity)
+                .transition(.opacity)
         }
 
         if libraryReadFailed {

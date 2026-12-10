@@ -281,17 +281,17 @@ public final class ModelParametersStore: ObservableObject {
         self.applicationPort = applicationPort
     }
     #else
-    private let applicationPort: IOSApplicationRuntime
-
-    private convenience init() {
-        guard let store = IOSApplicationRuntime.shared else {
-            preconditionFailure("Nola Application runtime is unavailable")
-        }
-        self.init(applicationPort: store)
+    private let injectedPort: IOSApplicationRuntime?
+    nonisolated private var applicationPort: IOSApplicationRuntime? {
+        injectedPort ?? IOSApplicationRuntime.shared
     }
 
-    init(applicationPort: IOSApplicationRuntime) {
-        self.applicationPort = applicationPort
+    private convenience init() {
+        self.init(applicationPort: nil)
+    }
+
+    init(applicationPort: IOSApplicationRuntime?) {
+        self.injectedPort = applicationPort
     }
     #endif
 
@@ -306,7 +306,8 @@ public final class ModelParametersStore: ObservableObject {
            let data = profile.parametersJSON.data(using: .utf8),
            let params = try? JSONDecoder().decode(ModelParameters.self, from: data) { return params }
         #else
-        if let profile = try? applicationPort.modelProfile(id: modelID),
+        if let port = applicationPort,
+           let profile = try? port.modelProfile(id: modelID),
            let params = try? ModelParameters.decodeProfile(profile.parametersJSON,
                inheriting: .defaults(isLocal: profile.runtime == "mlx")) { return params }
         #endif
@@ -329,9 +330,18 @@ public final class ModelParametersStore: ObservableObject {
         #endif
         // Parameter edits must not create profiles or rewrite source/selection
         // from a possibly stale client projection. Missing models are rejected.
+        #if os(macOS)
         try applicationPort.resetModelParameters(
             profileIDs: [canonicalID], parametersJSON: parametersJSON, updatedAtMs: now
         )
+        #else
+        guard let port = applicationPort else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+        try port.resetModelParameters(
+            profileIDs: [canonicalID], parametersJSON: parametersJSON, updatedAtMs: now
+        )
+        #endif
         lastUpdated = Date()
     }
 
@@ -402,7 +412,8 @@ public final class ModelParametersStore: ObservableObject {
     }
 
     nonisolated func parameterSnapshot(for modelID: String) throws -> ParameterSnapshot {
-        guard let profile = try applicationPort.modelProfile(id: modelID), profile.revision >= 0 else {
+        guard let port = applicationPort,
+              let profile = try port.modelProfile(id: modelID), profile.revision >= 0 else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
         return ParameterSnapshot(parameters: try ModelParameters.decodeProfile(profile.parametersJSON,
@@ -411,6 +422,9 @@ public final class ModelParametersStore: ObservableObject {
 
     @discardableResult
     func saveParameters(_ params: ModelParameters, snapshot: ParameterSnapshot) throws -> UInt64 {
+        guard let port = applicationPort else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
         let profile = snapshot.profile
         let input = IOSCanonicalModelProfile(
             id: profile.id, displayName: profile.displayName, provider: profile.provider,
@@ -419,7 +433,7 @@ public final class ModelParametersStore: ObservableObject {
             selected: false, enabled: true, revision: 0, createdAtMs: profile.createdAtMs,
             updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000), deletedAtMs: nil
         )
-        let revision = try applicationPort.configureModelParameters(input, expectedRevision: UInt64(profile.revision))
+        let revision = try port.configureModelParameters(input, expectedRevision: UInt64(profile.revision))
         lastUpdated = Date()
         return revision
     }

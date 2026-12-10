@@ -1731,4 +1731,50 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             colorScheme: .light
         )
     }
+
+    @MainActor
+    func testAutomationCenterDefaultSharedProductionInitRendersWithoutCrash() async throws {
+        // Exercises the real production MacAutomationStore.shared + MacActivityStore.shared
+        // initialization path (including .task refresh) inside a hosted macOS view.
+        let nav = MacAutomationCenterNavigationState()
+        try await renderHostedView(
+            MacAutomationCenterView(navigation: nav),
+            label: "MacAutomationCenterView.shared.light",
+            colorScheme: .light
+        )
+        try await renderHostedView(
+            MacAutomationCenterView(navigation: nav),
+            label: "MacAutomationCenterView.shared.dark",
+            colorScheme: .dark
+        )
+    }
+
+    @MainActor
+    func testComposerModelPillCapsLongModelNameWidth() throws {
+        let longTitle = "Codex · claude-opus-4-6-20250514-enterprise-very-long-model-name · High"
+        let pill = Menu {
+            Button("Option") {}
+        } label: {
+            Label {
+                Text(longTitle)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } icon: {
+                Image(systemName: "cpu")
+            }
+            .font(.system(size: 12.5, weight: .medium))
+        }
+        .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 176))
+        .frame(minWidth: 72, maxWidth: 176)
+
+        let host = NSHostingView(rootView: pill.padding(16))
+        host.frame = NSRect(x: 0, y: 0, width: 420, height: 80)
+        host.layoutSubtreeIfNeeded()
+        let fittingWidth = host.fittingSize.width - 32
+        XCTAssertLessThanOrEqual(
+            fittingWidth,
+            178,
+            "Composer model pill must cap long model names to <= 176pt (got \(fittingWidth)pt)"
+        )
+    }
 }

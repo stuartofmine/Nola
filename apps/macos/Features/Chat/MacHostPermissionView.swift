@@ -19,7 +19,6 @@ struct MacHostPermissionCard: View {
     @State private var showsInstruction = false
     @State private var copiedTarget = false
     @State private var instructionComposer = MacPermissionInstructionComposer()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var requestedFolder: URL? {
         MacWorkspacePermissionPromptPolicy.requestedFolderURL(
@@ -179,7 +178,7 @@ struct MacHostPermissionCard: View {
                 Spacer(minLength: 8)
                 if request.safeReviewText == nil, !request.arguments.isEmpty {
                     Button {
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                        withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                             showsDetails.toggle()
                         }
                     } label: {
@@ -282,7 +281,7 @@ struct MacHostPermissionCard: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
                     }
-                    .macDisclosureTransition(reduceMotion: reduceMotion)
+                    .macDisclosureTransition()
             }
 
             if request.allowsIntervention {
@@ -456,7 +455,6 @@ private struct MacPermissionActionPill: View {
     @State private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var fillColor: Color {
         if isDestructive {
@@ -519,7 +517,7 @@ private struct MacPermissionActionPill: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = isEnabled && $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
     }
 }
 

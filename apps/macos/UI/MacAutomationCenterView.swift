@@ -28,7 +28,6 @@ struct MacAutomationCenterView: View {
     private var selectedFilter: MacAutomationFilter { navigation.selectedFilter }
     @StateObject private var navigation: MacAutomationCenterNavigationState
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let navigationAction: (() -> Void)?
 
     init(
@@ -165,10 +164,13 @@ struct MacAutomationCenterView: View {
             Text(String(localized: "This removes the schedule and its future runs. Existing run history is kept.", table: "AutomationCenter"))
         }
         .task {
+            if store.errorMessage != nil {
+                store.reloadFromStore()
+            }
             await MacPlatformDataService.shared.refresh()
             await MacWebSourceStore.shared.refreshDueSources()
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: store.errorMessage)
+        .animation(.easeOut(duration: 0.18), value: store.errorMessage)
     }
 
     private var visibleAutomations: [MacAutomation] {
@@ -248,9 +250,7 @@ struct MacAutomationCenterView: View {
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
                 MacIconTile(
-                    symbol: automation.frequency == .hourly
-                        ? "clock.arrow.circlepath"
-                        : (automation.frequency == .daily ? "sun.max" : "calendar.badge.clock"),
+                    symbol: frequencySymbol(for: automation.frequency),
                     tint: automation.isEnabled ? MacDesignColor.brand : Color.secondary
                 )
 
@@ -340,6 +340,21 @@ struct MacAutomationCenterView: View {
         .accessibilityIdentifier("mac.automation.card.\(automation.id.uuidString)")
     }
 
+    private func frequencySymbol(for frequency: MacAutomation.Frequency) -> String {
+        switch frequency {
+        case .hourly, .every30m, .every15m, .every5m:
+            return "clock.arrow.circlepath"
+        case .daily, .weekdays:
+            return "sun.max"
+        case .customCron:
+            return "terminal"
+        case .manual:
+            return "bolt.horizontal.circle"
+        case .weekly, .monthly:
+            return "calendar.badge.clock"
+        }
+    }
+
     private func metadataLabel(_ title: String, symbol: String) -> some View {
         Label(title, systemImage: symbol)
             .lineLimit(1)
@@ -351,6 +366,9 @@ struct MacAutomationCenterView: View {
     private func automationMetadata(_ automation: MacAutomation) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
+                if let format = automation.format, format != .agent {
+                    metadataLabel(format.title, symbol: format.symbol)
+                }
                 if let skillID = automation.skillID {
                     metadataLabel(skillID.localizedTitle, symbol: "sparkles")
                 }
@@ -359,6 +377,9 @@ struct MacAutomationCenterView: View {
                 }
                 if automation.effectiveRunWhenDataChanges {
                     metadataLabel(String(localized: "On data change", table: "AutomationCenter"), symbol: "bolt.fill")
+                }
+                if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
+                    metadataLabel(channel, symbol: "bell.badge")
                 }
                 metadataLabel(automation.workspacePath, symbol: "folder")
                     .truncationMode(.middle)
@@ -366,6 +387,9 @@ struct MacAutomationCenterView: View {
             }
 
             FlowLayout(spacing: 6) {
+                if let format = automation.format, format != .agent {
+                    metadataLabel(format.title, symbol: format.symbol)
+                }
                 if let skillID = automation.skillID {
                     metadataLabel(skillID.localizedTitle, symbol: "sparkles")
                 }
@@ -374,6 +398,9 @@ struct MacAutomationCenterView: View {
                 }
                 if automation.effectiveRunWhenDataChanges {
                     metadataLabel(String(localized: "On data change", table: "AutomationCenter"), symbol: "bolt.fill")
+                }
+                if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
+                    metadataLabel(channel, symbol: "bell.badge")
                 }
                 metadataLabel(automation.workspacePath, symbol: "folder")
                     .truncationMode(.middle)
@@ -588,13 +615,18 @@ enum MacAutomationEditorValidation {
         validatesPersonalDataAge: Bool,
         maximumDataAge: String,
         timeoutMinutes: String,
-        retryCount: String
+        retryCount: String,
+        frequency: MacAutomation.Frequency = .daily,
+        cron: String = ""
     ) -> String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return String(localized: "Enter an automation name to continue.", table: "AutomationCenter")
         }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return String(localized: "Enter an agent prompt to continue.", table: "AutomationCenter")
+        }
+        if frequency == .customCron && !MacAutomation.isValidCronExpression(cron) {
+            return String(localized: "Enter a valid 5-field Cron expression.", table: "AutomationCenter")
         }
         if workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return String(localized: "Choose a workspace to continue.", table: "AutomationCenter")
@@ -635,8 +667,11 @@ private struct MacAutomationEditor: View {
 
     @State private var name: String
     @State private var draftID: UUID
+    @State private var format: MacAutomation.Format
     @State private var prompt: String
     @State private var frequency: MacAutomation.Frequency
+    @State private var cron: String
+    @State private var notifyChannelId: String
     @State private var weekday: Int
     @State private var time: Date
     @State private var workspacePath: String
@@ -655,7 +690,6 @@ private struct MacAutomationEditor: View {
     @State private var isSaving = false
     @State private var saveGate = MacAutomationSaveSubmissionGate()
     @FocusState private var nameFocused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         automation: MacAutomation?,
@@ -671,8 +705,11 @@ private struct MacAutomationEditor: View {
         let calendar = Calendar.current
         let components = DateComponents(hour: automation?.hour ?? 9, minute: automation?.minute ?? 0)
         _name = State(initialValue: automation?.name ?? "")
+        _format = State(initialValue: automation?.effectiveFormat ?? .agent)
         _prompt = State(initialValue: automation?.prompt ?? "")
         _frequency = State(initialValue: automation?.frequency ?? .daily)
+        _cron = State(initialValue: automation?.cron ?? "")
+        _notifyChannelId = State(initialValue: automation?.notifyChannelId ?? "")
         _weekday = State(initialValue: automation?.weekday ?? 1)
         _time = State(initialValue: calendar.date(from: components) ?? Date())
         _workspacePath = State(
@@ -708,6 +745,11 @@ private struct MacAutomationEditor: View {
             Form {
                 TextField(String(localized: "Name", table: "AutomationCenter"), text: $name)
                     .focused($nameFocused)
+                Picker(String(localized: "Type", table: "AutomationCenter"), selection: $format) {
+                    ForEach(formatOptions) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
                 TextField(String(localized: "Agent prompt", table: "AutomationCenter"), text: $prompt, axis: .vertical)
                     .lineLimit(4...10)
                 Picker(String(localized: "Skill", table: "AutomationCenter"), selection: $selectedSkillID) {
@@ -733,9 +775,25 @@ private struct MacAutomationEditor: View {
                         }
                     }
                 }
-                if frequency != .hourly {
+                if frequency.needsTime {
                     DatePicker(String(localized: "Time", table: "AutomationCenter"), selection: $time, displayedComponents: .hourAndMinute)
                 }
+                if frequency == .customCron {
+                    TextField(
+                        String(localized: "5-field Cron expression", table: "AutomationCenter"),
+                        text: $cron,
+                        prompt: Text("*/10 * * * *")
+                    )
+                }
+                if frequency == .manual || format == .webhook {
+                    Text(String(localized: "External systems can trigger via POST /api/automations/{id}/trigger.", table: "AutomationCenter"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                TextField(
+                    String(localized: "Notify channel ID", table: "AutomationCenter"),
+                    text: $notifyChannelId
+                )
                 Toggle(String(localized: "Run when selected data changes", table: "AutomationCenter"), isOn: $runWhenDataChanges)
                     .toggleStyle(.macSwitch)
                 HStack {
@@ -876,6 +934,8 @@ private struct MacAutomationEditor: View {
                 Button(String(localized: "Save", table: "AutomationCenter")) {
                     guard canSave, !isSaving else { return }
                     let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+                    let trimmedCron = cron.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedChannel = notifyChannelId.trimmingCharacters(in: .whitespacesAndNewlines)
                     let payload = MacAutomation(
                         id: draftID,
                         name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -893,7 +953,10 @@ private struct MacAutomationEditor: View {
                         timeoutMinutes: Int(timeoutMinutes) ?? 30,
                         retryCount: Int(retryCount) ?? 0,
                         runWhenDataChanges: runWhenDataChanges,
-                        skillID: selectedSkillID
+                        skillID: selectedSkillID,
+                        format: format,
+                        cron: frequency == .customCron && !trimmedCron.isEmpty ? trimmedCron : nil,
+                        notifyChannelId: trimmedChannel.isEmpty ? nil : trimmedChannel
                     )
                     isSaving = true
                     Task { @MainActor in
@@ -932,7 +995,7 @@ private struct MacAutomationEditor: View {
             await Task.yield()
             nameFocused = true
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: validationMessage)
+        .animation(.easeOut(duration: 0.18), value: validationMessage)
         .interactiveDismissDisabled(hasUnsavedChanges || isSaving)
         .confirmationDialog(String(localized: "Discard unsaved changes?"), isPresented: $showsDiscardConfirmation, titleVisibility: .visible) {
             Button(String(localized: "Discard Changes"), role: .destructive, action: cancel)
@@ -940,8 +1003,16 @@ private struct MacAutomationEditor: View {
         }
     }
 
+    private var formatOptions: [MacAutomation.Format] {
+        var options = MacAutomation.Format.editableCases
+        if !options.contains(format) {
+            options.append(format)
+        }
+        return options
+    }
+
     private var editorValues: [String] {
-        [name, prompt, String(describing: frequency), String(weekday),
+        [name, format.rawValue, prompt, String(describing: frequency), cron, notifyChannelId, String(weekday),
          String(Calendar.current.component(.hour, from: time)),
          String(Calendar.current.component(.minute, from: time)), workspacePath,
          contextSources.map { String(describing: $0) }.sorted().joined(separator: ","),
@@ -966,7 +1037,9 @@ private struct MacAutomationEditor: View {
             validatesPersonalDataAge: contextSources.contains(.personalData),
             maximumDataAge: maximumDataAge,
             timeoutMinutes: timeoutMinutes,
-            retryCount: retryCount
+            retryCount: retryCount,
+            frequency: frequency,
+            cron: cron
         )
     }
 }

@@ -21,9 +21,16 @@ public enum TaskType: String, Codable, CaseIterable {
 
 public enum RecurrenceFrequency: String, Codable, CaseIterable {
     case daily
+    case weekdays
     case weekly
     case monthly
     case yearly
+    case hourly
+    case every_30m
+    case every_15m
+    case every_5m
+    case custom_cron
+    case manual
 }
 
 // Pure persisted schedule data is reconstructed on the storage queue as well
@@ -34,6 +41,7 @@ nonisolated public struct RecurrenceRule: Codable, Equatable {
     public var daysOfWeek: [Int]?
     public var daysOfMonth: [Int]?
     public var monthsOfYear: [Int]?
+    public var cron: String?
     public var endDate: Date?
 
     public init(frequency: RecurrenceFrequency = .daily,
@@ -41,12 +49,14 @@ nonisolated public struct RecurrenceRule: Codable, Equatable {
                 daysOfWeek: [Int]? = nil,
                 daysOfMonth: [Int]? = nil,
                 monthsOfYear: [Int]? = nil,
+                cron: String? = nil,
                 endDate: Date? = nil) {
         self.frequency = frequency
         self.interval = interval
         self.daysOfWeek = daysOfWeek
         self.daysOfMonth = daysOfMonth
         self.monthsOfYear = monthsOfYear
+        self.cron = cron
         self.endDate = endDate
     }
 }

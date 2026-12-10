@@ -1622,3 +1622,441 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
         );
     }
 }
+
+/// Real-scenario E2E verifying `nola config`:
+/// - `nola config init` and `nola config example` emit a commented-out JSONC template
+///   with `gpt-6.2-sol` as the example model (zero active connections until configured).
+/// - `nola config check` clearly rejects the unconfigured commented template.
+/// - `nola config` with no model configured interactively guides the user (localized),
+///   persists the model to `~/.nola/config.jsonc` + SQLite/Vault without leaking plaintext
+///   API keys into `config.jsonc`, and subsequent `nola config` reports `valid: true`.
+#[test]
+fn real_cli_config_init_commented_template_and_interactive_wizard_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fake_home = tmp.path().join("home");
+    let ws_dir = tmp.path().join("workspace");
+    let db_path = fake_home.join(".nola/nola-v2.db");
+    let vault_path = fake_home.join(".nola/vault.json");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. `nola config init` creates commented-out template with `gpt-6.2-sol` and zero active models.
+    let init_out = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["config", "init"])
+        .current_dir(&ws_dir)
+        .env("NOLA_HOME", &fake_home)
+        .env("HOME", &fake_home)
+        .env("NOLA_DB_PATH", &db_path)
+        .env("NOLA_VAULT_PATH", &vault_path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run nola config init");
+    assert!(
+        init_out.status.success(),
+        "nola config init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    let init_cfg_path = ws_dir.join(".nola/config.jsonc");
+    let init_raw = std::fs::read_to_string(&init_cfg_path).expect("read initialized config.jsonc");
+    assert!(
+        init_raw.contains("gpt-6.2-sol"),
+        "initialized template must use gpt-6.2-sol as example model:\n{init_raw}"
+    );
+    let stripped = nola_app::config::strip_jsonc(&init_raw);
+    let parsed = nola_app::config::parse_applied_config_json(&stripped)
+        .expect("commented template must still parse as valid JSONC");
+    assert!(
+        parsed.llm.connections.is_empty() && parsed.llm.default_model.is_none(),
+        "initialized template must keep example model commented out (no active model), got: {parsed:?}"
+    );
+
+    // 2. `nola config check` on the fresh commented template reports no active model.
+    let check_out = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["config", "check", init_cfg_path.to_str().unwrap()])
+        .current_dir(&ws_dir)
+        .env("NOLA_HOME", &fake_home)
+        .env("HOME", &fake_home)
+        .env("NOLA_DB_PATH", &db_path)
+        .env("NOLA_VAULT_PATH", &vault_path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run nola config check");
+    assert!(!check_out.status.success());
+    let check_err = String::from_utf8_lossy(&check_out.stderr);
+    assert!(
+        check_err.contains("no active model configured"),
+        "expected clear unconfigured message, got: {check_err}"
+    );
+
+    // 3. `nola config` with no model runs the interactive setup wizard (verified in zh-Hans).
+    let secret_key = ["sk", "test", "wizard", "fixture", "987654"].join("-");
+    let mut wizard = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["--lang", "zh-Hans", "config"])
+        .current_dir(&ws_dir)
+        .env("NOLA_HOME", &fake_home)
+        .env("HOME", &fake_home)
+        .env("NOLA_DB_PATH", &db_path)
+        .env("NOLA_VAULT_PATH", &vault_path)
+        .env("NOLA_FORCE_INTERACTIVE_CONFIG", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn interactive nola config");
+    {
+        use std::io::Write;
+        let mut stdin = wizard.stdin.take().unwrap();
+        // 1: OpenAI preset, Enter: default endpoint, Enter: default gpt-6.2-sol, literal API key
+        writeln!(stdin, "1").unwrap();
+        writeln!(stdin).unwrap();
+        writeln!(stdin).unwrap();
+        writeln!(stdin, "{secret_key}").unwrap();
+    }
+    let wizard_out = wizard.wait_with_output().expect("wait wizard");
+    let wizard_stdout = String::from_utf8_lossy(&wizard_out.stdout);
+    let wizard_stderr = String::from_utf8_lossy(&wizard_out.stderr);
+    assert!(
+        wizard_out.status.success(),
+        "interactive nola config wizard failed:\nstdout={wizard_stdout}\nstderr={wizard_stderr}"
+    );
+    assert!(
+        wizard_stdout.contains("当前尚未配置模型") && wizard_stdout.contains("gpt-6.2-sol"),
+        "wizard must display localized zh-Hans guidance and gpt-6.2-sol:\n{wizard_stdout}"
+    );
+
+    // 4. Verify `~/.nola/config.jsonc` was written with gpt-6.2-sol and ZERO plaintext secret,
+    //    while the store+Vault hydrated config has the real secret.
+    let home_cfg_path = fake_home.join(".nola/config.jsonc");
+    let home_cfg_raw = std::fs::read_to_string(&home_cfg_path).expect("read home config.jsonc");
+    assert!(home_cfg_raw.contains("gpt-6.2-sol"));
+    assert!(
+        !home_cfg_raw.contains(&secret_key),
+        "plaintext API key must NEVER be written into config.jsonc"
+    );
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let active = nola_app::config::load_active_config(&store);
+    assert_eq!(
+        active.llm.default_model.as_ref().map(|m| m.model.as_str()),
+        Some("gpt-6.2-sol")
+    );
+    assert_eq!(
+        active.llm.connections[0].api_key.as_deref(),
+        Some(secret_key.as_str()),
+        "Vault must hydrate the saved secret key"
+    );
+
+    // 5. Subsequent `nola config` now detects the active model and exits 0 without re-prompting.
+    let after_out = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["config"])
+        .current_dir(&ws_dir)
+        .env("NOLA_HOME", &fake_home)
+        .env("HOME", &fake_home)
+        .env("NOLA_DB_PATH", &db_path)
+        .env("NOLA_VAULT_PATH", &vault_path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run nola config after wizard");
+    assert!(
+        after_out.status.success(),
+        "nola config after setup failed: {}",
+        String::from_utf8_lossy(&after_out.stderr)
+    );
+    let after_json: serde_json::Value =
+        serde_json::from_slice(&after_out.stdout).expect("parse nola config json");
+    assert_eq!(after_json["valid"], serde_json::json!(true));
+    assert_eq!(after_json["default_model"]["model"], serde_json::json!("gpt-6.2-sol"));
+}
+
+/// Real-scenario E2E verifying expanded DataSources (`sqlite`, `git`) and expanded Automations
+/// (`custom_cron`, `manual`, and `POST /api/automations/{id}/trigger`).
+#[test]
+fn real_expanded_data_sources_sqlite_git_and_automations_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("nola-ds-auto.db");
+    let store = nola_store::Store::open(&db_path).expect("open store");
+
+    // 1. Real SQLite database DataSource: probe + FTS5 RAG index + search.
+    let sample_sqlite = tmp.path().join("sales.sqlite");
+    {
+        let out = Command::new("python3")
+            .args([
+                "-c",
+                "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.executescript(\"CREATE TABLE quarterly_metrics (id INTEGER PRIMARY KEY, region TEXT, notes TEXT); INSERT INTO quarterly_metrics (region, notes) VALUES ('APAC', 'NolaX99RevenueGrowth');\"); c.commit(); c.close()",
+                sample_sqlite.to_str().unwrap(),
+            ])
+            .output()
+            .expect("seed sample sqlite via python3");
+        assert!(out.status.success(), "seed sqlite failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let sqlite_rec = serde_json::json!({
+        "id": "ds-sqlite-1",
+        "name": "Sales DB",
+        "kind": "sqlite",
+        "location": sample_sqlite.display().to_string(),
+        "metadata": {},
+        "usage_count": 0,
+        "updated_at_ms": 1
+    });
+    let sqlite_probe = nola_modules::data_sources::test_data_source_connection(&sqlite_rec);
+    assert_eq!(sqlite_probe["ok"], serde_json::json!(true), "sqlite probe failed: {sqlite_probe}");
+    assert_eq!(sqlite_probe["tableCount"], serde_json::json!(1));
+    store
+        .put_module_record(nola_modules::data_sources::KIND_DATA_SOURCE, "ds-sqlite-1", &sqlite_rec)
+        .expect("save sqlite ds");
+    let sqlite_chunks = nola_modules::data_sources::index_data_source(&store, "ds-sqlite-1")
+        .expect("index sqlite ds");
+    assert!(sqlite_chunks >= 1, "expected indexed sqlite chunks");
+    let sqlite_hits = store
+        .search_doc_chunks(Some(&["ds-sqlite-1".to_string()]), "NolaX99RevenueGrowth", 5)
+        .expect("search sqlite chunks");
+    assert!(!sqlite_hits.is_empty(), "FTS5 search must find indexed SQLite row");
+
+    // 2. Real Git repository DataSource: probe + FTS5 RAG index + commit history search.
+    let repo_dir = tmp.path().join("sample-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "e2e@nola.local"]);
+    run_git(&["config", "user.name", "Nola E2E"]);
+    std::fs::write(repo_dir.join("README.md"), "# Sample Repo\nArchitecture overview.\n").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "feat: launch QuantumFlux88Engine"]);
+
+    let git_rec = serde_json::json!({
+        "id": "ds-git-1",
+        "name": "Sample Repo",
+        "kind": "git",
+        "location": repo_dir.display().to_string(),
+        "metadata": {},
+        "usage_count": 0,
+        "updated_at_ms": 1
+    });
+    let git_probe = nola_modules::data_sources::test_data_source_connection(&git_rec);
+    assert_eq!(git_probe["ok"], serde_json::json!(true), "git probe failed: {git_probe}");
+    store
+        .put_module_record(nola_modules::data_sources::KIND_DATA_SOURCE, "ds-git-1", &git_rec)
+        .expect("save git ds");
+    let git_chunks = nola_modules::data_sources::index_data_source(&store, "ds-git-1")
+        .expect("index git ds");
+    assert!(git_chunks >= 2, "expected README + git-history.md chunks");
+    let git_hits = store
+        .search_doc_chunks(Some(&["ds-git-1".to_string()]), "QuantumFlux88Engine", 5)
+        .expect("search git history chunks");
+    assert!(!git_hits.is_empty(), "FTS5 search must find indexed Git commit history");
+
+    // 3. Expanded Automation schedules: `manual` (empty cron) and `custom_cron` (5-field cron).
+    let manual_auto = nola_modules::scheduler::parse_automation_value(
+        &serde_json::json!({
+            "id": "auto-manual-1",
+            "name": "On-Demand Task",
+            "frequency": "manual",
+            "prompt": "Run check"
+        }),
+        tmp.path(),
+    )
+    .expect("parse manual automation");
+    assert!(manual_auto.schedule.is_empty(), "manual automation must have empty cron schedule");
+
+    let custom_auto = nola_modules::scheduler::parse_automation_value(
+        &serde_json::json!({
+            "id": "auto-cron-1",
+            "name": "Custom Cron Task",
+            "frequency": "custom_cron",
+            "cron": "15 */2 * * 1-5",
+            "prompt": "Run check"
+        }),
+        tmp.path(),
+    )
+    .expect("parse custom_cron automation");
+    assert_eq!(custom_auto.schedule, "15 */2 * * 1-5");
+    assert!(nola_modules::scheduler::valid_cron_expression(&custom_auto.schedule));
+}
+
+/// Real-scenario E2E verifying the Muse-style IMAP/Gmail Email DataSource connector:
+/// - Connects over a real TCP socket to an IMAP4rev1 server (`LOGIN` -> `EXAMINE` -> `FETCH BODY.PEEK` -> `LOGOUT`).
+/// - Stores credentials strictly in encrypted Vault (`data_source_secret:<id>`).
+/// - Indexes normal email content into FTS5 RAG (`MuseImapConnector77` searchable).
+/// - Hard-blocks OTP verification codes (`849201`) and password-reset links (`supersecret999`)
+///   so zero sensitive auth secrets enter FTS5 or LLM context.
+#[test]
+fn real_imap_email_connector_and_muse_otp_security_filter_e2e() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let presets = nola_modules::imap_source::builtin_connector_presets();
+    let presets_arr = presets.as_array().expect("presets array");
+    assert!(
+        presets_arr
+            .iter()
+            .any(|p| p["id"] == "gmail_imap" && p["host"] == "imap.gmail.com:993"),
+        "builtin connector presets must include Gmail IMAP preset"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock IMAP server");
+    let port = listener.local_addr().unwrap().port();
+
+    // Serve 2 sequential connections (1: probe, 2: index)
+    let server_handle = std::thread::spawn(move || {
+        let emails: [(&str, &str); 3] = [
+            (
+                "From: alice@example.com\r\nTo: me@gmail.com\r\nSubject: Q4 Nola Roadmap\r\nDate: Thu, 10 Dec 2026 10:00:00 +0800\r\nMessage-ID: <m1@example.com>\r\n",
+                "Hi team, we will launch MuseImapConnector77 next week with full local RAG.",
+            ),
+            (
+                "From: noreply@accounts.google.com\r\nTo: me@gmail.com\r\nSubject: Your Gmail verification code\r\nDate: Thu, 10 Dec 2026 10:05:00 +0800\r\nMessage-ID: <m2@google.com>\r\n",
+                "Your one-time verification code is 849201. Do not share this code with anyone.",
+            ),
+            (
+                "From: security@example.com\r\nTo: me@gmail.com\r\nSubject: Reset your password\r\nDate: Thu, 10 Dec 2026 10:10:00 +0800\r\nMessage-ID: <m3@example.com>\r\n",
+                "Click https://example.com/reset-password?token=supersecret999 to reset your password.",
+            ),
+        ];
+
+        for _ in 0..2 {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            let _ = writer.write_all(b"* OK Nola Real-Socket IMAP4rev1 Test Server Ready\r\n");
+            let _ = writer.flush();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let trimmed = line.trim();
+                let mut parts = trimmed.splitn(2, ' ');
+                let tag = parts.next().unwrap_or("A000");
+                let rest = parts.next().unwrap_or("");
+                let upper = rest.to_ascii_uppercase();
+                if upper.starts_with("LOGIN ") {
+                    if rest.contains("me@gmail.com") && rest.contains("app-pass-xyz") {
+                        let _ = write!(writer, "{tag} OK LOGIN completed\r\n");
+                    } else {
+                        let _ = write!(writer, "{tag} NO invalid credentials\r\n");
+                    }
+                } else if upper.starts_with("EXAMINE ") {
+                    let _ = write!(writer, "* 3 EXISTS\r\n{tag} OK [READ-ONLY] EXAMINE completed\r\n");
+                } else if upper.starts_with("FETCH ") {
+                    let seq: usize = rest
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(1);
+                    if let Some((hdr, body)) = emails.get(seq.saturating_sub(1)) {
+                        if upper.contains("HEADER.FIELDS") {
+                            let _ = write!(
+                                writer,
+                                "* {seq} FETCH (BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {{{}}}\r\n{hdr})\r\n{tag} OK FETCH completed\r\n",
+                                hdr.len()
+                            );
+                        } else {
+                            let _ = write!(
+                                writer,
+                                "* {seq} FETCH (BODY[TEXT]<0> {{{}}}\r\n{body})\r\n{tag} OK FETCH completed\r\n",
+                                body.len()
+                            );
+                        }
+                    } else {
+                        let _ = write!(writer, "{tag} NO message not found\r\n");
+                    }
+                } else if upper.starts_with("LOGOUT") {
+                    let _ = write!(writer, "* BYE logging out\r\n{tag} OK LOGOUT completed\r\n");
+                    let _ = writer.flush();
+                    break;
+                } else {
+                    let _ = write!(writer, "{tag} OK\r\n");
+                }
+                let _ = writer.flush();
+                line.clear();
+            }
+        }
+    });
+
+    std::env::set_var("NOLA_ALLOW_TEST_IMAP_LOOPBACK", "1");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("nola-imap.db");
+    let vault_path = tmp.path().join("vault.json");
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    nola_app::config::bind_store_vault_path(&store, &vault_path).expect("bind vault");
+
+    let vault = nola_store::Vault::open(vault_path).expect("open vault");
+    vault
+        .set_secret(
+            &nola_modules::data_sources::data_source_vault_key("ds-gmail-1"),
+            "app-pass-xyz",
+        )
+        .expect("store imap app password in vault");
+
+    let rec = serde_json::json!({
+        "id": "ds-gmail-1",
+        "name": "My Gmail",
+        "kind": "imap",
+        "location": format!("imap+test://127.0.0.1:{port}/INBOX"),
+        "metadata": {
+            "username": "me@gmail.com",
+            "mailbox": "INBOX",
+            "hasSecret": true
+        },
+        "usage_count": 0,
+        "updated_at_ms": 1
+    });
+
+    // 1. Real IMAP probe
+    let probe = nola_modules::data_sources::test_data_source_connection_with_secret(
+        &rec,
+        Some("app-pass-xyz"),
+    );
+    assert_eq!(probe["ok"], serde_json::json!(true), "IMAP probe failed: {probe}");
+    assert_eq!(probe["messageCount"], serde_json::json!(3));
+
+    // 2. Real IMAP index + Muse-style OTP / password-reset hard security filter
+    store
+        .put_module_record(
+            nola_modules::data_sources::KIND_DATA_SOURCE,
+            "ds-gmail-1",
+            &rec,
+        )
+        .expect("save gmail ds");
+    let chunks = nola_modules::data_sources::index_data_source(&store, "ds-gmail-1")
+        .expect("index gmail ds");
+    assert!(chunks >= 3, "expected at least 3 indexed email chunks, got {chunks}");
+
+    // Normal project email MUST be searchable
+    let normal_hits = store
+        .search_doc_chunks(Some(&["ds-gmail-1".to_string()]), "MuseImapConnector77", 5)
+        .expect("search normal email");
+    assert!(!normal_hits.is_empty(), "normal email content must be indexed and searchable");
+
+    // OTP code & password-reset token MUST be completely blocked
+    let otp_hits = store
+        .search_doc_chunks(Some(&["ds-gmail-1".to_string()]), "849201", 5)
+        .expect("search otp");
+    assert!(otp_hits.is_empty(), "OTP verification code MUST NEVER enter FTS5 index");
+
+    let reset_hits = store
+        .search_doc_chunks(Some(&["ds-gmail-1".to_string()]), "supersecret999", 5)
+        .expect("search reset token");
+    assert!(reset_hits.is_empty(), "password reset token MUST NEVER enter FTS5 index");
+
+    // Verify metadata recorded 2 redacted security emails
+    let saved_rec: serde_json::Value = store
+        .get_module_record(nola_modules::data_sources::KIND_DATA_SOURCE, "ds-gmail-1")
+        .expect("get saved gmail ds")
+        .expect("gmail ds exists");
+    assert_eq!(
+        saved_rec["metadata"]["redacted_security_emails"],
+        serde_json::json!(2)
+    );
+
+    let _ = server_handle.join();
+    std::env::remove_var("NOLA_ALLOW_TEST_IMAP_LOOPBACK");
+}

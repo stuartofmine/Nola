@@ -147,7 +147,7 @@ final class MacTranscriptScrollController {
         userInteracting = false
         followLockUntil = ProcessInfo.processInfo.systemUptime + 0.35
         programmaticAnimationGeneration = nil
-        animatesNextReconcile = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        animatesNextReconcile = true
         saveViewport()
         invalidateLayout()
         contentChanged()
@@ -325,7 +325,6 @@ final class MacTranscriptScrollController {
         let shouldAnimate = animatesNextReconcile
             && intent == .latest
             && scrollView.window != nil
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         animatesNextReconcile = false
         guard abs(clip.bounds.origin.y - targetY) > 0.5 else { return }
         let targetPoint = NSPoint(x: clip.bounds.origin.x, y: targetY)
@@ -377,10 +376,9 @@ final class MacTranscriptScrollController {
 
 nonisolated func macContinuousStatusAnimationEnabled(
     isActive: Bool,
-    reduceMotion: Bool,
     isVisible: Bool = true
 ) -> Bool {
-    isActive && isVisible && !reduceMotion
+    isActive && isVisible
 }
 
 struct MacTranscriptWindow {

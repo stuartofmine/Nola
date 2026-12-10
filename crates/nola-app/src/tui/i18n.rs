@@ -8,7 +8,7 @@ use nola_types::{ModelProtocol, ModelRouteConfig, PermissionProfile, TokenUsage}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
-pub(super) enum TuiLocale {
+pub(crate) enum TuiLocale {
     En = 0,
     ZhHans = 1,
     ZhHant = 2,
@@ -58,7 +58,7 @@ impl TuiLocale {
         Self::En
     }
 
-    pub(super) fn from_env_or_override(explicit: Option<&str>, saved: Option<&str>) -> Self {
+    pub(crate) fn from_env_or_override(explicit: Option<&str>, saved: Option<&str>) -> Self {
         for candidate in [explicit, saved].into_iter().flatten() {
             let raw = candidate.trim();
             if !raw.is_empty()
@@ -117,7 +117,7 @@ impl TuiLocale {
         }
     }
 
-    pub(super) fn pick<'a>(self, rows: [&'a str; 9]) -> &'a str {
+    pub(crate) fn pick<'a>(self, rows: [&'a str; 9]) -> &'a str {
         rows[self as usize]
     }
 

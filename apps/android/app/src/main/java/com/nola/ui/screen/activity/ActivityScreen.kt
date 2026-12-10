@@ -49,7 +49,6 @@ import com.nola.ui.components.NolaPrimaryButton
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.nolaPageGutter
-import com.nola.ui.components.rememberReduceMotionEnabled
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -324,7 +323,6 @@ internal fun ActivityScreen(
     }
     detail?.let { selected ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val reduceMotion = rememberReduceMotionEnabled()
         var showTechnicalDetails by remember(selected.entry.run_id) { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = viewModel::closeDetail,
@@ -408,8 +406,8 @@ internal fun ActivityScreen(
                         )
                         AnimatedVisibility(
                             visible = showTechnicalDetails,
-                            enter = nolaDisclosureEnter(reduceMotion),
-                            exit = nolaDisclosureExit(reduceMotion),
+                            enter = nolaDisclosureEnter(),
+                            exit = nolaDisclosureExit(),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(stringResource(R.string.activity_execution_boundary), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

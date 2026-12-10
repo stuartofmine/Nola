@@ -215,7 +215,6 @@ private struct MacUserInputOptionRow: View {
     let action: () -> Void
     @State private var isHovered = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var fillColor: Color {
         if colorScheme == .dark {
@@ -275,13 +274,12 @@ private struct MacUserInputOptionRow: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .onHover { isHovered = isEnabled && $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isSelected)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isSelected)
     }
 }
 
 struct MacConversationLoadingView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isVisible = false
 
     var body: some View {
@@ -300,16 +298,12 @@ struct MacConversationLoadingView: View {
                 .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         }
         .opacity(isVisible ? 1 : 0)
-        .offset(y: reduceMotion || isVisible ? 0 : 4)
+        .offset(y: isVisible ? 0 : 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             guard !isVisible else { return }
-            if reduceMotion {
+            withAnimation(.timingCurve(0.18, 0.78, 0.24, 1, duration: 0.28)) {
                 isVisible = true
-            } else {
-                withAnimation(.timingCurve(0.18, 0.78, 0.24, 1, duration: 0.28)) {
-                    isVisible = true
-                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -345,7 +339,6 @@ struct MacExecutionReadinessBanner: View {
     @State private var refreshID = UUID()
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -378,14 +371,14 @@ struct MacExecutionReadinessBanner: View {
                 .frame(minHeight: 46)
                 .background(MacDesignColor.warning.opacity(0.045))
                 .overlay(alignment: .bottom) { Divider().opacity(0.45) }
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .id(refreshID)
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             refreshID = UUID()
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: refreshID)
+        .animation(.snappy(duration: 0.2), value: refreshID)
     }
 }
 
@@ -472,7 +465,6 @@ struct MacConversationSearchBar: View {
 struct MacEmptyConversationView: View {
     let onSuggestion: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Suggestion {
         let title: String
@@ -575,7 +567,6 @@ private struct MacEmptySuggestionCard: View {
     let action: () -> Void
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let cardShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
@@ -645,7 +636,7 @@ private struct MacEmptySuggestionCard: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
+        .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
         .accessibilityIdentifier("chat.suggestion." + symbol)
         .help(prompt)
     }

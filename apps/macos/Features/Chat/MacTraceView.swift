@@ -11,7 +11,6 @@ struct MacTraceRow: View {
     @Environment(\.macOpenFileReference) private var openFileReference
     @State private var isExpanded: Bool
     @State private var showsFullResult = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         trace: MacAssistantTrace,
@@ -75,7 +74,7 @@ struct MacTraceRow: View {
                         traceDetailBlock(title: String(localized: "Result"), text: result)
                         if resultIsTruncated {
                             Button {
-                                withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+                                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
                                     showsFullResult.toggle()
                                 }
                             } label: {
@@ -97,7 +96,7 @@ struct MacTraceRow: View {
                     }
                 }
                 .padding(.leading, 24)
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -116,7 +115,7 @@ struct MacTraceRow: View {
     }
 
     private func toggleDetails() {
-        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) {
+        withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
             isExpanded.toggle()
         }
     }

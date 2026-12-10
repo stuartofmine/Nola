@@ -87,7 +87,6 @@ import com.nola.ui.components.NolaDisclosureBar
 import com.nola.ui.components.NolaDisclosureChevron
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
-import com.nola.ui.components.rememberReduceMotionEnabled
 import com.nola.domain.model.AnswerSource
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.PartArtifact
@@ -118,7 +117,6 @@ internal fun CanonicalActivityCards(
     if (visible.isEmpty()) return
     // The live preview never opens earlier calls, including recovered failures.
     val expanded = choices.expandedFor(activity) ?: false
-    val reduceMotion = rememberReduceMotionEnabled()
     val singleReasoning = visible.singleOrNull() as? ConversationProjectionV1.Part.Reasoning
     val hasReasoning = visible.any { it is ConversationProjectionV1.Part.Reasoning }
     val heading = if (isLive) R.string.chat_processing else if (singleReasoning != null) when {
@@ -203,9 +201,9 @@ internal fun CanonicalActivityCards(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(4.dp))
-            NolaDisclosureChevron(expanded, reduceMotion)
+            NolaDisclosureChevron(expanded)
         }
-        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
+        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
             Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val showStageHeaders = stageGroups.size > 1 || visible.any {
                     it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
@@ -381,7 +379,6 @@ internal fun CanonicalErrorPart(part: ConversationProjectionV1.Part.Error, onRea
 
 @Composable
 private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, details: Boolean, onDetailsChanged: (Boolean) -> Unit, onReadText: (CanonicalPartTextSnapshot) -> Unit) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val facts = part.cardFacts()
     val visualKind = resolveToolStatusVisualKind(facts.state)
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -445,7 +442,7 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
             expanded = details,
             onToggle = { onDetailsChanged(!details) }
         )
-        AnimatedVisibility(visible = details, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
+        AnimatedVisibility(visible = details, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
             var showRawDetails by remember(part.partId) { mutableStateOf(false) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val friendlyOrigin = listOfNotNull(facts.origin.providerTitle, facts.origin.namespace).joinToString(" · ")
@@ -475,7 +472,7 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
                     expanded = showRawDetails,
                     onToggle = { showRawDetails = !showRawDetails },
                 )
-                AnimatedVisibility(visible = showRawDetails, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
+                AnimatedVisibility(visible = showRawDetails, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(listOfNotNull(facts.capabilityId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

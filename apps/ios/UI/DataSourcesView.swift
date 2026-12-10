@@ -742,7 +742,7 @@ private struct DataSourceCapabilityIntro: View {
         ("lock.shield", NSLocalizedString("data_sources.capability.local_first", value: "Local-first storage", comment: "Data source capability local first"), .green)
     ]
 
-    private let kinds: [DataSourceKind] = [.website, .webSearch, .folder, .file, .api, .feed, .system, .custom]
+    private let kinds: [DataSourceKind] = [.website, .webSearch, .folder, .file, .api, .rss, .sqlite, .git, .imap, .system, .custom]
 
     var body: some View {
         NolaDisclosure(isExpanded: $isExpanded) {

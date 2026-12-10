@@ -608,10 +608,11 @@ internal fun ExpertManagementPanel(
             Box(Modifier.fillMaxWidth()) {
                 val selectedName = templateID?.let { id -> roles.firstOrNull { it.id == id }?.let { expertRoleText(it.name, language) }
                     ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name }
-                val templateValue = if (templateID == null) {
+                val currentTemplateID = templateID
+                val templateValue = if (currentTemplateID == null) {
                     stringResource(R.string.expert_template_default)
                 } else {
-                    selectedName ?: stringResource(R.string.expert_template_unavailable, checkNotNull(templateID))
+                    selectedName ?: stringResource(R.string.expert_template_unavailable, currentTemplateID)
                 }
                 NolaDropdownBar(
                     value = stringResource(R.string.expert_template_label, templateValue),
@@ -1016,8 +1017,8 @@ internal fun ExpertManagementPanel(
                                             enabled = !busy && agent.availability in setOf("active", "archived"), onClick = {
                                                 actionsID = null
                                                 perform {
-                                                    val snapshot = checkNotNull(directory)
-                                                    val original = snapshot.agents.single { it.id == agent.id }
+                                                    val snapshot = directory ?: return@perform
+                                                    val original = snapshot.agents.firstOrNull { it.id == agent.id } ?: return@perform
                                                     check(original.revision == agent.revision && original.availability == agent.availability) {
                                                         conflictMessage
                                                     }
@@ -1065,9 +1066,9 @@ internal fun ExpertManagementPanel(
                     elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("expert.editor.save"),
                     onClick = { perform {
-                        val snapshot = checkNotNull(directory)
+                        val snapshot = directory ?: return@perform
                         check(editorOwnerKey == null || editorOwnerKey == sourceKey) { sourceChangedMessage }
-                        val original = editingID?.let { id -> snapshot.agents.single { it.id == id } }
+                        val original = editingID?.let { id -> snapshot.agents.firstOrNull { it.id == id } }
                         check(!modelSelectionTouched || inheritModel || selectedModel != null) {
                             selectedModelUnavailableMessage
                         }

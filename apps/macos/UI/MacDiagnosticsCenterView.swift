@@ -277,7 +277,6 @@ struct MacDiagnosticsCenterView: View {
     @State private var followsLatest = true
     @State private var confirmsClear = false
     @State private var transientNotice: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var filteredEntries: [MacDiagnosticLogEntry] {
         MacDiagnosticLogParser.filter(
@@ -565,7 +564,7 @@ struct MacDiagnosticsCenterView: View {
             .background(MacDesignColor.panel)
             .onChange(of: model.revision) { _, _ in
                 guard !isPaused, followsLatest, let last = filteredEntries.last else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.28)) {
+                withAnimation(.easeOut(duration: 0.28)) {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
@@ -821,13 +820,13 @@ struct MacDiagnosticsCenterView: View {
     }
 
     private func showTransientNotice(_ message: String) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+        withAnimation(.easeOut(duration: 0.16)) {
             transientNotice = message
         }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
             guard transientNotice == message else { return }
-            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.16)) {
+            withAnimation(.easeIn(duration: 0.16)) {
                 transientNotice = nil
             }
         }

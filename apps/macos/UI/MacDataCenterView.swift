@@ -51,6 +51,8 @@ struct MacDataCenterView: View {
     @State private var registry: MacDataSourceRegistry
     @State private var webSources: MacWebSourceStore
     @State private var editingWebSource: MacWebSource?
+    @State private var editingCanonicalSource: MacCanonicalDataSource?
+    @State private var presentsCanonicalEditor = false
     private var section: MacDataCenterSection {
         get { navigation.section }
         nonmutating set { navigation.section = newValue }
@@ -93,6 +95,26 @@ struct MacDataCenterView: View {
                 editingWebSource = nil
             } cancel: { editingWebSource = nil }
         }
+        .sheet(isPresented: $presentsCanonicalEditor) {
+            MacCanonicalDataSourceEditor(existing: editingCanonicalSource) { name, kind, location, policy, maximumAgeMinutes, imapUsername, imapMailbox, imapPassword in
+                _ = registry.upsertCanonicalSource(
+                    id: editingCanonicalSource?.id,
+                    name: name,
+                    kind: kind,
+                    location: location,
+                    policy: policy,
+                    maximumAgeMinutes: maximumAgeMinutes,
+                    imapUsername: imapUsername,
+                    imapMailbox: imapMailbox,
+                    imapPassword: imapPassword
+                )
+                editingCanonicalSource = nil
+                presentsCanonicalEditor = false
+            } cancel: {
+                editingCanonicalSource = nil
+                presentsCanonicalEditor = false
+            }
+        }
         .task {
             async let platformRefresh: Void = service.refresh()
             async let scheduledReads: Void = webSources.refreshDueSources()
@@ -113,10 +135,12 @@ struct MacDataCenterView: View {
             } actions: {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
+                        addDataSourceButton(compact: false)
                         manageSourcesButton(compact: false)
                         refreshButton(compact: false)
                     }
                     HStack(spacing: 6) {
+                        addDataSourceButton(compact: true)
                         manageSourcesButton(compact: true)
                         refreshButton(compact: true)
                     }
@@ -241,7 +265,7 @@ struct MacDataCenterView: View {
                 isRefreshing: isRefreshing
             )
             MacSectionLabel(LocalizedStringKey(macDataCenterText("mac.data_center.section.sources", "Sources")))
-            if sourceSnapshots.isEmpty && webSources.sources.isEmpty {
+            if sourceSnapshots.isEmpty && webSources.sources.isEmpty && customCanonicalSources.isEmpty {
                 MacEmptyState(
                     LocalizedStringKey(macDataCenterText("mac.data_center.no_sources", "No data sources configured")),
                     description: LocalizedStringKey(macDataCenterText("mac.data_center.no_sources_detail", "Connect a source, then run a real read test before using it in a conversation.")),
@@ -252,11 +276,12 @@ struct MacDataCenterView: View {
                 ForEach(MacDataSourceAccessPolicy.allCases) { policy in
                     let platformSources = sourceSnapshots.filter { sourcePolicy(for: $0) == policy }
                     let matchingWebSources = webSources.sources.filter { webSourcePolicy(for: $0) == policy }
-                    if !platformSources.isEmpty || !matchingWebSources.isEmpty {
+                    let matchingCanonicalSources = customCanonicalSources.filter { canonicalSourcePolicy(for: $0) == policy }
+                    if !platformSources.isEmpty || !matchingWebSources.isEmpty || !matchingCanonicalSources.isEmpty {
                         HStack(spacing: 8) {
                             Text(policy.title)
                                 .font(.system(size: 11.5, weight: .semibold))
-                            Text("\(platformSources.count + matchingWebSources.count)")
+                            Text("\(platformSources.count + matchingWebSources.count + matchingCanonicalSources.count)")
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 7)
@@ -271,6 +296,9 @@ struct MacDataCenterView: View {
                         }
                         ForEach(matchingWebSources) { source in
                             webSourceCard(source)
+                        }
+                        ForEach(matchingCanonicalSources, id: \.id) { source in
+                            canonicalSourceCard(source)
                         }
                     }
                 }
@@ -349,6 +377,31 @@ struct MacDataCenterView: View {
         )
     }
 
+    private func canonicalSourceCard(_ source: MacCanonicalDataSource) -> some View {
+        MacCanonicalDataSourceCard(
+            source: source,
+            contract: registry.contract(for: source.id) ?? source.validation.contract,
+            policy: canonicalSourcePolicy(for: source),
+            setPolicy: { registry.setPolicy($0, for: source.id) },
+            openEditor: {
+                editingCanonicalSource = source
+                presentsCanonicalEditor = true
+            },
+            deleteSource: { _ = registry.removeSource(source.id) }
+        )
+    }
+
+    private var customCanonicalSources: [MacCanonicalDataSource] {
+        registry.customCanonicalSources
+    }
+
+    private func canonicalSourcePolicy(for source: MacCanonicalDataSource) -> MacDataSourceAccessPolicy {
+        registry.policy(
+            for: source.id,
+            fallback: MacDataSourceAccessPolicy(rawValue: source.accessPolicy) ?? .conversationOptIn
+        )
+    }
+
     private func sourcePolicy(for snapshot: MacDataSourceSnapshot) -> MacDataSourceAccessPolicy {
         let fallback: MacDataSourceAccessPolicy = snapshot.kind.supportsChatContext
             ? .conversationOptIn
@@ -375,7 +428,10 @@ struct MacDataCenterView: View {
         let webReady = webSources.sources.filter {
             registry.contract(for: $0.dataSourceID)?.isUsable == true && $0.isEnabled
         }.count
-        return platformReady + webReady
+        let canonicalReady = customCanonicalSources.filter {
+            $0.lifecycle == .ready || (registry.contract(for: $0.id) ?? $0.validation.contract)?.isUsable == true
+        }.count
+        return platformReady + webReady + canonicalReady
     }
 
     private var attentionCount: Int {
@@ -396,7 +452,7 @@ struct MacDataCenterView: View {
     }
 
     private var totalSourceCount: Int {
-        sourceSnapshots.count + webSources.sources.count
+        sourceSnapshots.count + webSources.sources.count + customCanonicalSources.count
     }
 
     private var defaultEnabledCount: Int {
@@ -409,7 +465,10 @@ struct MacDataCenterView: View {
                 fallback: $0.isEnabled ? .defaultEnabled : .conversationOptIn
             ) == .defaultEnabled
         }.count
-        return platformDefaults + webDefaults
+        let canonicalDefaults = customCanonicalSources.filter {
+            canonicalSourcePolicy(for: $0) == .defaultEnabled
+        }.count
+        return platformDefaults + webDefaults + canonicalDefaults
     }
 
     private var isRefreshing: Bool {
@@ -420,6 +479,27 @@ struct MacDataCenterView: View {
         async let platformRefresh: Void = service.refresh()
         async let webRefresh: Void = webSources.refreshAll()
         _ = await (platformRefresh, webRefresh)
+    }
+
+    @ViewBuilder
+    private func addDataSourceButton(compact: Bool) -> some View {
+        Button {
+            editingCanonicalSource = nil
+            presentsCanonicalEditor = true
+        } label: {
+            if compact {
+                Image(systemName: "externaldrive.badge.plus")
+                    .frame(width: 18, height: 18)
+            } else {
+                Label(
+                    macDataCenterText("mac.data_sources.add", "Add Data Source"),
+                    systemImage: "externaldrive.badge.plus"
+                )
+            }
+        }
+        .accessibilityLabel(macDataCenterText("mac.data_sources.add", "Add Data Source"))
+        .help(macDataCenterText("mac.data_sources.add", "Add Data Source"))
+        .accessibilityIdentifier("data.sources.add")
     }
 
     @ViewBuilder
@@ -471,7 +551,6 @@ private struct MacDataCenterHealthCard: View {
     let attention: Int
     let defaultCount: Int
     let isRefreshing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -514,7 +593,7 @@ private struct MacDataCenterHealthCard: View {
         VStack(alignment: .trailing, spacing: 5) {
             Text("\(ready)/\(total)")
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-                .contentTransition(reduceMotion ? .identity : .numericText())
+                .contentTransition(.numericText())
             Text(
                 String(
                     format: macDataCenterText("mac.data_center.health.default_count", "%d available by default"),
@@ -547,7 +626,6 @@ private struct MacWebDataSourceCard: View {
     let setPolicy: (MacDataSourceAccessPolicy) -> Void
     let openEditor: () -> Void
     @State private var isExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -587,7 +665,7 @@ private struct MacWebDataSourceCard: View {
                 .accessibilityLabel(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
                 if hasAdditionalDetails {
                     Button {
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
+                        withAnimation(MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
                     } label: {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
@@ -643,7 +721,7 @@ private struct MacWebDataSourceCard: View {
                     }
                     .padding(14)
                 }
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
         .padding(.vertical, 2)
@@ -685,7 +763,6 @@ private struct MacDataSourceCard: View {
     let setPolicy: (MacDataSourceAccessPolicy) -> Void
     let openHealth: (() -> Void)?
     @State private var isExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -717,7 +794,7 @@ private struct MacDataSourceCard: View {
                 }
                 if hasAdditionalDetails {
                     Button {
-                        withAnimation(reduceMotion ? nil : MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
+                        withAnimation(MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
                     } label: {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
@@ -798,7 +875,7 @@ private struct MacDataSourceCard: View {
                     }
                     .padding(14)
                 }
-                .macDisclosureTransition(reduceMotion: reduceMotion)
+                .macDisclosureTransition()
             }
         }
         .padding(.vertical, 2)
@@ -1155,5 +1232,409 @@ private struct MacDataSourceUsageRow: View {
             Text(record.usedAt, style: .relative).font(.system(size: 9.5)).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
+    }
+}
+
+private struct MacCanonicalDataSourceCard: View {
+    let source: MacCanonicalDataSource
+    let contract: MacDataSourceContract?
+    let policy: MacDataSourceAccessPolicy
+    let setPolicy: (MacDataSourceAccessPolicy) -> Void
+    let openEditor: () -> Void
+    let deleteSource: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MacDataSourceCardHeader(
+                symbol: source.kind.symbolName,
+                tint: statusColor,
+                title: source.name,
+                subtitle: cardSubtitle,
+                status: statusTitle,
+                diagnostic: contract?.errorMessage ?? source.validation.diagnostic,
+                diagnosticTint: .red
+            ) {
+                HStack(spacing: 6) {
+                    Menu {
+                        ForEach(MacDataSourceAccessPolicy.allCases) { option in
+                            Button {
+                                setPolicy(option)
+                            } label: {
+                                if option == policy { Label(option.title, systemImage: "checkmark") }
+                                else { Text(option.title) }
+                            }
+                        }
+                    } label: {
+                        Text(policy.title)
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .menuStyle(MacPillMenuStyle(height: 30))
+                    .fixedSize()
+                    .accessibilityLabel(macDataCenterText("mac.data_center.policy.label", "Default access policy"))
+
+                    Button(action: openEditor) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .macToolbarIcon()
+                    .help(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
+                    .accessibilityLabel(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
+
+                    Button(role: .destructive, action: deleteSource) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .macToolbarIcon()
+                    .help(macDataCenterText("Delete", "Delete"))
+                    .accessibilityLabel(macDataCenterText("Delete", "Delete"))
+                }
+            }
+            .padding(.vertical, 10)
+        }
+        .padding(.vertical, 2)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 0.5)
+        }
+    }
+
+    private var cardSubtitle: String {
+        if source.kind == .imap,
+           case .string(let username)? = source.configuration.parameters["username"] {
+            let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedUsername.isEmpty {
+                return "\(source.kind.displayTitle) · \(trimmedUsername) · \(source.configuration.location)"
+            }
+        }
+        return "\(source.kind.displayTitle) · \(source.configuration.location)"
+    }
+
+    private var statusTitle: String {
+        if let contract { return contract.validationState.title }
+        switch source.lifecycle {
+        case .ready: return macDataCenterText("Verified", "Verified")
+        case .failed: return macDataCenterText("mac.data_center.status.failed", "Validation failed")
+        case .disabled: return macDataCenterText("Disabled", "Disabled")
+        case .draft: return macDataCenterText("mac.data_center.status.never_tested", "Never Tested")
+        }
+    }
+
+    private var statusColor: Color {
+        if contract?.validationState == .failed || source.lifecycle == .failed { return .red }
+        return (contract?.isUsable == true || source.lifecycle == .ready) ? .green : .secondary
+    }
+}
+
+private struct MacImapProviderPreset: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let defaultName: String
+    let host: String
+    let mailbox: String
+
+    static let all: [MacImapProviderPreset] = [
+        .init(id: "gmail", label: "Gmail", defaultName: "Gmail", host: "imap.gmail.com:993", mailbox: "INBOX"),
+        .init(id: "outlook", label: "Outlook", defaultName: "Outlook", host: "outlook.office365.com:993", mailbox: "INBOX"),
+        .init(id: "icloud", label: "iCloud", defaultName: "iCloud Mail", host: "imap.mail.me.com:993", mailbox: "INBOX"),
+        .init(id: "qq", label: "QQ", defaultName: "QQ Mail", host: "imap.qq.com:993", mailbox: "INBOX"),
+        .init(id: "163", label: "163", defaultName: "163 Mail", host: "imap.163.com:993", mailbox: "INBOX"),
+    ]
+}
+
+private struct MacCanonicalDataSourceEditor: View {
+    let existing: MacCanonicalDataSource?
+    let save: (String, MacCanonicalDataSourceKind, String, MacDataSourceAccessPolicy, Int, String?, String?, String?) -> Void
+    let cancel: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var name: String
+    @State private var kind: MacCanonicalDataSourceKind
+    @State private var location: String
+    @State private var policy: MacDataSourceAccessPolicy
+    @State private var maximumAgeMinutes: String
+    @State private var imapUsername: String
+    @State private var imapMailbox: String
+    @State private var imapPassword: String = ""
+
+    init(
+        existing: MacCanonicalDataSource?,
+        save: @escaping (String, MacCanonicalDataSourceKind, String, MacDataSourceAccessPolicy, Int, String?, String?, String?) -> Void,
+        cancel: @escaping () -> Void
+    ) {
+        self.existing = existing
+        self.save = save
+        self.cancel = cancel
+        _name = State(initialValue: existing?.name ?? "")
+        let initialKind = existing?.kind ?? .localFile
+        _kind = State(initialValue: initialKind == .directory ? .localFolder : initialKind)
+        _location = State(initialValue: existing?.configuration.location ?? "")
+        _policy = State(
+            initialValue: existing.flatMap { MacDataSourceAccessPolicy(rawValue: $0.accessPolicy) }
+                ?? .conversationOptIn
+        )
+        _maximumAgeMinutes = State(
+            initialValue: String(existing?.freshnessPolicy.maximumAgeMinutes ?? 60)
+        )
+        let initialUsername: String = {
+            if case .string(let value)? = existing?.configuration.parameters["username"] {
+                return value
+            }
+            return ""
+        }()
+        let initialMailbox: String = {
+            if case .string(let value)? = existing?.configuration.parameters["mailbox"] {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            return "INBOX"
+        }()
+        _imapUsername = State(initialValue: initialUsername)
+        _imapMailbox = State(initialValue: initialMailbox)
+    }
+
+    private var pickerKinds: [MacCanonicalDataSourceKind] {
+        var kinds = MacCanonicalDataSourceKind.userConfigurableKinds
+        if !kinds.contains(kind) {
+            kinds.append(kind)
+        }
+        return kinds
+    }
+
+    private var hasSavedImapSecret: Bool {
+        guard let existing else { return false }
+        if case .bool(true)? = existing.configuration.parameters["hasSecret"] {
+            return true
+        }
+        return !existing.configuration.secretReferences.isEmpty
+    }
+
+    private var canSave: Bool {
+        let baseValid = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !location.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (Int(maximumAgeMinutes) ?? 0) >= 1
+        guard baseValid else { return false }
+        if kind == .imap {
+            let hasEmail = !imapUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasPassword = hasSavedImapSecret
+                || !imapPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasEmail && hasPassword
+        }
+        return true
+    }
+
+    private func applyImapPreset(_ preset: MacImapProviderPreset) {
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            name = preset.defaultName
+        }
+        location = preset.host
+        imapMailbox = preset.mailbox
+    }
+
+    private func presetPill(for preset: MacImapProviderPreset) -> some View {
+        let isSelected = location.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.host
+        let foreground: Color = {
+            if isSelected {
+                return colorScheme == .dark ? Color.white : Color.black
+            }
+            return colorScheme == .dark ? Color.white.opacity(0.70) : Color.black.opacity(0.68)
+        }()
+        let fill: Color = {
+            if isSelected {
+                return colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.09)
+            }
+            return colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.03)
+        }()
+        let border: Color = {
+            if isSelected {
+                return colorScheme == .dark ? Color.white.opacity(0.45) : Color.black.opacity(0.28)
+            }
+            return colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        }()
+        let shape = Capsule(style: .continuous)
+        return Button {
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
+                applyImapPreset(preset)
+            }
+        } label: {
+            Text(preset.label)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(shape.fill(fill))
+                .overlay(shape.strokeBorder(border, lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("data.sources.imap.preset.\(preset.id)")
+    }
+
+    private var imapSecurityBanner: some View {
+        let bannerFill = MacDesignColor.success.opacity(colorScheme == .dark ? 0.14 : 0.08)
+        let bannerBorder = MacDesignColor.success.opacity(colorScheme == .dark ? 0.30 : 0.22)
+        let bannerTextColor = colorScheme == .dark ? Color.white.opacity(0.86) : Color.black.opacity(0.78)
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.shield.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(MacDesignColor.success)
+                .padding(.top, 1)
+            Text(
+                macDataCenterText(
+                    "mac.data_sources.form.imap_security_banner",
+                    "Read-only IMAP connection. Your app password is encrypted in Vault and never shown in plain text. Verification codes (OTP) and password-reset links are automatically redacted before reaching AI."
+                )
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(bannerTextColor)
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .fill(bannerFill)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(bannerBorder, lineWidth: 1)
+        }
+        .accessibilityIdentifier("data.sources.imap.security_banner")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                MacIconTile(symbol: kind.symbolName, tint: MacDesignColor.brand)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(
+                        existing == nil
+                            ? macDataCenterText("mac.data_sources.editor.new", "New Data Source")
+                            : macDataCenterText("mac.data_sources.editor.edit", "Edit Data Source")
+                    )
+                    .font(.system(size: 19, weight: .semibold))
+                    if !kind.locationHint.isEmpty {
+                        Text(kind.locationHint)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            Form {
+                TextField(
+                    macDataCenterText("mac.web_sources.form.name", "Name"),
+                    text: $name
+                )
+                Picker(
+                    macDataCenterText("mac.data_sources.form.kind", "Source Type"),
+                    selection: $kind
+                ) {
+                    ForEach(pickerKinds) { option in
+                        Text(option.displayTitle).tag(option)
+                    }
+                }
+                if kind == .imap {
+                    LabeledContent(macDataCenterText("mac.data_sources.form.imap_presets", "Quick Presets")) {
+                        HStack(spacing: 6) {
+                            ForEach(MacImapProviderPreset.all) { preset in
+                                presetPill(for: preset)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    TextField(
+                        kind == .imap
+                            ? macDataCenterText("mac.data_sources.form.imap_server", "IMAP Server")
+                            : macDataCenterText("mac.data_sources.form.location", "Location"),
+                        text: $location,
+                        prompt: Text(kind.locationPlaceholder)
+                    )
+                    if kind.isLocalPath {
+                        Button(macDataCenterText("mac.data_sources.form.browse", "Browse…")) {
+                            let panel = NSOpenPanel()
+                            let isDirectory = (kind == .localFolder || kind == .directory || kind == .git)
+                            panel.canChooseFiles = !isDirectory
+                            panel.canChooseDirectories = isDirectory
+                            panel.allowsMultipleSelection = false
+                            if panel.runModal() == .OK, let url = panel.url {
+                                location = url.path
+                            }
+                        }
+                    }
+                }
+                if kind == .imap {
+                    TextField(
+                        macDataCenterText("mac.data_sources.form.imap_username", "Email Address"),
+                        text: $imapUsername,
+                        prompt: Text("you@gmail.com")
+                    )
+                    .accessibilityIdentifier("data.sources.imap.username")
+                    TextField(
+                        macDataCenterText("mac.data_sources.form.imap_mailbox", "Mailbox / Label"),
+                        text: $imapMailbox,
+                        prompt: Text("INBOX")
+                    )
+                    .accessibilityIdentifier("data.sources.imap.mailbox")
+                    SecureField(
+                        macDataCenterText("mac.data_sources.form.imap_password", "App Password"),
+                        text: $imapPassword,
+                        prompt: Text(
+                            hasSavedImapSecret
+                                ? macDataCenterText("mac.data_sources.form.imap_password_saved", "Saved in encrypted Vault (leave blank to keep)")
+                                : "xxxx xxxx xxxx xxxx"
+                        )
+                    )
+                    .accessibilityIdentifier("data.sources.imap.password")
+                }
+                Picker(
+                    macDataCenterText("mac.data_center.policy.label", "Default access policy"),
+                    selection: $policy
+                ) {
+                    ForEach(MacDataSourceAccessPolicy.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                LabeledContent(macDataCenterText("mac.data_sources.form.freshness", "Freshness (minutes)")) {
+                    TextField("60", text: $maximumAgeMinutes)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 84)
+                }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+
+            if kind == .imap {
+                imapSecurityBanner
+            }
+
+            HStack {
+                Spacer()
+                Button(macDataCenterText("Cancel", "Cancel"), action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(macDataCenterText("Save", "Save")) {
+                    let trimmedMailbox = imapMailbox.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedPassword = imapPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+                    save(
+                        name.trimmingCharacters(in: .whitespacesAndNewlines),
+                        kind,
+                        location.trimmingCharacters(in: .whitespacesAndNewlines),
+                        policy,
+                        max(1, Int(maximumAgeMinutes) ?? 60),
+                        kind == .imap ? imapUsername.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                        kind == .imap ? (trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox) : nil,
+                        kind == .imap && !trimmedPassword.isEmpty ? trimmedPassword : nil
+                    )
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.nolaProminent)
+                .disabled(!canSave)
+            }
+        }
+        .padding(22)
+        .frame(minWidth: 500, idealWidth: 560, maxWidth: 640, minHeight: kind == .imap ? 540 : 360)
+        .background(MacDesignColor.canvas)
     }
 }

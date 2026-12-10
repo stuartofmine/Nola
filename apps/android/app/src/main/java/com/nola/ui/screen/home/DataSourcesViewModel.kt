@@ -38,6 +38,7 @@ data class DataSourcesUiState(
     val customSources: List<CustomDataSourceConfig> = emptyList(),
     val recentUsage: List<DataSourceUsageRecord> = emptyList(),
     val validatingSourceId: String? = null,
+    val indexingSourceId: String? = null,
     val busySourceIds: Set<String> = emptySet(),
     val operationError: String? = null
 )
@@ -68,7 +69,8 @@ class DataSourcesViewModel internal constructor(
             },
             save = { dataSourceRepository.validateAndUpsert(it); Unit },
             delete = { dataSourceRepository.delete(it) },
-            setEnabled = { id, enabled -> dataSourceRepository.setEnabled(id, enabled) }
+            setEnabled = { id, enabled -> dataSourceRepository.setEnabled(id, enabled) },
+            index = { dataSourceRepository.indexSource(it); Unit }
         ),
         Dispatchers.IO,
         fallbackErrorMessage = { context.getString(R.string.common_unknown_error) }
@@ -113,6 +115,7 @@ class DataSourcesViewModel internal constructor(
                     outcome.getOrElse { current }.copy(
                         isRefreshing = false,
                         validatingSourceId = current.validatingSourceId,
+                        indexingSourceId = current.indexingSourceId,
                         busySourceIds = current.busySourceIds,
                         operationError = when {
                             errorChangedDuringLoad -> current.operationError ?: resolvedError
@@ -164,6 +167,41 @@ class DataSourcesViewModel internal constructor(
         mutate(sourceId) { operations.setEnabled(sourceId, enabled) }
     }
 
+    fun indexSource(sourceId: String, onComplete: (Boolean) -> Unit = {}) {
+        if (!viewModelScope.isActive) return
+        if (sourceId in _uiState.value.busySourceIds || _uiState.value.indexingSourceId != null) return
+        errorGeneration.incrementAndGet()
+        _uiState.update {
+            it.copy(
+                indexingSourceId = sourceId,
+                busySourceIds = it.busySourceIds + sourceId,
+                operationError = null
+            )
+        }
+        viewModelScope.launch {
+            val result = try {
+                withContext(ioDispatcher) { sourceOperation { operations.index(sourceId) } }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        indexingSourceId = null,
+                        busySourceIds = it.busySourceIds - sourceId
+                    )
+                }
+            }
+            errorGeneration.incrementAndGet()
+            _uiState.update {
+                it.copy(
+                    indexingSourceId = null,
+                    busySourceIds = it.busySourceIds - sourceId,
+                    operationError = result.exceptionOrNull()?.displayMessage()
+                )
+            }
+            loadData(refreshSources = false)
+            onComplete(result.isSuccess)
+        }
+    }
+
     private fun mutate(sourceId: String, operation: suspend () -> Unit) {
         if (!viewModelScope.isActive) return
         if (sourceId in _uiState.value.busySourceIds) return
@@ -206,7 +244,8 @@ internal data class DataSourcesUiOperations(
     val load: suspend (Boolean, DataSourcesUiState) -> DataSourcesUiState,
     val save: suspend (CustomDataSourceConfig) -> Unit,
     val delete: suspend (String) -> Unit,
-    val setEnabled: suspend (String, Boolean) -> Unit
+    val setEnabled: suspend (String, Boolean) -> Unit,
+    val index: suspend (String) -> Unit = {}
 )
 
 private suspend fun loadDataSourcesSnapshot(
@@ -257,6 +296,7 @@ private suspend fun loadDataSourcesSnapshot(
                     recentUsage = profile?.dataSourceUsageRecords?.sortedByDescending { it.usedAt }?.take(20)
                         ?: previous.recentUsage,
                     validatingSourceId = previous.validatingSourceId,
+                    indexingSourceId = previous.indexingSourceId,
                     busySourceIds = previous.busySourceIds,
                     operationError = (refreshResult.exceptionOrNull() ?: profileResult.exceptionOrNull())?.let { error ->
                         error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()

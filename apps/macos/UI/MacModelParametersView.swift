@@ -441,7 +441,6 @@ struct MacModelParametersView: View {
     @State private var numericText: [String: String] = [:]
     @State private var invalidNumericFields: Set<String> = []
     @State private var showAdvanced = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(route: MacModelParametersRoute) {
         self.route = route
@@ -525,8 +524,8 @@ struct MacModelParametersView: View {
         } message: {
             Text(String(localized: "Your model parameters have not been saved.", table: "ModelCenter"))
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: saveError)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: validationMessage)
+        .animation(.easeInOut(duration: 0.2), value: saveError)
+        .animation(.easeInOut(duration: 0.2), value: validationMessage)
     }
 
     private var header: some View {
@@ -558,7 +557,7 @@ struct MacModelParametersView: View {
         .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
         .padding(.vertical, MacDesignTokens.Spacing.lg)
         .background(MacDesignColor.chrome.opacity(0.96))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: saved)
+        .animation(.easeInOut(duration: 0.18), value: saved)
     }
 
     @ViewBuilder

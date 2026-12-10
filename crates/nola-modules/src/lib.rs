@@ -16,6 +16,7 @@ pub mod a2ui;
 pub mod automations_messaging;
 pub mod code_memory;
 pub mod data_sources;
+pub mod imap_source;
 pub mod source_access;
 pub mod goal_worker;
 pub mod goals_sops;

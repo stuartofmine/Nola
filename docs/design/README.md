@@ -12,12 +12,13 @@
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
 
 
-更新：2026-12-08。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
+更新：2026-12-10。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
 
 ## 原型图总览（`docs/design/shared/figures/`）
 
 | 主题 | 桌面端原型 | 移动端原型 | 对应规范 |
 | --- | --- | --- | --- |
+| **数据源连接器（Gmail/IMAP 安全过滤 + SQLite/Git/RSS）与自动化调度** | [data-sources-automations-desktop-prototype.png](shared/figures/data-sources-automations-desktop-prototype.png) | [data-sources-automations-mobile-prototype.png](shared/figures/data-sources-automations-mobile-prototype.png) | [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md) |
 | **统一 Agent（专家 × 执行引擎）与多代理编排** | [agent-orchestration-desktop-prototype.png](shared/figures/agent-orchestration-desktop-prototype.png) | [agent-orchestration-mobile-prototype.png](shared/figures/agent-orchestration-mobile-prototype.png) | [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md) |
 | **通知系统重设计（Core 收口 / 9 语言 / 数据+动作一体）** | [notification-redesign-desktop-prototype.png](shared/figures/notification-redesign-desktop-prototype.png) | [notification-redesign-mobile-prototype.png](shared/figures/notification-redesign-mobile-prototype.png) | [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md) |
 | **回复归属与外部代理用量（浅色）** | [reply-attribution-desktop-prototype.png](shared/figures/reply-attribution-desktop-prototype.png) | [reply-attribution-mobile-prototype.png](shared/figures/reply-attribution-mobile-prototype.png) | [回复归属与外部代理设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md) |
@@ -35,6 +36,7 @@
 2. [回复归属区分、外部代理隔离与用量余额设计](shared/REPLY_ATTRIBUTION_AND_EXTERNAL_AGENTS.md)：`Nola ● 外部代理名` 无引用竖条排版、专家左侧竖条、真实 CLI 执行隔离与用量/余额面板。
 3. [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md)：二维正交统一 Agent 架构、Rust Core DAG 调度器、Git Worktree 隔离、路径所有权校验、配额门控、合并闸门与 Coordinator 工具契约。
 4. [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md)：Rust Core 统一通知引擎、9 语言本地化渲染、4 级重要性分级与 5 重防骚扰策略。
+5. [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md)：7 大数据源（含 Gmail/IMAP 只读连接器 + Muse 风格 OTP/重置链接硬过滤、SQLite、Git、RSS、HTTP 全类型 FTS5 索引）、10 种自动化调度频率（含自定义 5 字段 Cron 与仅手动/Webhook 触发）、`data_source`/`webhook` 执行形态与消息通道推送。
 4. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
 4. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、三区扁平滚动、草稿与观察生命周期。
 5. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。
@@ -63,6 +65,7 @@ python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
 - [会话右侧检查面板](shared/CONVERSATION_INSPECTOR.md)：检查器数据所有权和状态语义；桌面入口和展示分区以当前原型交互规范为准。
 
 - [权限与数据访问控制中心设计](shared/PERMISSIONS_AND_DATA_ACCESS_CONTROL.md)：统一模型数据边界（3 档信任级别 + PII 脱敏 + 数据源云端放行）、6 大工具能力域权限矩阵、已授权规则审计撤销与会话级临时覆盖。
+- [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md)：7 大数据源连接器、Vault 凭证隔离、Muse 风格邮件安全过滤、10 种自动化频率与入站 Webhook 触发。
 - [权限配置与恢复交互](shared/权限配置与恢复交互_20261016.md)：仅谨慎/全部允许，配置提交和当前生效分开，恢复入口按真实确定性显示。
 
 - [会话交互契约](shared/CONVERSATION_UI_CONTRACT_20261015.md)

@@ -56,17 +56,19 @@ internal fun ScheduleTimeFields(
                 modifier = Modifier.testTag("schedule-date")
             )
         }
-        NolaDropdownBar(
-            value = stringResource(
-                R.string.scheduled_pick_time,
-                time?.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
-                    ?: stringResource(R.string.scheduled_not_selected)
-            ),
-            expanded = picker == "time",
-            onClick = { picker = "time" },
-            enabled = enabled,
-            modifier = Modifier.testTag("schedule-time")
-        )
+        if (automationFrequencyNeedsTime(frequency)) {
+            NolaDropdownBar(
+                value = stringResource(
+                    R.string.scheduled_pick_time,
+                    time?.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+                        ?: stringResource(R.string.scheduled_not_selected)
+                ),
+                expanded = picker == "time",
+                onClick = { picker = "time" },
+                enabled = enabled,
+                modifier = Modifier.testTag("schedule-time")
+            )
+        }
         NolaDropdownBar(
             value = stringResource(R.string.scheduled_pick_zone, zone),
             expanded = picker == "zone",
@@ -183,6 +185,7 @@ private fun ScheduleZoneDialog(zone: String, onDismiss: () -> Unit, onConfirm: (
                         selected = selected == id,
                         onClick = { selected = id },
                         label = { Text(id) },
+                        shape = androidx.compose.foundation.shape.CircleShape,
                         colors = com.nola.ui.components.nolaChoiceChipColors(),
                         border = com.nola.ui.components.nolaChoiceChipBorder(selected = selected == id),
                         modifier = Modifier.fillMaxWidth(),

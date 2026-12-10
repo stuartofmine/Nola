@@ -2072,8 +2072,6 @@
 "settings.navigation.privacy.detail" = "Stockage local, exportation et suppression";
 "settings.navigation.plans" = "Plans";
 "settings.navigation.plans.detail" = "Routines et actions à venir";
-"settings.appearance.motionReduced" = "Réduire les animations est activé dans l’accessibilité iOS.";
-"settings.appearance.motionStandard" = "Les animations suivent les réglages d’accessibilité iOS.";
 "settings.appearance.theme" = "Thème";
 "Delegated" = "Délégué";
 "Model request failed" = "Échec de la requête au modèle";

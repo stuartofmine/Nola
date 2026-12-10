@@ -18,7 +18,6 @@ struct MacCommandPaletteView: View {
     @State private var selectedIndex = 0
     @State private var shouldScrollToSelection = false
     @FocusState private var searchFocused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -140,12 +139,8 @@ struct MacCommandPaletteView: View {
                 .onChange(of: selectedIndex) { _, index in
                     guard shouldScrollToSelection else { return }
                     shouldScrollToSelection = false
-                    if reduceMotion {
+                    withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
                         proxy.scrollTo(index, anchor: .center)
-                    } else {
-                        withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
-                            proxy.scrollTo(index, anchor: .center)
-                        }
                     }
                 }
             }
@@ -398,17 +393,13 @@ struct MacCommandPaletteView: View {
         .onHover { hovering in
             if hovering {
                 shouldScrollToSelection = false
-                if reduceMotion {
+                withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
                     selectedIndex = index
-                } else {
-                    withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
-                        selectedIndex = index
-                    }
                 }
             }
         }
         .animation(
-            reduceMotion ? nil : .easeOut(duration: MacDesignTokens.Motion.selection),
+            .easeOut(duration: MacDesignTokens.Motion.selection),
             value: selectedIndex == index
         )
         .accessibilityAddTraits(selectedIndex == index ? .isSelected : [])

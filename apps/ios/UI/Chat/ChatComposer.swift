@@ -760,7 +760,6 @@ struct ChatAttachmentMessagePayload: Codable, Equatable, Sendable {
 }
 
 struct ChatComposer<ModelControl: View>: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosOpenAttachmentPreview) private var openAttachmentInInspector
@@ -868,13 +867,13 @@ struct ChatComposer<ModelControl: View>: View {
             x: 0,
             y: focus.wrappedValue ? 5 : 3
         )
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
         .padding(.horizontal, 14)
         .tint(DesignTokens.actionColor)
         .padding(.top, 4)
         .padding(.bottom, 10)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: attachments.count)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: attachmentMessage)
+        .animation(.snappy(duration: 0.24), value: attachments.count)
+        .animation(.easeOut(duration: 0.18), value: attachmentMessage)
         .onDisappear(perform: cancelAttachmentPicker)
         .sheet(isPresented: $showAttachmentImporter, onDismiss: cancelAttachmentPicker) {
             ChatDocumentPicker(
@@ -993,7 +992,7 @@ struct ChatComposer<ModelControl: View>: View {
         } label: {
             Image(systemName: isGenerating ? "stop.fill" : "arrow.up")
                 .font(.system(size: isGenerating ? 12 : 15, weight: .bold))
-                .contentTransition(reduceMotion ? .identity : .opacity)
+                .contentTransition(.opacity)
                 .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.onActionColor : disabledSendForeground))
                 .frame(width: 34, height: 34)
                 .background(
@@ -1007,8 +1006,8 @@ struct ChatComposer<ModelControl: View>: View {
         .contentShape(Rectangle())
         .buttonStyle(.nolaTactileControl)
         .disabled(!canSend)
-        .animation(reduceMotion ? nil : DesignTokens.streamRevealAnimation, value: canSend)
-        .animation(reduceMotion ? nil : DesignTokens.streamRevealAnimation, value: isGenerating)
+        .animation(DesignTokens.streamRevealAnimation, value: canSend)
+        .animation(DesignTokens.streamRevealAnimation, value: isGenerating)
         .accessibilityIdentifier("chat.composer.send")
         .accessibilityLabel(
             isGenerating

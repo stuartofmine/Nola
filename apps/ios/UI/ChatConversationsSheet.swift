@@ -208,7 +208,6 @@ struct ChatConversationsList: View {
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
     @State private var previews: [UUID: IOSConversationListPreview] = [:]
     @State private var directorySnapshot: [IOSCanonicalConversationSummary]?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var search: String
 
     init(search: Binding<String>, onSelect: @escaping (UUID) -> Void,
@@ -379,7 +378,7 @@ struct ChatConversationsList: View {
             if !archivedConversations.isEmpty {
                 Section {
                     Button {
-                        withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                        withAnimation(DesignTokens.disclosureAnimation) {
                             isArchivedSectionExpanded.toggle()
                         }
                     } label: {
@@ -784,7 +783,7 @@ struct ChatConversationsList: View {
                             }
                             .frame(width: target.width, height: target.height)
                             .position(x: target.midX, y: target.midY)
-                            .animation(reduceMotion ? nil : DesignTokens.disclosureAnimation, value: needsResponseOnly)
+                            .animation(DesignTokens.disclosureAnimation, value: needsResponseOnly)
                     }
                 }
                 .allowsHitTesting(false)

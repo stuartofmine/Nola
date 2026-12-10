@@ -103,7 +103,6 @@ test("startupPageHtml enforces shared palette tokens, WCAG contrast, layout boun
         locale: string;
         scheme: "light" | "dark";
         viewport: { width: number; height: number };
-        reducedMotion: "reduce" | "no-preference";
         forcedColors: "active" | "none";
         mode: "starting" | "failed";
         detail: string;
@@ -111,19 +110,18 @@ test("startupPageHtml enforces shared palette tokens, WCAG contrast, layout boun
 
     for (const locale of ALL_LOCALES) {
         for (const scheme of ["light", "dark"] as const) {
-            cases.push({ locale, scheme, viewport: { width: 500, height: 700 }, reducedMotion: "no-preference", forcedColors: "none", mode: "starting", detail: "" });
-            cases.push({ locale, scheme, viewport: { width: 320, height: 568 }, reducedMotion: "no-preference", forcedColors: "none", mode: "failed", detail: hostileDetail });
+            cases.push({ locale, scheme, viewport: { width: 500, height: 700 }, forcedColors: "none", mode: "starting", detail: "" });
+            cases.push({ locale, scheme, viewport: { width: 320, height: 568 }, forcedColors: "none", mode: "failed", detail: hostileDetail });
         }
     }
-    cases.push({ locale: "en", scheme: "light", viewport: { width: 720, height: 520 }, reducedMotion: "reduce", forcedColors: "none", mode: "starting", detail: "" });
-    cases.push({ locale: "zh-Hans", scheme: "dark", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", forcedColors: "none", mode: "failed", detail: "Short detail" });
-    cases.push({ locale: "de", scheme: "light", viewport: { width: 720, height: 520 }, reducedMotion: "no-preference", forcedColors: "active", mode: "failed", detail: "Forced colors test" });
+    cases.push({ locale: "en", scheme: "light", viewport: { width: 720, height: 520 }, forcedColors: "none", mode: "starting", detail: "" });
+    cases.push({ locale: "zh-Hans", scheme: "dark", viewport: { width: 1440, height: 900 }, forcedColors: "none", mode: "failed", detail: "Short detail" });
+    cases.push({ locale: "de", scheme: "light", viewport: { width: 720, height: 520 }, forcedColors: "active", mode: "failed", detail: "Forced colors test" });
 
     for (const item of cases) {
         const context = await browser.newContext({
             colorScheme: item.scheme,
             viewport: item.viewport,
-            reducedMotion: item.reducedMotion,
             forcedColors: item.forcedColors,
         });
         await context.route("**/*", (route) => route.abort());
@@ -162,8 +160,6 @@ test("startupPageHtml enforces shared palette tokens, WCAG contrast, layout boun
                 expect(actionsBottom).toBeLessThanOrEqual(item.viewport.height);
                 expect(await page.locator("#nola-open-logs").textContent()).toBe(strings.openLogs);
                 expect(await page.locator("#nola-retry-host").textContent()).toBe(strings.retry);
-            } else if (item.reducedMotion === "reduce") {
-                expect(await page.locator(".pulse").evaluate((el) => getComputedStyle(el, "::after").animationName)).toBe("none");
             }
             expect(errors).toEqual([]);
         } finally {

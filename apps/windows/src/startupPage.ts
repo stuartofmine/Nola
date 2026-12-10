@@ -34,7 +34,6 @@ export function startupPageHtml(strings: DesktopStrings, mode: "starting" | "fai
         :root[data-theme="light"]{color-scheme:light}
         #nola-action-status{overflow-wrap:anywhere}#nola-action-status:empty{margin:0}
         @media(max-width:500px){.card{padding:24px}}
-        @media(prefers-reduced-motion:reduce){.pulse::after{animation:none;opacity:1}button{transition:none}}
         @media(forced-colors:active){button:focus-visible{outline-color:Highlight}.card,button{border:1px solid ButtonText}}
     </style></head><body><main class="card"><div class="mark" aria-hidden="true">n</div><h1>${title}</h1><p>${body}</p>${content}</main></body></html>`;
 }

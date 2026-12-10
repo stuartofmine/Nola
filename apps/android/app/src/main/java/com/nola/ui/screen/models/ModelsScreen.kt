@@ -174,7 +174,6 @@ import com.nola.ui.components.NolaSpacing
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.rememberNolaHaptics
-import com.nola.ui.components.rememberReduceMotionEnabled
 
 internal const val MODEL_ROW_TEST_TAG_PREFIX = "models.row."
 internal const val MODEL_ROW_COPY_TEST_TAG_PREFIX = "models.row.copy."
@@ -198,7 +197,6 @@ fun ModelsScreen(
                 .onFailure { viewModel.reportHostManagementLaunchFailure(it) }
         }
     }
-    val reduceMotion = rememberReduceMotionEnabled()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var sourceTab by rememberSaveable { mutableStateOf(if (openHost) 2 else 0) }
     var confirmDisconnectAddress by rememberSaveable { mutableStateOf<String?>(null) }
@@ -526,12 +524,12 @@ fun ModelsScreen(
                 val selected = sourceTab == index
                 val tabBg by animateColorAsState(
                     targetValue = if (selected) NolaColors.segmentSelected else Color.Transparent,
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion),
+                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
                     label = "models-source-tab-bg",
                 )
                 val tabFg by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion),
+                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
                     label = "models-source-tab-fg",
                 )
                 Box(
@@ -565,8 +563,8 @@ fun ModelsScreen(
         }
         AnimatedVisibility(
             visible = state.connectionTestResult?.isNotEmpty() == true,
-            enter = nolaDisclosureEnter(reduceMotion),
-            exit = nolaDisclosureExit(reduceMotion),
+            enter = nolaDisclosureEnter(),
+            exit = nolaDisclosureExit(),
         ) {
             state.connectionTestResult?.takeIf { it.isNotEmpty() }?.let { result ->
                 val success = state.connectionTestSucceeded != false
@@ -612,8 +610,8 @@ fun ModelsScreen(
         AnimatedContent(
             targetState = sourceTab,
             transitionSpec = {
-                fadeIn(com.nola.ui.components.nolaTween(NolaMotion.controlState, reduceMotion)) togetherWith
-                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion))
+                fadeIn(com.nola.ui.components.nolaTween(NolaMotion.controlState)) togetherWith
+                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast))
             },
             label = "models-source-tab-body",
         ) { activeTab ->
@@ -688,8 +686,8 @@ fun ModelsScreen(
                     )
                     AnimatedVisibility(
                         visible = showAddApiForm,
-                        enter = nolaDisclosureEnter(reduceMotion),
-                        exit = nolaDisclosureExit(reduceMotion),
+                        enter = nolaDisclosureEnter(),
+                        exit = nolaDisclosureExit(),
                     ) {
                         EndpointConfigFields(
                             initialEndpoint = "", initialApiKey = "", initialModel = "",
@@ -1764,14 +1762,13 @@ fun ModelRow(
         ModelInfo.ModelSource.Local -> MaterialTheme.colorScheme.tertiary
         ModelInfo.ModelSource.WebHost -> NolaColors.success
     }
-    val reduceMotion = rememberReduceMotionEnabled()
     val rowBackground by animateColorAsState(
         targetValue = if (isSelected) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
         } else {
             Color.Transparent
         },
-        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion),
+        animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base),
         label = "model-row-selection"
     )
 
@@ -1920,12 +1917,11 @@ private fun ModelRowActions(
             isSelected -> 1
             else -> 2
         }
-        val reduceMotion = rememberReduceMotionEnabled()
         AnimatedContent(
             targetState = actionState,
             transitionSpec = {
-                fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion)) togetherWith
-                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion))
+                fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) togetherWith
+                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast))
             },
             contentAlignment = Alignment.CenterStart,
             label = "model-row-action"
@@ -2529,7 +2525,6 @@ private fun EndpointConfigFields(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val reduceMotion = rememberReduceMotionEnabled()
     var endpoint by draft::endpoint
     var key by draft::key
     var model by draft::model
@@ -2741,8 +2736,8 @@ private fun EndpointConfigFields(
         )
         AnimatedVisibility(
             visible = showAdvanced,
-            enter = nolaDisclosureEnter(reduceMotion),
-            exit = nolaDisclosureExit(reduceMotion),
+            enter = nolaDisclosureEnter(),
+            exit = nolaDisclosureExit(),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModelWireProtocol.entries.forEach { value ->
@@ -2928,7 +2923,6 @@ fun WebHostConfigSheet(
                 )
                 var showToken by rememberSaveable { mutableStateOf(false) }
                 var showAdvancedTls by rememberSaveable { mutableStateOf(certificateSha256.isNotBlank()) }
-                val tlsReduceMotion = rememberReduceMotionEnabled()
                 OutlinedTextField(
                     value = token,
                     enabled = !isConnecting,
@@ -2963,8 +2957,8 @@ fun WebHostConfigSheet(
                     )
                     AnimatedVisibility(
                         visible = showAdvancedTls,
-                        enter = nolaDisclosureEnter(tlsReduceMotion),
-                        exit = nolaDisclosureExit(tlsReduceMotion),
+                        enter = nolaDisclosureEnter(),
+                        exit = nolaDisclosureExit(),
                     ) {
                         OutlinedTextField(
                             value = certificateSha256,
@@ -3013,8 +3007,7 @@ fun WebHostConfigSheet(
                 Spacer(Modifier.height(6.dp))
             }
 
-            val reduceMotion = rememberReduceMotionEnabled()
-            AnimatedVisibility(visible = inlineError != null, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
+            AnimatedVisibility(visible = inlineError != null, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                 inlineError?.let { message ->
                     Text(
                         message,

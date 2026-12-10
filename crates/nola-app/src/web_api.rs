@@ -2148,7 +2148,7 @@ pub fn canonical_automation_format(raw: Option<&str>) -> String {
     match trimmed.to_ascii_lowercase().as_str() {
         "prompt" | "agent" | "agent_prompt" | "prompt_automation" => "agent".to_string(),
         "html" | "search" | "rss" | "json" | "icalendar" | "file" | "folder" | "script"
-        | "reminder" => trimmed.to_ascii_lowercase(),
+        | "reminder" | "data_source" | "webhook" => trimmed.to_ascii_lowercase(),
         _ => trimmed.to_string(),
     }
 }
@@ -2167,7 +2167,12 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
         .unwrap_or("localFile");
     let kind = match kind_raw.to_ascii_lowercase().as_str() {
         "localfile" | "local_file" | "file" | "local" => "localFile".to_string(),
-        "http" | "https" | "url" | "web" | "api" => "http".to_string(),
+        "localfolder" | "local_folder" | "folder" => "localFolder".to_string(),
+        "http" | "https" | "url" | "web" | "api" | "rest" | "webpage" => "http".to_string(),
+        "rss" | "atom" | "feed" => "rss".to_string(),
+        "sqlite" | "sqlite3" | "db" | "database" => "sqlite".to_string(),
+        "git" | "git_repo" | "gitrepo" | "repository" => "git".to_string(),
+        "imap" | "imaps" | "gmail" | "email" => "imap".to_string(),
         _ => kind_raw.to_string(),
     };
     let location = raw.str_any(&["location", "path", "url", "endpoint"])
@@ -2200,6 +2205,15 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
     out.insert("accessPolicy".into(), json!(access_policy));
     out.insert("maximumAgeMinutes".into(), json!(max_age));
     out.insert("updatedAt".into(), json!(updated_at));
+
+    if let Some(meta) = raw.get("metadata").and_then(|v| v.as_object()) {
+        let mut clean_meta = meta.clone();
+        clean_meta.remove("password");
+        clean_meta.remove("appPassword");
+        clean_meta.remove("app_password");
+        clean_meta.remove("secret");
+        out.insert("metadata".into(), Value::Object(clean_meta));
+    }
 
     if let Some(last_err) = raw.str_non_empty(&["lastError", "last_error"])
     {
@@ -2274,7 +2288,7 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     let url = if format == "agent" || format == "script" {
         ""
     } else {
-        raw.str_or(&["url", "path", "query"], "")
+        raw.str_or(&["url", "sourceId", "path", "query"], "")
     };
     let mut prompt = raw.str_or(&["userPrompt", "prompt"], "")
         .to_string();
@@ -2317,7 +2331,14 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     let revision = raw.i64_any(&["revision"])
         .unwrap_or(1)
         .max(1);
-    json!({
+    let cron = raw
+        .str_non_empty(&["cron", "schedule"])
+        .filter(|s| nola_modules::scheduler::valid_cron_expression(s))
+        .map(ToString::to_string);
+    let notify_channel_id = raw
+        .str_non_empty(&["notifyChannelId", "notify_channel_id"])
+        .map(ToString::to_string);
+    let mut obj = json!({
         "id": id,
         "name": name,
         "url": url,
@@ -2334,7 +2355,14 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
         "scriptCwd": script_cwd,
         "latestResult": raw.get("latestResult").cloned().unwrap_or(Value::Null),
         "executionSpec": raw.get("executionSpec").cloned().unwrap_or(Value::Null)
-    })
+    });
+    if let Some(c) = cron {
+        obj["cron"] = json!(c);
+    }
+    if let Some(ch) = notify_channel_id {
+        obj["notifyChannelId"] = json!(ch);
+    }
+    obj
 }
 
 pub fn build_dashboard_snapshot(suite: &ModulesSuite) -> Value {

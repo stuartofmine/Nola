@@ -2249,8 +2249,6 @@
 "settings.navigation.privacy.detail" = "本地存储、导出与删除";
 "settings.navigation.plans" = "计划";
 "settings.navigation.plans.detail" = "例行安排与待执行动作";
-"settings.appearance.motionReduced" = "已跟随 iOS 辅助功能减少动态效果。";
-"settings.appearance.motionStandard" = "动态效果跟随 iOS 辅助功能设置。";
 "settings.appearance.theme" = "主题";
 "Task conversation · Read only" = "任务对话 · 只读";
 "Load earlier messages" = "加载更早消息";

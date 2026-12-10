@@ -266,7 +266,6 @@ import com.nola.ui.components.ThinkingBlock
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.nolaTactilePress
-import com.nola.ui.components.rememberReduceMotionEnabled
 import com.nola.ui.screen.intelligence.IntelligenceEntryKind
 import com.nola.ui.screen.intelligence.IntelligenceViewModel
 import kotlinx.coroutines.launch
@@ -1183,18 +1182,15 @@ internal fun ChatScreen(
         }
     }
 
-    val navigationReduceMotion = rememberReduceMotionEnabled()
     val navigationDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
     val navigationState = remember { SeekableTransitionState(showConversations) }
     val navigationTransition = rememberTransition(navigationState, label = "conversationNavigation")
     LaunchedEffect(showConversations) {
-        if (navigationReduceMotion) navigationState.snapTo(showConversations)
-        else navigationState.animateTo(showConversations)
+        navigationState.animateTo(showConversations)
     }
     ConversationBackGestureHandler(
         canHandleBack = !showConversations && inspector == null &&
             !showExpertPicker && !showContextSheetOpen && !showActions && !showIMSearch,
-        reduceMotion = navigationReduceMotion,
         navigationState = navigationState,
         onNavigateBack = {
             dismissNavigationKeyboard()
@@ -1204,8 +1200,7 @@ internal fun ChatScreen(
     )
     navigationTransition.AnimatedContent(modifier = Modifier.fillMaxSize(), transitionSpec = {
         val movement = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
-        val transition = if (navigationReduceMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-        else if (targetState) (slideInHorizontally(movement, initialOffsetX = { -it * navigationDirection / 8 }) + fadeIn(tween(160))) togetherWith
+        val transition = if (targetState) (slideInHorizontally(movement, initialOffsetX = { -it * navigationDirection / 8 }) + fadeIn(tween(160))) togetherWith
             slideOutHorizontally(movement, targetOffsetX = { it * navigationDirection })
         else slideInHorizontally(movement, initialOffsetX = { it * navigationDirection }) togetherWith
             (slideOutHorizontally(movement, targetOffsetX = { -it * navigationDirection / 8 }) + fadeOut(tween(160)))
@@ -2155,7 +2150,7 @@ internal fun ChatScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 150.dp),
+                                        modifier = Modifier.widthIn(max = 132.dp),
                                     )
                                     Icon(
                                         imageVector = Icons.Filled.ExpandMore,
@@ -2194,7 +2189,7 @@ internal fun ChatScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 150.dp),
+                                        modifier = Modifier.widthIn(max = 132.dp),
                                     )
                                     Icon(
                                         painter = painterResource(R.drawable.nola_host),
@@ -2237,7 +2232,7 @@ internal fun ChatScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 160.dp),
+                                        modifier = Modifier.widthIn(max = 132.dp),
                                     )
                                     Icon(
                                         imageVector = Icons.Filled.ExpandMore,
@@ -2806,8 +2801,6 @@ internal fun ChatTranscript(
     var followsLatest by rememberSaveable(state.conversationId) { mutableStateOf(true) }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
     var userScrollSession by remember(listState) { mutableStateOf(false) }
-    val reduceMotion = rememberReduceMotionEnabled()
-    val currentReduceMotion by rememberUpdatedState(reduceMotion)
     val permissionNavigation = state.pendingPermissionNavigation(
         messageCount = timelineMessages.size,
         hasUiSurfaceFailure = uiSurfaceFailure != null,
@@ -2840,7 +2833,7 @@ internal fun ChatTranscript(
             userScrollSession = false
             reviewingPermission = false
             followRequests.trySend(Unit)
-            scrollToLatestContent(animated = !currentReduceMotion)
+            scrollToLatestContent(animated = true)
         }
     }
 
@@ -2854,7 +2847,7 @@ internal fun ChatTranscript(
         if (msgIndex >= 0) {
             followsLatest = false
             val targetIndex = transcriptHeaderCount + msgIndex
-            if (currentReduceMotion) listState.scrollToItem(targetIndex) else listState.animateScrollToItem(targetIndex)
+            listState.animateScrollToItem(targetIndex)
         }
         onScrollToMessageConsumed()
     }
@@ -2912,7 +2905,7 @@ internal fun ChatTranscript(
         if (index < 0) return@LaunchedEffect
         followsLatest = false
         val targetIndex = transcriptHeaderCount + index
-        if (reduceMotion) listState.scrollToItem(targetIndex) else listState.animateScrollToItem(targetIndex)
+        listState.animateScrollToItem(targetIndex)
         onCompactionSourceConsumed(state.compactionSourceRequest)
     }
 
@@ -2932,8 +2925,7 @@ internal fun ChatTranscript(
     // effect on every 24 characters starved follow until the stream paused.
     LaunchedEffect(followRequests) {
         for (request in followRequests) {
-            fun windowMillis() = if (currentReduceMotion) NolaMotion.reducedMotionFollowPasses * NolaMotion.reducedMotionFollowInterval
-                else NolaMotion.followPasses * NolaMotion.followInterval
+            fun windowMillis() = NolaMotion.followPasses * NolaMotion.followInterval
             var deadline = android.os.SystemClock.uptimeMillis() + windowMillis()
             do {
                 androidx.compose.runtime.withFrameNanos { }
@@ -3050,17 +3042,13 @@ internal fun ChatTranscript(
                 }
                 var entrancePlayed by remember(message.id) { mutableStateOf(false) }
                 val entranceAlpha = remember(message.id) {
-                    Animatable(if (shouldAnimateEntrance && !reduceMotion) 0f else 1f)
+                    Animatable(if (shouldAnimateEntrance) 0f else 1f)
                 }
                 val entranceOffset = remember(message.id) {
-                    Animatable(if (shouldAnimateEntrance && !reduceMotion) 8f else 0f)
+                    Animatable(if (shouldAnimateEntrance) 8f else 0f)
                 }
-                LaunchedEffect(message.id, reduceMotion) {
-                    if (reduceMotion) {
-                        entranceAlpha.snapTo(1f)
-                        entranceOffset.snapTo(0f)
-                        entrancePlayed = true
-                    } else if (shouldAnimateEntrance && !entrancePlayed) {
+                LaunchedEffect(message.id) {
+                    if (shouldAnimateEntrance && !entrancePlayed) {
                         entrancePlayed = true
                         kotlinx.coroutines.coroutineScope {
                             launch {
@@ -3233,14 +3221,14 @@ internal fun ChatTranscript(
         androidx.compose.animation.AnimatedVisibility(
             visible = !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty(),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
-            enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion)) +
+            enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) +
                 androidx.compose.animation.slideInVertically(
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base, reduceMotion),
+                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base),
                     initialOffsetY = { it / 3 },
                 ),
-            exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion)) +
+            exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) +
                 androidx.compose.animation.slideOutVertically(
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast, reduceMotion),
+                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
                     targetOffsetY = { it / 3 },
                 ),
         ) {
@@ -3263,7 +3251,7 @@ internal fun ChatTranscript(
                         followsLatest = true
                         userScrollSession = false
                         permissionScope.launch {
-                            try { scrollToLatestContent(animated = !currentReduceMotion) }
+                            try { scrollToLatestContent(animated = true) }
                             finally { followRequests.trySend(Unit) }
                         }
                     },
@@ -3602,11 +3590,10 @@ internal fun ChatComposerBar(
             }
         }
     }
-    val composerReduceMotion = rememberReduceMotionEnabled()
     val composerBorder by animateColorAsState(
         targetValue = if (inputFocused) NolaColors.composerBorderFocused else NolaColors.composerBorderUnfocused,
         animationSpec = tween(
-            durationMillis = if (composerReduceMotion) 0 else NolaMotion.controlState,
+            durationMillis = NolaMotion.controlState,
             easing = NolaMotion.disclosureEasing,
         ),
         label = "chat-composer-border",
@@ -3784,8 +3771,8 @@ internal fun ChatComposerBar(
                         AnimatedContent(
                             targetState = iconState,
                             transitionSpec = {
-                                fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast, composerReduceMotion)) togetherWith
-                                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast, composerReduceMotion))
+                                fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) togetherWith
+                                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast))
                             },
                             label = "chat-composer-action-icon",
                         ) { target ->
@@ -3867,11 +3854,10 @@ private fun ComposerCircleButton(
     onClick: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val animatedBackground by animateColorAsState(
         targetValue = background,
         animationSpec = tween(
-            durationMillis = if (reduceMotion) 0 else NolaMotion.controlState,
+            durationMillis = NolaMotion.controlState,
             easing = NolaMotion.disclosureEasing,
         ),
         label = "chat-composer-control-background",
@@ -3879,7 +3865,7 @@ private fun ComposerCircleButton(
     val animatedContentColor by animateColorAsState(
         targetValue = contentColor,
         animationSpec = tween(
-            durationMillis = if (reduceMotion) 0 else NolaMotion.controlState,
+            durationMillis = NolaMotion.controlState,
             easing = NolaMotion.disclosureEasing,
         ),
         label = "chat-composer-control-content",
@@ -5112,7 +5098,6 @@ internal fun AgentCoreTaskCard(
     if (showDetail && loadDetail != null) key(task.ownerSessionId, task.ownerTurnId, task.id) {
         TaskChildDetailSheet(loadDetail, recovery) { showDetail = false }
     }
-    val reduceMotion = rememberReduceMotionEnabled()
     var expanded by remember(task.id) { mutableStateOf(false) }
     var draft by rememberSaveable(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf("") }
     var sendingGuidance by remember(task.ownerSessionId, task.ownerTurnId, task.id) { mutableStateOf(false) }
@@ -5232,12 +5217,11 @@ internal fun AgentCoreTaskCard(
             }
             com.nola.ui.components.NolaDisclosureChevron(
                 expanded = expanded,
-                reduceMotion = reduceMotion,
                 modifier = Modifier.size(18.dp),
                 contentDescription = toggleLabel,
             )
         }
-        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(reduceMotion), exit = nolaDisclosureExit(reduceMotion)) {
+        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
             Column(
                 modifier = Modifier.padding(start = 11.dp, end = 11.dp, bottom = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -5369,7 +5353,6 @@ private fun ChatMessageActionSheet(
     onCopy: () -> Unit,
     onSaveLearning: ((String, Boolean) -> Unit)?
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     var step by rememberSaveable(message.id) { mutableStateOf(MessageActionSheetStep.Actions) }
     var focus by rememberSaveable(message.id) { mutableStateOf(ChatLearningFocus.Concise) }
     var note by rememberSaveable(message.id) { mutableStateOf("") }
@@ -5429,8 +5412,8 @@ private fun ChatMessageActionSheet(
         AnimatedContent(
             targetState = step,
             transitionSpec = {
-                fadeIn(tween(if (reduceMotion) 0 else NolaMotion.controlState)) togetherWith
-                    fadeOut(tween(if (reduceMotion) 0 else NolaMotion.fast))
+                fadeIn(tween(NolaMotion.controlState)) togetherWith
+                    fadeOut(tween(NolaMotion.fast))
             },
             label = "chat-message-action-sheet-step"
         ) { currentStep ->
@@ -5728,7 +5711,6 @@ private fun recordLearningFeedback(
 
 @Composable
 private fun AnswerContextFooter(message: ConversationMessage) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val basis = remember(message.meta) {
         message.meta?.get("nola.answerBasis").orEmpty()
             .split(',').map(String::trim).filter(String::isNotEmpty).distinct()
@@ -5802,8 +5784,8 @@ private fun AnswerContextFooter(message: ConversationMessage) {
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = nolaDisclosureEnter(reduceMotion),
-            exit = nolaDisclosureExit(reduceMotion),
+            enter = nolaDisclosureEnter(),
+            exit = nolaDisclosureExit(),
         ) {
             Column(
                 modifier = Modifier
@@ -5841,7 +5823,6 @@ internal fun HostToolTimeline(
     events: List<HostAgentToolEvent>,
     modifier: Modifier = Modifier
 ) {
-    val reduceMotion = rememberReduceMotionEnabled()
     val presentation = hostToolActivityPresentation(events)
     // Appending streamed events must not reset the user's disclosure choice.
     var expanded by rememberSaveable(events.firstOrNull()?.id) { mutableStateOf(false) }
@@ -5910,8 +5891,8 @@ internal fun HostToolTimeline(
 
         AnimatedVisibility(
             visible = expanded,
-            enter = nolaDisclosureEnter(reduceMotion),
-            exit = nolaDisclosureExit(reduceMotion),
+            enter = nolaDisclosureEnter(),
+            exit = nolaDisclosureExit(),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 events.forEach { tool ->
@@ -6101,7 +6082,6 @@ private fun V2WorkspaceReviewSheet(
 @Composable
 private fun ConversationBackGestureHandler(
     canHandleBack: Boolean,
-    reduceMotion: Boolean,
     navigationState: SeekableTransitionState<Boolean>,
     onNavigateBack: () -> Unit,
 ) {
@@ -6111,12 +6091,12 @@ private fun ConversationBackGestureHandler(
     PredictiveBackHandler(enabled = canHandleBack && !keyboardVisible) { events ->
         try {
             events.collect { event ->
-                if (!reduceMotion) navigationState.seekTo(event.progress, true)
+                navigationState.seekTo(event.progress, true)
             }
             onNavigateBack()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                if (reduceMotion) navigationState.snapTo(false) else navigationState.animateTo(false)
+                navigationState.animateTo(false)
             }
             throw cancelled
         }

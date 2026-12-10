@@ -43,7 +43,6 @@ import com.nola.R
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.nolaTween
 import com.nola.ui.components.rememberNolaHaptics
-import com.nola.ui.components.rememberReduceMotionEnabled
 
 /** A clipboard write counts as successful when it completes without throwing. */
 internal inline fun clipboardCopySucceeded(write: () -> Unit): Boolean = runCatching(write).isSuccess
@@ -53,7 +52,6 @@ internal inline fun clipboardCopySucceeded(write: () -> Unit): Boolean = runCatc
 internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
     val context = LocalContext.current
     val haptics = rememberNolaHaptics()
-    val reduceMotion = rememberReduceMotionEnabled()
     var manualText by remember(text) { mutableStateOf<String?>(null) }
     var copied by remember(text) { mutableStateOf(false) }
     var copyAttempt by remember(text) { mutableStateOf(0) }
@@ -82,8 +80,8 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
         AnimatedContent(
             targetState = copied,
             transitionSpec = {
-                fadeIn(nolaTween(NolaMotion.fast, reduceMotion)) togetherWith
-                    fadeOut(nolaTween(NolaMotion.fast, reduceMotion))
+                fadeIn(nolaTween(NolaMotion.fast)) togetherWith
+                    fadeOut(nolaTween(NolaMotion.fast))
             },
             label = "message-copy-icon",
         ) { isCopied ->

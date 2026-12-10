@@ -42,7 +42,6 @@ struct MacInspectorKnowledgeView: View {
     @ObservedObject var navigation: MacInspectorNavigationState
     @State private var showsDiscardConfirmation = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -217,7 +216,7 @@ struct MacInspectorKnowledgeView: View {
         .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .medium))
         .foregroundStyle(.secondary)
         .frame(minHeight: 16, alignment: .leading)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: model.selectedKnowledgeIsSaving)
+        .animation(.smooth(duration: 0.18), value: model.selectedKnowledgeIsSaving)
         .confirmationDialog(
             String(localized: "Discard unsaved changes?"),
             isPresented: $showsDiscardConfirmation,
