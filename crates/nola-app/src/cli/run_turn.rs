@@ -478,7 +478,18 @@ pub(super) fn execute_agent_turn(
     prompt: &str,
     overrides: Option<HostRunOverrides>,
 ) -> Result<u8, String> {
-    let cfg = load_active_config(store);
+    let explicit_config_path = opts.config_file.clone().or_else(|| {
+        std::env::var("NOLA_CONFIG")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
+    let cfg = if let Some(ref cfg_path) = explicit_config_path {
+        crate::config::load_config_from_file(cfg_path, store)?
+    } else {
+        load_active_config(store)
+    };
     let is_eval = std::env::var("NOLA_BENCHMARK_TOKEN").is_ok();
     let initial_turn_policy = crate::turn_context::resolve_turn_policy(
         store,
@@ -1209,6 +1220,18 @@ pub(super) fn execute_agent_turn(
         None
     };
 
+    let atif_recorder = if let Some(ref atif_path) = opts.atif_trajectory {
+        reject_if_symlink(atif_path)?;
+        Some(nola_engine::AtifRecorder::new_root(
+            atif_path,
+            &effective_session_id,
+            env!("CARGO_PKG_VERSION"),
+            &route.model,
+        ))
+    } else {
+        None
+    };
+
     if !opts.no_tools {
         register_planning_tools(store.clone(), &planning, &mut registry);
 
@@ -1226,7 +1249,12 @@ pub(super) fn execute_agent_turn(
             }
         }
 
-        let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)).with_source_delivery_check(crate::check_source_delivery));
+        let mut subagents_builder = SubagentManager::new(store.clone(), Arc::clone(&caller))
+            .with_source_delivery_check(crate::check_source_delivery);
+        if let Some(ref rec) = atif_recorder {
+            subagents_builder = subagents_builder.with_atif_recorder(Arc::clone(rec));
+        }
+        let subagents = Arc::new(subagents_builder);
         let _ = subagents.reconcile_orphaned_tasks();
         subagents.configure_parent(route.clone(), policy.clone());
         subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&cancel)));
@@ -1249,8 +1277,11 @@ pub(super) fn execute_agent_turn(
     ctx.sandbox_mode = SandboxMode::from_env();
 
     let cloud = caller.discloses_externally(&route);
-    let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
+    let mut engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
         .with_source_delivery_check(crate::check_source_delivery);
+    if let Some(ref rec) = atif_recorder {
+        engine = engine.with_atif_recorder(Arc::clone(rec));
+    }
 
     let json_schema: Option<Value> = match &opts.json_schema {
         Some(raw) => {

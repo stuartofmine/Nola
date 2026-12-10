@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "id": "nola",
+  "display": "Nola",
+  "vendor": "Nola contributors (stuartofmine)",
+  "homepage": "https://github.com/stuartofmine/Nola",
+  "license": "Apache-2.0",
+  "logo": "logo.png",
+  "version": "0.0.6",
+  "install": {
+    "release": {
+      "url": "https://github.com/stuartofmine/Nola/releases/download/v<version>/Nola-cli-linux-x86_64-<version>.tar.gz",
+      "sha256": "6d09baa271bbb7bc2ace74346d126ef186af4a698aff02bab4b0b9d3206d402f"
+    },
+    "system_packages": [
+      "curl",
+      "coreutils",
+      "tar"
+    ],
+    "setup": [
+      "ln -sf <install>/nola-<version>-linux-x86_64/nola <install>/nola"
+    ]
+  },
+  "version_command": "<install>/nola --version",
+  "wire_api": "openai-chat-reasoning-content",
+  "key_env": "HLB_NOLA_API_KEY",
+  "files": [
+    {
+      "path": "/tmp/hlb-nola-home/config.json",
+      "format": "json",
+      "content": {
+        "llm": {
+          "default_model": {
+            "connection": "hlb",
+            "model": "<model>"
+          },
+          "connections": [
+            {
+              "id": "hlb",
+              "endpoint": "<base_url>",
+              "protocol": "openai_chat",
+              "api_key_env": "<key_env>",
+              "models": [
+                {
+                  "id": "<model>",
+                  "context_window": "<context_window>",
+                  "max_output_tokens": "<max_output_tokens>",
+                  "capabilities": {
+                    "image_input": "<images>",
+                    "reasoning": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "network_policy": "allow",
+        "max_iterations": 0,
+        "instructions": []
+      }
+    }
+  ],
+  "run": "NOLA_HOME=/tmp/hlb-nola-home <install>/nola run --config /tmp/hlb-nola-home/config.json --profile allow-all --max-steps 0 --reasoning-effort <effort> --atif-trajectory <logs>/trajectory.json --json -- <task> </dev/null > <logs>/nola.jsonl 2> <logs>/nola-stderr.txt",
+  "trajectory": "atif",
+  "notes": [
+    "Static x86_64-unknown-linux-musl release binary (runs in both glibc and musl/Alpine task containers); emits native ATIF-v1.7 trajectories incrementally to <logs>/trajectory.json."
+  ],
+  "board": {
+    "command": "nola run --config /tmp/hlb-nola-home/config.json --profile allow-all --max-steps 0 --reasoning-effort <effort> --atif-trajectory <logs>/trajectory.json --json -- <task>",
+    "wire_api": "Speaks OpenAI Chat Completions with interleaved reasoning_content replay through an explicit config.json provider pointed at the board meter.",
+    "deviations": "Runs headless (nola run --json) with --profile allow-all so all tool calls execute unattended inside the task container without interactive approval prompts, and --config pointing to an isolated config file under /tmp/hlb-nola-home. The route model receives the model's context window, max output tokens, reasoning effort, and image_input modality matching the route. Writes a native ATIF-v1.7 trajectory incrementally to <logs>/trajectory.json. Installed from the pinned static musl GitHub release tarball (sha256-checked); tools, prompts, retries, subagents and compaction stay as shipped."
+  },
+  "settings": {
+    "context_window": {
+      "given": true,
+      "path": [
+        "files",
+        "/tmp/hlb-nola-home/config.json",
+        "content",
+        "llm",
+        "connections",
+        0,
+        "models",
+        0,
+        "context_window"
+      ],
+      "assumes": "the model's context_window from config.json (defaults to 262,144 tokens when omitted)",
+      "source": "crates/nola-app/src/config.rs (load_config_from_file, resolve_model_route); crates/nola-types/src/budget.rs (DEFAULT_CONTEXT_WINDOW_TOKENS, resolve_context_window)"
+    },
+    "output_limit": {
+      "given": true,
+      "path": [
+        "files",
+        "/tmp/hlb-nola-home/config.json",
+        "content",
+        "llm",
+        "connections",
+        0,
+        "models",
+        0,
+        "max_output_tokens"
+      ],
+      "sends": "max_tokens set to the model's configured max_output_tokens (clamped only to context_window; defaults to 32,768 for reasoning models >= 128K window when omitted)",
+      "source": "crates/nola-types/src/budget.rs (ContextBudget::with_explicit_output_limit); crates/nola-llm/src/openai_chat.rs (limit_field / max_tokens)"
+    },
+    "input_modalities": {
+      "given": true,
+      "path": [
+        "files",
+        "/tmp/hlb-nola-home/config.json",
+        "content",
+        "llm",
+        "connections",
+        0,
+        "models",
+        0,
+        "capabilities",
+        "image_input"
+      ],
+      "behavior": "sets capabilities.image_input to true when the route accepts images and false on text-only routes; when false, image attachments from tool outputs are omitted with a text note before hitting the wire",
+      "source": "crates/nola-app/src/web_api.rs (infer_model_capabilities); crates/nola-llm/src/adapter.rs (filter_media_for_route); crates/nola-engine/src/loop_runner.rs (filter_media_for_route)"
+    },
+    "compaction": {
+      "behavior": "two-tier compaction triggers at 75% of prompt_token_limit (context_window minus min(max_output_tokens, min(32,768, window/4)) minus safety_margin [512..4096]), targeting 45%: Tier-1 micro-compacts older tool outputs first, Tier-2 summarizes older messages; also recovers reactively on provider context-overflow errors",
+      "source": "crates/nola-types/src/budget.rs (ContextBudget::prompt_token_limit, auto_compact_threshold, compact_target_tokens); crates/nola-engine/src/compaction.rs"
+    },
+    "effort": {
+      "path": [
+        "run"
+      ],
+      "sends": "passes --reasoning-effort <effort>; normalized_wire_reasoning_effort omits 'default'/'auto'/'automatic' on the wire and sends reasoning_effort for explicit levels (low, medium, high, max) while replaying prior assistant reasoning_content across tool-call turns",
+      "source": "crates/nola-llm/src/adapter.rs (normalized_wire_reasoning_effort); crates/nola-llm/src/openai_chat.rs (reasoning_effort, reasoning_content replay)"
+    },
+    "sampling": {
+      "sends": "no temperature, top_p, or top_k unless explicitly set in config.json",
+      "source": "crates/nola-llm/src/openai_chat.rs (sampling_parameters gating)"
+    },
+    "disabled": [],
+    "tools": {
+      "default": "13 turn-0 core tools (read_file, write_file, edit_file, apply_patch, delete_file, list_dir, glob, grep, bash, bash_control, git, tool_search, set_workspace) plus web_fetch/web_search and tail-activated deferred tools on demand via tool_search (tool_output, multi_edit_file, move_file, append_file, file_outline, read_many_files, notebook, repo_map, workspace_checkpoint, workspace_status, pty_exec, lsp_diagnostics, code_exec, plan/todo tools, and subagents spawn_agent/task_control/delegate_expert), as shipped",
+      "source": "crates/nola-tools/src/lib.rs (ToolRegistry::with_builtin_tools); crates/nola-engine/src/catalog.rs (ToolCatalog)"
+    },
+    "instructions": {
+      "files": "immutable core system prompt (nola_core_v2) with workspace root and engineering principles; no extra repository instructions injected via config.json",
+      "source": "crates/nola-app/src/config.rs (frozen_system_blocks_with_options)"
+    },
+    "permissions": {
+      "mode": "nola run --profile allow-all --config /tmp/hlb-nola-home/config.json --max-steps 0 --reasoning-effort <effort> --atif-trajectory <logs>/trajectory.json --json -- <task> (all tool calls auto-approved inside the task container)",
+      "source": "crates/nola-app/src/cli.rs (resolve_profile, --profile); crates/nola-types/src/policy.rs (PermissionProfile::AllowAll)"
+    },
+    "loop": {
+      "limits": "no step cap (--max-steps 0 / max_iterations: 0); ends when the model produces a final reply without tool calls, or after 3 consecutive empty reasoning-only turns / 5 consecutive output-limit truncations / no-progress loop guard; retries transient HTTP and SSE stream interruptions automatically",
+      "source": "crates/nola-engine/src/loop_runner.rs (MAX_CONSECUTIVE_OUTPUT_LIMITS, MAX_CONSECUTIVE_EMPTY_RESPONSES, AgentRunConfig::max_steps); crates/nola-llm/src/client.rs"
+    }
+  }
+}

@@ -45,16 +45,12 @@ fn append_paragraph(obj: &mut serde_json::Map<String, Value>, key: &str, text: &
     obj.insert(key.into(), Value::String(merged));
 }
 
-fn is_deepseek_chat_route(route: &ModelRouteConfig) -> bool {
+fn is_official_deepseek_host(route: &ModelRouteConfig) -> bool {
     let host = Url::parse(&route.endpoint)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
         .unwrap_or_default();
-    let model_lc = route.model.trim().to_ascii_lowercase();
-    host == "api.deepseek.com"
-        || host.ends_with(".deepseek.com")
-        || model_lc.starts_with("deepseek-")
-        || model_lc.contains("/deepseek-")
+    host == "api.deepseek.com" || host.ends_with(".deepseek.com")
 }
 
 fn user_content_value(text: &str, media: &[MediaAttachment]) -> Value {
@@ -269,7 +265,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             body.insert("reasoning_effort".into(), json!("none"));
         }
         if let Some(effort) = effort {
-            if is_deepseek_chat_route(route) {
+            if is_official_deepseek_host(route) {
                 if effort.eq_ignore_ascii_case("none") {
                     body.insert("thinking".into(), json!({"type": "disabled"}));
                 } else if route.capabilities.reasoning {

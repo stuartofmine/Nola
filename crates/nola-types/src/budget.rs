@@ -436,12 +436,7 @@ impl ContextBudget {
 
     pub fn with_explicit_output_limit(mut self, max_output_tokens: Option<usize>) -> Self {
         if let Some(limit) = max_output_tokens.filter(|&v| v > 0) {
-            let max_reserved = self
-                .context_window_tokens
-                .saturating_sub(self.safety_margin())
-                .saturating_sub(1_024)
-                .max(256)
-                .min(self.context_window_tokens.saturating_sub(256).max(1));
+            let max_reserved = self.context_window_tokens.max(1);
             let min_reserved = 256.min(max_reserved);
             self.reserved_output_tokens = limit.clamp(min_reserved, max_reserved);
         }
@@ -467,14 +462,27 @@ impl ContextBudget {
         (self.context_window_tokens / 20).clamp(512, 4_096)
     }
 
+    /// Minimum output headroom reserved from `context_window_tokens` when computing
+    /// `prompt_token_limit()` for compaction budgeting.
+    ///
+    /// Models whose `max_output_tokens` approaches or equals `context_window_tokens`
+    /// (for example 262K/262K or 1M/943K routes) keep their full wire reply ceiling in
+    /// `reserved_output_tokens`, while compaction reserves at most `min(32_768, window / 4)`
+    /// so input history uses the full context window instead of compacting prematurely.
+    pub fn compaction_output_headroom(&self) -> usize {
+        let max_headroom = (self.context_window_tokens / 4).min(32_768).max(512);
+        self.reserved_output_tokens.min(max_headroom)
+    }
+
     /// Maximum input prompt tokens available before hitting the provider window.
     pub fn prompt_token_limit(&self) -> usize {
+        let headroom = self.compaction_output_headroom();
         let hard_cap = self
             .context_window_tokens
-            .saturating_sub(self.reserved_output_tokens)
+            .saturating_sub(headroom)
             .max(1);
         self.context_window_tokens
-            .saturating_sub(self.reserved_output_tokens)
+            .saturating_sub(headroom)
             .saturating_sub(self.safety_margin())
             .max(1_024.min(hard_cap))
     }
@@ -525,5 +533,27 @@ impl ContextBudget {
             .with_explicit_output_limit(explicit_output)
             .with_auto_compact_percent(Some(self.auto_compact_percent))
             .with_explicit_compact_threshold(self.explicit_compact_threshold_tokens)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_window_output_limit_preserves_prompt_budget_for_compaction() {
+        // Flint-like route: 262,144 context window and 262,144 max_output_tokens.
+        let flint = ContextBudget::for_window(262_144, true).with_explicit_output_limit(Some(262_144));
+        assert_eq!(flint.reserved_output_tokens, 262_144);
+        assert_eq!(flint.compaction_output_headroom(), 32_768);
+        assert_eq!(flint.prompt_token_limit(), 262_144 - 32_768 - 4_096);
+        assert!(flint.auto_compact_threshold() > 160_000);
+
+        // Inkling-like route: 1,048,576 context window and 943,718 max_output_tokens.
+        let inkling = ContextBudget::for_window(1_048_576, true)
+            .with_explicit_output_limit(Some(943_718));
+        assert_eq!(inkling.reserved_output_tokens, 943_718);
+        assert_eq!(inkling.prompt_token_limit(), 1_048_576 - 32_768 - 4_096);
+        assert!(inkling.auto_compact_threshold() > 750_000);
     }
 }

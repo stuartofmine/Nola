@@ -798,6 +798,15 @@ pub fn ensure_default_config_template() -> Option<PathBuf> {
     None
 }
 
+pub fn load_config_from_file(path: &Path, store: &Store) -> Result<AppliedConfig, String> {
+    let raw = read_config_file_safe(path)?;
+    let clean = strip_jsonc(&raw);
+    let mut cfg = parse_applied_config_json(&clean)
+        .map_err(|e| format!("invalid config JSON/JSONC '{}': {e}", path.display()))?;
+    hydrate_secrets_from_vault(store, &mut cfg);
+    Ok(cfg)
+}
+
 pub fn load_applied_config(store: &Store) -> AppliedConfig {
     if let Ok(Some(val)) = store.get_kv(KV_APPLIED_CONFIG) {
         if let Ok(mut cfg) = serde_json::from_value::<AppliedConfig>(val.clone()) {
@@ -1455,4 +1464,55 @@ pub(crate) fn frozen_system_blocks_with_options(
         });
     }
     blocks
+}
+
+#[cfg(test)]
+mod explicit_config_tests {
+    use super::*;
+
+    #[test]
+    fn load_config_from_file_honors_explicit_limits_and_modalities() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nola.db");
+        let store = Store::open(&db_path).unwrap();
+        let cfg_path = dir.path().join("hlb-config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&json!({
+                "llm": {
+                    "default_model": {
+                        "connection": "hlb",
+                        "model": "RecursiveSI/flint"
+                    },
+                    "connections": [{
+                        "id": "hlb",
+                        "endpoint": "http://127.0.0.1:4000/v1",
+                        "protocol": "openai_chat",
+                        "api_key_env": "HLB_TEST_KEY",
+                        "models": [{
+                            "id": "RecursiveSI/flint",
+                            "context_window": 262144,
+                            "max_output_tokens": 262144,
+                            "capabilities": {
+                                "image_input": false,
+                                "reasoning": true
+                            }
+                        }]
+                    }]
+                },
+                "network_policy": "allow",
+                "max_iterations": 0
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let cfg = load_config_from_file(&cfg_path, &store).unwrap();
+        let route = resolve_model_route(&cfg).unwrap();
+        assert_eq!(route.model, "RecursiveSI/flint");
+        assert_eq!(route.context_window, 262_144);
+        assert_eq!(route.max_output_tokens, Some(262_144));
+        assert!(!route.capabilities.image_input);
+        assert!(route.capabilities.reasoning);
+    }
 }
