@@ -2,7 +2,7 @@
 
 本地优先的个人 AI 助理，包含 macOS、iOS、Android、Windows、Web 与终端客户端。
 
-[English](README.md) · [公开源码](https://github.com/stuartofmine/Nola) · [下载](https://github.com/stuartofmine/Nola/releases) · [文档](docs/README.md)
+[English](README.md) · [公开源码](https://github.com/stuartofmine/Nola) · [下载](https://github.com/stuartofmine/Nola/releases) · [Chrome 扩展](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic) · [文档](docs/README.md)
 
 ## 功能
 
@@ -23,7 +23,7 @@ CLI 可以通过带认证的本地 HTTP 服务，为 Web 和远程客户端提�
 
 ## 下载
 
-从 [GitHub 发行页](https://github.com/stuartofmine/Nola/releases) 选择安装包或压缩包。发行页列出了可下载的平台、签名状态和校验值。
+从 [GitHub 发行页](https://github.com/stuartofmine/Nola/releases) 选择安装包或压缩包。发行页列出了可下载的平台、签名状态和校验值。如需让 Nola 直接查看并操作当前 Chrome 标签页，可从 Chrome 应用商店一键安装官方扩展 [Nola Native Browser Bridge](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic)。
 
 使用 Linux CLI 和 Web 客户端时，请完整解压，在解压后的目录中运行以下命令。
 

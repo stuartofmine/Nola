@@ -300,10 +300,10 @@
             left: 0;
             right: 0;
             bottom: 0;
-            height: calc(72px + env(safe-area-inset-bottom, 0px));
+            height: calc(44px + env(safe-area-inset-bottom, 0px));
             z-index: 25;
             pointer-events: none;
-            background: linear-gradient(0deg, var(--canvas) 0%, color-mix(in srgb, var(--canvas) 78%, transparent) 60%, transparent 100%);
+            background: linear-gradient(0deg, color-mix(in srgb, var(--canvas) 48%, transparent) 0%, transparent 100%);
         }
         .with-mobile-navigation .management-shell { flex: 1; min-height: 0; }
         .mobile-primary-navigation {
@@ -317,11 +317,32 @@
             gap: 4px;
             padding: 5px;
             border-radius: 999px;
-            background: color-mix(in srgb, var(--surface) 92%, transparent);
-            backdrop-filter: blur(28px) saturate(180%);
-            -webkit-backdrop-filter: blur(28px) saturate(180%);
-            border: 1px solid var(--glass-rim);
-            box-shadow: var(--shadow-float);
+            background: linear-gradient(
+                180deg,
+                color-mix(in srgb, var(--surface) 72%, transparent) 0%,
+                color-mix(in srgb, var(--surface) 54%, transparent) 100%
+            );
+            backdrop-filter: blur(26px) saturate(190%);
+            -webkit-backdrop-filter: blur(26px) saturate(190%);
+            border: 1px solid color-mix(in srgb, var(--glass-rim) 85%, rgba(255, 255, 255, 0.45));
+            box-shadow:
+                inset 0 1px 0 rgba(255, 255, 255, 0.72),
+                inset 0 -0.5px 0 rgba(0, 0, 0, 0.06),
+                0 12px 32px rgba(0, 0, 0, 0.11),
+                0 2px 8px rgba(0, 0, 0, 0.05);
+        }
+        :global(:root[data-appearance='dark']) .mobile-primary-navigation {
+            background: linear-gradient(
+                180deg,
+                rgba(38, 38, 44, 0.62) 0%,
+                rgba(22, 22, 26, 0.56) 100%
+            );
+            border-color: rgba(255, 255, 255, 0.16);
+            box-shadow:
+                inset 0 1px 0 rgba(255, 255, 255, 0.22),
+                inset 0 -0.5px 0 rgba(255, 255, 255, 0.05),
+                0 14px 36px rgba(0, 0, 0, 0.46),
+                0 2px 10px rgba(0, 0, 0, 0.28);
         }
         .mobile-primary-navigation a {
             min-width: 0;
@@ -339,7 +360,7 @@
             border: 1px solid transparent;
             border-radius: 999px;
             -webkit-tap-highlight-color: transparent;
-            transition: transform 140ms var(--motion-spring), background-color 160ms ease;
+            transition: transform 140ms var(--motion-spring), background-color 160ms ease, box-shadow 160ms ease;
         }
         .mobile-primary-navigation a:active {
             transform: scale(0.93);
@@ -347,8 +368,14 @@
         .mobile-primary-navigation a[aria-current] {
             color: var(--content);
             font-weight: 600;
-            background: var(--accent-subtle);
-            border-color: var(--hairline);
+            background: rgba(255, 255, 255, 0.78);
+            border-color: rgba(255, 255, 255, 0.9);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+        }
+        :global(:root[data-appearance='dark']) .mobile-primary-navigation a[aria-current] {
+            background: rgba(255, 255, 255, 0.14);
+            border-color: rgba(255, 255, 255, 0.18);
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
         }
     }
 

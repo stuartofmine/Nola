@@ -879,8 +879,15 @@ private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
     private func legacyGlassBody(_ content: Content) -> some View {
         let rimGradient = LinearGradient(
             colors: colorScheme == .dark
-                ? [Color.white.opacity(0.11), Color.white.opacity(0.11)]
-                : [Color.white.opacity(0.88), Color.black.opacity(0.08)],
+                ? [Color.white.opacity(0.24), Color.white.opacity(0.06)]
+                : [Color.white.opacity(0.92), Color.black.opacity(0.08)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        let sheenGradient = LinearGradient(
+            colors: colorScheme == .dark
+                ? [Color.white.opacity(strong ? 0.12 : 0.08), Color.white.opacity(0.01)]
+                : [Color.white.opacity(strong ? 0.50 : 0.34), Color.white.opacity(strong ? 0.22 : 0.12)],
             startPoint: .top,
             endPoint: .bottom
         )
@@ -888,11 +895,7 @@ private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-                    shape.fill(
-                        colorScheme == .dark
-                            ? Color(white: 0.14).opacity(strong ? 0.44 : 0.30)
-                            : Color.white.opacity(strong ? 0.56 : 0.40)
-                    )
+                    shape.fill(sheenGradient)
                 }
             }
             .overlay {
@@ -905,10 +908,10 @@ private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
                 .allowsHitTesting(false)
             }
             .shadow(
-                color: showShadow ? DesignTokens.floatingShadowColor(for: colorScheme) : .clear,
-                radius: showShadow ? (colorScheme == .dark ? 18 : 14) : 0,
+                color: showShadow ? Color.black.opacity(colorScheme == .dark ? 0.44 : 0.11) : .clear,
+                radius: showShadow ? (colorScheme == .dark ? 22 : 16) : 0,
                 x: 0,
-                y: showShadow ? (colorScheme == .dark ? 8 : 6) : 0
+                y: showShadow ? (colorScheme == .dark ? 10 : 7) : 0
             )
     }
 }

@@ -5960,6 +5960,62 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
         }
+        (Method::Get, "/api/memory/core-profile") => {
+            let built = nola_modules::memory::build_core_profile_block(&store, None, false, 400);
+            let (profile_text, items) = match built {
+                Some((text, recs)) => (text, recs),
+                None => (String::new(), Vec::new()),
+            };
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "profileText": profile_text,
+                    "count": items.len(),
+                    "items": items
+                }),
+                crypto_tok,
+            );
+        }
+        (Method::Post, "/api/memory/consolidate") => {
+            match nola_modules::memory::MemoryWorker::run_sleep_consolidation(&store) {
+                Ok(report) => {
+                    let _ = respond_api_json(
+                        req,
+                        200,
+                        &json!({
+                            "ok": true,
+                            "backfilledEmbeddings": report.backfilled_embeddings,
+                            "mergedDuplicates": report.merged_duplicates,
+                            "promotedCoreProfile": report.promoted_core_profile
+                        }),
+                        crypto_tok,
+                    );
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 500, &json!({"error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Get, p) if p.starts_with("/api/memory/") && p.ends_with("/history") => {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/memory/")
+                    .trim_end_matches("/history"),
+            );
+            let history = nola_modules::memory::get_memory_history_chain(&store, &id);
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "id": id,
+                    "count": history.len(),
+                    "history": history
+                }),
+                crypto_tok,
+            );
+        }
         (Method::Get, "/api/memory") => {
             let q = parse_query_str(query, "q").unwrap_or_default();
             let raw_items = store.search_memory(&q, None, 2000).unwrap_or_default();

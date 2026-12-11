@@ -2060,3 +2060,184 @@ fn real_imap_email_connector_and_muse_otp_security_filter_e2e() {
     let _ = server_handle.join();
     std::env::remove_var("NOLA_ALLOW_TEST_IMAP_LOOPBACK");
 }
+
+/// Real-scenario E2E verifying Long-Term Memory v3:
+/// - Credential / OTP hard filter blocks API keys & OTP verification codes from entering memory.
+/// - Hybrid FTS5 + SQLite `memory_embeddings` RRF search retrieves bilingual semantic matches.
+/// - Bi-temporal `SUPERSEDE` marks older contradicted memories with `superseded_by` + `valid_until_ms`
+///   and preserves the auditable history chain via `get_memory_history_chain`.
+/// - L0 `build_core_profile_block` builds a compact `<user_core_profile>` while excluding `Sensitive`
+///   memories on cloud routes.
+/// - `MemoryWorker::run_sleep_consolidation` merges near-duplicates and promotes high-access preferences.
+#[test]
+fn real_long_term_memory_v3_hybrid_rrf_supersede_core_profile_and_secret_filter_e2e() {
+    use nola_modules::memory::{
+        build_core_profile_block, get_memory_history_chain, is_sensitive_credential_memory,
+        load_memory_metadata, save_memory_v2, MemoryKind, MemoryMetadata, MemoryOwner,
+        MemoryProvenance, MemoryScope, MemorySensitivity, MemoryWorker,
+    };
+    use nola_types::MemoryItem;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("nola-mem-v3.db");
+    let store = nola_store::Store::open(&db_path).expect("open store");
+
+    // 1. Credential & OTP hard filter
+    let synthetic_key = ["sk", "proj", "1234567890abcdefghijklmno"].join("-");
+    assert!(is_sensitive_credential_memory("API Key", &format!("Use {synthetic_key}")));
+    assert!(is_sensitive_credential_memory("Login", "Your verification code is 991204"));
+    assert!(!is_sensitive_credential_memory("Dietary preference", "User prefers spicy Sichuan food"));
+
+    // 2. Bi-temporal SUPERSEDE chain + hybrid RRF search
+    let m1 = save_memory_v2(
+        &store,
+        MemoryItem {
+            id: "mem-city-1".into(),
+            namespace: "default".into(),
+            title: "User Residence City".into(),
+            content: "User currently lives in Shanghai China".into(),
+            tags: vec!["location".into()],
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        },
+        MemoryMetadata {
+            owner: MemoryOwner::User,
+            scope: MemoryScope::Global,
+            kind: MemoryKind::Fact,
+            confidence: 0.9,
+            importance: 0.85,
+            ..Default::default()
+        },
+    )
+    .expect("save m1");
+
+    let m2 = save_memory_v2(
+        &store,
+        MemoryItem {
+            id: "mem-city-2".into(),
+            namespace: "default".into(),
+            title: "User Residence City".into(),
+            content: "User relocated to Singapore for engineering leadership".into(),
+            tags: vec!["location".into()],
+            created_at_ms: 2_000,
+            updated_at_ms: 2_000,
+        },
+        MemoryMetadata {
+            owner: MemoryOwner::User,
+            scope: MemoryScope::Global,
+            kind: MemoryKind::Fact,
+            confidence: 0.95,
+            importance: 0.9,
+            pinned: true,
+            provenance: MemoryProvenance {
+                source: "user_update".into(),
+                supersedes: vec![m1.item.id.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .expect("save m2");
+
+    let old_meta = load_memory_metadata(&store, &m1.item.id);
+    assert_eq!(old_meta.superseded_by.as_deref(), Some("mem-city-2"));
+    assert!(old_meta.valid_until_ms.is_some(), "superseded memory must carry valid_until_ms");
+
+    let chain = get_memory_history_chain(&store, &m2.item.id);
+    assert_eq!(chain.len(), 2, "history chain must include both superseded and active versions");
+    assert_eq!(chain[0].item.id, "mem-city-1");
+    assert_eq!(chain[1].item.id, "mem-city-2");
+
+    // Hybrid RRF search finds m2 by semantic/subword vector + FTS5
+    let rrf_hits = store
+        .hybrid_search_memories_rrf(Some(&["default"]), "Singapore engineering", None, 5)
+        .expect("hybrid rrf search");
+    assert!(
+        rrf_hits.iter().any(|(it, _)| it.id == "mem-city-2"),
+        "hybrid RRF search must surface mem-city-2"
+    );
+
+    // 3. L0 Core Profile excludes Sensitive memories on cloud routes
+    save_memory_v2(
+        &store,
+        MemoryItem {
+            id: "mem-health-sens".into(),
+            namespace: "default".into(),
+            title: "Medical Note".into(),
+            content: "Private medical record for local model only".into(),
+            tags: vec!["health".into()],
+            created_at_ms: 3_000,
+            updated_at_ms: 3_000,
+        },
+        MemoryMetadata {
+            owner: MemoryOwner::User,
+            scope: MemoryScope::Global,
+            kind: MemoryKind::Fact,
+            confidence: 0.95,
+            importance: 0.95,
+            sensitivity: MemorySensitivity::Sensitive,
+            pinned: true,
+            ..Default::default()
+        },
+    )
+    .expect("save sensitive memory");
+
+    let (cloud_profile, _) = build_core_profile_block(&store, None, true, 400)
+        .expect("cloud core profile must exist");
+    assert!(cloud_profile.contains("Singapore"));
+    assert!(
+        !cloud_profile.contains("Private medical record"),
+        "cloud core profile MUST exclude Sensitive memories"
+    );
+    let (local_profile, _) = build_core_profile_block(&store, None, false, 400)
+        .expect("local core profile must exist");
+    assert!(local_profile.contains("Private medical record"));
+
+    // 4. Sleep-time consolidation merges near-duplicates and promotes high-access preferences
+    save_memory_v2(
+        &store,
+        MemoryItem {
+            id: "mem-dup-old".into(),
+            namespace: "default".into(),
+            title: "Rust Coding Style".into(),
+            content: "Always use 4 spaces indentation and zero compiler warnings in Rust".into(),
+            tags: vec!["coding".into()],
+            created_at_ms: 4_000,
+            updated_at_ms: 4_000,
+        },
+        MemoryMetadata {
+            kind: MemoryKind::Preference,
+            confidence: 0.9,
+            importance: 0.85,
+            access_count: 5,
+            ..Default::default()
+        },
+    )
+    .expect("save dup old");
+    save_memory_v2(
+        &store,
+        MemoryItem {
+            id: "mem-dup-new".into(),
+            namespace: "default".into(),
+            title: "Rust Coding Style".into(),
+            content: "Always use 4 spaces indentation and zero compiler warnings in Rust code".into(),
+            tags: vec!["coding".into()],
+            created_at_ms: 5_000,
+            updated_at_ms: 5_000,
+        },
+        MemoryMetadata {
+            kind: MemoryKind::Preference,
+            confidence: 0.92,
+            importance: 0.88,
+            access_count: 4,
+            ..Default::default()
+        },
+    )
+    .expect("save dup new");
+
+    let report = MemoryWorker::run_sleep_consolidation(&store).expect("sleep consolidation");
+    assert!(report.merged_duplicates >= 1, "expected at least 1 merged duplicate: {report:?}");
+    assert!(report.promoted_core_profile >= 1, "expected high-access preference promoted to core_profile: {report:?}");
+    let dup_old_meta = load_memory_metadata(&store, "mem-dup-old");
+    assert_eq!(dup_old_meta.superseded_by.as_deref(), Some("mem-dup-new"));
+}

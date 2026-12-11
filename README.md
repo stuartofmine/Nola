@@ -2,7 +2,7 @@
 
 A local-first personal AI assistant for macOS, iOS, Android, Windows, the Web and the terminal.
 
-[中文](README.zh-CN.md) · [Source](https://github.com/stuartofmine/Nola) · [Downloads](https://github.com/stuartofmine/Nola/releases) · [Documentation](docs/README.md)
+[中文](README.zh-CN.md) · [Source](https://github.com/stuartofmine/Nola) · [Downloads](https://github.com/stuartofmine/Nola/releases) · [Chrome Extension](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic) · [Documentation](docs/README.md)
 
 ## What it does
 
@@ -23,7 +23,7 @@ The CLI can expose its local Host through an authenticated HTTP service for the 
 
 ## Downloads
 
-Choose an installer or archive from the [GitHub Releases](https://github.com/stuartofmine/Nola/releases). The release page lists the available platforms, signing status and checksums.
+Choose an installer or archive from the [GitHub Releases](https://github.com/stuartofmine/Nola/releases). The release page lists the available platforms, signing status and checksums. To let Nola operate your active Chrome tabs directly, install the official [Nola Native Browser Bridge](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic) extension from the Chrome Web Store.
 
 For the Linux CLI and Web client, extract the complete archive and run the following commands from its directory.
 
