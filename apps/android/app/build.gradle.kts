@@ -107,8 +107,8 @@ android {
         applicationId = "com.nola"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.0.5"
+        versionCode = 10
+        versionName = "0.0.6"
         val updateDistribution = providers.gradleProperty("nolaDistribution").getOrElse("direct")
         require(updateDistribution in listOf("direct", "store")) { "nolaDistribution must be direct or store" }
         buildConfigField("boolean", "STORE_MANAGED_UPDATES", (updateDistribution == "store").toString())

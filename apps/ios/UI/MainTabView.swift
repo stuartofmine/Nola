@@ -372,14 +372,27 @@ private struct MainTabBottomBar: View {
                     .background {
                         if isSelected {
                             let pillFill = colorScheme == .dark
-                                ? Color(red: 42 / 255, green: 42 / 255, blue: 45 / 255)
-                                : Color.black.opacity(0.07)
+                                ? Color.white.opacity(0.14)
+                                : Color.white.opacity(0.76)
+                            let pillRim = LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
+                                    : [Color.white.opacity(0.95), Color.black.opacity(0.06)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                             Capsule(style: .continuous)
                                 .fill(pillFill)
                                 .overlay {
                                     Capsule(style: .continuous)
-                                        .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
+                                        .strokeBorder(pillRim, lineWidth: 0.75)
                                 }
+                                .shadow(
+                                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.07),
+                                    radius: 4,
+                                    x: 0,
+                                    y: 1.5
+                                )
                                 .matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
                         }
                     }
@@ -393,14 +406,22 @@ private struct MainTabBottomBar: View {
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
         .padding(5)
-        .frame(height: 56)
-        .glassSurface(in: Capsule(style: .continuous), strong: true)
+        .frame(height: 58)
+        .glassSurface(in: Capsule(style: .continuous), strong: false)
         .padding(.horizontal, 16)
-        .padding(.top, 6)
+        .padding(.top, 4)
         .padding(.bottom, 6)
         .background(
-            DesignTokens.backgroundColor
-                .ignoresSafeArea(edges: .bottom)
+            LinearGradient(
+                colors: [
+                    DesignTokens.backgroundColor.opacity(0),
+                    DesignTokens.backgroundColor.opacity(colorScheme == .dark ? 0.42 : 0.36),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
         )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)

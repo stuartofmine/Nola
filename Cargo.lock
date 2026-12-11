@@ -1911,6 +1911,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -1922,6 +1923,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]

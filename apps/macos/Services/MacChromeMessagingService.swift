@@ -12,6 +12,7 @@ nonisolated struct MacChromeMessagingConfiguration: Equatable, Sendable {
     static let defaultLocalUserID = "mac-local-user"
     static let extensionID = "abebajkkopomanodfidanihmfklgibbo"
     static let chromeWebStoreExtensionID = "jehlokkgfkkahdepoanebeonapkdbbic"
+    static let chromeWebStoreURL = URL(string: "https://chromewebstore.google.com/detail/\(chromeWebStoreExtensionID)")!
     static let allowedExtensionIDs = [extensionID, chromeWebStoreExtensionID]
 
     let serverURL: URL
@@ -842,6 +843,24 @@ nonisolated final class MacChromeMessagingService: @unchecked Sendable {
                 configuration: configuration
             )
             return true
+        }
+    }
+
+    @discardableResult
+    func openChromeWebStore() -> Bool {
+        runOnMainThread {
+            let url = MacChromeMessagingConfiguration.chromeWebStoreURL
+            if let (_, applicationURL) = preferredChromiumBrowserApplication() {
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                NSWorkspace.shared.open(
+                    [url],
+                    withApplicationAt: applicationURL,
+                    configuration: configuration
+                )
+                return true
+            }
+            return NSWorkspace.shared.open(url)
         }
     }
 

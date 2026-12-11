@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -231,16 +232,42 @@ internal fun NolaBottomNavigation(
     val largeLabels = LocalDensity.current.fontScale > 1.3f
     val isDark = NolaColors.isDark
     val capsuleShape = RoundedCornerShape(999.dp)
-    val capsuleFill = if (isDark) Color(0xE018181A) else Color(0xE6FFFFFF)
-    val capsuleBorder = NolaColors.glassBorder
-    val activePillColor = if (isDark) Color(0xFF2A2A2D) else Color(0xFFE8E8ED)
+    val glassFillBrush = Brush.verticalGradient(
+        colors = if (isDark) {
+            listOf(Color(0xBA28282E), Color(0xA616161B))
+        } else {
+            listOf(Color(0xC7FFFFFF), Color(0xA8F5F6FA))
+        }
+    )
+    val glassRimBrush = Brush.verticalGradient(
+        colors = if (isDark) {
+            listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+        } else {
+            listOf(Color.White.copy(alpha = 0.94f), Color.Black.copy(alpha = 0.08f))
+        }
+    )
+    val activePillColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.84f)
+    val activePillBorder = Brush.verticalGradient(
+        colors = if (isDark) {
+            listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
+        } else {
+            listOf(Color.White.copy(alpha = 0.96f), Color.Black.copy(alpha = 0.06f))
+        }
+    )
+    val bottomFeatherBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.Transparent,
+            MaterialTheme.colorScheme.background.copy(alpha = if (isDark) 0.44f else 0.36f),
+        )
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(bottomFeatherBrush)
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
-            .padding(top = 6.dp, bottom = 8.dp),
+            .padding(top = 4.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (largeLabels) {
@@ -260,16 +287,16 @@ internal fun NolaBottomNavigation(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(58.dp)
                 .shadow(
-                    elevation = if (isDark) 12.dp else 8.dp,
+                    elevation = if (isDark) 16.dp else 12.dp,
                     shape = capsuleShape,
                     clip = false,
-                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.10f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.10f),
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.12f),
                 )
-                .background(capsuleFill, capsuleShape)
-                .border(1.dp, capsuleBorder, capsuleShape)
+                .background(glassFillBrush, capsuleShape)
+                .border(1.dp, glassRimBrush, capsuleShape)
                 .clip(capsuleShape)
                 .padding(5.dp)
                 .testTag("navigation.bottom"),
@@ -301,6 +328,10 @@ internal fun NolaBottomNavigation(
                         )
                         .clip(tabShape)
                         .background(containerColor, tabShape)
+                        .then(
+                            if (selected) Modifier.border(0.75.dp, activePillBorder, tabShape)
+                            else Modifier
+                        )
                         .selectable(
                             selected = selected,
                             interactionSource = interactionSource,

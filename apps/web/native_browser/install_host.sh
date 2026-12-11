@@ -182,7 +182,8 @@ done
 CRX_PATH="$SCRIPT_DIR/extension.crx"
 echo "Wrote host config: $HOME/.nola/native_browser_host.json"
 echo "Wrote host launcher: $LAUNCHER_PATH"
-echo "Configured Chrome extension ID: $EXTENSION_ID"
+echo "Configured Chrome extension ID: $EXTENSION_ID (and Chrome Web Store ID: jehlokkgfkkahdepoanebeonapkdbbic)"
+echo "Install from Chrome Web Store: https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic"
 if [[ -f "$CRX_PATH" ]]; then
   echo "Packaged extension CRX: $CRX_PATH"
   echo "If Chrome rejects the local CRX with CRX_REQUIRED_PROOF_MISSING, load this unpacked directory instead:"

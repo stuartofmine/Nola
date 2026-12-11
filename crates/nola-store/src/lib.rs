@@ -8,10 +8,11 @@ pub mod service_lock;
 pub mod vault;
 
 pub use db::{
-    bilingual_jaccard, extract_bilingual_terms, CodeEdgeRow, CodeFileRow, CodeIndexStats,
-    CodeSymbolRow, DocChunkHit, DocChunkRecord, EventPage, HistoryBoundary, Store, StoreError,
-    StoreTx, StoredEvent, SyncChangeRecord, CONVERSATIONS_PROJECTION_SCOPE,
-    DEFAULT_MAX_EVENTS_PER_SCOPE, NOLA_SQLITE_APPLICATION_ID, NOLA_SQLITE_USER_VERSION,
+    bilingual_jaccard, compute_local_semantic_embedding, extract_bilingual_terms, CodeEdgeRow,
+    CodeFileRow, CodeIndexStats, CodeSymbolRow, DocChunkHit, DocChunkRecord, EventPage,
+    HistoryBoundary, Store, StoreError, StoreTx, StoredEvent, SyncChangeRecord,
+    CONVERSATIONS_PROJECTION_SCOPE, DEFAULT_MAX_EVENTS_PER_SCOPE, NOLA_SQLITE_APPLICATION_ID,
+    NOLA_SQLITE_USER_VERSION,
 };
 pub use service_lock::{
     database_identity_hash, default_socket_path, discovery_path, read_discovery, ServiceDiscovery,

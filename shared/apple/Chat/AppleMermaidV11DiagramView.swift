@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // File Overview:
 // - Purpose: Shared macOS & iOS offline Mermaid v11 Neo tech-theme renderer with automatic
-//   classDef/style stripping, exact viewBox fit-to-width sizing, instant JS zoom (no reload),
-//   copy, and fullscreen viewer (fullScreenCover on iOS, resizable sheet on macOS).
+//   classDef/style stripping, crisp HTML-label layout, GPU-accelerated pan/zoom canvas
+//   (drag-to-pan, cursor-anchored pinch / Cmd+scroll zoom, Fit & 1:1 controls, double-click toggle),
+//   zero layout-recursion height stability, copy, and fullscreen viewer.
 
 import SwiftUI
 import WebKit
@@ -46,69 +47,270 @@ enum AppleMermaidV11Support {
         let bg = dark ? "#0b0f17" : "#fafcff"
         let dot = dark ? "rgba(148,163,184,0.14)" : "rgba(15,23,42,0.08)"
         let fg = dark ? "#f1f5f9" : "#0f172a"
-        let nodeShadow = dark
-            ? "drop-shadow(0 4px 12px rgba(2,6,23,0.55)) drop-shadow(0 0 1px rgba(56,189,248,0.28))"
-            : "drop-shadow(0 3px 10px rgba(15,23,42,0.08))"
+        let labelBg = dark ? "rgba(13,17,26,0.92)" : "rgba(255,255,255,0.94)"
 
         let themeVars = dark
-            ? ##"{"darkMode":true,"background":"transparent","fontFamily":"-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif","fontSize":"13.5px","primaryColor":"#151c2c","primaryTextColor":"#f1f5f9","primaryBorderColor":"#38bdf8","secondaryColor":"#131926","secondaryTextColor":"#e2e8f0","secondaryBorderColor":"#6366f1","tertiaryColor":"#111622","tertiaryTextColor":"#cbd5e1","tertiaryBorderColor":"#334155","lineColor":"#38bdf8","textColor":"#e2e8f0","mainBkg":"#151c2c","nodeBorder":"#38bdf8","clusterBkg":"#0f1420","clusterBorder":"#334155","edgeLabelBackground":"#0d111a","actorBkg":"#151c2c","actorBorder":"#38bdf8","actorTextColor":"#f1f5f9","signalColor":"#7dd3fc","signalTextColor":"#e2e8f0"}"##
-            : ##"{"darkMode":false,"background":"transparent","fontFamily":"-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif","fontSize":"13.5px","primaryColor":"#f0f7ff","primaryTextColor":"#0f172a","primaryBorderColor":"#0284c7","secondaryColor":"#f5f3ff","secondaryTextColor":"#1e1b4b","secondaryBorderColor":"#6366f1","tertiaryColor":"#f8fafc","tertiaryTextColor":"#334155","tertiaryBorderColor":"#cbd5e1","lineColor":"#0284c7","textColor":"#0f172a","mainBkg":"#f0f7ff","nodeBorder":"#0284c7","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","edgeLabelBackground":"#ffffff","actorBkg":"#f0f7ff","actorBorder":"#0284c7","actorTextColor":"#0f172a","signalColor":"#0369a1","signalTextColor":"#0f172a"}"##
+            ? ##"{"darkMode":true,"background":"transparent","fontFamily":"-apple-system,BlinkMacSystemFont,'PingFang SC','SF Pro Text',sans-serif","fontSize":"13.5px","primaryColor":"#151c2c","primaryTextColor":"#f1f5f9","primaryBorderColor":"#38bdf8","secondaryColor":"#131926","secondaryTextColor":"#e2e8f0","secondaryBorderColor":"#6366f1","tertiaryColor":"#111622","tertiaryTextColor":"#cbd5e1","tertiaryBorderColor":"#334155","lineColor":"#38bdf8","textColor":"#e2e8f0","mainBkg":"#151c2c","nodeBorder":"#38bdf8","clusterBkg":"#0f1420","clusterBorder":"#334155","edgeLabelBackground":"#0d111a","actorBkg":"#151c2c","actorBorder":"#38bdf8","actorTextColor":"#f1f5f9","signalColor":"#7dd3fc","signalTextColor":"#e2e8f0"}"##
+            : ##"{"darkMode":false,"background":"transparent","fontFamily":"-apple-system,BlinkMacSystemFont,'PingFang SC','SF Pro Text',sans-serif","fontSize":"13.5px","primaryColor":"#f0f7ff","primaryTextColor":"#0f172a","primaryBorderColor":"#0284c7","secondaryColor":"#f5f3ff","secondaryTextColor":"#1e1b4b","secondaryBorderColor":"#6366f1","tertiaryColor":"#f8fafc","tertiaryTextColor":"#334155","tertiaryBorderColor":"#cbd5e1","lineColor":"#0284c7","textColor":"#0f172a","mainBkg":"#f0f7ff","nodeBorder":"#0284c7","clusterBkg":"#f8fafc","clusterBorder":"#cbd5e1","edgeLabelBackground":"#ffffff","actorBkg":"#f0f7ff","actorBorder":"#0284c7","actorTextColor":"#0f172a","signalColor":"#0369a1","signalTextColor":"#0f172a"}"##
 
-        let viewportMeta = interactiveViewport
-            ? "width=device-width, initial-scale=1.0, minimum-scale=0.4, maximum-scale=4.0, user-scalable=yes"
-            : "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+        let isModalJS = interactiveViewport ? "true" : "false"
 
         return """
         <!doctype html><html><head><meta charset="utf-8">
-        <meta name="viewport" content="\(viewportMeta)">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
-        html,body{margin:0;padding:0;width:100%;min-height:100%;background-color:\(bg);background-image:radial-gradient(\(dot) 1px,transparent 1px);background-size:18px 18px;color:\(fg);font:13.5px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:auto;overflow-y:\(interactiveViewport ? "auto" : "auto");-webkit-overflow-scrolling:touch}
-        #stage{padding:16px;box-sizing:border-box;min-width:100%;display:flex;justify-content:center;align-items:flex-start}
+        *{box-sizing:border-box}
+        html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background-color:\(bg);background-image:radial-gradient(\(dot) 1px,transparent 1px);background-size:18px 18px;color:\(fg);font:13.5px -apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}
+        #viewport{position:fixed;inset:0;overflow:hidden;cursor:grab;touch-action:none}
+        #viewport.dragging{cursor:grabbing}
+        #canvas{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
         #diagram{display:inline-block;line-height:0}
         #diagram svg{display:block;max-width:none!important;overflow:visible}
-        .node rect,.node polygon,.node path{rx:10px;ry:10px;stroke-width:1.45px;filter:\(nodeShadow)}
+        .node rect,.node polygon{rx:10px;ry:10px;stroke-width:1.45px}
         .cluster rect{rx:14px;ry:14px;stroke-width:1.15px;stroke-dasharray:5 4}
         .edgePath path.path,.flowchart-link{stroke-width:1.65px;stroke-linecap:round}
-        .edgeLabel{font-size:12px;font-weight:500}
+        .nodeLabel,.label,.cluster-label{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro Text",system-ui,sans-serif;line-height:1.35;color:\(fg)}
+        .edgeLabel{font-size:12px;font-weight:500;line-height:1.25}
+        .edgeLabel rect,.edgeLabel .labelBkg{background:\(labelBg)!important;fill:\(labelBg)!important;rx:4px;ry:4px}
+        foreignObject{overflow:visible}
         a{pointer-events:none}
         </style>
         <script src="mermaid.min.js"></script>
-        </head><body><div id="stage"><div id="diagram"></div></div><script>
+        </head><body>
+        <div id="viewport"><div id="canvas"><div id="diagram"></div></div></div>
+        <script>
         const source = \(literal);
-        let intrinsicW = 0, intrinsicH = 0, currentZoom = 1.0;
+        const isModal = \(isModalJS);
+        const viewport = document.getElementById('viewport');
+        const canvas = document.getElementById('canvas');
+        const diagram = document.getElementById('diagram');
 
-        function post(status, w, h) {
+        let intrinsicW = 0, intrinsicH = 0;
+        let scale = 1.0, fitScale = 1.0, tx = 0, ty = 0;
+        let hasReportedReady = false;
+        let userInteracted = false;
+        let zoomPostScheduled = false;
+
+        function postMessage(payload) {
           try {
-            window.webkit.messageHandlers.nolaMermaid.postMessage({
-              status,
-              width: Math.ceil(w || 0),
-              height: Math.ceil(h || 0)
-            });
+            window.webkit.messageHandlers.nolaMermaid.postMessage(payload);
           } catch {}
         }
 
-        function applyLayout(zoom) {
-          currentZoom = Math.max(0.5, Math.min(3.0, Number(zoom) || 1.0));
-          const svg = document.querySelector('#diagram svg');
-          if (!svg || intrinsicW <= 0 || intrinsicH <= 0) return;
-          const viewportW = Math.max(240, (window.innerWidth || document.documentElement.clientWidth || 340) - 32);
-          // At zoom 1.0, fit cleanly inside the viewport width without ever upscaling tiny graphs excessively
-          const baseScale = Math.min(1.0, viewportW / intrinsicW);
-          const w = Math.max(120, Math.round(intrinsicW * baseScale * currentZoom));
-          const h = Math.max(100, Math.round(intrinsicH * baseScale * currentZoom));
-          svg.setAttribute('width', String(w));
-          svg.setAttribute('height', String(h));
-          svg.style.width = w + 'px';
-          svg.style.height = h + 'px';
-          svg.style.maxWidth = 'none';
-          const stage = document.getElementById('stage');
-          stage.style.justifyContent = w <= viewportW ? 'center' : 'flex-start';
-          post('ready', w + 32, h + 32);
+        function scheduleZoomSync() {
+          if (zoomPostScheduled) return;
+          zoomPostScheduled = true;
+          requestAnimationFrame(() => {
+            zoomPostScheduled = false;
+            postMessage({
+              status: 'zoom',
+              scale: Math.round(scale * 100),
+              fitScale: Math.round(fitScale * 100),
+              width: Math.ceil(intrinsicW),
+              height: Math.ceil(intrinsicH)
+            });
+          });
         }
 
-        window.__setZoom = function(z) { applyLayout(z); };
-        window.addEventListener('resize', () => applyLayout(currentZoom));
+        function minScale() {
+          return Math.max(0.15, Math.min(0.4, fitScale * 0.5));
+        }
+
+        function maxScale() {
+          return 4.0;
+        }
+
+        function clampTranslation() {
+          const vpW = viewport.clientWidth || window.innerWidth || 600;
+          const vpH = viewport.clientHeight || window.innerHeight || 360;
+          const scaledW = intrinsicW * scale;
+          const scaledH = intrinsicH * scale;
+          const margin = Math.min(80, Math.max(36, Math.min(vpW, vpH) * 0.2));
+
+          if (scaledW <= vpW - 24) {
+            tx = (vpW - scaledW) / 2;
+          } else {
+            tx = Math.min(vpW - margin, Math.max(margin - scaledW, tx));
+          }
+          if (scaledH <= vpH - 24) {
+            ty = (vpH - scaledH) / 2;
+          } else {
+            ty = Math.min(vpH - margin, Math.max(margin - scaledH, ty));
+          }
+        }
+
+        function applyTransform(syncZoom = true) {
+          if (intrinsicW <= 0 || intrinsicH <= 0) return;
+          clampTranslation();
+          canvas.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
+          if (syncZoom) scheduleZoomSync();
+        }
+
+        function computeFitScale(vpW, vpH) {
+          const pad = isModal ? 40 : 28;
+          const availW = Math.max(120, vpW - pad * 2);
+          const availH = Math.max(120, vpH - pad * 2);
+          return Math.min(1.0, availW / intrinsicW, availH / intrinsicH);
+        }
+
+        function fitToViewport(resetInteraction = true) {
+          if (intrinsicW <= 0 || intrinsicH <= 0) return;
+          const vpW = viewport.clientWidth || window.innerWidth || 600;
+          const vpH = viewport.clientHeight || window.innerHeight || 360;
+          fitScale = computeFitScale(vpW, vpH);
+          scale = fitScale;
+          tx = (vpW - intrinsicW * scale) / 2;
+          ty = (vpH - intrinsicH * scale) / 2;
+          if (resetInteraction) userInteracted = false;
+          applyTransform(true);
+        }
+
+        function zoomAt(nextScale, cx, cy) {
+          if (intrinsicW <= 0 || intrinsicH <= 0) return;
+          const clamped = Math.max(minScale(), Math.min(maxScale(), nextScale));
+          if (Math.abs(clamped - scale) < 0.0005) return;
+          const ratio = clamped / scale;
+          tx = cx - (cx - tx) * ratio;
+          ty = cy - (cy - ty) * ratio;
+          scale = clamped;
+          userInteracted = true;
+          applyTransform(true);
+        }
+
+        function setActualSize() {
+          if (intrinsicW <= 0 || intrinsicH <= 0) return;
+          const vpW = viewport.clientWidth || window.innerWidth || 600;
+          const vpH = viewport.clientHeight || window.innerHeight || 360;
+          const pad = isModal ? 32 : 20;
+          scale = 1.0;
+          tx = intrinsicW <= vpW - pad * 2 ? (vpW - intrinsicW) / 2 : pad;
+          ty = intrinsicH <= vpH - pad * 2 ? (vpH - intrinsicH) / 2 : pad;
+          userInteracted = true;
+          applyTransform(true);
+        }
+
+        window.__zoomStep = function(factor) {
+          const vpW = viewport.clientWidth || window.innerWidth || 600;
+          const vpH = viewport.clientHeight || window.innerHeight || 360;
+          zoomAt(scale * factor, vpW / 2, vpH / 2);
+        };
+
+        window.__zoomBy = function(factor, cx, cy) {
+          zoomAt(scale * factor, cx, cy);
+        };
+
+        window.__fit = function() {
+          fitToViewport(true);
+        };
+
+        window.__actualSize = function() {
+          setActualSize();
+        };
+
+        // Drag-to-pan (mouse & touch single-finger) + two-finger pinch on touch
+        const activePointers = new Map();
+        let dragStartX = 0, dragStartY = 0, dragOriginTx = 0, dragOriginTy = 0;
+        let isDragging = false;
+        let pinchStartDist = 0, pinchStartScale = 1.0, pinchCenterX = 0, pinchCenterY = 0;
+
+        viewport.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          viewport.setPointerCapture(e.pointerId);
+          activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (activePointers.size === 1) {
+            isDragging = true;
+            viewport.classList.add('dragging');
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            dragOriginTx = tx;
+            dragOriginTy = ty;
+          } else if (activePointers.size === 2) {
+            isDragging = false;
+            viewport.classList.remove('dragging');
+            const pts = Array.from(activePointers.values());
+            pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+            pinchStartScale = scale;
+            pinchCenterX = (pts[0].x + pts[1].x) / 2;
+            pinchCenterY = (pts[0].y + pts[1].y) / 2;
+          }
+        });
+
+        viewport.addEventListener('pointermove', (e) => {
+          if (!activePointers.has(e.pointerId)) return;
+          activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (activePointers.size === 2) {
+            const pts = Array.from(activePointers.values());
+            const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+            const cx = (pts[0].x + pts[1].x) / 2;
+            const cy = (pts[0].y + pts[1].y) / 2;
+            zoomAt(pinchStartScale * (dist / pinchStartDist), cx, cy);
+            return;
+          }
+          if (!isDragging) return;
+          const dx = e.clientX - dragStartX;
+          const dy = e.clientY - dragStartY;
+          if (Math.abs(dx) > 2 || Math.abs(dy) > 2) userInteracted = true;
+          tx = dragOriginTx + dx;
+          ty = dragOriginTy + dy;
+          applyTransform(false);
+        });
+
+        function endPointer(e) {
+          activePointers.delete(e.pointerId);
+          if (activePointers.size === 0) {
+            isDragging = false;
+            viewport.classList.remove('dragging');
+          } else if (activePointers.size === 1) {
+            const pt = Array.from(activePointers.values())[0];
+            isDragging = true;
+            dragStartX = pt.x;
+            dragStartY = pt.y;
+            dragOriginTx = tx;
+            dragOriginTy = ty;
+          }
+        }
+        viewport.addEventListener('pointerup', endPointer);
+        viewport.addEventListener('pointercancel', endPointer);
+
+        // Double-click toggles between Fit and 1:1 (or 1.5x if already >= 1:1) anchored at cursor
+        viewport.addEventListener('dblclick', (e) => {
+          e.preventDefault();
+          const nearFit = Math.abs(scale - fitScale) < 0.04;
+          if (nearFit) {
+            const target = fitScale < 0.85 ? 1.0 : Math.min(2.0, fitScale * 1.6);
+            zoomAt(target, e.clientX, e.clientY);
+          } else {
+            fitToViewport(true);
+          }
+        });
+
+        // Wheel handling: Ctrl/Cmd + Wheel zooms around cursor; in modal, regular wheel pans smoothly
+        viewport.addEventListener('wheel', (e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            const factor = Math.exp(-e.deltaY * 0.008);
+            zoomAt(scale * factor, e.clientX, e.clientY);
+          } else if (isModal) {
+            e.preventDefault();
+            tx -= e.deltaX;
+            ty -= e.deltaY;
+            userInteracted = true;
+            applyTransform(false);
+          }
+        }, { passive: false });
+
+        window.addEventListener('resize', () => {
+          if (intrinsicW <= 0 || intrinsicH <= 0) return;
+          const vpW = viewport.clientWidth || window.innerWidth || 600;
+          const vpH = viewport.clientHeight || window.innerHeight || 360;
+          fitScale = computeFitScale(vpW, vpH);
+          if (!userInteracted) {
+            fitToViewport(false);
+          } else {
+            applyTransform(true);
+          }
+        });
 
         try {
           mermaid.initialize({
@@ -118,83 +320,136 @@ enum AppleMermaidV11Support {
             theme: 'base',
             themeVariables: \(themeVars),
             suppressErrorRendering: true,
-            flowchart: { htmlLabels: false, curve: 'basis', nodeSpacing: 40, rankSpacing: 48, padding: 14, useMaxWidth: false },
+            flowchart: { htmlLabels: true, curve: 'basis', nodeSpacing: 44, rankSpacing: 52, padding: 14, useMaxWidth: false },
             sequence: { useMaxWidth: false, actorMargin: 44, boxMargin: 10, mirrorActors: false }
           });
           mermaid.render('nola-m11', source).then(result => {
-            const el = document.getElementById('diagram');
-            el.innerHTML = result.svg;
-            const svg = el.querySelector('svg');
+            diagram.innerHTML = result.svg;
+            const svg = diagram.querySelector('svg');
             if (svg) {
+              svg.removeAttribute('style');
               const vb = svg.viewBox && svg.viewBox.baseVal;
               if (vb && vb.width > 0 && vb.height > 0) {
                 intrinsicW = vb.width;
                 intrinsicH = vb.height;
               } else {
                 const r = svg.getBoundingClientRect();
-                intrinsicW = r.width || 480;
-                intrinsicH = r.height || 260;
-                svg.setAttribute('viewBox', '0 0 ' + intrinsicW + ' ' + intrinsicH);
+                intrinsicW = r.width || 640;
+                intrinsicH = r.height || 320;
+                svg.setAttribute('viewBox', `0 0 ${intrinsicW} ${intrinsicH}`);
               }
-              svg.removeAttribute('style');
+              svg.setAttribute('width', String(Math.ceil(intrinsicW)));
+              svg.setAttribute('height', String(Math.ceil(intrinsicH)));
+              svg.style.width = Math.ceil(intrinsicW) + 'px';
+              svg.style.height = Math.ceil(intrinsicH) + 'px';
             }
-            requestAnimationFrame(() => applyLayout(currentZoom));
-          }).catch(() => post('failed', 0, 0));
+            requestAnimationFrame(() => {
+              const vpW = viewport.clientWidth || window.innerWidth || 680;
+              if (!isModal && !hasReportedReady) {
+                hasReportedReady = true;
+                const widthFit = Math.min(1.0, Math.max(240, vpW - 56) / Math.max(1, intrinsicW));
+                const idealH = Math.min(540, Math.max(240, Math.ceil(intrinsicH * widthFit) + 48));
+                postMessage({
+                  status: 'ready',
+                  width: Math.ceil(intrinsicW),
+                  height: idealH
+                });
+              }
+              fitToViewport(true);
+            });
+          }).catch(() => postMessage({ status: 'failed', width: 0, height: 0 }));
         } catch {
-          post('failed', 0, 0);
+          postMessage({ status: 'failed', width: 0, height: 0 });
         }
         </script></body></html>
         """
     }
 }
 
+private enum MermaidViewportAction: Equatable {
+    case zoomIn
+    case zoomOut
+    case fit
+    case actualSize
+}
+
+private struct MermaidViewportCommand: Equatable {
+    let id = UUID()
+    let action: MermaidViewportAction
+}
+
 #if os(macOS)
-/// Non-scroll-stealing WKWebView for macOS when diagram fits at 100% zoom.
-private final class NonScrollingMermaidWKWebView: WKWebView {
-    var allowsScrollWheel = false
+/// WKWebView tailored for macOS Mermaid diagrams:
+/// - Supports native trackpad pinch-to-zoom (`magnify(with:)`) anchored at cursor.
+/// - In inline mode, passes regular scroll-wheel events to the parent chat `ScrollView`
+///   so scrolling never gets hijacked, while letting `Cmd/Ctrl + Scroll` zoom smoothly.
+/// - In fullscreen modal mode, captures scroll-wheel events for smooth 2D panning & zoom.
+private final class InteractiveMermaidWKWebView: WKWebView {
+    var isModalViewport = false
+
     override func scrollWheel(with event: NSEvent) {
-        if allowsScrollWheel {
+        let isZoomModifier = event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control)
+        if isModalViewport || isZoomModifier {
             super.scrollWheel(with: event)
         } else {
             nextResponder?.scrollWheel(with: event)
         }
+    }
+
+    override func magnify(with event: NSEvent) {
+        let location = convert(event.locationInWindow, from: nil)
+        let cx = location.x
+        let cy = isFlipped ? location.y : (bounds.height - location.y)
+        let factor = max(0.5, min(2.0, 1.0 + event.magnification))
+        evaluateJavaScript("window.__zoomBy && window.__zoomBy(\(factor), \(cx), \(cy));", completionHandler: nil)
     }
 }
 
 private struct AppleMermaidV11WebView: NSViewRepresentable {
     let html: String
     let baseURL: URL?
-    let zoom: CGFloat
-    let allowsScroll: Bool
-    let onStatus: @MainActor (String, CGFloat, CGFloat) -> Void
+    let isModal: Bool
+    let command: MermaidViewportCommand?
+    let onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
 
-    func makeNSView(context: Context) -> NonScrollingMermaidWKWebView {
+    func makeNSView(context: Context) -> InteractiveMermaidWKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "nolaMermaid")
-        let webView = NonScrollingMermaidWKWebView(frame: .zero, configuration: config)
-        webView.allowsScrollWheel = allowsScroll
+        let webView = InteractiveMermaidWKWebView(frame: .zero, configuration: config)
+        webView.isModalViewport = isModal
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
         context.coordinator.lastHTML = html
-        context.coordinator.lastZoom = zoom
+        context.coordinator.lastCommandID = command?.id
         webView.loadHTMLString(html, baseURL: baseURL)
         return webView
     }
 
-    func updateNSView(_ webView: NonScrollingMermaidWKWebView, context: Context) {
-        webView.allowsScrollWheel = allowsScroll
+    func updateNSView(_ webView: InteractiveMermaidWKWebView, context: Context) {
+        webView.isModalViewport = isModal
         context.coordinator.onStatus = onStatus
         if context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
-            context.coordinator.lastZoom = zoom
+            context.coordinator.lastCommandID = command?.id
             webView.loadHTMLString(html, baseURL: baseURL)
-        } else if abs(context.coordinator.lastZoom - zoom) > 0.001 {
-            context.coordinator.lastZoom = zoom
-            webView.evaluateJavaScript("window.__setZoom && window.__setZoom(\(zoom));", completionHandler: nil)
+        } else if let cmd = command, context.coordinator.lastCommandID != cmd.id {
+            context.coordinator.lastCommandID = cmd.id
+            let js: String
+            switch cmd.action {
+            case .zoomIn:
+                js = "window.__zoomStep && window.__zoomStep(1.25);"
+            case .zoomOut:
+                js = "window.__zoomStep && window.__zoomStep(0.8);"
+            case .fit:
+                js = "window.__fit && window.__fit();"
+            case .actualSize:
+                js = "window.__actualSize && window.__actualSize();"
+            }
+            webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
-    static func dismantleNSView(_ webView: NonScrollingMermaidWKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ webView: InteractiveMermaidWKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "nolaMermaid")
         webView.stopLoading()
     }
@@ -203,9 +458,9 @@ private struct AppleMermaidV11WebView: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastHTML = ""
-        var lastZoom: CGFloat = 1.0
-        var onStatus: @MainActor (String, CGFloat, CGFloat) -> Void
-        init(onStatus: @escaping @MainActor (String, CGFloat, CGFloat) -> Void) {
+        var lastCommandID: UUID?
+        var onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
+        init(onStatus: @escaping @MainActor (String, CGFloat, CGFloat, Int) -> Void) {
             self.onStatus = onStatus
         }
 
@@ -214,9 +469,10 @@ private struct AppleMermaidV11WebView: NSViewRepresentable {
                   let status = body["status"] as? String else { return }
             let w = (body["width"] as? NSNumber)?.doubleValue ?? 0
             let h = (body["height"] as? NSNumber)?.doubleValue ?? 0
+            let scalePct = (body["scale"] as? NSNumber)?.intValue ?? 0
             let callback = onStatus
             Task { @MainActor in
-                callback(status, CGFloat(w), CGFloat(h))
+                callback(status, CGFloat(w), CGFloat(h), scalePct)
             }
         }
 
@@ -233,10 +489,9 @@ private struct AppleMermaidV11WebView: NSViewRepresentable {
 private struct AppleMermaidV11WebView: UIViewRepresentable {
     let html: String
     let baseURL: URL?
-    let zoom: CGFloat
-    let allowsScroll: Bool
-    let allowsPinchZoom: Bool
-    let onStatus: @MainActor (String, CGFloat, CGFloat) -> Void
+    let isModal: Bool
+    let command: MermaidViewportCommand?
+    let onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -244,29 +499,35 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = allowsScroll
-        webView.scrollView.bouncesZoom = allowsPinchZoom
-        webView.scrollView.showsHorizontalScrollIndicator = allowsScroll
-        webView.scrollView.showsVerticalScrollIndicator = allowsScroll
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bouncesZoom = false
         webView.navigationDelegate = context.coordinator
         context.coordinator.lastHTML = html
-        context.coordinator.lastZoom = zoom
+        context.coordinator.lastCommandID = command?.id
         webView.loadHTMLString(html, baseURL: baseURL)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        webView.scrollView.isScrollEnabled = allowsScroll
-        webView.scrollView.showsHorizontalScrollIndicator = allowsScroll
-        webView.scrollView.showsVerticalScrollIndicator = allowsScroll
         context.coordinator.onStatus = onStatus
         if context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
-            context.coordinator.lastZoom = zoom
+            context.coordinator.lastCommandID = command?.id
             webView.loadHTMLString(html, baseURL: baseURL)
-        } else if abs(context.coordinator.lastZoom - zoom) > 0.001 {
-            context.coordinator.lastZoom = zoom
-            webView.evaluateJavaScript("window.__setZoom && window.__setZoom(\(zoom));", completionHandler: nil)
+        } else if let cmd = command, context.coordinator.lastCommandID != cmd.id {
+            context.coordinator.lastCommandID = cmd.id
+            let js: String
+            switch cmd.action {
+            case .zoomIn:
+                js = "window.__zoomStep && window.__zoomStep(1.25);"
+            case .zoomOut:
+                js = "window.__zoomStep && window.__zoomStep(0.8);"
+            case .fit:
+                js = "window.__fit && window.__fit();"
+            case .actualSize:
+                js = "window.__actualSize && window.__actualSize();"
+            }
+            webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
@@ -279,9 +540,9 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastHTML = ""
-        var lastZoom: CGFloat = 1.0
-        var onStatus: @MainActor (String, CGFloat, CGFloat) -> Void
-        init(onStatus: @escaping @MainActor (String, CGFloat, CGFloat) -> Void) {
+        var lastCommandID: UUID?
+        var onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
+        init(onStatus: @escaping @MainActor (String, CGFloat, CGFloat, Int) -> Void) {
             self.onStatus = onStatus
         }
 
@@ -290,9 +551,10 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
                   let status = body["status"] as? String else { return }
             let w = (body["width"] as? NSNumber)?.doubleValue ?? 0
             let h = (body["height"] as? NSNumber)?.doubleValue ?? 0
+            let scalePct = (body["scale"] as? NSNumber)?.intValue ?? 0
             let callback = onStatus
             Task { @MainActor in
-                callback(status, CGFloat(w), CGFloat(h))
+                callback(status, CGFloat(w), CGFloat(h), scalePct)
             }
         }
 
@@ -310,10 +572,12 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
 struct AppleMermaidV11DiagramView: View {
     let source: String
     @Environment(\.colorScheme) private var colorScheme
-    @State private var measuredHeight: CGFloat = 240
+    @State private var measuredHeight: CGFloat = 320
     @State private var failed = false
-    @State private var zoom: CGFloat = 1.0
-    @State private var modalZoom: CGFloat = 1.0
+    @State private var inlineZoomPercent: Int = 100
+    @State private var modalZoomPercent: Int = 100
+    @State private var inlineCommand: MermaidViewportCommand?
+    @State private var modalCommand: MermaidViewportCommand?
     @State private var copied = false
     @State private var isExpanded = false
 
@@ -344,13 +608,17 @@ struct AppleMermaidV11DiagramView: View {
         )
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Label("Mermaid", systemImage: "point.3.connected.trianglepath.dotted")
+                Label {
+                    Text(verbatim: "Mermaid")
+                } icon: {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
 
                 Button {
-                    modalZoom = max(0.6, (modalZoom - 0.2 * 1).rounded(toPlaces: 2))
+                    modalCommand = MermaidViewportCommand(action: .zoomOut)
                 } label: {
                     Image(systemName: "minus")
                         .font(.system(size: 12, weight: .semibold))
@@ -358,16 +626,23 @@ struct AppleMermaidV11DiagramView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                #if os(macOS)
+                .keyboardShortcut("-", modifiers: .command)
+                #endif
 
-                Button("\(Int((modalZoom * 100).rounded()))%") {
-                    modalZoom = 1.0
+                Button("\(modalZoomPercent)%") {
+                    modalCommand = MermaidViewportCommand(action: .fit)
                 }
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .frame(minWidth: 42)
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                #if os(macOS)
+                .keyboardShortcut("0", modifiers: .command)
+                #endif
 
                 Button {
-                    modalZoom = min(2.6, (modalZoom + 0.2).rounded(toPlaces: 2))
+                    modalCommand = MermaidViewportCommand(action: .zoomIn)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .semibold))
@@ -375,6 +650,34 @@ struct AppleMermaidV11DiagramView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                #if os(macOS)
+                .keyboardShortcut("=", modifiers: .command)
+                #endif
+
+                Button {
+                    modalCommand = MermaidViewportCommand(action: .actualSize)
+                } label: {
+                    Text(verbatim: "1:1")
+                }
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+
+                Button {
+                    modalCommand = MermaidViewportCommand(action: .fit)
+                } label: {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(minWidth: 28, minHeight: 28)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+
+                Divider()
+                    .frame(height: 14)
 
                 Button {
                     copySource()
@@ -399,27 +702,20 @@ struct AppleMermaidV11DiagramView: View {
 
             Divider()
 
-            #if os(iOS)
             AppleMermaidV11WebView(
                 html: modalHTML,
                 baseURL: baseURL,
-                zoom: modalZoom,
-                allowsScroll: true,
-                allowsPinchZoom: true,
-                onStatus: { _, _, _ in }
+                isModal: true,
+                command: modalCommand,
+                onStatus: { status, _, _, scalePct in
+                    if status == "zoom", scalePct > 0 {
+                        modalZoomPercent = scalePct
+                    }
+                }
             )
-            #else
-            AppleMermaidV11WebView(
-                html: modalHTML,
-                baseURL: baseURL,
-                zoom: modalZoom,
-                allowsScroll: true,
-                onStatus: { _, _, _ in }
-            )
-            #endif
         }
         #if os(macOS)
-        .frame(minWidth: 860, idealWidth: 1080, minHeight: 580, idealHeight: 760)
+        .frame(minWidth: 920, idealWidth: 1180, minHeight: 620, idealHeight: 800)
         #endif
     }
 
@@ -438,22 +734,25 @@ struct AppleMermaidV11DiagramView: View {
                 interactiveViewport: false
             )
             #if os(iOS)
-            let maxInlineHeight: CGFloat = 520
+            let maxInlineHeight: CGFloat = 460
             #else
-            let maxInlineHeight: CGFloat = 840
+            let maxInlineHeight: CGFloat = 540
             #endif
-            let displayHeight = min(maxInlineHeight, max(190, measuredHeight))
-            let needsInlineScroll = zoom > 1.01 || measuredHeight > maxInlineHeight
+            let displayHeight = min(maxInlineHeight, max(240, measuredHeight))
 
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    Label("Mermaid", systemImage: "point.3.connected.trianglepath.dotted")
+                    Label {
+                        Text(verbatim: "Mermaid")
+                    } icon: {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                    }
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
 
                     Button {
-                        zoom = max(0.6, (zoom - 0.2).rounded(toPlaces: 2))
+                        inlineCommand = MermaidViewportCommand(action: .zoomOut)
                     } label: {
                         Image(systemName: "minus")
                             .font(.system(size: 10, weight: .semibold))
@@ -462,15 +761,16 @@ struct AppleMermaidV11DiagramView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
 
-                    Button("\(Int((zoom * 100).rounded()))%") {
-                        zoom = 1.0
+                    Button("\(inlineZoomPercent)%") {
+                        inlineCommand = MermaidViewportCommand(action: .fit)
                     }
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .frame(minWidth: 36)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
 
                     Button {
-                        zoom = min(2.4, (zoom + 0.2).rounded(toPlaces: 2))
+                        inlineCommand = MermaidViewportCommand(action: .zoomIn)
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 10, weight: .semibold))
@@ -480,7 +780,30 @@ struct AppleMermaidV11DiagramView: View {
                     .foregroundStyle(.secondary)
 
                     Button {
-                        modalZoom = 1.0
+                        inlineCommand = MermaidViewportCommand(action: .actualSize)
+                    } label: {
+                        Text(verbatim: "1:1")
+                    }
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+
+                    Button {
+                        inlineCommand = MermaidViewportCommand(action: .fit)
+                    } label: {
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .frame(minWidth: 24, minHeight: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+
+                    Button {
+                        modalZoomPercent = 100
+                        modalCommand = nil
                         isExpanded = true
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -509,40 +832,25 @@ struct AppleMermaidV11DiagramView: View {
 
                 Divider().opacity(0.5)
 
-                #if os(iOS)
                 AppleMermaidV11WebView(
                     html: html,
                     baseURL: baseURL,
-                    zoom: zoom,
-                    allowsScroll: needsInlineScroll,
-                    allowsPinchZoom: false,
-                    onStatus: { status, _, h in
+                    isModal: false,
+                    command: inlineCommand,
+                    onStatus: { status, _, h, scalePct in
                         if status == "failed" {
                             failed = true
                         } else if status == "ready", h > 0 {
-                            measuredHeight = h
+                            if abs(measuredHeight - h) > 2 {
+                                measuredHeight = h
+                            }
+                        } else if status == "zoom", scalePct > 0 {
+                            inlineZoomPercent = scalePct
                         }
                     }
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: displayHeight)
-                #else
-                AppleMermaidV11WebView(
-                    html: html,
-                    baseURL: baseURL,
-                    zoom: zoom,
-                    allowsScroll: needsInlineScroll,
-                    onStatus: { status, _, h in
-                        if status == "failed" {
-                            failed = true
-                        } else if status == "ready", h > 0 {
-                            measuredHeight = h
-                        }
-                    }
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: displayHeight)
-                #endif
             }
             .background(Color.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay {
@@ -552,7 +860,8 @@ struct AppleMermaidV11DiagramView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .onChange(of: source) { _, _ in
                 failed = false
-                zoom = 1.0
+                inlineZoomPercent = 100
+                inlineCommand = nil
             }
             #if os(iOS)
             .fullScreenCover(isPresented: $isExpanded) {
@@ -564,12 +873,5 @@ struct AppleMermaidV11DiagramView: View {
             }
             #endif
         }
-    }
-}
-
-private extension CGFloat {
-    func rounded(toPlaces places: Int) -> CGFloat {
-        let divisor = pow(10.0, CGFloat(places))
-        return (self * divisor).rounded() / divisor
     }
 }
