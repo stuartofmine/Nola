@@ -25,6 +25,8 @@
     let promoting = $state(false), promotionFailed = $state(false);
     import type { MemoryRecord } from '../lib/memoryCenter';
     let records = $state<MemoryRecord[]>([]), query = $state('');
+    let coreProfileItems = $state<Array<{ id: string; title: string; content: string; kind?: string }>>([]);
+    let consolidating = $state(false), consolidateNotice = $state('');
     let loading = $state(false), failed = $state(false), loaded = $state(false);
     let disposed = false, controller: AbortController | undefined;
     const visible = $derived(memoryView(records, query, $locale));
@@ -32,10 +34,38 @@
         if (loading || disposed) return;
         loading = true; controller = new AbortController();
         try {
-            const next = memoryRecords(await api('/api/memory', {signal: controller.signal}));
-            if (!disposed) {records = next; loaded = true; failed = false;}
+            const [memResp, profileResp] = await Promise.all([
+                api('/api/memory', {signal: controller.signal}),
+                api<{ items?: Array<{ id: string; title: string; content: string; kind?: string }> }>('/api/memory/core-profile', {signal: controller.signal}).catch(() => ({ items: [] })),
+            ]);
+            const next = memoryRecords(memResp);
+            if (!disposed) {
+                records = next;
+                coreProfileItems = Array.isArray(profileResp?.items) ? profileResp.items : [];
+                loaded = true;
+                failed = false;
+            }
         } catch {if (!disposed) failed = true;}
         finally {if (!disposed) loading = false;}
+    }
+    async function runConsolidate() {
+        if (consolidating || loading || removing || promoting || editing) return;
+        consolidating = true; consolidateNotice = '';
+        try {
+            const res = await api<{ mergedDuplicates?: number; backfilledEmbeddings?: number; promotedCoreProfile?: number }>('/api/memory/consolidate', { method: 'POST', body: '{}' });
+            if (!disposed) {
+                consolidateNotice = t($locale, 'memoryCenter.consolidateDone', {
+                    merged: String(res?.mergedDuplicates ?? 0),
+                    embedded: String(res?.backfilledEmbeddings ?? 0),
+                    promoted: String(res?.promotedCoreProfile ?? 0),
+                });
+                await load();
+            }
+        } catch {
+            if (!disposed) failed = true;
+        } finally {
+            if (!disposed) consolidating = false;
+        }
     }
     onMount(() => {void load(); return () => {disposed = true; controller?.abort();};});
     async function promote(record: MemoryRecord) {
@@ -82,10 +112,30 @@
             <p class="muted">{t($locale, 'memoryCenter.hint')}</p>
         </div>
         <div class="memory-actions">
-            <button type="button" class="primary" disabled={loading || removing || promoting || editing || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
-            <RefreshButton bind:element={refreshButton} disabled={removing || promoting} {loading} refresh={load} />
+            <button type="button" disabled={loading || removing || promoting || consolidating || editing || !loaded} onclick={() => void runConsolidate()}>{t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')}</button>
+            <button type="button" class="primary" disabled={loading || removing || promoting || consolidating || editing || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
+            <RefreshButton bind:element={refreshButton} disabled={removing || promoting || consolidating} {loading} refresh={load} />
         </div>
     </header>
+    {#if consolidateNotice}<p role="status" class="consolidate-notice">{consolidateNotice}</p>{/if}
+    {#if loaded}
+        <section class="core-profile-card">
+            <div class="row between">
+                <strong>{t($locale, 'memoryCenter.coreProfileTitle')}</strong>
+                <span class="muted">{coreProfileItems.length}</span>
+            </div>
+            <p class="muted core-profile-hint">{t($locale, 'memoryCenter.coreProfileHint')}</p>
+            {#if coreProfileItems.length > 0}
+                <ul class="core-profile-list">
+                    {#each coreProfileItems.slice(0, 8) as item (item.id)}
+                        <li><strong>{item.title}</strong>: {item.content}</li>
+                    {/each}
+                </ul>
+            {:else}
+                <p class="muted core-profile-hint">{t($locale, 'memoryCenter.coreProfileEmpty')}</p>
+            {/if}
+        </section>
+    {/if}
     <label>{t($locale, 'memoryCenter.search')}<input type="search" bind:value={query} /></label>
     {#if loading && !loaded}<p role="status">{t($locale, 'memoryCenter.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'memoryCenter.failed')}{#if loaded} {t($locale, 'data_sources.stale')}{/if}</p>{/if}
@@ -131,4 +181,8 @@
     .memory-content { white-space: pre-wrap; user-select: text; } p { margin: 0; }
     .superseded .memory-content { color: var(--muted); }
     .empty-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .consolidate-notice { padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); font-size: 13px; }
+    .core-profile-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--panel); border: 1px solid var(--hairline); }
+    .core-profile-hint { font-size: 12.5px; }
+    .core-profile-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; line-height: 1.5; }
 </style>

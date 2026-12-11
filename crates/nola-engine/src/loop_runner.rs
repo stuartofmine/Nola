@@ -2648,9 +2648,32 @@ fn recall_scoped_memories(
         "intelligence:memory",
     ];
     let fetch_cap = limit.saturating_mul(6).clamp(24, 120);
-    let Ok(candidates) = store.search_memory_scored(query, Some(&namespaces), fetch_cap) else {
+    let mut candidate_map: std::collections::HashMap<String, (MemoryItem, f64)> =
+        std::collections::HashMap::new();
+    if let Ok(scored) = store.search_memory_scored(query, Some(&namespaces), fetch_cap) {
+        for (item, rel) in scored {
+            candidate_map.insert(item.id.clone(), (item, rel));
+        }
+    }
+    if let Ok(rrf_hits) = store.hybrid_search_memories_rrf(Some(&namespaces), query, None, fetch_cap) {
+        for (item, rrf_score) in rrf_hits {
+            // Normalize RRF score (~0.015..0.04) into [0.22, 0.90] so strong semantic hits
+            // pass the relevance threshold even when lexical tokens differ.
+            let semantic_rel = (rrf_score * 22.0).clamp(0.22, 0.90);
+            candidate_map
+                .entry(item.id.clone())
+                .and_modify(|e| {
+                    if semantic_rel > e.1 {
+                        e.1 = (e.1 + semantic_rel * 0.35).min(1.0);
+                    }
+                })
+                .or_insert((item, semantic_rel));
+        }
+    }
+    if candidate_map.is_empty() {
         return Vec::new();
-    };
+    }
+    let candidates: Vec<(MemoryItem, f64)> = candidate_map.into_values().collect();
     let now = now_ms();
     let mut ranked: Vec<(MemoryItem, Value, f64)> = Vec::new();
 
@@ -2674,11 +2697,15 @@ fn recall_scoped_memories(
             .ok()
             .flatten()
             .unwrap_or_else(|| json!({}));
-        // Never recall superseded/tombstoned memories!
+        // Never recall superseded/tombstoned or bi-temporally expired memories!
         if meta_val
             .get("superseded_by")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.trim().is_empty())
+            || meta_val
+                .get("valid_until_ms")
+                .and_then(|v| v.as_i64())
+                .is_some_and(|ts| ts > 0 && ts <= now)
         {
             continue;
         }

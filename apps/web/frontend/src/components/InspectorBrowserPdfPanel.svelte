@@ -89,6 +89,9 @@
         return items;
     });
 
+    const CHROME_WEB_STORE_EXTENSION_URL =
+        'https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic';
+
     const safePreviewUrl = $derived(safeExternalHttpUrl(browserState.previewUrl));
 
     const mergedPages = $derived.by(() => {
@@ -191,6 +194,23 @@
                 </strong>
             </div>
         </div>
+
+        {#if !browserState.nativeConnected}
+            <div class="bp-item">
+                <strong>{t($locale, 'chatBrowser.extensionTitle')}</strong>
+                <p class="bp-muted">{t($locale, 'chatBrowser.extensionHint')}</p>
+                <div class="bp-actions">
+                    <a
+                        class="bp-link-btn"
+                        href={CHROME_WEB_STORE_EXTENSION_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        {t($locale, 'chatBrowser.installExtension')}
+                    </a>
+                </div>
+            </div>
+        {/if}
 
         {#if safePreviewUrl}
             <div class="preview-box">

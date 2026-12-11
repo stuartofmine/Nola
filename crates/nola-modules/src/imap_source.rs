@@ -9,6 +9,7 @@ use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use base64::Engine;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use native_tls::TlsConnector;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -399,11 +400,36 @@ fn connect_imap_stream(spec: &ImapConnectionSpec) -> Result<Box<dyn ImapStream>,
     let _ = tcp.set_write_timeout(Some(IMAP_IO_TIMEOUT));
 
     if spec.use_tls {
-        let connector = TlsConnector::new().map_err(|e| format!("TLS init failed: {e}"))?;
-        let tls = connector
-            .connect(&spec.host, tcp)
-            .map_err(|e| format!("TLS handshake failed for {}: {e}", spec.host))?;
-        Ok(Box::new(tls))
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let connector = TlsConnector::new().map_err(|e| format!("TLS init failed: {e}"))?;
+            let tls = connector
+                .connect(&spec.host, tcp)
+                .map_err(|e| format!("TLS handshake failed for {}: {e}", spec.host))?;
+            Ok(Box::new(tls))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
+                rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
+                    ta.subject,
+                    ta.spki,
+                    ta.name_constraints,
+                )
+            }));
+            let config = std::sync::Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_safe_defaults()
+                    .with_root_certificates(root_store)
+                    .with_no_client_auth(),
+            );
+            let server_name = rustls::ServerName::try_from(spec.host.as_str())
+                .map_err(|_| format!("invalid TLS server name: {}", spec.host))?;
+            let conn = rustls::ClientConnection::new(config, server_name)
+                .map_err(|e| format!("TLS init failed: {e}"))?;
+            Ok(Box::new(rustls::StreamOwned::new(conn, tcp)))
+        }
     } else {
         Ok(Box::new(tcp))
     }

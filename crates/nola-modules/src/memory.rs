@@ -209,6 +209,14 @@ pub struct MemoryMetadata {
     pub superseded_by: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_ms: Option<i64>,
+    #[serde(default)]
+    pub core_profile: bool,
 }
 
 impl Default for MemoryMetadata {
@@ -225,6 +233,10 @@ impl Default for MemoryMetadata {
             last_accessed_ms: None,
             superseded_by: None,
             pinned: false,
+            entity: None,
+            valid_from_ms: None,
+            valid_until_ms: None,
+            core_profile: false,
         }
     }
 }
@@ -249,6 +261,14 @@ pub struct MemoryRecordV2 {
     pub superseded_by: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_ms: Option<i64>,
+    #[serde(default)]
+    pub core_profile: bool,
 }
 
 impl MemoryRecordV2 {
@@ -266,6 +286,10 @@ impl MemoryRecordV2 {
             last_accessed_ms: meta.last_accessed_ms,
             superseded_by: meta.superseded_by,
             pinned: meta.pinned,
+            entity: meta.entity,
+            valid_from_ms: meta.valid_from_ms,
+            valid_until_ms: meta.valid_until_ms,
+            core_profile: meta.core_profile,
         }
     }
 
@@ -282,6 +306,10 @@ impl MemoryRecordV2 {
             last_accessed_ms: self.last_accessed_ms,
             superseded_by: self.superseded_by.clone(),
             pinned: self.pinned,
+            entity: self.entity.clone(),
+            valid_from_ms: self.valid_from_ms,
+            valid_until_ms: self.valid_until_ms,
+            core_profile: self.core_profile,
         }
     }
 }
@@ -313,6 +341,10 @@ pub fn save_memory_v2(
     meta.importance = meta.importance.clamp(0.0, 1.0);
     // A freshly written/revised record is active, never superseded by itself.
     meta.superseded_by = None;
+    if meta.valid_from_ms.is_none() {
+        meta.valid_from_ms = Some(item.created_at_ms);
+    }
+    let now_ts = item.updated_at_ms.max(now_ms());
     let superseded_targets: Vec<String> = meta
         .provenance
         .supersedes
@@ -325,6 +357,9 @@ pub fn save_memory_v2(
     for old_id in superseded_targets {
         let mut old_meta = load_memory_metadata(store, &old_id);
         old_meta.superseded_by = Some(item.id.clone());
+        if old_meta.valid_until_ms.is_none() {
+            old_meta.valid_until_ms = Some(now_ts);
+        }
         let _ = store.put_module_record(KIND_MEMORY_META, &old_id, &old_meta);
     }
     Ok(MemoryRecordV2::from_parts(item, meta))
@@ -549,6 +584,164 @@ fn parse_extracted_facts_json(raw: &str) -> Option<Vec<ExtractedFactDraft>> {
     None
 }
 
+/// Hard security filter preventing API keys, private keys, OTP codes, and password-reset
+/// tokens from ever being persisted into long-term memory.
+pub fn is_sensitive_credential_memory(title: &str, content: &str) -> bool {
+    let combined = format!("{title}\n{content}");
+    let lower = combined.to_ascii_lowercase();
+    if combined.contains("BEGIN PRIVATE KEY")
+        || combined.contains("BEGIN RSA PRIVATE KEY")
+        || combined.contains("BEGIN OPENSSH PRIVATE KEY")
+    {
+        return true;
+    }
+    for prefix in ["sk-proj-", "sk-ant-", "ghp_", "gho_", "github_pat_", "aiza", "akia"] {
+        if lower.contains(prefix) {
+            return true;
+        }
+    }
+    if regex::Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b")
+        .map(|re| re.is_match(&combined))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    const BLOCKED_AUTH_PHRASES: &[&str] = &[
+        "one-time passcode",
+        "one-time password",
+        "verification code is",
+        "reset-password?token=",
+        "password_reset?token=",
+        "magic-link?token=",
+        "验证码是",
+        "验证码为",
+        "动态码是",
+        "一次性密码",
+    ];
+    BLOCKED_AUTH_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// Build the compact L0 `<user_core_profile>` frozen block (`<= max_tokens`, default ~400 tokens)
+/// from pinned, `core_profile`, and highest-importance active User/Workspace memories.
+/// Strictly excludes `Sensitive` memories when `exclude_sensitive` is true (external cloud routes).
+pub fn build_core_profile_block(
+    store: &Store,
+    workspace_id: Option<&str>,
+    exclude_sensitive: bool,
+    max_tokens: usize,
+) -> Option<(String, Vec<MemoryRecordV2>)> {
+    let budget = max_tokens.clamp(120, 800);
+    let items = store.search_memory("", None, 200).ok()?;
+    let mut candidates: Vec<(MemoryRecordV2, f64)> = Vec::new();
+    for item in items {
+        let meta = load_memory_metadata(store, &item.id);
+        if meta.superseded_by.is_some() || meta.valid_until_ms.is_some() {
+            continue;
+        }
+        if exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive {
+            continue;
+        }
+        let in_scope = match &meta.scope {
+            MemoryScope::Global => true,
+            MemoryScope::Workspace(ws) => workspace_id.is_some_and(|w| w == ws),
+            _ => meta.pinned || meta.core_profile,
+        };
+        if !in_scope {
+            continue;
+        }
+        let qualifies = meta.pinned
+            || meta.core_profile
+            || (matches!(meta.kind, MemoryKind::Preference | MemoryKind::Procedure | MemoryKind::Fact)
+                && meta.importance >= 0.75
+                && meta.confidence >= 0.75);
+        if !qualifies {
+            continue;
+        }
+        let priority = (if meta.pinned { 3.0 } else { 0.0 })
+            + (if meta.core_profile { 2.0 } else { 0.0 })
+            + (meta.importance as f64) * 1.5
+            + (meta.confidence as f64)
+            + ((meta.access_count as f64) + 1.0).ln() * 0.25;
+        candidates.push((MemoryRecordV2::from_parts(item, meta), priority));
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.0.item.updated_at_ms.cmp(&a.0.item.updated_at_ms))
+    });
+
+    let mut lines = Vec::new();
+    let mut included = Vec::new();
+    let mut used_tokens = 20usize;
+    for (rec, _) in candidates.into_iter().take(16) {
+        let kind_tag = rec.kind.as_str();
+        let line = format!("- [{kind_tag}] {}: {}", rec.item.title, rec.item.content);
+        let cost = estimate_text_tokens(&line) + 2;
+        if used_tokens + cost > budget {
+            continue;
+        }
+        used_tokens += cost;
+        lines.push(line);
+        included.push(rec);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let block = format!(
+        "<user_core_profile>\nStable user profile & preferences (frozen for this session):\n{}\n</user_core_profile>",
+        lines.join("\n")
+    );
+    Some((block, included))
+}
+
+/// Return the full bi-temporal history chain (`supersedes` ancestors + target + `superseded_by` descendants).
+pub fn get_memory_history_chain(store: &Store, id: &str) -> Vec<MemoryRecordV2> {
+    let by_id: std::collections::HashMap<String, MemoryItem> = store
+        .search_memory("", None, 2000)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|it| (it.id.clone(), it))
+        .collect();
+    let mut visited = std::collections::HashSet::new();
+    let mut chain = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(id.to_string());
+
+    while let Some(cur_id) = queue.pop_front() {
+        if !visited.insert(cur_id.clone()) || chain.len() >= 32 {
+            continue;
+        }
+        let Some(item) = by_id.get(&cur_id).cloned() else {
+            continue;
+        };
+        let meta = load_memory_metadata(store, &cur_id);
+        for older in &meta.provenance.supersedes {
+            if !visited.contains(older) {
+                queue.push_back(older.clone());
+            }
+        }
+        if let Some(newer) = &meta.superseded_by {
+            if !visited.contains(newer) {
+                queue.push_back(newer.clone());
+            }
+        }
+        chain.push(MemoryRecordV2::from_parts(item, meta));
+    }
+    chain.sort_by_key(|r| r.item.created_at_ms);
+    chain
+}
+
+/// Result summary from `MemoryConsolidator::run_sleep_consolidation`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SleepConsolidationReport {
+    pub backfilled_embeddings: usize,
+    pub merged_duplicates: usize,
+    pub promoted_core_profile: usize,
+}
+
 fn consolidate_fact(
     store: &Store,
     namespace: &str,
@@ -556,21 +749,25 @@ fn consolidate_fact(
     source: &str,
     draft: ExtractedFactDraft,
 ) -> Result<Option<MemoryRecordV2>, String> {
+    if is_sensitive_credential_memory(&draft.title, &draft.content) {
+        return Ok(None);
+    }
     let title = nola_llm::PrivacyRedactor::redact_text(draft.title.trim());
     let content = nola_llm::PrivacyRedactor::redact_text(draft.content.trim());
     if title.is_empty() || content.is_empty() {
         return Ok(None);
     }
     let ts = now_ms();
+    let ns_slice = [namespace];
     let existing = store
-        .search_memory(&format!("{title} {content}"), Some(namespace), 8)
+        .hybrid_search_memories_rrf(Some(&ns_slice), &format!("{title} {content}"), None, 8)
         .unwrap_or_default();
-    let mut matched_id: Option<String> = None;
+    let mut update_same_id: Option<String> = None;
     let mut created_at_ms = ts;
     let mut supersedes = Vec::new();
-    for cand in existing {
+    for (cand, _rrf_score) in existing {
         let cand_meta = load_memory_metadata(store, &cand.id);
-        if cand_meta.superseded_by.is_some() {
+        if cand_meta.superseded_by.is_some() || cand_meta.valid_until_ms.is_some() {
             continue;
         }
         let title_match = cand.title.trim().eq_ignore_ascii_case(title.trim());
@@ -579,10 +776,20 @@ fn consolidate_fact(
             &format!("{title} {content}"),
         );
         let title_sim = token_jaccard(&cand.title, &title);
-        if title_match || sim >= 0.45 || title_sim >= 0.72 {
-            matched_id = Some(cand.id.clone());
-            created_at_ms = cand.created_at_ms;
+        if sim >= 0.85 && cand.content.trim().eq_ignore_ascii_case(content.trim()) {
+            // Exact/near-exact NOOP duplicate — keep existing untouched
+            return Ok(Some(MemoryRecordV2::from_parts(cand, cand_meta)));
+        }
+        if title_match || title_sim >= 0.72 {
+            // Same slot/title with new/contradicting content -> true bi-temporal SUPERSEDE
+            // (new ID, old record preserved with `superseded_by` + `valid_until_ms`!)
             supersedes.push(cand.id);
+            break;
+        }
+        if sim >= 0.55 {
+            // Enrichment / refinement of the same fact -> UPDATE in place
+            update_same_id = Some(cand.id.clone());
+            created_at_ms = cand.created_at_ms;
             break;
         }
     }
@@ -592,7 +799,7 @@ fn consolidate_fact(
         tags.push("consolidated".into());
     }
     let item = MemoryItem {
-        id: matched_id.unwrap_or_else(new_id),
+        id: update_same_id.unwrap_or_else(new_id),
         namespace: namespace.to_string(),
         title: title.chars().take(120).collect(),
         content: content.chars().take(1_200).collect(),
@@ -633,6 +840,10 @@ fn consolidate_fact(
         last_accessed_ms: None,
         superseded_by: None,
         pinned: false,
+        entity: None,
+        valid_from_ms: Some(created_at_ms),
+        valid_until_ms: None,
+        core_profile: false,
     };
     save_memory_v2(store, item, meta)
         .map(Some)
@@ -844,6 +1055,96 @@ impl MemoryWorker {
         }
         Ok(saved)
     }
+
+    /// Sleep-time background consolidation pass:
+    /// 1. Backfills missing `memory_embeddings` vectors.
+    /// 2. Merges near-duplicate active memories (keeping the newer/higher-importance record and
+    ///    marking older duplicates `superseded_by` + `valid_until_ms`).
+    /// 3. Promotes high-confidence, frequently-accessed preferences/procedures into L0 `core_profile`.
+    pub fn run_sleep_consolidation(store: &Store) -> Result<SleepConsolidationReport, String> {
+        let mut report = SleepConsolidationReport::default();
+        report.backfilled_embeddings = store
+            .backfill_missing_memory_embeddings()
+            .map_err(|e| e.to_string())?;
+
+        let items = store.search_memory("", None, 500).map_err(|e| e.to_string())?;
+        let mut active: Vec<(MemoryItem, MemoryMetadata)> = items
+            .into_iter()
+            .map(|it| {
+                let meta = load_memory_metadata(store, &it.id);
+                (it, meta)
+            })
+            .filter(|(_, m)| m.superseded_by.is_none() && m.valid_until_ms.is_none())
+            .collect();
+
+        // Newest first so older duplicates get superseded by newer entries
+        active.sort_by(|a, b| b.0.updated_at_ms.cmp(&a.0.updated_at_ms));
+        let now_ts = now_ms();
+        let mut superseded_ids = std::collections::HashSet::new();
+
+        for i in 0..active.len() {
+            if superseded_ids.contains(&active[i].0.id) {
+                continue;
+            }
+            for j in (i + 1)..active.len() {
+                if superseded_ids.contains(&active[j].0.id) {
+                    continue;
+                }
+                if active[i].0.namespace != active[j].0.namespace || active[i].1.kind != active[j].1.kind {
+                    continue;
+                }
+                let sim = token_jaccard(
+                    &format!("{} {}", active[i].0.title, active[i].0.content),
+                    &format!("{} {}", active[j].0.title, active[j].0.content),
+                );
+                if sim >= 0.72 {
+                    let winner_id = active[i].0.id.clone();
+                    let loser_id = active[j].0.id.clone();
+                    let mut loser_meta = active[j].1.clone();
+                    loser_meta.superseded_by = Some(winner_id.clone());
+                    loser_meta.valid_until_ms = Some(now_ts);
+                    let _ = store.put_module_record(KIND_MEMORY_META, &loser_id, &loser_meta);
+                    let mut winner_meta = active[i].1.clone();
+                    if !winner_meta.provenance.supersedes.contains(&loser_id) {
+                        winner_meta.provenance.supersedes.push(loser_id.clone());
+                        let _ = store.put_module_record(KIND_MEMORY_META, &winner_id, &winner_meta);
+                    }
+                    superseded_ids.insert(loser_id);
+                    report.merged_duplicates += 1;
+                }
+            }
+        }
+
+        let mut core_count = active
+            .iter()
+            .filter(|(it, m)| !superseded_ids.contains(&it.id) && (m.core_profile || m.pinned))
+            .count();
+        for (it, meta) in &active {
+            if core_count >= 12 {
+                break;
+            }
+            if superseded_ids.contains(&it.id) || meta.core_profile || meta.pinned {
+                continue;
+            }
+            if matches!(meta.kind, MemoryKind::Preference | MemoryKind::Procedure | MemoryKind::Fact)
+                && meta.confidence >= 0.85
+                && meta.importance >= 0.75
+                && meta.access_count >= 3
+            {
+                let mut updated = meta.clone();
+                updated.core_profile = true;
+                if store
+                    .put_module_record(KIND_MEMORY_META, &it.id, &updated)
+                    .is_ok()
+                {
+                    core_count += 1;
+                    report.promoted_core_profile += 1;
+                }
+            }
+        }
+
+        Ok(report)
+    }
 }
 
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
@@ -963,6 +1264,10 @@ impl ToolHandler for MemorySaveTool {
             last_accessed_ms: None,
             superseded_by: None,
             pinned: a.bool("pinned", false),
+            entity: a.str("entity").map(str::to_string),
+            valid_from_ms: Some(item.created_at_ms),
+            valid_until_ms: None,
+            core_profile: a.bool("core_profile", false),
         };
         match save_memory_v2(&self.suite.store, item, meta) {
             Ok(rec) => ok_val(&rec, format!("Saved memory '{}' ({})", rec.item.title, rec.item.id)),

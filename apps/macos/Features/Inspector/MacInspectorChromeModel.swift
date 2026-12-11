@@ -9,11 +9,17 @@ protocol MacInspectorChromeMessaging: Sendable {
     func snapshot(now: Date) -> MacChromeBridgeSnapshot
     func reinstall() throws
     @discardableResult func openChromeExtensions() -> Bool
+    @discardableResult func openChromeWebStore() -> Bool
     @discardableResult func openBrowser() -> Bool
     func checkConnection(timeout: TimeInterval) -> MacChromeConnectionCheck
 }
 
 extension MacInspectorChromeMessaging {
+    @discardableResult
+    func openChromeWebStore() -> Bool {
+        openChromeExtensions()
+    }
+
     @discardableResult
     func openBrowser() -> Bool {
         openChromeExtensions()
@@ -69,11 +75,16 @@ final class MacInspectorChromeModel {
         actionError = nil
         do {
             try service.reinstall()
-            openExtensions()
+            openChromeWebStore()
         } catch {
             actionError = String(localized: "The Chrome extension could not be installed. Check file access and try again.", table: "ConversationInspector")
             refresh()
         }
+    }
+
+    func openChromeWebStore() {
+        actionError = service.openChromeWebStore() ? nil : String(localized: "Chrome could not be opened. Install Chrome and try again.", table: "ConversationInspector")
+        refresh()
     }
 
     func openExtensions() {
