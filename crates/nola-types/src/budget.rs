@@ -326,6 +326,8 @@ pub fn extract_context_limit_from_overflow_error(msg: &str) -> Option<usize> {
         "maximum number of tokens",
         "exceeds the available context size",
         "available context size",
+        "exceeds the context (",
+        "exceeds the context",
         "context window is",
         "context window of",
         "context window limit",
@@ -356,6 +358,26 @@ pub fn extract_context_limit_from_overflow_error(msg: &str) -> Option<usize> {
             if (MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS..=4_000_000).contains(&val) {
                 return Some(val);
             }
+        }
+    }
+    None
+}
+
+/// Extract the provider-reported prompt/input token count from an overflow error when present
+/// (e.g. Basalt: `"prompt (142912 tokens) + max tokens (131072) exceeds the context (262144)"`,
+/// SGLang/vLLM: `"input tokens (142912) ..."`).
+pub fn extract_prompt_tokens_from_overflow_error(msg: &str) -> Option<usize> {
+    let lower = msg.to_ascii_lowercase();
+    for phrase in [
+        "prompt (",
+        "prompt tokens (",
+        "input (",
+        "input tokens (",
+        "your messages resulted in ",
+        "prompt is too long: ",
+    ] {
+        if let Some(val) = parse_first_token_limit_after(&lower, phrase) {
+            return Some(val);
         }
     }
     None
@@ -474,6 +496,24 @@ impl ContextBudget {
         self.reserved_output_tokens.min(max_headroom)
     }
 
+    /// Clamp outbound `max_output_tokens` to the remaining room in `context_window_tokens`
+    /// given an estimated input token count so strict servers (`prompt + max_tokens <= ctx`)
+    /// never reject valid mid-window turns with HTTP 400.
+    pub fn clamp_output_limit_for_input(&self, estimated_input_tokens: usize) -> usize {
+        let room = self
+            .context_window_tokens
+            .saturating_sub(estimated_input_tokens)
+            .saturating_sub(self.safety_margin());
+        if room >= 1_024 {
+            self.reserved_output_tokens.min(room)
+        } else {
+            let hard_room = self
+                .context_window_tokens
+                .saturating_sub(estimated_input_tokens);
+            self.reserved_output_tokens.min(hard_room.max(256))
+        }
+    }
+
     /// Maximum input prompt tokens available before hitting the provider window.
     pub fn prompt_token_limit(&self) -> usize {
         let headroom = self.compaction_output_headroom();
@@ -555,5 +595,19 @@ mod tests {
         assert_eq!(inkling.reserved_output_tokens, 943_718);
         assert_eq!(inkling.prompt_token_limit(), 1_048_576 - 32_768 - 4_096);
         assert!(inkling.auto_compact_threshold() > 750_000);
+    }
+
+    #[test]
+    fn clamp_output_limit_and_parse_basalt_overflow_message() {
+        let qwen = ContextBudget::for_window(262_144, true)
+            .with_explicit_output_limit(Some(131_072));
+        assert_eq!(qwen.clamp_output_limit_for_input(10_000), 131_072);
+        let mid = qwen.clamp_output_limit_for_input(140_000);
+        assert_eq!(mid, 262_144 - 140_000 - 4_096);
+        assert!(140_000 + mid <= 262_144);
+
+        let err = "engine reported request exceeds the context window: prompt (142912 tokens) + max tokens (131072) exceeds the context (262144); requests are never truncated";
+        assert_eq!(extract_context_limit_from_overflow_error(err), Some(262_144));
+        assert_eq!(extract_prompt_tokens_from_overflow_error(err), Some(142_912));
     }
 }

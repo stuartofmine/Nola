@@ -139,3 +139,5 @@ apps/web/app/static/ui-tests/
 *.tmp
 *.tsbuildinfo
 /dist/
+/evals/benchmarks/
+/evals/harness-leaderboard/runs/
