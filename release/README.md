@@ -31,6 +31,7 @@ cargo metadata --locked --no-deps --format-version 1 >/dev/null
 | Nola-android-V.apk | Android Release 构建使用 `NOLA_ANDROID_ABIS=arm64-v8a` 和 direct 分发模式；先 zipalign，再用既有发布密钥签名。用 `apksigner verify --verbose --print-certs` 与上版核对签名证书，用 aapt 检查 versionName/versionCode。 |
 | Nola-cli-macos-aarch64-V.tar.gz | 用对应架构的 Release 二进制和构建后的 Web 静态资源打 tar.gz，保留执行权限。 |
 | Nola-cli-linux-x86_64-V.tar.gz、Nola-cli-linux-aarch64-V.tar.gz | 分别用两种 Linux 架构构建，解包后在匹配环境运行 CLI。 |
+| Nola-cli-linux-x86_64-musl-V.tar.gz、Nola-cli-linux-aarch64-musl-V.tar.gz | 全静态链接（`static-pie` + `OPENSSL_STATIC=1`）Linux musl CLI，适用于 Alpine/任意容器和旧 glibc 环境；由 `.github/workflows/linux-musl-release.yml` 在 Release 发布后自动构建上传，也可用 `scripts/build_linux_musl_release.sh --arch x86_64\|aarch64 [--upload vV]` 本地构建。 |
 
 CLI 归档应从空暂存目录组装，只复制发行用资源。检查 `tar -tzf` 清单，排除用户生成的 agent_artifacts、日志、数据库和系统杂项文件。带托管浏览器的 CLI ZIP 使用单独的 `package_cli.py` 打包。
 

@@ -1,0 +1,148 @@
+name: Linux Static Musl Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach Linux static musl assets to (e.g. v0.0.7)"
+        required: true
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-musl:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Determine release tag and version
+        id: meta
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="$REQUESTED_TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Build Web UI static assets
+        shell: bash
+        working-directory: apps/web/frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Cache Alpine musl Rust toolchain and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/musl-cargo-cache-${{ matrix.arch }}
+          key: nola-musl-${{ matrix.arch }}-v1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            nola-musl-${{ matrix.arch }}-v1-
+
+      - name: Build static musl nola binary inside Alpine
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          CACHE_DIR: ${{ runner.temp }}/musl-cargo-cache-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$PWD/dist-linux-musl-release"
+          mkdir -p "$OUT_DIR" "$CACHE_DIR"
+
+          docker run --rm \
+            -v "$PWD:/src" \
+            -v "$OUT_DIR:/out" \
+            -v "$CACHE_DIR:/cargo-cache" \
+            -e CARGO_HOME=/cargo-cache/cargo \
+            -e RUSTUP_HOME=/cargo-cache/rustup \
+            -e CARGO_TARGET_DIR=/cargo-cache/target \
+            -e OPENSSL_STATIC=1 \
+            -e OPENSSL_LIB_DIR=/usr/lib \
+            -e OPENSSL_INCLUDE_DIR=/usr/include \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e TARGET="$TARGET" \
+            -e RUSTFLAGS="-C target-feature=+crt-static" \
+            -w /src \
+            alpine:3.20 \
+            sh -euo pipefail -c '
+              apk add --no-cache build-base pkgconfig openssl-dev openssl-libs-static curl perl linux-headers ca-certificates file >/dev/null
+              if [ ! -x /cargo-cache/cargo/bin/cargo ]; then
+                curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --target "$TARGET"
+              fi
+              export PATH="/cargo-cache/cargo/bin:$PATH"
+              rustup target add "$TARGET" >/dev/null
+              cargo build --locked --release --target "$TARGET" -p nola-app --bin nola
+              rm -f /out/nola
+              cp "/cargo-cache/target/${TARGET}/release/nola" /out/nola
+              strip /out/nola || true
+              chmod 755 /out/nola
+              file /out/nola
+              file /out/nola | grep -Eq "statically linked|static-pie linked"
+              /out/nola --version
+              chown "${HOST_UID}:${HOST_GID}" /out/nola
+            '
+
+          PKG_NAME="nola-${VERSION}-linux-${ARCH}-musl"
+          TARBALL="$OUT_DIR/Nola-cli-linux-${ARCH}-musl-${VERSION}.tar.gz"
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          mkdir -p "$STAGE/$PKG_NAME"
+          cp "$OUT_DIR/nola" "$STAGE/$PKG_NAME/nola"
+          chmod 755 "$STAGE/$PKG_NAME/nola"
+          if [[ -f LICENSE ]]; then
+            cp LICENSE "$STAGE/$PKG_NAME/LICENSE"
+          fi
+          if [[ -d apps/web/app/static ]]; then
+            python3 -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2], ignore=shutil.ignore_patterns("__pycache__", "agent_artifacts", "*.db", "*.log", ".DS_Store"))' \
+              apps/web/app/static "$STAGE/$PKG_NAME/web/app/static"
+          fi
+          tar -czf "$TARBALL" -C "$STAGE" "$PKG_NAME"
+          rm -f "$OUT_DIR/nola"
+          sha256sum "$TARBALL"
+          ls -lh "$TARBALL"
+
+      - name: Upload Linux static musl asset to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.meta.outputs.tag }}"
+          version="${{ steps.meta.outputs.version }}"
+          arch="${{ matrix.arch }}"
+          tarball="dist-linux-musl-release/Nola-cli-linux-${arch}-musl-${version}.tar.gz"
+          test -f "$tarball"
+          gh release upload "$tag" "$tarball" --clobber
