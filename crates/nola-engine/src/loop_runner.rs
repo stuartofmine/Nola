@@ -1465,6 +1465,9 @@ impl AgentEngine {
             });
             restrict(&mut request)?;
             let estimated_req_tokens = estimate_request_tokens(&request);
+            let calibrated_est_input =
+                ((estimated_req_tokens as f64) * token_calibration).ceil() as usize;
+            request.max_output_tokens = budget.clamp_output_limit_for_input(calibrated_est_input);
 
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
             let physical_check = Arc::clone(&restrict);
@@ -1472,6 +1475,7 @@ impl AgentEngine {
             let mut step_streamed_text = false;
             let mut step_streamed_trailing_newlines = 0;
             let mut overflow_halvings: usize = 0;
+            let mut retried_output_clamp = false;
             let mut retried_image_fallback = false;
             let mut retried_sampling_fallback = false;
             let resp = loop {
@@ -1624,25 +1628,72 @@ impl AgentEngine {
                     {
                         drop(checkpoint);
                         let prev_max_output = request.max_output_tokens;
+                        let overflow_error_raw: Option<&str> = match &error {
+                            LlmError::Status { body, .. } => Some(body.as_str()),
+                            LlmError::Wire(msg) => Some(msg.as_str()),
+                            _ => None,
+                        };
+                        let reported_ctx = overflow_error_raw
+                            .and_then(nola_types::extract_context_limit_from_overflow_error);
+                        let reported_prompt = overflow_error_raw
+                            .and_then(nola_types::extract_prompt_tokens_from_overflow_error);
+
+                        // Fast path for strict `prompt + max_tokens > context_window` refusals:
+                        // clamp `max_output_tokens` to fit the server-reported remaining room
+                        // without halving `effective_context_window` or discarding history!
+                        if !retried_output_clamp {
+                            let target_window = reported_ctx
+                                .map(|w| w.min(effective_context_window))
+                                .unwrap_or(effective_context_window);
+                            let prompt_est = reported_prompt.unwrap_or(calibrated_est_input);
+                            let safe_room = target_window
+                                .saturating_sub(prompt_est)
+                                .saturating_sub(256);
+                            if safe_room >= 1_024 && safe_room < request.max_output_tokens {
+                                if let Some(w) = reported_ctx.filter(|&w| w < effective_context_window) {
+                                    effective_context_window = w;
+                                    learned_context_window = Some(w);
+                                    active_route.context_window = w;
+                                    budget = build_route_budget(&active_route, w);
+                                }
+                                request.max_output_tokens = safe_room;
+                                retried_output_clamp = true;
+                                if last_checkpoint.is_some() {
+                                    on_event(AgentEvent::StreamReset);
+                                }
+                                step_streamed_text = false;
+                                step_streamed_trailing_newlines = 0;
+                                continue;
+                            }
+                        }
+
                         let mut total_tokens_before: Option<usize> = None;
                         let mut last_tokens_after: usize = 0;
                         let mut total_micro_tools: usize = 0;
                         let mut total_summary_messages: usize = 0;
                         let mut made_progress = false;
-                        let mut overflow_error_hint: Option<&str> = match &error {
-                            LlmError::Status { body, .. } => Some(body.as_str()),
-                            LlmError::Wire(msg) => Some(msg.as_str()),
-                            _ => None,
-                        };
+                        let mut overflow_error_hint = overflow_error_raw;
 
                         while overflow_halvings < MAX_DYNAMIC_OVERFLOW_HALVINGS {
                             let prev_window = effective_context_window;
-                            effective_context_window = match overflow_error_hint.take() {
-                                Some(hint) => next_context_window_on_overflow(prev_window, Some(hint)),
-                                None => halve_context_window_on_overflow(prev_window),
+                            // If the server explicitly confirmed the real window equals our current
+                            // `effective_context_window`, keep the true window on the first compaction
+                            // pass instead of permanently halving a 262K model down to 131K!
+                            let server_confirmed_same_window = overflow_halvings == 0
+                                && reported_ctx.is_some_and(|w| w >= prev_window);
+                            effective_context_window = if server_confirmed_same_window {
+                                overflow_error_hint.take();
+                                prev_window
+                            } else {
+                                match overflow_error_hint.take() {
+                                    Some(hint) => next_context_window_on_overflow(prev_window, Some(hint)),
+                                    None => halve_context_window_on_overflow(prev_window),
+                                }
                             };
                             overflow_halvings += 1;
-                            learned_context_window = Some(effective_context_window);
+                            if effective_context_window < prev_window {
+                                learned_context_window = Some(effective_context_window);
+                            }
                             active_route.context_window = effective_context_window;
                             budget = build_route_budget(&active_route, effective_context_window);
                             calibrated_budget = calibrate_budget(budget, token_calibration);
@@ -1744,7 +1795,10 @@ impl AgentEngine {
                             &active_route.model,
                         )?;
                         request.history = history.clone();
-                        request.max_output_tokens = budget.reserved_output_tokens;
+                        let post_est = ((estimate_request_tokens(&request) as f64)
+                            * token_calibration)
+                            .ceil() as usize;
+                        request.max_output_tokens = budget.clamp_output_limit_for_input(post_est);
                         restrict(&mut request)?;
                         step_streamed_text = false;
                         step_streamed_trailing_newlines = 0;
