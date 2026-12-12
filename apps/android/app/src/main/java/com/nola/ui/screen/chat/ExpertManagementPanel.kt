@@ -802,6 +802,17 @@ internal fun ExpertManagementPanel(
                 }
             }
 
+            val existingNames = remember(agents) {
+                agents.map { it.name.trim().lowercase() }.toSet()
+            }
+            val unaddedRoles = remember(filteredRoles, existingNames, language) {
+                filteredRoles.filter { role ->
+                    val localized = expertRoleText(role.name, language).trim().lowercase()
+                    val english = expertRoleText(role.name, "en").trim().lowercase()
+                    localized !in existingNames && english !in existingNames
+                }
+            }
+
             if (agents.isNotEmpty() || roles.isNotEmpty()) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -817,16 +828,23 @@ internal fun ExpertManagementPanel(
                             }
                         }
                     },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedBorderColor = com.nola.ui.components.NolaColors.hairlineBorder,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    ),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 )
             }
 
-            if (filteredRoles.isNotEmpty() && catalogReady && directory != null) {
+            if (unaddedRoles.isNotEmpty() && catalogReady && directory != null) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(end = 8.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
                 ) {
-                    itemsIndexed(filteredRoles, key = { _, r -> r.id }) { idx, role ->
+                    itemsIndexed(unaddedRoles, key = { _, r -> r.id }) { idx, role ->
                         val tint = ExpertBubbleColor.entries[idx % ExpertBubbleColor.entries.size]
                         val roleTitle = expertRoleText(role.name, language)
                         val roleDesc = expertRoleText(role.description, language)
@@ -835,7 +853,7 @@ internal fun ExpertManagementPanel(
                             color = MaterialTheme.colorScheme.surface,
                             border = androidx.compose.foundation.BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                             modifier = Modifier
-                                .width(190.dp)
+                                .width(224.dp)
                                 .clickable(enabled = !busy) { startCreateFromRole(role, tint) }
                                 .testTag("expert.starter.${role.id}"),
                         ) {

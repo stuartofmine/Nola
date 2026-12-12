@@ -10,6 +10,7 @@ internal object ApplicationCommandEffect {
     private val observations = setOf(
         "health", "sessions_list", "events_after", "projection_snapshot",
         "conversation_runtime_snapshot", "conversation_control_get", "security_policy_get", "execution_backends_list", "execution_backends_usage", "chatgpt_plan_status", "notifications_list", "notifications_preferences_get", "orchestration_list", "orchestration_diff",
+        "custom_tools_list", "toolsets_list", "toolset_export",
         "projection_event_suffix", "projection_cursor_wait", "module_list", "memory_search",
         "list_activity", "load_activity_detail", "read_expert_exchange_capability",
         "preview_ui_surface", "read_ui_authority", "get_conversation_access", "get_conversation_system_sources", "read_ui_capability", "read_ui_surface", "read_ui_surface_revision", "read_ui_surface_changes", "list_ui_surfaces", "peek_agent_command",

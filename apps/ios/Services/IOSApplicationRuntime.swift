@@ -3335,3 +3335,100 @@ nonisolated struct IOSContextMaintenancePlan: Codable, Sendable {
     let output: AgentCoreContextPrepareResponse
     let instructions: String?
 }
+
+extension IOSApplicationRuntime {
+    nonisolated func listCustomTools() throws -> [AppleCustomToolDef] {
+        let response: AppleCustomToolsListResponse = try execute(
+            AppleCustomToolsCommands.ListCustomTools()
+        )
+        return response.tools
+    }
+
+    nonisolated func createCustomTool(
+        _ tool: AppleCustomToolDef,
+        secret: String? = nil
+    ) throws -> AppleCustomToolDef {
+        let trimmedSecret = secret?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let response: AppleCustomToolSingleResponse = try execute(
+            AppleCustomToolsCommands.CreateCustomTool(
+                tool: tool,
+                secret: trimmedSecret?.isEmpty == true ? nil : trimmedSecret
+            )
+        )
+        return response.tool
+    }
+
+    nonisolated func updateCustomTool(
+        id: String,
+        tool: AppleCustomToolDef,
+        secret: String? = nil
+    ) throws -> AppleCustomToolDef {
+        let response: AppleCustomToolSingleResponse = try execute(
+            AppleCustomToolsCommands.UpdateCustomTool(id: id, tool: tool, secret: secret)
+        )
+        return response.tool
+    }
+
+    @discardableResult
+    nonisolated func deleteCustomTool(id: String) throws -> Bool {
+        let response: AppleCustomToolDeleteResponse = try execute(
+            AppleCustomToolsCommands.DeleteCustomTool(id: id)
+        )
+        return response.deleted
+    }
+
+    nonisolated func testCustomTool(
+        id: String,
+        arguments: AppleCustomToolJSONValue
+    ) throws -> AppleCustomToolTestResponse {
+        try execute(
+            AppleCustomToolsCommands.TestCustomTool(id: id, arguments: arguments)
+        )
+    }
+
+    nonisolated func listToolsets() throws -> [AppleToolsetDef] {
+        let response: AppleToolsetsListResponse = try execute(
+            AppleCustomToolsCommands.ListToolsets()
+        )
+        return response.toolsets
+    }
+
+    nonisolated func createToolset(_ toolset: AppleToolsetDef) throws -> AppleToolsetDef {
+        let response: AppleToolsetSingleResponse = try execute(
+            AppleCustomToolsCommands.CreateToolset(toolset: toolset)
+        )
+        return response.toolset
+    }
+
+    nonisolated func updateToolset(
+        id: String,
+        toolset: AppleToolsetDef
+    ) throws -> AppleToolsetDef {
+        let response: AppleToolsetSingleResponse = try execute(
+            AppleCustomToolsCommands.UpdateToolset(id: id, toolset: toolset)
+        )
+        return response.toolset
+    }
+
+    @discardableResult
+    nonisolated func deleteToolset(id: String) throws -> Bool {
+        let response: AppleToolsetDeleteResponse = try execute(
+            AppleCustomToolsCommands.DeleteToolset(id: id)
+        )
+        return response.deleted
+    }
+
+    nonisolated func exportToolset(id: String) throws -> AppleToolsetExportBundle {
+        let response: AppleToolsetExportResponse = try execute(
+            AppleCustomToolsCommands.ExportToolset(id: id)
+        )
+        return response.bundle
+    }
+
+    nonisolated func importToolset(bundle: AppleToolsetExportBundle) throws -> AppleToolsetDef {
+        let response: AppleToolsetSingleResponse = try execute(
+            AppleCustomToolsCommands.ImportToolset(bundle: bundle)
+        )
+        return response.toolset
+    }
+}

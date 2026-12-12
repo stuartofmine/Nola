@@ -182,8 +182,9 @@ internal fun ActivityScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .nolaGlassSurface(radius = 999.dp, strong = false)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(4.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val tabs = listOf(
@@ -198,26 +199,25 @@ internal fun ActivityScreen(
                         } else Color.Transparent
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 36.dp)
+                                .heightIn(min = 34.dp)
                                 .clip(CircleShape)
                                 .background(pillBg, CircleShape)
                                 .clickable { selectedTab = tabId }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = stringResource(labelRes),
-                                    style = MaterialTheme.typography.labelLarge.copy(
+                                    style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
                                 )
                                 if (badgeCount > 0) {
                                     Text(

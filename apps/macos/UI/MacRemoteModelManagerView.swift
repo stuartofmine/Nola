@@ -2449,7 +2449,7 @@ struct MacAddRemoteModelSheet: View {
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            TextField(String(localized: "Auto (75%)", table: "ModelCenter"), text: Binding(
+            TextField(String(localized: "Auto (85%)", table: "ModelCenter"), text: Binding(
                 get: { numericText[title] ?? value.wrappedValue.map(String.init) ?? "" },
                 set: { text in
                     numericText[title] = text

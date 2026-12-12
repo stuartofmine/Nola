@@ -74,7 +74,7 @@ final class MacExtensionsNavigationState: ObservableObject {
             } else {
                 action()
             }
-        case .plugins:
+        case .plugins, .tools:
             action()
         }
     }
@@ -1986,6 +1986,7 @@ struct MacExpertsAndSkillsCenterView: View {
         case experts
         case skills
         case mcp
+        case tools
         case plugins
 
         var id: String { rawValue }
@@ -1994,6 +1995,7 @@ struct MacExpertsAndSkillsCenterView: View {
             case .experts: String(localized: "Experts")
             case .skills: String(localized: "Skills")
             case .mcp: String(localized: "MCP")
+            case .tools: macExtensionsText("mac.extensions.tab.tools", "Tools & Toolsets")
             case .plugins: String(localized: "Plugins")
             }
         }
@@ -2091,6 +2093,8 @@ struct MacExpertsAndSkillsCenterView: View {
                     navigation: mcpNavigation,
                     activeWorkspaceURL: activeWorkspaceURL
                 )
+            case .tools:
+                MacCustomToolsAndToolsetsView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

@@ -147,7 +147,7 @@ class MemoryProfileDataStore @Inject constructor(
     val memoryEnabled: Flow<Boolean> = revision.map { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }.flowOn(Dispatchers.IO)
 
     val autoCompactTriggerPercent: Flow<Int> = revision.map {
-        val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@map 80
+        val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@map 85
         val preferences = json.decodeFromString<ChatPreferences>(setting.valueJson)
         require(preferences.schemaVersion == 1) {
             "Unsupported chat preferences schema version: ${preferences.schemaVersion}"

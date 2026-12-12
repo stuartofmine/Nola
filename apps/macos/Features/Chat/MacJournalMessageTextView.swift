@@ -700,6 +700,10 @@ nonisolated struct MacJournalProcessProjection {
         default: return nil
         }
     }
+    private static func stage(for tool: MacAssistantJournalMetadata.Tool) -> MacExecutionStage {
+        let inlineTitle: String? = if case .inline(let raw) = tool.title { raw } else { nil }
+        return MacExecutionStage.from(capabilityID: tool.capability_id, title: inlineTitle)
+    }
     var activeStageNarrative: String {
         if let activeTool = activities.last(where: { part in
             if case .tool(let tool) = part.metadata {
@@ -707,7 +711,7 @@ nonisolated struct MacJournalProcessProjection {
             }
             return false
         }), case .tool(let tool) = activeTool.metadata {
-            return MacExecutionStage.from(capabilityID: tool.capability_id).runningNarrative
+            return Self.stage(for: tool).runningNarrative
         }
         if hasStreamingText {
             return MacExecutionStage.draftingReplyNarrative
@@ -716,7 +720,7 @@ nonisolated struct MacJournalProcessProjection {
             if case .tool = part.metadata { return true }
             return false
         }), case .tool(let tool) = lastTool.metadata {
-            return MacExecutionStage.from(capabilityID: tool.capability_id).runningNarrative
+            return Self.stage(for: tool).runningNarrative
         }
         if hasReasoning {
             return String(localized: "Thinking")
@@ -724,6 +728,15 @@ nonisolated struct MacJournalProcessProjection {
         return MacExecutionStage.analyzing.runningNarrative
     }
     var activeTargetChip: String? {
+        let narrative = activeStageNarrative
+        func deduplicatedChip(_ chip: String?) -> String? {
+            guard let chip, !chip.isEmpty else { return nil }
+            // Avoid repeating the same filename/target if the concrete heading already includes it.
+            if narrative.localizedCaseInsensitiveContains(chip) {
+                return nil
+            }
+            return chip
+        }
         if let activeTool = activities.last(where: { part in
             if case .tool(let tool) = part.metadata {
                 return ["running", "pending"].contains(tool.state)
@@ -732,7 +745,7 @@ nonisolated struct MacJournalProcessProjection {
         }), case .tool(let tool) = activeTool.metadata {
             if case .inline(let resources) = tool.affected_resources,
                let firstURI = resources.first?.uri {
-                return MacExecutionStage.conciseTarget(from: firstURI)
+                return deduplicatedChip(MacExecutionStage.conciseTarget(from: firstURI))
             }
             return nil
         }
@@ -743,14 +756,14 @@ nonisolated struct MacJournalProcessProjection {
         }), case .tool(let tool) = lastTool.metadata,
            case .inline(let resources) = tool.affected_resources,
            let firstURI = resources.first?.uri {
-            return MacExecutionStage.conciseTarget(from: firstURI)
+            return deduplicatedChip(MacExecutionStage.conciseTarget(from: firstURI))
         }
         return nil
     }
     var completedStageSummary: String? {
         let stages: [MacExecutionStage] = activities.compactMap { part in
             guard case .tool(let tool) = part.metadata else { return nil }
-            return MacExecutionStage.from(capabilityID: tool.capability_id)
+            return Self.stage(for: tool)
         }
         return MacExecutionStage.completedSummary(stages: stages)
     }
@@ -2119,7 +2132,7 @@ struct MacJournalToolView: View {
                 toolStatusIcon
                 VStack(alignment: .leading, spacing: 3) {
                     if case .inline(let title) = tool.title, !title.isEmpty, title != tool.capability_id {
-                        Text(verbatim: AppleToolDisplayName.localized(tool.capability_id, title: title) ?? title)
+                        Text(verbatim: AppleToolDisplayName.localizedActionTitle(title, capabilityID: tool.capability_id))
                             .font(.system(size: 13.5, weight: .medium))
                             .lineLimit(2)
                     } else {

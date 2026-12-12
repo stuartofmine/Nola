@@ -557,9 +557,14 @@ pub fn load_session_usage(store: &Store, session_id: &str) -> TokenUsage {
         .unwrap_or_default()
 }
 
-fn build_route_budget(route: &ModelRouteConfig, window: usize) -> ContextBudget {
+fn build_route_budget(
+    route: &ModelRouteConfig,
+    window: usize,
+    auto_compact_percent: Option<u8>,
+) -> ContextBudget {
     ContextBudget::for_window(window, route.capabilities.reasoning)
         .with_explicit_output_limit(route.max_output_tokens)
+        .with_auto_compact_percent(auto_compact_percent)
         .with_explicit_compact_threshold(route.compact_threshold_tokens)
 }
 
@@ -742,7 +747,7 @@ pub fn compact_session_now(
                 configured,
             )
             .unwrap_or(configured);
-            build_route_budget(r, effective)
+            build_route_budget(r, effective, store.get_auto_compact_percent())
         }
         None => ContextBudget::for_window(
             state
@@ -750,7 +755,8 @@ pub fn compact_session_now(
                 .filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS)
                 .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS),
             false,
-        ),
+        )
+        .with_auto_compact_percent(store.get_auto_compact_percent()),
     };
 
     let report = if let (Some(client), Some(r)) = (llm, route) {
@@ -1159,7 +1165,8 @@ impl AgentEngine {
 
         let mut effective_context_window =
             learned_context_window.unwrap_or(configured_context_window);
-        let mut budget = build_route_budget(&cfg.route, effective_context_window);
+        let store_auto_compact_percent = self.store.get_auto_compact_percent();
+        let mut budget = build_route_budget(&cfg.route, effective_context_window, store_auto_compact_percent);
 
         let mut loop_guard = LoopGuard::default();
         let mut compaction_breaker = CompactionLoopBreaker::default();
@@ -1423,6 +1430,32 @@ impl AgentEngine {
                 }
             }
 
+            // Event-driven background shell job completion notifications (0 KV prefix drift!)
+            let completed_jobs = run_ctx.shell.drain_completed_notices(&session_id);
+            if !completed_jobs.is_empty() {
+                let summary = completed_jobs
+                    .iter()
+                    .map(|n| {
+                        let tail = if !n.stderr_tail.trim().is_empty() && n.exit_code != 0 {
+                            n.stderr_tail.trim()
+                        } else {
+                            n.stdout_tail.trim()
+                        };
+                        let clipped: String = tail.chars().rev().take(400).collect::<String>().chars().rev().collect();
+                        if clipped.is_empty() {
+                            format!("- {} exited with status {} ({}ms): {}", n.job_id, n.exit_code, n.duration_ms, n.command)
+                        } else {
+                            format!("- {} exited with status {} ({}ms): {}\n  tail: {}", n.job_id, n.exit_code, n.duration_ms, n.command, clipped)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                pending_reminders.push(RuntimeReminder {
+                    tag: "background_job_completed".into(),
+                    text: format!("Background shell job(s) finished:\n{summary}"),
+                });
+            }
+
             let step_reminders = std::mem::take(&mut pending_reminders);
             let mut request = StructuredModelRequest {
                 frozen_system_prefix: cfg.frozen_system_blocks.clone(),
@@ -1654,7 +1687,12 @@ impl AgentEngine {
                                     effective_context_window = w;
                                     learned_context_window = Some(w);
                                     active_route.context_window = w;
-                                    budget = build_route_budget(&active_route, w);
+                                    budget = build_route_budget(
+                                        &active_route,
+                                        w,
+                                        self.store.get_auto_compact_percent(),
+                                    );
+                                    calibrated_budget = calibrate_budget(budget, token_calibration);
                                 }
                                 request.max_output_tokens = safe_room;
                                 retried_output_clamp = true;
@@ -1695,7 +1733,7 @@ impl AgentEngine {
                                 learned_context_window = Some(effective_context_window);
                             }
                             active_route.context_window = effective_context_window;
-                            budget = build_route_budget(&active_route, effective_context_window);
+                            budget = build_route_budget(&active_route, effective_context_window, self.store.get_auto_compact_percent());
                             calibrated_budget = calibrate_budget(budget, token_calibration);
 
                             let overflow_summarizer =

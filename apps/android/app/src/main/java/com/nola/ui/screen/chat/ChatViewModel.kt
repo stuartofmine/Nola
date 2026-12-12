@@ -2200,7 +2200,7 @@ class ChatViewModel @Inject constructor(
                         configurationRevision = conv.configurationRevision,
                         pendingCommandId = null,
                         executionHostBinding = conv.executionHostBinding,
-                        error = if (nativePending == null && privatePending.isSuccess && childOwner == null && (selectedModel == null || savedParameters == null)) "Conversation model configuration is missing; select and configure a model for this conversation." else null,
+                        error = null,
                         sessionMemory = conv.sessionMemory,
                         knowledgePoints = conv.knowledgePoints,
                         conversationWiki = conv.wiki,

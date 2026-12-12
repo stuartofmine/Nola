@@ -38,6 +38,7 @@ import { chatKnowledgeMessages } from './locales/chatKnowledge.ts';
 import { memoryCenterMessages } from './locales/memoryCenter.ts';
 import { workspaceWorkflowMessages } from './locales/workspaceWorkflow.ts';
 import { securityPolicyMessages } from './locales/securityPolicy.ts';
+import { customToolsMessages } from './locales/customTools.ts';
 
 export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru';
 const toolAliases = new Map(Object.entries<string>(toolNames.aliases));
@@ -60,6 +61,7 @@ export const messageCatalogs: readonly Record<string, Record<string, string>>[] 
     sourceAccountMessages,
     chatKnowledgeMessages,
     memoryCenterMessages,
+    customToolsMessages,
     shellMessages, modelMessages, credentialMessages, remoteModelMessages, activityMessages, capabilityMessages, modelValidationMessages, dataSourceMessages,
     settingsMessages, messagingSettingsMessages, agentAccessMessages,
     automationMessages,

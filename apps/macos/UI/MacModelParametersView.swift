@@ -165,7 +165,7 @@ struct MacModelParameterDraftForm: View {
         key: String,
         path: WritableKeyPath<ModelParameters, Int?>,
         range: ClosedRange<Int>,
-        placeholder: String = String(localized: "Auto (75%)", table: "ModelCenter")
+        placeholder: String = String(localized: "Auto (85%)", table: "ModelCenter")
     ) -> some View {
         GridRow {
             Text(title)
@@ -789,7 +789,7 @@ struct MacModelParametersView: View {
         minimum: Int,
         maximum: Int,
         unit: String,
-        placeholder: String = String(localized: "Auto (75%)", table: "ModelCenter")
+        placeholder: String = String(localized: "Auto (85%)", table: "ModelCenter")
     ) -> some View {
         responsiveParameterRow(
             title: title,

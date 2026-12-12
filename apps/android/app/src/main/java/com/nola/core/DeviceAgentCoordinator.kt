@@ -1450,7 +1450,7 @@ class DeviceAgentCoordinator internal constructor(
                         put("compact_threshold_tokens", it)
                     }
                     put("reserved_output_tokens", config.reservedOutputTokens)
-                    put("auto_compact_percent", 80)
+                    put("auto_compact_percent", 85)
                     put("compaction_target_percent", 45)
                 },
             )

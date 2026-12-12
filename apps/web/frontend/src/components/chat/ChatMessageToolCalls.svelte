@@ -5,6 +5,7 @@
     import { copyTextToClipboard } from '../../lib/clipboard';
     import {
         computeExecutionElapsedMs,
+        formatConcreteToolTitle,
         formatElapsedDuration,
         groupToolCallsByStage,
         resolveActiveStage,
@@ -19,6 +20,7 @@
         isLive = false,
         hasContent = false,
         stage = null,
+        stageDetail = null,
         stepCount = null,
         startedAtMs = null,
         updatedAtMs = null,
@@ -27,6 +29,7 @@
         isLive?: boolean;
         hasContent?: boolean;
         stage?: string | null;
+        stageDetail?: string | null;
         stepCount?: number | null;
         startedAtMs?: number | null;
         updatedAtMs?: number | null;
@@ -58,12 +61,14 @@
     );
     const elapsedText = $derived(formatElapsedDuration(elapsedMs));
 
+    const liveHeading = $derived(t($locale, `chatPage.execStageLive_${activeStage}`));
+
     const activeTarget = $derived.by(() => {
         if (activeStage === 'draftingReply') return '';
         const anchor = resolveAnchorToolCall(toolCalls);
         if (!anchor) return '';
-        const preview = formatToolInlinePreview(anchor, '');
-        return preview || localizedToolName($locale, anchor.name);
+        const preview = formatToolInlinePreview(anchor, '') || localizedToolName($locale, anchor.name);
+        return preview;
     });
 
     const completedStageClauses = $derived(
@@ -97,7 +102,7 @@
     <summary class="tool-history-heading">
         {#if activeLive}
             <span class="exec-live-dot" aria-hidden="true"></span>
-            <span class="exec-narrative">{t($locale, `chatPage.execStageLive_${activeStage}`)}</span>
+            <span class="exec-narrative">{liveHeading}</span>
             {#if totalSteps > 0}
                 <span class="exec-meta">· {t($locale, 'chatPage.execSteps', { count: totalSteps })}</span>
             {/if}
@@ -150,7 +155,7 @@
                     {#each group.calls as tc (tc.callId)}
                         {@const createConflict = tc.name === 'write_file' && tc.status === 'failed' && tc.summary?.startsWith('already_exists:')}
                         {@const summary = createConflict ? t($locale, 'chatPage.existingFileKept') : (tc.summary ?? '').trim()}
-                        {@const inlinePreview = formatToolInlinePreview(tc, createConflict ? '' : summary)}
+                        {@const inlinePreview = formatConcreteToolTitle(tc, $locale) || formatToolInlinePreview(tc, createConflict ? '' : summary)}
                         {@const formattedArgs = formatToolArguments(tc.arguments)}
                         {@const isSubagentTool = tc.name === 'spawn_agent' || tc.name === 'delegate_expert' || tc.name === 'task_control'}
                         {@const callDuration = tc.startedAtMs && tc.finishedAtMs && tc.finishedAtMs > tc.startedAtMs ? formatElapsedDuration(tc.finishedAtMs - tc.startedAtMs) : ''}

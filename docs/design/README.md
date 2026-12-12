@@ -38,6 +38,7 @@
 4. [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md)：Rust Core 统一通知引擎、9 语言本地化渲染、4 级重要性分级与 5 重防骚扰策略。
 5. [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md)：7 大数据源（含 Gmail/IMAP 只读连接器 + Muse 风格 OTP/重置链接硬过滤、SQLite、Git、RSS、HTTP 全类型 FTS5 索引）、10 种自动化调度频率（含自定义 5 字段 Cron 与仅手动/Webhook 触发）、`data_source`/`webhook` 执行形态与消息通道推送。
 6. [长期记忆 v3 架构设计规范](shared/LONG_TERM_MEMORY_V3.md)：四层记忆模型（L0 Core Profile 常驻画像 + Semantic + Episodic + Procedural）、SQLite `memory_embeddings` + FTS5 混合 RRF 检索、双时间轴 `SUPERSEDE` 冲突消解、凭证硬过滤与 Sleep-Time 后台整理。
+7. [自定义工具与工具集整体架构设计规范](shared/CUSTOM_TOOLS_AND_TOOLSETS.md)：4 种安全驱动（HTTP/REST、Shell 沙箱、QuickJS、SQLite 只读）、跨来源 Toolset 编排、常驻/按需 KV-Cache 保护、统一权限与 Vault 隔离、导入导出与一键试跑。
 4. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
 4. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、三区扁平滚动、草稿与观察生命周期。
 5. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。

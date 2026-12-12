@@ -627,6 +627,7 @@ struct PersonalIntelligenceDashboardView: View {
 private enum PersonalCapabilityKind: String, CaseIterable, Identifiable {
     case skills
     case mcp
+    case tools
     case plugins
 
     var id: String { rawValue }
@@ -716,6 +717,8 @@ struct PersonalCapabilitiesLibraryView: View {
                         .tag(PersonalCapabilityKind.skills)
                     Text(verbatim: "MCP")
                         .tag(PersonalCapabilityKind.mcp)
+                    Text(piText("personal.capabilities.tools", "Tools"))
+                        .tag(PersonalCapabilityKind.tools)
                     Text(piText("harness.plugins", "Plugins")).tag(PersonalCapabilityKind.plugins)
                 }
                 .pickerStyle(.segmented)
@@ -723,6 +726,8 @@ struct PersonalCapabilitiesLibraryView: View {
 
                 if selectedKind == .plugins {
                     pluginHostList
+                } else if selectedKind == .tools {
+                    IOSCustomToolsAndToolsetsView()
                 } else {
                     localLibraryControls
                 }
@@ -1053,7 +1058,7 @@ struct PersonalCapabilitiesLibraryView: View {
     @ViewBuilder
     private var capabilityGallery: some View {
         switch selectedKind {
-        case .plugins: EmptyView()
+        case .plugins, .tools: EmptyView()
         case .skills:
             let entries = profile.uploadedSkills.enumerated().filter { _, item in
                 query.isEmpty || [item.name, item.description, item.content].contains { $0.localizedCaseInsensitiveContains(query) }
@@ -1144,7 +1149,7 @@ struct PersonalCapabilitiesLibraryView: View {
         skillEditorSnapshot = nil
         mcpEditorSnapshot = nil
         switch selectedKind {
-        case .plugins: return
+        case .plugins, .tools: return
         case .skills:
             activeSheet = .editor(.skill(nil, UserUploadedContextItem(name: "", content: "# Skill\n\n## Workflow\n\n1. ", enabled: true)))
         case .mcp:

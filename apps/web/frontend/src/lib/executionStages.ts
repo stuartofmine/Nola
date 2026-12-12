@@ -1,10 +1,15 @@
 import type { V2ToolCall } from './v2Chat';
+import { t, type Locale } from './i18n';
 
 export type ExecutionStageKind =
     | 'reading'
     | 'searching'
     | 'editing'
     | 'git'
+    | 'building'
+    | 'testing'
+    | 'inspectingDevice'
+    | 'desktop'
     | 'command'
     | 'web'
     | 'memory'
@@ -151,6 +156,9 @@ export function classifyToolStage(toolName: string): ExecutionStageKind {
     if (COMPACTING_EXACT.has(normalized) || normalized.includes('compact')) {
         return 'compacting';
     }
+    if (normalized === 'computer' || normalized.startsWith('computer_')) {
+        return 'desktop';
+    }
     if (
         WEB_EXACT.has(normalized) ||
         normalized.startsWith('browser_') ||
@@ -223,6 +231,40 @@ export function classifyToolStage(toolName: string): ExecutionStageKind {
     return 'working';
 }
 
+export function classifyToolCallStage(tc: V2ToolCall): ExecutionStageKind {
+    const base = classifyToolStage(tc.name);
+    if (base !== 'command') return base;
+    const args = (tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {}) as Record<string, unknown>;
+    const cmd = typeof args.command === 'string' ? args.command.toLowerCase() : '';
+    if (!cmd) return base;
+    if (cmd.includes('adb ') || cmd.includes('/adb') || cmd.includes('uiautomator') || cmd.includes('screencap') || cmd.includes('simctl ')) {
+        return 'inspectingDevice';
+    }
+    if (
+        cmd.includes('cargo test') ||
+        cmd.includes('xcodebuild test') ||
+        cmd.includes('node --test') ||
+        cmd.includes('pytest') ||
+        cmd.includes('vitest') ||
+        cmd.includes('jest') ||
+        (cmd.includes('gradlew ') && cmd.includes('test')) ||
+        cmd.includes('npm test')
+    ) {
+        return 'testing';
+    }
+    if (
+        cmd.includes('gradlew ') ||
+        cmd.includes('xcodebuild ') ||
+        cmd.includes('cargo build') ||
+        cmd.includes('cargo check') ||
+        cmd.includes('vite build') ||
+        cmd.includes('npm run build')
+    ) {
+        return 'building';
+    }
+    return base;
+}
+
 export function normalizeBackendStage(stage: string | null | undefined): ExecutionStageKind | null {
     if (!stage || typeof stage !== 'string') return null;
     const normalized = stage.trim().toLowerCase().replace(/[\s.-]+/g, '_');
@@ -246,9 +288,20 @@ export function normalizeBackendStage(stage: string | null | undefined): Executi
         case 'running_command':
         case 'running':
         case 'executing':
-        case 'testing':
-        case 'building':
             return 'command';
+        case 'building':
+        case 'build':
+            return 'building';
+        case 'testing':
+        case 'test':
+            return 'testing';
+        case 'inspecting_device':
+        case 'device':
+            return 'inspectingDevice';
+        case 'controlling_desktop':
+        case 'desktop':
+        case 'computer':
+            return 'desktop';
         case 'web':
         case 'searching_web':
         case 'browsing':
@@ -296,18 +349,18 @@ export function resolveActiveStage(
 ): LiveNarrativeStage {
     for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
         if (toolCalls[i].status === 'running') {
-            return classifyToolStage(toolCalls[i].name);
+            return classifyToolCallStage(toolCalls[i]);
         }
     }
     if (toolCalls.length > 0) {
         if (hasStreamedContent) return 'draftingReply';
         for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
-            const stage = classifyToolStage(toolCalls[i].name);
+            const stage = classifyToolCallStage(toolCalls[i]);
             if (stage !== 'analyzing' && stage !== 'working') {
                 return stage;
             }
         }
-        return classifyToolStage(toolCalls[toolCalls.length - 1].name);
+        return classifyToolCallStage(toolCalls[toolCalls.length - 1]);
     }
     if (hasStreamedContent) return 'draftingReply';
     const explicit = normalizeBackendStage(backendStage);
@@ -338,7 +391,7 @@ export function resolveAnchorToolCall(toolCalls: readonly V2ToolCall[]): V2ToolC
 export function groupToolCallsByStage(toolCalls: readonly V2ToolCall[]): ToolCallStageGroup[] {
     const groups: ToolCallStageGroup[] = [];
     for (const tc of toolCalls) {
-        const stage = classifyToolStage(tc.name);
+        const stage = classifyToolCallStage(tc);
         const last = groups[groups.length - 1];
         if (last && last.stage === stage) {
             last.calls.push(tc);
@@ -369,7 +422,7 @@ export function summarizeStageCounts(
 ): StageCountSummary[] {
     const counts = new Map<ExecutionStageKind, number>();
     for (const tc of toolCalls) {
-        const stage = classifyToolStage(tc.name);
+        const stage = classifyToolCallStage(tc);
         counts.set(stage, (counts.get(stage) ?? 0) + 1);
     }
     const all = [...counts.entries()].map(([stage, count]) => ({ stage, count }));
@@ -421,4 +474,191 @@ export function computeExecutionElapsedMs(
     const end = isLive ? Math.max(nowMs, latest) : latest;
     if (end <= earliest) return 0;
     return end - earliest;
+}
+
+function clipText(raw: string, maxChars: number): string {
+    const collapsed = raw.replace(/\s+/g, ' ').trim();
+    if (collapsed.length <= maxChars) return collapsed;
+    return `${collapsed.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function basenameOf(raw: string): string {
+    const cleaned = raw.replace(/[\\/]+$/, '');
+    const parts = cleaned.split(/[\\/]/);
+    const last = parts[parts.length - 1]?.trim();
+    return last || clipText(raw, 40);
+}
+
+function summarizeShellCommand(raw: string): string {
+    let best = raw.trim();
+    for (const seg of raw.split(/[;\n]/)) {
+        const s = seg.trim();
+        if (
+            !s ||
+            s.startsWith('#') ||
+            s.startsWith('set ') ||
+            s.startsWith('export ') ||
+            s.startsWith('cd ') ||
+            s.includes('(){') ||
+            s.startsWith('for ')
+        ) {
+            continue;
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(s)) continue;
+        best = s;
+        break;
+    }
+    let cleaned = best.trim();
+    while (cleaned.includes('&&')) {
+        const idx = cleaned.indexOf('&&');
+        const left = cleaned.slice(0, idx).trim();
+        if (left.startsWith('cd ') || left.startsWith('set ') || left.startsWith('export ')) {
+            cleaned = cleaned.slice(idx + 2).trim();
+        } else {
+            break;
+        }
+    }
+    const tokens = cleaned.split(/\s+/).filter(Boolean);
+    if (tokens.length > 0) {
+        const bin = basenameOf(tokens[0]);
+        if (bin === 'gradlew') {
+            const task = tokens.slice(1).find(tok => !tok.startsWith('-'));
+            return task ? `Gradle ${clipText(task, 36)}` : 'Gradle build';
+        }
+        if (bin === 'xcodebuild') {
+            const action = tokens.slice(1).find(tok => !tok.startsWith('-'));
+            return action ? `Xcode ${clipText(action, 32)}` : 'Xcode build';
+        }
+        if (bin === 'cargo') {
+            return `Cargo ${clipText(tokens[1] ?? 'build', 32)}`;
+        }
+        if (bin === 'adb') {
+            const rest = tokens
+                .slice(1)
+                .filter((tok, idx, arr) => tok !== '-s' && arr[idx - 1] !== '-s' && !tok.startsWith('emulator-'))
+                .slice(0, 3)
+                .join(' ');
+            return rest ? `ADB ${clipText(rest, 36)}` : 'ADB command';
+        }
+        if (bin === 'git') {
+            return `Git ${clipText(tokens[1] ?? 'status', 32)}`;
+        }
+    }
+    return `Run ${clipText(cleaned, 48)}`;
+}
+
+/**
+ * Derive a concrete, human-readable action title for a tool call from its
+ * structured name and arguments so streaming headings reflect the exact step.
+ */
+export function formatConcreteToolTitle(tc: V2ToolCall | null | undefined, loc: Locale = 'en'): string {
+    if (!tc) return '';
+    const v = (key: string) => t(loc, `customTools.${key}`);
+    const args = (tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {}) as Record<string, unknown>;
+    const str = (key: string): string => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
+    const explicitDesc = str('description');
+    if (explicitDesc && explicitDesc.length <= 60) {
+        return clipText(explicitDesc, 52);
+    }
+    const rawName = (tc.name || '').trim().toLowerCase();
+    const name = rawName.includes(':') ? rawName.slice(rawName.lastIndexOf(':') + 1) : rawName;
+    switch (name) {
+        case 'read_file': {
+            const p = str('path') || str('file_path');
+            return p ? `${v('actionRead')} ${basenameOf(p)}` : '';
+        }
+        case 'write_file': {
+            const p = str('path') || str('file_path');
+            return p ? `${v('actionWrite')} ${basenameOf(p)}` : '';
+        }
+        case 'edit_file':
+        case 'multi_edit_file': {
+            const p = str('path') || str('file_path');
+            return p ? `${v('actionEdit')} ${basenameOf(p)}` : '';
+        }
+        case 'delete_file': {
+            const p = str('path') || str('file_path');
+            return p ? `${v('actionDelete')} ${basenameOf(p)}` : '';
+        }
+        case 'bash':
+        case 'shell':
+        case 'run_command': {
+            const cmd = str('command');
+            if (!cmd) return '';
+            const summarized = summarizeShellCommand(cmd);
+            return summarized.startsWith('Run ') ? `${v('actionRun')} ${summarized.slice(4)}` : summarized;
+        }
+        case 'bash_control': {
+            const action = str('action') || 'status';
+            if (action === 'wait_any' || action === 'wait') return v('actionWaitJobs');
+            if (action === 'send_input') return v('actionSendInput');
+            if (action === 'kill' || action === 'cancel') return v('actionStopJob');
+            return v('actionCheckJob');
+        }
+        case 'computer': {
+            const action = str('action') || 'action';
+            if (action === 'open_item') {
+                const target = str('target');
+                return target ? `${v('actionOpen')} ${basenameOf(target)}` : v('actionOpen');
+            }
+            if (action === 'activate_app' || action === 'launch_app') {
+                const app = str('app') || str('target');
+                return app ? `${v('actionOpen')} ${clipText(app, 32)}` : v('actionOpen');
+            }
+            if (action === 'click_text') {
+                const text = str('text');
+                return text ? `${v('actionClick')} "${clipText(text, 28)}"` : v('actionClick');
+            }
+            if (action === 'find_text') {
+                const text = str('text');
+                return text ? `${v('actionFind')} "${clipText(text, 28)}"` : v('actionFind');
+            }
+            if (action === 'click' || action === 'double_click' || action === 'right_click') {
+                const x = typeof args.x === 'number' ? Math.round(args.x) : null;
+                const y = typeof args.y === 'number' ? Math.round(args.y) : null;
+                return x !== null && y !== null ? `${v('actionClick')} (${x}, ${y})` : v('actionClick');
+            }
+            if (action === 'type_text' || action === 'paste_text') {
+                const text = str('text');
+                return text ? `${v('actionType')} "${clipText(text, 24)}"` : v('actionType');
+            }
+            if (action === 'press_key' || action === 'hotkey') {
+                const key = str('key') || str('keys');
+                return key ? `${v('actionPress')} ${clipText(key, 24)}` : v('actionPress');
+            }
+            if (action === 'screenshot') return v('actionCaptureScreen');
+            if (action === 'scroll') return v('actionScrollScreen');
+            return '';
+        }
+        case 'git': {
+            const sub = str('subcommand') || str('action') || str('command');
+            return sub ? `Git ${clipText(sub, 36)}` : '';
+        }
+        case 'web_search': {
+            const q = str('query');
+            return q ? `${v('actionSearch')} "${clipText(q, 42)}"` : '';
+        }
+        case 'web_fetch': {
+            const u = str('url');
+            return u ? `${v('actionFetch')} ${clipText(u.replace(/^https?:\/\//, ''), 42)}` : '';
+        }
+        case 'tool_search': {
+            const q = str('query');
+            return q ? `${v('actionFindTools')}: ${clipText(q, 36)}` : '';
+        }
+        case 'grep': {
+            const pat = str('pattern');
+            return pat ? `${v('actionSearch')} "${clipText(pat, 40)}"` : '';
+        }
+        case 'glob': {
+            const pat = str('pattern');
+            return pat ? `${v('actionFind')} ${clipText(pat, 40)}` : '';
+        }
+        case 'list_dir': {
+            const p = str('path');
+            return p ? `${v('actionList')} ${basenameOf(p)}` : v('actionListWorkspace');
+        }
+        default:
+            return '';
+    }
 }

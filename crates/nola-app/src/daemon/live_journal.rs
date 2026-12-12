@@ -181,6 +181,8 @@ impl LiveJournalPublisher {
                             (pid.clone(), *ord, text.clone())
                         };
                         self.last_reasoning_publish = Instant::now();
+                        let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text_snapshot)
+                            .unwrap_or_else(|| "Thinking".to_string());
                         let cursor = publish_journal_part(
                             store,
                             &mut self.run_state,
@@ -189,7 +191,7 @@ impl LiveJournalPublisher {
                             "reasoning",
                             json!({
                                 "state": "running",
-                                "title": {"kind": "inline", "value": "Thinking"}
+                                "title": {"kind": "inline", "value": r_title}
                             }),
                             &[("reasoning_summary", r_text_snapshot)],
                         );
@@ -199,6 +201,8 @@ impl LiveJournalPublisher {
             }
             AgentEvent::TextDelta { delta } => {
                 if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
+                    let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text)
+                        .unwrap_or_else(|| "Thinking".to_string());
                     let cursor = publish_journal_part(
                         store,
                         &mut self.run_state,
@@ -207,7 +211,7 @@ impl LiveJournalPublisher {
                         "reasoning",
                         json!({
                             "state": "completed",
-                            "title": {"kind": "inline", "value": "Thinking"}
+                            "title": {"kind": "inline", "value": r_title}
                         }),
                         &[("reasoning_summary", r_text)],
                     );
@@ -270,6 +274,8 @@ impl LiveJournalPublisher {
                     frames.push(self.committed_frame(cursor));
                 }
                 if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
+                    let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text)
+                        .unwrap_or_else(|| "Thinking".to_string());
                     let cursor = publish_journal_part(
                         store,
                         &mut self.run_state,
@@ -278,7 +284,7 @@ impl LiveJournalPublisher {
                         "reasoning",
                         json!({
                             "state": "completed",
-                            "title": {"kind": "inline", "value": "Thinking"}
+                            "title": {"kind": "inline", "value": r_title}
                         }),
                         &[("reasoning_summary", r_text)],
                     );
@@ -292,6 +298,7 @@ impl LiveJournalPublisher {
                 }
                 let ord = self.alloc_ordinal();
                 let display_title = format_tool_display_title(name, arguments);
+                let initial_resources = extract_initial_tool_resources(arguments);
                 self.tool_part_meta.insert(
                     call_id.clone(),
                     (ord, name.clone(), arguments.clone(), display_title.clone()),
@@ -312,7 +319,7 @@ impl LiveJournalPublisher {
                         "title": {"kind": "inline", "value": display_title},
                         "origin": {"kind": "builtin"},
                         "artifacts": "tool_artifacts",
-                        "affected_resources": {"kind": "inline", "value": []}
+                        "affected_resources": {"kind": "inline", "value": initial_resources}
                     }),
                     &[
                         ("tool_input", input_body),
@@ -805,139 +812,28 @@ impl LiveJournalPublisher {
 }
 
 pub(crate) fn format_tool_display_title(name: &str, args: &Value) -> String {
-    fn clip(s: &str, max_chars: usize) -> String {
-        let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
-        if trimmed.chars().count() <= max_chars {
-            trimmed
-        } else {
-            let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-            format!("{head}…")
-        }
-    }
-    fn basename(raw: &str) -> String {
-        Path::new(raw)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| clip(raw, 40))
-    }
-    match name {
-        "read_file" => args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| {
-                if let Some(pg) = args.get("page").and_then(|v| v.as_u64()) {
-                    format!("Read {} (p.{pg})", basename(p))
+    nola_engine::runtime::format_tool_activity_title(name, args)
+}
+
+fn extract_initial_tool_resources(args: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    for key in ["path", "file_path", "target", "url"] {
+        if let Some(raw) = args.get(key).and_then(|v| v.as_str()).map(str::trim) {
+            if !raw.is_empty() {
+                let uri = if raw.starts_with("http://")
+                    || raw.starts_with("https://")
+                    || raw.starts_with("file://")
+                {
+                    raw.to_string()
                 } else {
-                    format!("Read {}", basename(p))
-                }
-            })
-            .unwrap_or_else(|| name.to_string()),
-        "write_file" => args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| format!("Write {}", basename(p)))
-            .unwrap_or_else(|| name.to_string()),
-        "edit_file" | "multi_edit_file" => args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| format!("Edit {}", basename(p)))
-            .unwrap_or_else(|| name.to_string()),
-        "delete_file" => args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| format!("Delete {}", basename(p)))
-            .unwrap_or_else(|| name.to_string()),
-        "bash" => args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .map(|c| format!("Run {}", clip(c, 52)))
-            .unwrap_or_else(|| name.to_string()),
-        "web_search" => args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .map(|q| format!("Search \"{}\"", clip(q, 48)))
-            .unwrap_or_else(|| name.to_string()),
-        "web_fetch" => args
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|u| {
-                let target = url::Url::parse(u)
-                    .ok()
-                    .and_then(|parsed| {
-                        parsed.host_str().map(|h| {
-                            let path = parsed.path();
-                            if path.len() > 1 {
-                                format!("{h}{}", clip(path, 28))
-                            } else {
-                                h.to_string()
-                            }
-                        })
-                    })
-                    .unwrap_or_else(|| clip(u, 48));
-                format!("Fetch {target}")
-            })
-            .unwrap_or_else(|| name.to_string()),
-        "tool_search" => args
-            .get("query")
-            .and_then(|v| v.as_str())
-            .map(|q| format!("Discover tools: {}", clip(q, 40)))
-            .unwrap_or_else(|| name.to_string()),
-        "grep" => args
-            .get("pattern")
-            .and_then(|v| v.as_str())
-            .map(|p| format!("Grep \"{}\"", clip(p, 44)))
-            .unwrap_or_else(|| name.to_string()),
-        "glob" => args
-            .get("pattern")
-            .and_then(|v| v.as_str())
-            .map(|p| format!("Glob {}", clip(p, 44)))
-            .unwrap_or_else(|| name.to_string()),
-        "list_dir" => args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(|p| format!("List {}", basename(p)))
-            .unwrap_or_else(|| "List workspace".to_string()),
-        "spawn_agent" | "delegate_expert" => {
-            let role = args
-                .get("expert_name")
-                .or_else(|| args.get("expert"))
-                .or_else(|| args.get("role"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("subagent");
-            let prompt = args
-                .get("prompt")
-                .or_else(|| args.get("task"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if prompt.is_empty() {
-                format!("Delegate @{role}")
-            } else {
-                format!("Delegate @{role}: {}", clip(prompt, 44))
+                    format!("file://{raw}")
+                };
+                out.push(json!({"uri": uri, "operation": "read"}));
+                break;
             }
         }
-        "task_control" => {
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("status");
-            let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
-            if tid.is_empty() {
-                format!("Subagent {action}")
-            } else {
-                format!("Subagent {action} {tid}")
-            }
-        }
-        "set_workspace" => args
-            .get("path")
-            .or_else(|| args.get("workspace_root"))
-            .and_then(|v| v.as_str())
-            .map(|p| format!("Switch workspace to {}", basename(p)))
-            .unwrap_or_else(|| "Switch workspace".to_string()),
-        "list_experts" => "List saved experts".to_string(),
-        _ => name.to_string(),
     }
+    out
 }
 
 fn snapshot_workspace_files(workspace: &Path) -> HashMap<PathBuf, (u64, SystemTime)> {

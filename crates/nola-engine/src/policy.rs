@@ -3098,7 +3098,7 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         ("pty_exec", &["list", "read", "screenshot"]),
         ("workspace_checkpoint", &["list", "diff"]),
         ("task_control", &["", "list", "read", "status", "get", "wait"]),
-        ("bash_control", &["", "status", "wait"]),
+        ("bash_control", &["", "status", "wait", "wait_any"]),
         (
             "data_source_manage",
             &["list", "get", "search", "usage", "touch", "status", "test"],
