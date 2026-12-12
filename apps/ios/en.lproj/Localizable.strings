@@ -912,6 +912,7 @@
 "chat.web_host.missing_config_notice" = "The host is not configured. Pair this device from Nola on your Mac before using host tools.";
 "chat.web_host.auth_failed" = "Host authentication failed: %@";
 "chat.web_host.connection_failed" = "Cannot connect to host %@. Open Nola on your Mac, enable device connections, and confirm both devices are on the same network.";
+"chat.agent.permission_inactive" = "This approval request is no longer active.";
 "chat.agent.permission_resume_failed" = "The conversation is no longer available, so the authorized host tool run could not resume.";
 "chat.model.local" = "Local model";
 "chat.model.web_backend" = "Host";
@@ -3040,7 +3041,7 @@
 "tools.test.passed" = "Succeeded";
 "tools.test.failed" = "Failed";
 "custom_tools.preset.preset_readonly_code_audit.name" = "Read-only Code Audit";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "Inspect repository files, search code, and review git history without mutating files or running destructive commands.";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "Inspect repository files and search code and symbols using read-only tools.";
 "custom_tools.preset.preset_fullstack_dev.name" = "Full-Stack Engineering";
 "custom_tools.preset.preset_fullstack_dev.desc" = "Complete local coding workflow: file edits, sandboxed shell builds/tests, git review, and code intelligence.";
 "custom_tools.preset.preset_research_web.name" = "Web & Knowledge Research";
@@ -3066,3 +3067,18 @@
 "tool.action.check_job" = "Check background job";
 "tool.action.stop_job" = "Stop background job";
 "tool.action.send_input" = "Send input to job";
+
+"tools.ui.edit" = "Edit";
+"tools.ui.duplicate" = "Duplicate";
+"tools.ui.advanced" = "Advanced settings";
+"tools.ui.search" = "Search tools";
+"tools.ui.excluded" = "Excluded tools";
+"tools.ui.newExpert" = "New expert";
+"tools.ui.templates" = "Built-in experts";
+"tools.ui.mine" = "My experts";
+"tools.ui.name" = "Name";
+"tools.ui.responsibility" = "Responsibilities";
+"tools.ui.sets" = "Toolsets";
+"tools.ui.inherit" = "Use default tools";
+"tools.ui.unavailable" = "Unavailable toolset";
+"tools.ui.strict" = "Selected sets combine. Exclusions and read-only limits take priority.";

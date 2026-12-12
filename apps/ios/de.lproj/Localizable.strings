@@ -814,6 +814,7 @@
 "chat.web_host.missing_config_notice" = "Der Host ist nicht konfiguriert. Kopple dieses Gerät zuerst in Nola auf deinem Mac.";
 "chat.web_host.auth_failed" = "Host-Authentifizierung fehlgeschlagen: %@";
 "chat.web_host.connection_failed" = "Keine Verbindung zum Host %@. Öffne Nola auf deinem Mac, aktiviere Geräteverbindungen und prüfe, ob beide Geräte im selben Netzwerk sind.";
+"chat.agent.permission_inactive" = "Diese Freigabeanfrage ist nicht mehr aktiv.";
 "chat.agent.permission_resume_failed" = "Die Unterhaltung ist nicht mehr verfügbar, daher konnte der autorisierte Host-Tool-Lauf nicht fortgesetzt werden.";
 "chat.markdown.code" = "Code";
 "chat.markdown.code.copied" = "Kopiert";
@@ -2905,7 +2906,7 @@
 "tools.test.passed" = "Erfolgreich";
 "tools.test.failed" = "Fehlgeschlagen";
 "custom_tools.preset.preset_readonly_code_audit.name" = "Schreibgeschützte Code-Prüfung";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "Repository-Dateien prüfen, Code durchsuchen und Git-Verlauf sichten ohne Änderungen.";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "Dateien, Code und Symbole mit schreibgeschützten Werkzeugen prüfen.";
 "custom_tools.preset.preset_fullstack_dev.name" = "Full-Stack-Entwicklung";
 "custom_tools.preset.preset_fullstack_dev.desc" = "Kompletter lokaler Entwicklungs-Workflow: Dateibearbeitung, Sandbox-Builds/Tests und Git-Review.";
 "custom_tools.preset.preset_research_web.name" = "Web- & Wissensrecherche";
@@ -2931,3 +2932,18 @@
 "tool.action.check_job" = "Hintergrundjob prüfen";
 "tool.action.stop_job" = "Hintergrundjob stoppen";
 "tool.action.send_input" = "Eingabe an Job senden";
+
+"tools.ui.edit" = "Bearbeiten";
+"tools.ui.duplicate" = "Duplizieren";
+"tools.ui.advanced" = "Erweiterte Einstellungen";
+"tools.ui.search" = "Tools suchen";
+"tools.ui.excluded" = "Ausgeschlossene Tools";
+"tools.ui.newExpert" = "Neuer Experte";
+"tools.ui.templates" = "Integrierte Experten";
+"tools.ui.mine" = "Meine Experten";
+"tools.ui.name" = "Name";
+"tools.ui.responsibility" = "Aufgaben";
+"tools.ui.sets" = "Toolsets";
+"tools.ui.inherit" = "Standardtools verwenden";
+"tools.ui.unavailable" = "Toolset nicht verfügbar";
+"tools.ui.strict" = "Ausgewählte Sets werden kombiniert. Ausschlüsse und Leseschutz haben Vorrang.";

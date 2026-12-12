@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
     import { randomId } from '../lib/randomId';
-    import { ApiError, errorMessage } from '../lib/api';
+    import { api, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, localizedToolName, t } from '../lib/i18n';
@@ -67,6 +67,9 @@
     let editingExpertId = $state<string | null>(null);
     let editingExpert = $state<V2Expert>();
     let expertEffort = $state('');
+    let editorOpen = $state(false);
+    let setIds = $state<string[]>([]);
+    let setOptions = $state<{id: string; name: string; enabled: boolean; builtin_preset: boolean; read_only_only: boolean}[]>([]);
     let expertName = $state('');
     let expertRole = $state('specialist');
     let expertDescription = $state('');
@@ -98,6 +101,7 @@
             expertVerifyCmd,
             expertPrompt,
             expertTools,
+            setIds,
             expertSubagentCallable,
         ]);
     }
@@ -156,11 +160,16 @@
         loading = true;
         error = '';
         try {
-            const [dir, modelList] = await Promise.all([
+            const [dir, modelList, catalog] = await Promise.all([
                 fetchV2AgentRoomsDirectory(),
                 listV2ModelChoices().catch(() => [] as V2ModelChoice[]),
+                api<{toolsets: typeof setOptions}>('/api/toolsets').catch(cause => {
+                    if (!disposed) error = errorMessage(cause);
+                    return { toolsets: [] };
+                }),
             ]);
             if (disposed) return;
+            setOptions = catalog.toolsets.filter(s => s.enabled);
             experts = dir.experts;
             rooms = dir.rooms;
             roleTemplates = dir.roleTemplates;
@@ -175,6 +184,8 @@
     }
 
     function resetExpertForm() {
+        editorOpen = false;
+        setIds = [];
         expertSaveError = '';
         editingExpertId = null;
         editingExpert = undefined;
@@ -195,6 +206,8 @@
     async function editExpert(exp: V2Expert) {
         if (editingExpertId !== exp.id && !(await confirmDiscardForm())) return;
         expertSaveError = '';
+        editorOpen = true;
+        setIds = Array.isArray(exp.defaults?.toolsetIds) ? exp.defaults.toolsetIds.map(String) : [];
         editingExpertId = exp.id;
         editingExpert = exp;
         expertEffort = typeof exp.defaults?.expertReasoningEffort === 'string' ? exp.defaults.expertReasoningEffort : '';
@@ -211,12 +224,18 @@
         formBaseline = expertFormSnapshot();
     }
 
+    function roleText(tpl: V2RoleTemplate, field: 'name' | 'desc') {
+        const key = 'customTools.role_' + tpl.id + '_' + field;
+        const translated = t($locale, key);
+        return translated && translated !== key ? translated : (field === 'name' ? tpl.name : tpl.description ?? '');
+    }
+
     function applyTemplate(templateId: string, replaceIdentity = false) {
         const tpl = roleTemplates.find(item => item.id === templateId);
         if (!tpl) return;
-        if (replaceIdentity || !expertName.trim()) expertName = tpl.name;
+        if (replaceIdentity || !expertName.trim()) expertName = roleText(tpl, 'name');
         if (tpl.role) expertRole = tpl.role;
-        if (tpl.description && (replaceIdentity || !expertDescription.trim())) expertDescription = tpl.description;
+        if (tpl.description && (replaceIdentity || !expertDescription.trim())) expertDescription = roleText(tpl, 'desc');
         if (tpl.systemPrompt) expertPrompt = tpl.systemPrompt;
         if (tpl.suggestedTools?.length) expertTools = [...tpl.suggestedTools];
     }
@@ -224,6 +243,7 @@
     async function applyStarterTemplate(templateId: string) {
         if (!(await confirmDiscardForm())) return;
         resetExpertForm();
+        editorOpen = true;
         applyTemplate(templateId, true);
     }
 
@@ -238,6 +258,7 @@
             const defaults = { ...editingExpert?.defaults };
             if (expertEffort) defaults.expertReasoningEffort = expertEffort;
             else delete defaults.expertReasoningEffort;
+            defaults.toolsetIds = setIds;
             delete defaults.selectedPromptTemplateID;
             const dir = await upsertV2Expert({
                 id,
@@ -330,6 +351,9 @@
             <span class="mgr-count-badge">{t($locale, 'rooms.experts')} ({experts.length})</span>
         </div>
         <div class="mgr-header-actions">
+            {#if !editorOpen}
+                <button type="button" class="primary compact-btn" onclick={() => { resetExpertForm(); editorOpen = true; }}>{t($locale, 'customTools.newExpert')}</button>
+            {/if}
             <button type="button" class="compact-btn" onclick={() => void loadDirectory()} disabled={loading}>
                 {t($locale, 'rooms.refresh')}
             </button>
@@ -344,7 +368,8 @@
     {#if notice}<p class="mgr-notice" role="status">{notice}</p>{/if}
     {#if error}<p class="mgr-error" role="alert">{error}</p>{/if}
 
-    {#if roleTemplates.length}
+    {#if !editorOpen && roleTemplates.length}
+            <h3 class="section-label">{t($locale, 'customTools.templates')}</h3>
             <div class="starter-rail" aria-label={t($locale, 'rooms.experts')}>
                 {#each roleTemplates as tpl (tpl.id)}
                     <button
@@ -352,17 +377,19 @@
                         class="starter-card"
                         onclick={() => void applyStarterTemplate(tpl.id)}
                     >
-                        <span class="starter-avatar" aria-hidden="true">{tpl.name.slice(0, 1).toUpperCase()}</span>
+                        <span class="starter-avatar" aria-hidden="true">{roleText(tpl, 'name').slice(0, 1).toUpperCase()}</span>
                         <span class="starter-copy">
-                            <strong>{tpl.name}</strong>
-                            {#if tpl.description}<small>{tpl.description}</small>{/if}
+                            <strong>{roleText(tpl, 'name')}</strong>
+                            {#if tpl.description}<small>{roleText(tpl, 'desc')}</small>{/if}
                         </span>
                     </button>
                 {/each}
             </div>
         {/if}
-        <div class="mgr-grid">
+        <div class="mgr-grid" class:editing={editorOpen}>
+            {#if !editorOpen}
             <section class="mgr-list-col">
+                <h3 class="section-label">{t($locale, 'customTools.mine')}</h3>
                 {#if experts.length > 0}
                     <input
                         type="search"
@@ -431,6 +458,7 @@
                 {/if}
             </section>
 
+            {:else}
             <form
                 class="mgr-form-col"
                 onsubmit={e => {
@@ -438,24 +466,35 @@
                     void saveExpert();
                 }}
             >
-                <h3>{editingExpertId ? t($locale, 'rooms.saveAgent') : t($locale, 'rooms.createAgent')}</h3>
-                <div class="live-preview-banner">
-                    <span class="preview-avatar" aria-hidden="true">
-                        {(expertName.trim() || 'E').slice(0, 1).toUpperCase()}
-                    </span>
-                    <div class="preview-copy">
-                        <strong>@{expertName.trim() || t($locale, 'rooms.createAgent')}</strong>
-                        <small>{expertDescription.trim() || (expertRole || 'specialist')}</small>
-                    </div>
-                </div>
+                <h3>{t($locale, editingExpertId ? 'customTools.edit' : 'customTools.newExpert')}</h3>
                 <label class="field">
-                    <span>{t($locale, 'rooms.agentName')}</span>
+                    <span>{t($locale, 'customTools.name')}</span>
                     <input type="text" bind:value={expertName} required maxlength="80" disabled={saving} />
                 </label>
                 <label class="field">
-                    <span>{t($locale, 'rooms.agentDescription')}</span>
+                    <span>{t($locale, 'customTools.responsibility')}</span>
                     <input type="text" bind:value={expertDescription} maxlength="240" disabled={saving} />
                 </label>
+                <label class="field">
+                    <span>{t($locale, 'rooms.rolePrompt')}</span>
+                    <textarea rows="5" bind:value={expertPrompt} disabled={saving}></textarea>
+                </label>
+                <div class="field">
+                    <span>{t($locale, 'customTools.sets')}</span>
+                    <div class="tool-suite-grid">
+                        {#each [...new Set([...setOptions.map(s => s.id), ...setIds])] as id (id)}
+                            {@const option = setOptions.find(s => s.id === id)}
+                            <button type="button" class="tool-chip" class:selected={setIds.includes(id)} aria-pressed={setIds.includes(id)}
+                                disabled={saving} onclick={() => setIds = setIds.includes(id) ? setIds.filter(x => x !== id) : [...setIds, id]}>
+                                {option ? (option.builtin_preset ? t($locale, 'customTools.' + id + '_name') : option.name) : t($locale, 'customTools.unavailable')}
+                                {#if option?.read_only_only} · {t($locale, 'customTools.readOnly')}{/if}
+                            </button>
+                        {/each}
+                    </div>
+                    <small class="mgr-muted">{t($locale, setIds.length ? 'customTools.strict' : 'customTools.inherit')}</small>
+                </div>
+                <details class="advanced">
+                    <summary>{t($locale, 'customTools.advanced')}{expertTools.length ? ' · ' + t($locale, 'rooms.toolSuiteCount', { count: expertTools.length }) : ''}</summary>
                 <label class="field">
                     <span>{t($locale, 'rooms.model')}</span>
                     <select bind:value={expertModel} disabled={saving} onchange={() => (expertEffort = '')}>
@@ -503,10 +542,6 @@
                         disabled={saving}
                     />
                 </label>
-                <label class="field">
-                    <span>{t($locale, 'rooms.rolePrompt')}</span>
-                    <textarea rows="5" bind:value={expertPrompt} disabled={saving}></textarea>
-                </label>
                 <div class="field">
                     <div class="tool-suite-head">
                         <span>{expertTools.length ? t($locale, 'rooms.toolSuiteCount', { count: expertTools.length }) : t($locale, 'rooms.toolSuiteDefaults')}</span>
@@ -540,18 +575,18 @@
                     <input type="checkbox" bind:checked={expertSubagentCallable} disabled={saving} />
                     <span>{t($locale, 'rooms.subagentCallable')} (<code>delegate_expert</code> / <code>spawn_agent</code>)</span>
                 </label>
+                </details>
                 {#if expertSaveError}<p class="mgr-error" role="alert">{expertSaveError}</p>{/if}
                 <div class="form-actions">
                     <button type="submit" class="primary compact-btn" disabled={saving || !expertName.trim()}>
                         {saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}
                     </button>
-                    {#if editingExpertId}
                         <button type="button" class="compact-btn" onclick={async () => { if (await confirmDiscardForm()) resetExpertForm(); }} disabled={saving}>
                             {t($locale, 'shell.cancel')}
                         </button>
-                    {/if}
                 </div>
             </form>
+            {/if}
         </div>
 {/snippet}
 
@@ -598,7 +633,9 @@
         -webkit-backdrop-filter: blur(6px);
     }
     .mgr-standalone {
-        max-width: 980px;
+        width: min(100%, 1024px);
+        min-width: 0;
+        container-type: inline-size;
         margin: 0 auto;
         padding: 20px;
         display: flex;
@@ -623,6 +660,11 @@
     .mgr-title-group h2 {
         margin: 0;
         font-size: 16px;
+    }
+    .mgr-standalone .mgr-title-group h2 {
+        font-size: var(--text-title);
+        line-height: 1.25;
+        letter-spacing: -0.02em;
     }
     .mgr-count-badge {
         padding: 2px 10px;
@@ -666,9 +708,8 @@
     }
     .mgr-form-col {
         padding: 16px;
-        border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-card);
-        background: var(--canvas);
+        border-radius: 18px;
+        background: var(--surface);
     }
     .mgr-form-col h3 {
         margin: 0;
@@ -785,6 +826,8 @@
         font-size: 12px;
     }
     .starter-rail {
+        max-width: 100%;
+        scroll-snap-type: x proximity;
         display: flex;
         flex-shrink: 0;
         gap: 8px;
@@ -793,7 +836,8 @@
         margin-bottom: 10px;
     }
     .starter-card {
-        flex: 0 0 180px;
+        flex: 0 0 min(210px, 84%);
+        scroll-snap-align: start;
         display: flex;
         align-items: flex-start;
         gap: 8px;
@@ -851,47 +895,6 @@
         background: var(--surface);
         color: var(--content);
         font-size: 12px;
-    }
-    .live-preview-banner {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 14px;
-        border-radius: 16px;
-        border: 1px solid var(--glass-rim);
-        background: var(--accent-subtle, var(--surface));
-    }
-    .preview-avatar {
-        width: 34px;
-        height: 34px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: 600;
-        font-size: 14px;
-        background: var(--surface);
-        border: 1px solid var(--glass-rim);
-        color: var(--content);
-        flex-shrink: 0;
-    }
-    .preview-copy {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-    }
-    .preview-copy strong {
-        font-size: 13px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .preview-copy small {
-        font-size: 11px;
-        color: var(--muted);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
     }
     .tool-suite-head {
         display: flex;
@@ -952,9 +955,33 @@
         color: var(--content);
         cursor: pointer;
     }
-    @media (max-width: 720px) {
+    @container (max-width: 680px) {
+        .mgr-grid { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+        .field { font-size: 14px; }
+    }
+    @media (max-width: 760px) {
+        .mgr-standalone { padding: 12px 18px 24px; }
+        .mgr-header { border-bottom: none; padding-bottom: 2px; }
+        .mgr-form-col { padding: 14px; }
+        .field :is(input, textarea, select) { font-size: 16px; min-width: 0; }
         .mgr-grid {
             grid-template-columns: minmax(0, 1fr);
         }
+    }
+    .section-label { margin: 8px 0; font-size: 13px; font-weight: 550; color: var(--muted); }
+    .mgr-grid { grid-template-columns: minmax(0, 1fr); }
+    .mgr-grid.editing { width: 100%; max-width: 720px; margin-inline: auto; }
+    .advanced summary { cursor: pointer; font-size: 13px; padding: 10px 0; }
+    .advanced .field { margin: 10px 0; }
+    .mgr-header, .mgr-header-actions { flex-wrap: wrap; }
+    .mgr-form-col { gap: 16px; }
+    .mgr-form-col .form-actions { position: sticky; bottom: 0; background: var(--surface); padding-block: 10px; }
+    @media (min-width: 761px) {
+        .starter-rail { display: grid; grid-template-columns: repeat(auto-fit,minmax(195px,1fr)); overflow: visible; }
+        .starter-card { min-width: 0; }
+    }
+    @media (max-width: 760px) {
+        .mgr-standalone .form-actions { bottom: calc(78px + env(safe-area-inset-bottom)); }
+        .mgr-header-actions .compact-btn, .form-actions .compact-btn { min-height: 40px; }
     }
 </style>

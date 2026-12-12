@@ -23,8 +23,10 @@ Real-scenario, zero-mock mobile E2E harness for iOS and Android:
 import argparse
 import base64
 import http.server
+import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -292,6 +294,115 @@ class StrictVisionToolModelServer:
                         "has_tool_result": has_tool_result,
                     })
 
+                if last_user_text in {"[E2E_DIRECT_APPROVAL]", "[E2E_CUSTOM_READ]", "[E2E_DEVICE_READ]", "[E2E_SOURCE_OFF]", "[E2E_ANDROID_READ]", "[E2E_ANDROID_HEALTH]"}:
+                    offered = {t.get("function", {}).get("name") for t in payload.get("tools", [])}
+                    native = ["device_search_contacts", "device_search_calendar_events", "device_search_reminders"]
+                    last = max(i for i, m in enumerate(messages) if m.get("role") == "user" and last_user_text in str(m))
+                    results = [m for m in messages[last + 1:] if m.get("role") == "tool"]
+                    state = "unexpected"
+                    calls = []
+                    if last_user_text == "[E2E_DIRECT_APPROVAL]":
+                        if results:
+                            state = "reviewed"
+                        else:
+                            calls = [("write_file", {"path": "review.txt", "content": "new",
+                                                     "expected_sha256": hashlib.sha256(b"old").hexdigest()})]
+                    elif any(value in str(messages[:last + 1]) for value in (
+                        "FixturePayload", "fixture@example.invalid", "NolaFixtureCalendar", "NolaFixtureReminder", '"weight_at"', '"failed_metrics"'
+                    )):
+                        state = "leaked"
+                    elif last_user_text == "[E2E_SOURCE_OFF]":
+                        state = "off" if not offered.intersection(native + ["data_source_query", "device_read_health"]) else "exposed"
+                    elif last_user_text == "[E2E_CUSTOM_READ]" and "data_source_query" in offered:
+                        if not results:
+                            calls = [("data_source_query", {})]
+                        elif len(results) == 1:
+                            source = re.search(r"[A-Fa-f0-9-]{36}", str(results[0].get("content")))
+                            if source and "FixtureFeed" in str(results[0]):
+                                calls = [("data_source_query", {"source_id": source.group(), "query": "NolaFixture", "limit": 20})]
+                            else:
+                                state = "list_failed"
+                        elif all(f"FixturePayload-{i} " in str(results[-1]) for i in range(20)):
+                            state = "ok"
+                        else:
+                            state = "read_failed"
+                    elif last_user_text in {"[E2E_ANDROID_READ]", "[E2E_ANDROID_HEALTH]"}:
+                        health = last_user_text == "[E2E_ANDROID_HEALTH]"
+                        if not offered.issuperset(native + ["data_source_query"] + (["device_read_health"] if health else [])):
+                            state = "missing_tools"
+                        elif not results:
+                            calls = [(name, {"query": "NolaFixture", "limit": 2}) for name in native]
+                            calls.append(("data_source_query", {"source_id": "81a97a1d-5267-4b34-914a-9815df9e0262"}))
+                            if health:
+                                calls.append(("device_read_health", {"metrics": ["steps", "weight"], "start_date": "-2d", "end_date": "-1d"}))
+                        else:
+                            values = ["fixture@example.invalid", "NolaFixtureCalendar", "minutes_before", "FixturePayload"]
+                            missing = [str(i) for i, value in enumerate(values) if value not in str(results)]
+                            if health:
+                                raw = next((r["content"] for r in results if r.get("name") == "device_read_health"), "{}")
+                                report = json.loads(raw)
+                                days = report.get("days", [])
+                                if ([(d.get("steps"), d.get("weight")) for d in days] != [(1232, 63), (1231, 62)]
+                                        or days[0].get("date") == days[1].get("date")
+                                        or report.get("units") != {"steps": "steps", "weight": "kg"}
+                                        or report.get("failed_metrics") != []):
+                                    missing.append("health")
+                            state = "missing_results_" + "_".join(missing) if missing else "android"
+                    elif last_user_text == "[E2E_DEVICE_READ]":
+                        if not offered.issuperset(native):
+                            state = "missing_" + "_".join(sorted(set(native) - offered))
+                        elif not results:
+                            calls = [(name, {"query": "NolaFixture", "limit": 2}) for name in native]
+                        else:
+                            values = ["fixture@example.invalid", "NolaFixtureCalendar", "NolaFixtureReminder"]
+                            missing = [str(i) for i, value in enumerate(values) if value not in str(results)]
+                            state = "missing_results_" + "_".join(missing) if missing else "device"
+                    delta = {"content": f"SOURCE_{state}"}
+                    if calls:
+                        delta = {"tool_calls": [
+                            {"index": i, "id": f"call_src_{len(results)}_{i}", "type": "function",
+                             "function": {"name": name, "arguments": json.dumps(args)}}
+                            for i, (name, args) in enumerate(calls)
+                        ]}
+                    self._send_sse([
+                        {"id": "cmpl-source", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                        {"id": "cmpl-source", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if calls else "stop"}]},
+                    ])
+                    return
+
+                if last_user_text in {"[E2E_HEALTH_IDLE]", "[E2E_HEALTH_READ]", "[E2E_HEALTH_DISABLED]"}:
+                    tool_name = "device_read_health"
+                    offered = any(t.get("function", {}).get("name") == tool_name for t in payload.get("tools", []))
+                    last = max(i for i, m in enumerate(messages) if m.get("role") == "user" and last_user_text in str(m))
+                    results = [m for m in messages[last + 1:] if m.get("role") == "tool"]
+                    state = "unexpected"
+                    if "6543" in str(messages[:last + 1]) or "[DataSource:" in str(messages[:last + 1]):
+                        state = "leaked"
+                    elif last_user_text == "[E2E_HEALTH_DISABLED]" and not offered:
+                        state = "absent"
+                    elif last_user_text == "[E2E_HEALTH_IDLE]" and offered:
+                        state = "idle"
+                    elif last_user_text == "[E2E_HEALTH_READ]" and offered:
+                        if not results:
+                            args = {"metrics": ["steps", "sleep", "distance"], "start_date": "-2d", "end_date": "today"}
+                            call = {"index": 0, "id": "call_health", "type": "function",
+                                    "function": {"name": tool_name, "arguments": json.dumps(args)}}
+                            self._send_sse([
+                                {"id": "cmpl-health", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": None}]},
+                                {"id": "cmpl-health", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                            ])
+                            return
+                        data = str(results[-1].get("content"))
+                        if data.count("3210") == 2 and data.count("7.25") == 2 and "6543" in data and "distance" in data:
+                            state = "sample"
+                        else:
+                            state = "invalid_result"
+                    self._send_sse([
+                        {"id": "cmpl-health", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": f"HEALTH_{state}"}, "finish_reason": None}]},
+                        {"id": "cmpl-health", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    ])
+                    return
+
                 if "[E2E_VISION]" in last_user_text:
                     if seen_jpegs == 0:
                         err = json.dumps({
@@ -409,12 +520,16 @@ def find_available_ios_simulator() -> str | None:
         if "iOS" not in runtime:
             continue
         for d in devices:
-            if not d.get("isAvailable"):
+            if os.getenv("NOLA_DATA_TOOLS_SIMULATOR") == d.get("udid") and d.get("name") == "Nola-Data-Tools-E2E":
+                return d["udid"]
+            if not d.get("isAvailable") or os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
                 continue
             if "iPhone" in d.get("name", ""):
                 return d["udid"]
             if fallback is None:
                 fallback = d["udid"]
+    if os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
+        raise RuntimeError("Expected an isolated Nola-Data-Tools-E2E simulator")
     return fallback
 
 
@@ -556,6 +671,8 @@ def main() -> int:
             if sim_id:
                 print(f"==> Running iOS Simulator ({sim_id}) Real-Host Complex Scenario E2E...")
                 ios_env = e2e_env.copy()
+                if os.getenv("NOLA_DATA_TOOLS_SIMULATOR") == sim_id:
+                    ios_env["TEST_RUNNER_NOLA_DATA_TOOLS_SIMULATOR"] = sim_id
                 # Pass environment variables into the iOS Simulator test runner process
                 for k in (
                     "NOLA_REAL_E2E_HOST_URL",
@@ -570,6 +687,7 @@ def main() -> int:
                 bootstrap_path = Path("/tmp/nola_ios_real_e2e_env.json")
                 bootstrap_path.write_text(
                     json.dumps({
+                        "device_fixture_id": os.getenv("NOLA_DATA_TOOLS_SIMULATOR"),
                         "host_url": base_url,
                         "token": mobile_token,
                         "fixture_dir": str(fixture_dir),
@@ -595,6 +713,11 @@ def main() -> int:
                         env=ios_env,
                         check=True,
                     )
+                    if os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
+                        if not any(req["last_user_text"] == "[E2E_DEVICE_READ]" and req["has_tool_result"]
+                                   for req in model_server.requests_log):
+                            raise RuntimeError("The dedicated simulator did not complete the device data tool scenario")
+                        print("==> Contacts, calendar and reminders reached the isolated model endpoint.")
                 finally:
                     bootstrap_path.unlink(missing_ok=True)
             else:

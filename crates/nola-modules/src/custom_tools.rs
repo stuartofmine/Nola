@@ -24,7 +24,10 @@ use serde_json::{json, Value};
 use crate::ModulesSuite;
 
 pub const KIND_CUSTOM_TOOL: &str = "custom_tools";
-pub const KIND_TOOLSET: &str = "toolsets";
+pub use nola_engine::toolsets::{
+    apply_active_toolsets, built_in_toolset_presets, list_toolsets, ToolsetActivationMode,
+    ToolsetDef, KIND_TOOLSET,
+};
 const SECRET_PREFIX: &str = "custom_tool_secret:";
 const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -150,48 +153,6 @@ fn default_true() -> bool {
 
 fn default_domain() -> String {
     "external".into()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolsetActivationMode {
-    AlwaysActive,
-    #[default]
-    OnDemand,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ToolsetDef {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default = "default_toolset_icon")]
-    pub icon: String,
-    #[serde(default)]
-    pub builtin_preset: bool,
-    #[serde(default)]
-    pub builtin_tools: Vec<String>,
-    #[serde(default)]
-    pub mcp_servers: Vec<String>,
-    #[serde(default)]
-    pub custom_tool_ids: Vec<String>,
-    #[serde(default)]
-    pub excluded_tools: Vec<String>,
-    #[serde(default)]
-    pub activation_mode: ToolsetActivationMode,
-    #[serde(default)]
-    pub read_only_only: bool,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub created_at_ms: i64,
-    #[serde(default)]
-    pub updated_at_ms: i64,
-}
-
-fn default_toolset_icon() -> String {
-    "wrench".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,99 +325,32 @@ pub fn delete_custom_tool(store: &Store, id: &str) -> Result<bool, StoreError> {
     store.delete_module_record(KIND_CUSTOM_TOOL, id)
 }
 
-pub fn built_in_toolset_presets() -> Vec<ToolsetDef> {
-    vec![
-        ToolsetDef {
-            id: "preset_readonly_code_audit".into(),
-            name: "Read-only Code Audit".into(),
-            description: "Inspect repository files, search code, and review git history without mutating files or running destructive commands.".into(),
-            icon: "shield".into(),
-            builtin_preset: true,
-            builtin_tools: vec![
-                "read_file".into(),
-                "glob".into(),
-                "grep".into(),
-                "list_dir".into(),
-                "git_status".into(),
-                "git_diff".into(),
-                "git_log".into(),
-            ],
-            mcp_servers: Vec::new(),
-            custom_tool_ids: Vec::new(),
-            excluded_tools: vec!["bash".into(), "write_file".into(), "edit_file".into(), "delete_file".into()],
-            activation_mode: ToolsetActivationMode::AlwaysActive,
-            read_only_only: true,
-            enabled: true,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        },
-        ToolsetDef {
-            id: "preset_fullstack_dev".into(),
-            name: "Full-Stack Engineering".into(),
-            description: "Complete local coding workflow: file edits, sandboxed shell builds/tests, git review, and code intelligence.".into(),
-            icon: "terminal".into(),
-            builtin_preset: true,
-            builtin_tools: vec![
-                "read_file".into(),
-                "write_file".into(),
-                "edit_file".into(),
-                "multi_edit_file".into(),
-                "glob".into(),
-                "grep".into(),
-                "bash".into(),
-                "bash_control".into(),
-                "git_status".into(),
-                "git_diff".into(),
-            ],
-            mcp_servers: Vec::new(),
-            custom_tool_ids: Vec::new(),
-            excluded_tools: Vec::new(),
-            activation_mode: ToolsetActivationMode::AlwaysActive,
-            read_only_only: false,
-            enabled: true,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        },
-        ToolsetDef {
-            id: "preset_research_web".into(),
-            name: "Web & Knowledge Research".into(),
-            description: "Search the web, fetch articles, query data sources, and synthesize long-term knowledge.".into(),
-            icon: "globe".into(),
-            builtin_preset: true,
-            builtin_tools: vec![
-                "web_search".into(),
-                "web_fetch".into(),
-                "memory_search".into(),
-                "memory_save".into(),
-                "document_search".into(),
-            ],
-            mcp_servers: Vec::new(),
-            custom_tool_ids: Vec::new(),
-            excluded_tools: vec!["bash".into(), "computer".into()],
-            activation_mode: ToolsetActivationMode::OnDemand,
-            read_only_only: false,
-            enabled: true,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        },
-    ]
-}
-
-pub fn list_toolsets(store: &Store) -> Result<Vec<ToolsetDef>, StoreError> {
-    let mut by_id: BTreeMap<String, ToolsetDef> = BTreeMap::new();
-    for preset in built_in_toolset_presets() {
-        by_id.insert(preset.id.clone(), preset);
-    }
-    let user_sets: Vec<ToolsetDef> = store.list_module_records(KIND_TOOLSET)?;
-    for ts in user_sets {
-        by_id.insert(ts.id.clone(), ts);
-    }
-    let mut out: Vec<ToolsetDef> = by_id.into_values().collect();
-    out.sort_by(|a, b| b.builtin_preset.cmp(&a.builtin_preset).then_with(|| a.name.cmp(&b.name)));
-    Ok(out)
+/// Name-only picker catalog. Never expose MCP configuration or custom credentials.
+pub fn toolset_directory(suite: &ModulesSuite) -> Result<Value, StoreError> {
+    let mut registry = ToolRegistry::with_builtin_tools();
+    Arc::new(ModulesSuite::new(
+        suite.store.clone(), suite.workspace_root.clone(), suite.user_home.clone(),
+    )).register_tools(&mut registry);
+    let mut builtin: Vec<_> = registry.all_specs().into_iter()
+        .filter(|spec| registry.get(&spec.schema.name).is_some_and(|tool| {
+            tool.custom_tool_id().is_none() && tool.mcp_identity().is_none()
+        }))
+        .map(|spec| spec.schema.name)
+        .collect();
+    builtin.sort();
+    let servers: Vec<_> = crate::local_models_plugins::effective_mcp_servers(
+        &suite.store, &suite.workspace_root,
+    )?.into_iter().filter(|server| server.enabled).map(|server| server.id).collect();
+    Ok(json!({
+        "ok": true, "toolsets": list_toolsets(&suite.store)?,
+        "builtin_tools": builtin, "mcp_servers": servers,
+    }))
 }
 
 pub fn upsert_toolset(store: &Store, mut def: ToolsetDef) -> Result<ToolsetDef, String> {
+    if def.builtin_preset || built_in_toolset_presets().iter().any(|p| p.id == def.id) {
+        return Err("builtin_toolset_read_only".into());
+    }
     def.name = def.name.trim().to_string();
     if def.name.is_empty() {
         return Err("toolset name must not be empty".into());
@@ -859,6 +753,10 @@ struct CustomToolHandler {
 }
 
 impl ToolHandler for CustomToolHandler {
+    fn custom_tool_id(&self) -> Option<&str> {
+        Some(&self.def.id)
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             schema: ToolSchema {
@@ -904,51 +802,5 @@ pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
             def,
             tier,
         }));
-    }
-}
-
-/// Apply conversation-selected `active_toolset_ids` onto a `ToolRegistry`:
-/// - Unregisters any tools explicitly listed in `excluded_tools`
-/// - When all active toolsets enforce `read_only_only == true`, unregisters mutating tools
-/// - Promotes custom tools in selected `AlwaysActive` toolsets to `ToolTier::Core`
-pub fn apply_active_toolsets(
-    store: &Store,
-    registry: &mut ToolRegistry,
-    active_toolset_ids: &[String],
-) {
-    if active_toolset_ids.is_empty() {
-        return;
-    }
-    let all_sets = list_toolsets(store).unwrap_or_default();
-    let selected: Vec<&ToolsetDef> = all_sets
-        .iter()
-        .filter(|ts| ts.enabled && active_toolset_ids.iter().any(|id| id == &ts.id))
-        .collect();
-    if selected.is_empty() {
-        return;
-    }
-    let mut excluded: BTreeSet<String> = BTreeSet::new();
-    let mut all_read_only = true;
-    for ts in &selected {
-        for ex in &ts.excluded_tools {
-            excluded.insert(ex.clone());
-        }
-        if !ts.read_only_only {
-            all_read_only = false;
-        }
-    }
-    for name in excluded {
-        registry.unregister(&name);
-    }
-    if all_read_only {
-        let mutating: Vec<String> = registry
-            .all_specs()
-            .into_iter()
-            .filter(|s| !s.read_only && s.schema.name != "tool_search")
-            .map(|s| s.schema.name)
-            .collect();
-        for name in mutating {
-            registry.unregister(&name);
-        }
     }
 }

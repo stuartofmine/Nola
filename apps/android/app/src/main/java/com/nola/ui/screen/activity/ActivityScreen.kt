@@ -2,7 +2,6 @@
 package com.nola.ui.screen.activity
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,8 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
@@ -25,10 +22,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.graphics.Brush
+import com.nola.ui.theme.nolaSurface
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
@@ -39,7 +35,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import com.nola.ui.theme.nolaGlassSurface
 import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.NolaBadge
 import com.nola.ui.components.NolaColors
@@ -49,7 +44,6 @@ import com.nola.ui.components.NolaPrimaryButton
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.nolaPageGutter
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -58,6 +52,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaRootPageTitle
+import com.nola.ui.components.NolaListSearch
+import com.nola.ui.components.NolaListTab
 import java.text.DateFormat
 import java.util.Date
 
@@ -106,32 +102,14 @@ internal fun ActivityScreen(
                     enabled = !state.loading,
                     modifier = Modifier.size(48.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .nolaGlassSurface(radius = 999.dp, strong = false),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), modifier = Modifier.size(19.dp))
-                    }
+                    Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), Modifier.size(19.dp))
                 }
                 if (onOpenPlans != null) {
                     IconButton(
                         onClick = onOpenPlans,
                         modifier = Modifier.size(48.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .nolaGlassSurface(radius = 999.dp, strong = false),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                androidx.compose.ui.res.painterResource(R.drawable.nola_calendar),
-                                stringResource(R.string.scheduled_title),
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
+                        Icon(painterResource(R.drawable.nola_calendar), stringResource(R.string.scheduled_title), Modifier.size(19.dp))
                     }
                 }
             }
@@ -156,82 +134,20 @@ internal fun ActivityScreen(
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                OutlinedTextField(
-                    value = searchDraft, onValueChange = { searchDraft = it },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    placeholder = { Text(stringResource(R.string.activity_search_title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(painterResource(R.drawable.nola_search), null, Modifier.size(18.dp)) },
-                    trailingIcon = if (searchDraft.isNotEmpty()) { {
-                        IconButton(onClick = { searchDraft = ""; search = "" }) {
-                            Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search))
-                        }
-                    } } else null,
-                    shape = CircleShape,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedBorderColor = NolaColors.hairlineBorder,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                NolaListSearch(
+                    searchDraft, stringResource(R.string.activity_search_title), { searchDraft = it },
+                    onSearch = { submitSearch() },
+                    onClear = { searchDraft = ""; search = "" },
                 )
-            }
-            item {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .nolaGlassSurface(radius = 999.dp, strong = false)
-                        .padding(4.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    val tabs = listOf(
-                        Triple("all", R.string.activity_all, 0),
-                        Triple("attention", R.string.activity_tab_attention, attentionEntries.size),
-                        Triple("background", R.string.activity_tab_background, 0),
-                    )
-                    tabs.forEach { (tabId, labelRes, badgeCount) ->
-                        val isSelected = selectedTab == tabId
-                        val pillBg = if (isSelected) {
-                            if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.94f)
-                        } else Color.Transparent
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 34.dp)
-                                .clip(CircleShape)
-                                .background(pillBg, CircleShape)
-                                .clickable { selectedTab = tabId }
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(labelRes),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                                if (badgeCount > 0) {
-                                    Text(
-                                        text = badgeCount.toString(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = NolaColors.warning,
-                                        modifier = Modifier
-                                            .background(NolaColors.warning.copy(alpha = 0.18f), CircleShape)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    NolaListTab(stringResource(R.string.activity_all), selectedTab == "all", { selectedTab = "all" })
+                    NolaListTab(stringResource(R.string.activity_tab_attention), selectedTab == "attention",
+                        { selectedTab = "attention" }, attentionEntries.size)
+                    NolaListTab(stringResource(R.string.activity_tab_background), selectedTab == "background",
+                        { selectedTab = "background" })
                 }
             }
             if (state.hasLoaded && !state.loading && !state.failed && state.entries.isEmpty() && visiblePersonalItems.isEmpty()) item {
@@ -495,7 +411,7 @@ private fun ActivityPersonalGlassCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .nolaGlassSurface(radius = 18.dp, strong = false, border = accentBorder)
+            .nolaSurface(radius = 18.dp, border = accentBorder)
             .padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
@@ -600,14 +516,6 @@ private fun ActivityGlassCard(
         sec == "attention" -> NolaColors.warning.copy(alpha = if (isDark) 0.40f else 0.32f)
         else -> Color.Unspecified
     }
-    val rimBrush = Brush.verticalGradient(
-        colors = if (isDark) {
-            listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f))
-        } else {
-            listOf(Color.White.copy(alpha = 0.90f), Color.Black.copy(alpha = 0.07f))
-        },
-    )
-    val cardShape = RoundedCornerShape(18.dp)
     val resolvedTitle = resolveActivityDisplayTitle(entry.title, entry.conversation_id, fallbackTitle)
     val summary = entry.displaySummary()
     val hasConversation = entry.conversation_id.isNotBlank()
@@ -615,8 +523,7 @@ private fun ActivityGlassCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .nolaGlassSurface(radius = 18.dp, strong = false, border = accentBorder)
-            .border(1.dp, rimBrush, cardShape)
+            .nolaSurface(radius = 18.dp, border = accentBorder)
             .clickable(onClick = onOpenDetail)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -734,7 +641,7 @@ private fun ActivityGlassCard(
                     val label = activityInlineActionLabel(action.id)
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 34.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(bgColor, CircleShape)
                             .clickable {
@@ -781,7 +688,7 @@ private fun ActivityGlassCard(
                 }
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 34.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(bgColor, CircleShape)
                         .clickable {

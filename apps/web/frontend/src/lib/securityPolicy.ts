@@ -103,6 +103,7 @@ export interface SecurityPolicyPatch {
 export interface ConversationAccessSnapshot {
     conversation_id: string;
     blocked: ConversationCapabilityGroup[];
+    inherited_blocked?: ConversationCapabilityGroup[];
     blocked_tools: string[];
     blocked_context_kinds: string[];
     is_overridden: boolean;
@@ -477,6 +478,9 @@ export function parseConversationAccessSnapshot(
     return {
         conversation_id: conversationId,
         blocked,
+        inherited_blocked: Array.isArray(rec.inherited_blocked)
+            ? blocked.filter(group => (rec.inherited_blocked as unknown[]).includes(group))
+            : [],
         blocked_tools: blockedTools,
         blocked_context_kinds: blockedContextKinds,
         is_overridden: isOverridden,
@@ -487,7 +491,7 @@ export function isConversationAccessOverridden(
     access: Pick<ConversationAccessSnapshot, 'blocked' | 'is_overridden'> | null | undefined,
 ): boolean {
     if (!access) return false;
-    return Boolean(access.is_overridden || (Array.isArray(access.blocked) && access.blocked.length > 0));
+    return access.is_overridden ?? access.blocked.length > 0;
 }
 
 export function isCapabilityAllowed(

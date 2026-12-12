@@ -20,7 +20,7 @@ import Combine
 
 /// HealthKit may withhold a callback while its service is unavailable. Completion,
 /// timeout and cancellation share one continuation and one ordered start/stop queue.
-private nonisolated final class HealthQueryWait<Value>: @unchecked Sendable {
+nonisolated final class HealthQueryWait<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private let execution = DispatchQueue(label: "com.nola.health.query")
     private var continuation: CheckedContinuation<Value, Error>?
@@ -28,7 +28,18 @@ private nonisolated final class HealthQueryWait<Value>: @unchecked Sendable {
     private var query: HKQuery?
     private var timeout: DispatchWorkItem?
 
-    func start(_ query: HKQuery, store: HKHealthStore, continuation: CheckedContinuation<Value, Error>) {
+    static func read(from store: HKHealthStore, _ make: (HealthQueryWait<Value>) -> HKQuery) async throws -> Value {
+        let wait = HealthQueryWait<Value>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                wait.start(make(wait), store: store, continuation: continuation)
+            }
+        } onCancel: {
+            wait.stop(store: store, error: CancellationError())
+        }
+    }
+
+    private func start(_ query: HKQuery, store: HKHealthStore, continuation: CheckedContinuation<Value, Error>) {
         lock.lock()
         if finished {
             lock.unlock()
@@ -155,8 +166,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
     private static let changeNotifier = HealthDataChangeNotifier()
     private static let authorizationRequestCompletedKey = "health.authorization.request_completed"
 
+    private static let requestedTypesKey = "health.authorization.requested_types"
+
+    /// An older request may predate some metrics. This tracks requests, never read grants.
     public static var hasCompletedAuthorizationRequest: Bool {
-        UserDefaults.standard.bool(forKey: authorizationRequestCompletedKey)
+        let requested = Set(UserDefaults.standard.stringArray(forKey: requestedTypesKey) ?? [])
+        return makeDefaultReadTypes().allSatisfy { requested.contains($0.identifier) }
     }
     public enum ReadAuthorizationState: Equatable {
         case notDetermined
@@ -367,14 +382,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
     // HealthKit automatically returns only authorized data when reading.
 
     private func readQuery<T>(_ make: (HealthQueryWait<T>) -> HKQuery) async throws -> T {
-        let wait = HealthQueryWait<T>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                wait.start(make(wait), store: healthStore, continuation: continuation)
-            }
-        } onCancel: {
-            wait.stop(store: self.healthStore, error: CancellationError())
-        }
+        try await HealthQueryWait.read(from: healthStore, make)
     }
 
     /// Fetch raw samples (fallback when statistics queries fail)
@@ -389,7 +397,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
         }
     }
 
-    private static func makeDefaultReadTypes() -> Set<HKObjectType> {
+    static func makeDefaultReadTypes() -> Set<HKObjectType> {
         var types = Set<HKObjectType>()
         if let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) { types.insert(stepType) }
         if let distanceType = HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning) { types.insert(distanceType) }
@@ -398,6 +406,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
         if let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) { types.insert(sleepType) }
         if let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate) { types.insert(heartRateType) }
         if let restingHeartRateType = HKObjectType.quantityType(forIdentifier: .restingHeartRate) { types.insert(restingHeartRateType) }
+        for identifier: HKQuantityTypeIdentifier in [
+            .bodyMass, .bodyFatPercentage, .oxygenSaturation, .heartRateVariabilitySDNN,
+            .bloodPressureSystolic, .bloodPressureDiastolic
+        ] {
+            if let type = HKObjectType.quantityType(forIdentifier: identifier) { types.insert(type) }
+        }
         types.insert(HKObjectType.workoutType())
         return types
     }
@@ -416,7 +430,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
         }
     }
 
-    private func isHealthKitNoDataError(_ error: Error) -> Bool {
+    nonisolated static func isHealthKitNoDataError(_ error: Error) -> Bool {
         let nsError = error as NSError
         guard nsError.domain == HKErrorDomain else { return false }
         guard let code = HKError.Code(rawValue: nsError.code) else { return false }
@@ -507,6 +521,9 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                         "success": "true"
                     ])
                     UserDefaults.standard.set(true, forKey: Self.authorizationRequestCompletedKey)
+                    if types.isSuperset(of: self.defaultReadTypes) {
+                        UserDefaults.standard.set(types.map(\.identifier).sorted(), forKey: Self.requestedTypesKey)
+                    }
                     continuation.resume(returning: true)
                 }
             }
@@ -525,7 +542,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             return .unavailable
         }
 
-        guard await hasRequestedReadAuthorization() else { return .notDetermined }
+        if !Self.hasCompletedAuthorizationRequest, !(await allReadTypesRequested()) { return .notDetermined }
         return await canReadAnySampleType(defaultReadTypes) ? .authorized : .notDetermined
     }
 
@@ -724,7 +741,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .cumulativeSum) { _, result, error in
                 if let e = error {
-                    if self.isHealthKitNoDataError(e) {
+                    if Self.isHealthKitNoDataError(e) {
                         cont.resume(returning: nil)
                         return
                     }
@@ -743,7 +760,7 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
             let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
             let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .discreteAverage) { _, result, error in
                 if let e = error {
-                    if self.isHealthKitNoDataError(e) {
+                    if Self.isHealthKitNoDataError(e) {
                         cont.resume(returning: nil)
                         return
                     }
@@ -822,10 +839,12 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
 
     public func hasRequestedReadAuthorization() async -> Bool {
         guard HKHealthStore.isHealthDataAvailable() else { return false }
-        if Self.hasCompletedAuthorizationRequest {
-            return true
-        }
-        return await withCheckedContinuation { cont in
+        if UserDefaults.standard.bool(forKey: Self.authorizationRequestCompletedKey) { return true }
+        return await allReadTypesRequested()
+    }
+
+    private func allReadTypesRequested() async -> Bool {
+        await withCheckedContinuation { cont in
             healthStore.getRequestStatusForAuthorization(toShare: [], read: defaultReadTypes) { status, error in
                 if error != nil {
                     cont.resume(returning: false)

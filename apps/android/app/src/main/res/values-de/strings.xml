@@ -1288,6 +1288,8 @@
     <string name="conversation_unpin">Loslösen</string>
     <string name="conversation_archive">Archivieren</string>
     <string name="conversation_unarchive">Aus Archiv holen</string>
+    <string name="conversations_filter">Unterhaltungen filtern</string>
+    <string name="conversations_section_recent">Letzte Unterhaltungen</string>
     <string name="conversations_section_pinned">Angeheftet</string>
     <string name="conversations_section_archived">Archiviert (%1$d)</string>
     <string name="composer_command_goal">Ziel</string>
@@ -1590,7 +1592,7 @@
     <string name="custom_tools_error_import">Toolset-Paket konnte nicht importiert werden.</string>
     <string name="custom_tools_error_test">Tool-Test fehlgeschlagen.</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">Schreibgeschützte Code-Prüfung</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Repository-Dateien prüfen, Code durchsuchen und Git-Verlauf sichten ohne Änderungen.</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Dateien, Code und Symbole mit schreibgeschützten Werkzeugen prüfen.</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">Full-Stack-Entwicklung</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">Kompletter lokaler Entwicklungs-Workflow: Dateibearbeitung, Sandbox-Builds/Tests und Git-Review.</string>
     <string name="custom_tools_preset_preset_research_web_name">Web- &amp; Wissensrecherche</string>
@@ -1616,4 +1618,7 @@
     <string name="tool_action_check_job">Hintergrundjob prüfen</string>
     <string name="tool_action_stop_job">Hintergrundjob stoppen</string>
     <string name="tool_action_send_input">Eingabe an Job senden</string>
+    <string name="conversation_refresh_failed">Die Gespräche konnten nicht aktualisiert werden. Bitte erneut versuchen.</string>
+    <string name="chat_calendar_reminders">Kalendererinnerungen</string>
+    <string name="chat_calendar_events">Kalendertermine</string>
 </resources>

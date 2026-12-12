@@ -861,7 +861,7 @@ struct ChatCanonicalExecutionProcess: View {
             .frame(minHeight: 28, maxHeight: 28, alignment: .leading)
             .accessibilityIdentifier("chat.execution.process.toggle")
         }
-        .disclosureGroupStyle(NolaRowDisclosureStyle())
+        .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.execution.process")
     }
@@ -1097,6 +1097,7 @@ enum ChatThinkingDisclosurePolicy {
 }
 
 struct ChatThinkingProcessView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     let isFinished: Bool
     let isRetrieving: Bool
@@ -1176,20 +1177,20 @@ struct ChatThinkingProcessView: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .disclosureGroupStyle(NolaRowDisclosureStyle())
+        .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true))
         .padding(.horizontal, 12)
         .padding(.vertical, isExpanded ? 8 : 2)
         .background(
-            RoundedRectangle(cornerRadius: isExpanded ? 14 : 999, style: .continuous)
+            RoundedRectangle(cornerRadius: isExpanded ? 14 : 24, style: .continuous)
                 .fill(isExpanded ? DesignTokens.rowFillColor : DesignTokens.rowFillColor.opacity(0.55))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: isExpanded ? 14 : 999, style: .continuous)
+            RoundedRectangle(cornerRadius: isExpanded ? 14 : 24, style: .continuous)
                 .strokeBorder(DesignTokens.borderColor.opacity(isExpanded ? 0.8 : 0.45), lineWidth: 0.5)
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.thinking")
-        .animation(DesignTokens.disclosureAnimation, value: isExpanded)
+        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: isExpanded)
         .onChange(of: isFinished) { _, finished in
             // Completion updates the status, not the user's reading position.
             // Previously finished messages still initialize collapsed.

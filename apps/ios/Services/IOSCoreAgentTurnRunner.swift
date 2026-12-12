@@ -17,7 +17,7 @@ nonisolated struct IOSCoreAgentTurnCallbacks: Sendable {
     let onToolStarted: @MainActor @Sendable (_ callId: String, _ name: String, _ argsPreview: String) -> Void
     let onToolFinished: @MainActor @Sendable (_ callId: String, _ name: String, _ isError: Bool, _ summary: String) -> Void
     let onJournalCommitted: @MainActor @Sendable () -> Void
-    let onApprovalRequest: @MainActor @Sendable (_ requestId: String, _ tool: String, _ argumentsJSON: String, _ reason: String) async -> Bool
+    let onApprovalRequest: @MainActor @Sendable (_ request: IOSAgentPermissionRequest, _ expiresAtMs: Int64) async -> AgentCorePermissionDecision
     let onUserQuestion: @MainActor @Sendable (_ requestId: String, _ question: String, _ options: [String]) async -> String?
 }
 
@@ -265,12 +265,23 @@ nonisolated enum IOSCoreAgentTurnRunner {
         systemBlocks: [[String: Any]] = [],
         route: [String: Any],
         deviceTools: [[String: Any]],
+        healthTool: IOSHealthTool? = nil,
+        dataTools: IOSDataSourceTools? = nil,
         permissionProfile: String,
         localModelClient: LLMClient?,
         hostExecutor: IOSAgentHostExecutor,
         onPumpCreated: @MainActor @Sendable (AppleCoreAgentTurnPump) -> Void,
         callbacks: IOSCoreAgentTurnCallbacks
     ) async throws -> IOSCoreAgentTurnResult {
+        // Health availability is per conversation and must never enter the process-wide schema cache.
+        // The static calendar reader must never bypass conversation source selection.
+        var tools = deviceTools.filter { ($0["name"] as? String).flatMap(IOSDataSourceTools.Tool.init(rawValue:)) == nil }
+        if let dataTools {
+            tools += try await dataTools.schemas(owner: conversationID, runtime: runtime)
+        }
+        if let schema = try await healthTool?.schema(owner: conversationID, runtime: runtime) {
+            tools.append(schema)
+        }
         var req: [String: Any] = [
             "conversation_id": conversationID,
             "run_id": runID,
@@ -284,7 +295,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "permission_profile": permissionProfile,
             "stream": true,
             "route": route,
-            "device_tools": deviceTools,
+            "device_tools": tools,
         ]
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req["system_prompt"] = systemPrompt
@@ -349,6 +360,19 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let reqId = event["request_id"] as? String ?? ""
                     let toolName = event["tool_name"] as? String ?? ""
                     let argsObj = event["arguments"] ?? [String: Any]()
+                    if let tool = IOSDataSourceTools.Tool(rawValue: toolName) {
+                        var reply = await dataTools?.respond(tool, owner: conversationID, runtime: runtime, arguments: argsObj)
+                            ?? ["is_error": true, "error_code": "source_unavailable", "error": String(localized: "data_sources.inline.unavailable.title")]
+                        reply["request_id"] = reqId
+                        _ = pump.respond(reply)
+                        continue
+                    }
+                    if toolName == IOSHealthTool.name, let healthTool {
+                        var reply = await healthTool.respond(owner: conversationID, runtime: runtime, arguments: argsObj)
+                        reply["request_id"] = reqId
+                        _ = pump.respond(reply)
+                        continue
+                    }
                     await Self.handleDeviceToolRequest(
                         pump: pump,
                         requestId: reqId,
@@ -370,11 +394,27 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let tool = event["tool"] as? String ?? ""
                     let reason = event["reason"] as? String ?? ""
                     let argsJSON = Self.stringifyCompact(event["arguments"])
-                    let approved = await callbacks.onApprovalRequest(reqId, tool, argsJSON, reason)
-                    _ = pump.respond([
-                        "request_id": reqId,
-                        "approved": approved,
-                    ])
+                    let failure = NSLocalizedString("chat.agent.permission_inactive", comment: "")
+                    guard !reqId.isEmpty, (event["conversation_id"] as? String ?? conversationID) == conversationID,
+                          (event["run_id"] as? String ?? runID) == runID else {
+                        throw NolaError.llm(.invalidResponse(reason: failure))
+                    }
+                    let expiry = event["expires_at_ms"] as? Int64 ?? Int64(Date().timeIntervalSince1970 * 1000) + 300_000
+                    let request = IOSAgentPermissionRequest(
+                        coreRequestID: reqId, callID: reqId, capabilityID: tool,
+                        allowConversation: event["allow_session_grant"] as? Bool ?? false,
+                        rationale: reason.isEmpty ? tool : reason, scope: argsJSON,
+                        originKind: "core_approval", targetPreview: event["target_preview"] as? String,
+                        instructions: [], childOwner: nil
+                    )
+                    let decision = await callbacks.onApprovalRequest(request, expiry)
+                    guard pump.respond([
+                        "request_id": reqId, "conversation_id": conversationID,
+                        "approved": decision != .deny, "decision": decision.rawValue,
+                    ]) else {
+                        try Task.checkCancellation()
+                        throw NolaError.llm(.invalidResponse(reason: failure))
+                    }
                 case "user_question":
                     let reqId = event["request_id"] as? String ?? ""
                     let question = event["question"] as? String ?? ""

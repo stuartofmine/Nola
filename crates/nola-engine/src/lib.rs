@@ -18,6 +18,7 @@ pub mod planning;
 pub mod policy;
 pub mod runtime;
 pub mod subagents;
+pub mod toolsets;
 
 pub use atif::AtifRecorder;
 pub use catalog::{ForceToolSet, ToolCatalog};

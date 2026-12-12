@@ -36,6 +36,7 @@ struct MacComposerDisplayState: Equatable {
     var isSubmissionBlocked: Bool = false
     var submissionBlockReason: String? = nil
     var attachmentImportNotice: String? = nil
+    var localToolsetsEnabled: Bool = false
 
     var hasExtractingAttachments: Bool {
         attachments.contains(where: { $0.status == .extracting })

@@ -8361,6 +8361,7 @@ fn workspace_registry(
     subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
         suite,
         discovered_mcp_tools,
+        Vec::new(),
     )));
     register_subagent_tools(subagents, &mut registry);
 

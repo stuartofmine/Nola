@@ -127,7 +127,7 @@ public final class DataSourcePermissionManager {
             logger.log(.warn, "PermissionManager", "HealthKit not available")
             throw PermissionError.healthKitUnavailable
         }
-        let readTypes = types ?? makeDefaultHealthTypes()
+        let readTypes = types ?? HealthDataSource.makeDefaultReadTypes()
         let healthSource = HealthDataSource()
         
         logger.log(.info, "PermissionManager", "Requesting health permission", metadata: ["typeCount": String(readTypes.count)])
@@ -179,36 +179,6 @@ public final class DataSourcePermissionManager {
         return PermissionRequestResult(results: results, errors: errors)
     }
     
-    
-    private func makeDefaultHealthTypes() -> Set<HKObjectType> {
-        var types = Set<HKObjectType>()
-        
-        if let stepType = HKObjectType.quantityType(forIdentifier: .stepCount) {
-            types.insert(stepType)
-        }
-        if let distanceType = HKObjectType.quantityType(forIdentifier: .distanceWalkingRunning) {
-            types.insert(distanceType)
-        }
-        if let activeEnergyType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) {
-            types.insert(activeEnergyType)
-        }
-        if let exerciseType = HKObjectType.quantityType(forIdentifier: .appleExerciseTime) {
-            types.insert(exerciseType)
-        }
-        if let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
-            types.insert(sleepType)
-        }
-        if let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate) {
-            types.insert(heartRateType)
-        }
-        if let restingHeartRateType = HKObjectType.quantityType(forIdentifier: .restingHeartRate) {
-            types.insert(restingHeartRateType)
-        }
-        
-        types.insert(HKObjectType.workoutType())
-        
-        return types
-    }
     
     public func permissionStatusDescription(for type: DataSourceType) -> String {
         let status = getPermissionStatus(for: type)

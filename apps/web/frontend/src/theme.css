@@ -26,7 +26,7 @@
     color-scheme: light dark;
     --content: #111113;
     color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
-    --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #F6F6F8; --panel: #EFEFF2; --border: #E5E5EA; --muted: #52525B; --ink-muted: #565660;
+    --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #EFEFF2; --panel: #EFEFF2; --border: #E5E5EA; --muted: #45454E; --ink-muted: #565660;
     --hairline: rgba(0, 0, 0, 0.08); --dashed-border: rgba(0, 0, 0, 0.16);
     --glass-bg: rgba(255, 255, 255, 0.80); --glass-rim: rgba(0, 0, 0, 0.10);
     --glass-specular-top: rgba(255, 255, 255, 0.90);
@@ -55,13 +55,13 @@
     --switch-on: #166E43; --switch-off: #E4E4E9; --switch-off-border: #C4C4CC;
     --hover: var(--accent-subtle);
     --control-bg: var(--surface); --control-border: var(--border); --control-hover-bg: var(--accent-subtle); --control-hover-border: var(--outline); --control-active-bg: color-mix(in srgb, var(--accent-subtle) 82%, var(--border));
-    --choice-bg: #F2F2F7; --choice-border: rgba(0, 0, 0, 0.08); --choice-hover-bg: #E8E8ED; --choice-hover-border: rgba(0, 0, 0, 0.16); --choice-active-bg: #DFDFE6;
+    --choice-bg: #EFEFF2; --choice-border: rgba(0, 0, 0, 0.08); --choice-hover-bg: #E8E8ED; --choice-hover-border: rgba(0, 0, 0, 0.16); --choice-active-bg: #DFDFE6;
     --glass-track-bg: color-mix(in srgb, var(--surface-subtle) 84%, transparent); --glass-track-border: var(--hairline);
     --glass-pill-bg: rgba(255, 255, 255, 0.88); --glass-pill-border: rgba(0, 0, 0, 0.08); --glass-pill-shadow: 0 2px 8px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
     --composer-bg: var(--glass-bg); --composer-border: var(--glass-rim); --composer-focus-border: rgba(0, 0, 0, 0.18); --composer-shadow: var(--shadow-float); --composer-focus-shadow: 0 12px 32px rgba(0, 0, 0, 0.11), 0 0 0 3px rgba(24, 24, 27, 0.06), var(--glass-inset-highlight); --composer-pill-bg: rgba(0, 0, 0, 0.045); --composer-pill-hover-bg: rgba(0, 0, 0, 0.08);
     --input-bg: var(--surface); --input-border: var(--border); --input-hover-border: var(--outline); --input-focus-border: var(--accent);
     --dialog-bg: #FFFFFF; --dialog-border: rgba(0, 0, 0, 0.08); --dialog-shadow: 0 12px 40px rgb(0 0 0 / .16);
-    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2352525b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2345454e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     --danger: #B82525; --danger-bg: rgba(184, 37, 37, 0.08); --danger-border: rgba(184, 37, 37, 0.24); --danger-hover-bg: rgba(184, 37, 37, 0.14); --danger-active-bg: rgba(184, 37, 37, 0.20); --radius: 20px;
     --surface-gradient: var(--surface);
     --surface-highlight: transparent;
@@ -69,11 +69,11 @@
     --control-shadow: none;
     --control-hit-size: 34px;
     --text-title: 1.5rem; --text-section: 0.9375rem; --text-body: 0.9375rem; --text-detail: .8125rem;
-    --section-space: 28px;
+    --section-space: 20px;
     --radius-control: 12px; --radius-panel: 16px; --radius-card: 20px; --radius-message: 22px; --radius-floating: 26px;
     --success: #166E43; --warning: #94540A; --info: #2563EB;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
-    --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-accent); --a2ui-color-accent: var(--accent);
+    --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
     --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
     --motion-fast: 100ms; --motion-base: 180ms; --motion-slow: 220ms;
@@ -87,7 +87,7 @@
         color-scheme: dark;
     }
     :root:not([data-appearance="light"]) {
-        --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #1A1A1E; --surface-elevated: #242426; --rail: #000000; --panel: #1C1C1E; --border: #262629; --muted: #A1A1AA; --ink-muted: #A8A8B4;
+        --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #1A1A1E; --surface-elevated: #26262A; --rail: #1C1C1E; --panel: #1A1A1E; --border: #323238; --muted: #B8B8C2; --ink-muted: #A8A8B4;
         --hairline: rgba(255, 255, 255, 0.12); --dashed-border: rgba(255, 255, 255, 0.16);
         --glass-bg: rgba(28, 28, 30, 0.78); --glass-rim: rgba(255, 255, 255, 0.16);
         --glass-specular-top: transparent;
@@ -120,13 +120,13 @@
         --composer-bg: var(--glass-bg); --composer-border: var(--glass-rim); --composer-focus-border: rgba(255, 255, 255, .22); --composer-shadow: var(--shadow-float); --composer-focus-shadow: 0 14px 36px rgba(0, 0, 0, .64), 0 0 0 2px rgba(255, 255, 255, .07), var(--glass-inset-highlight); --composer-pill-bg: rgba(255, 255, 255, .065); --composer-pill-hover-bg: rgba(255, 255, 255, .12);
         --input-bg: rgba(255, 255, 255, .05); --input-border: var(--hairline); --input-hover-border: rgba(255, 255, 255, .18); --input-focus-border: rgba(255, 255, 255, .28);
         --dialog-bg: #1C1C1E; --dialog-border: rgba(255, 255, 255, 0.10); --dialog-shadow: 0 18px 52px rgba(0, 0, 0, .68);
-        --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
         --surface-highlight: transparent;
         --surface-shadow: none;
         --control-shadow: none;
         --danger: #EB7A7A; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
         --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
-        --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-accent); --a2ui-color-accent: var(--accent);
+        --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
         --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
         --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
     }
@@ -178,10 +178,10 @@ h1 { font-size: var(--text-title); line-height: 1.28; margin: 0; font-weight: 65
 h1, h2, h3, legend { overflow-wrap: anywhere; }
 p { margin: 6px 0; } .muted, small { color: var(--muted); }
 .content { width: 100%; max-width: 1320px; min-width: 0; margin-inline: auto; padding: 24px 32px; display: grid; gap: 24px; }
-.tabs { display: flex; flex-wrap: wrap; max-width: 100%; gap: 4px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); box-shadow: inset 0 1px 0 var(--glass-specular-top); backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%); padding: 4px; border-radius: 999px; }
+.tabs { display: flex; flex-wrap: wrap; max-width: 100%; gap: 4px; justify-self: start; background: var(--surface-subtle); padding: 4px; border-radius: 24px; }
 .tabs button { box-shadow: none; flex: 0 1 auto; border-color: transparent; background: transparent; color: var(--muted); min-width: var(--control-hit-size); border-radius: 999px; padding-inline: 16px; transition: background-color var(--motion-selection) var(--motion-spring), border-color var(--motion-selection) var(--motion-spring), color var(--motion-fast) ease, box-shadow var(--motion-selection) var(--motion-spring), transform 140ms var(--motion-spring); }
 .tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-.tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
+.tabs button[aria-selected='true'] { background: var(--surface-elevated); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 600; }
 .card { min-width: 0; background: var(--surface-gradient); box-shadow: none; border: 1px solid var(--hairline); border-radius: 16px; padding: 18px 20px; display: grid; gap: 14px; }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .between { justify-content: space-between; }
 .identity { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
@@ -335,8 +335,8 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     background: var(--choice-hover-bg); border-color: var(--choice-hover-border);
 }
 /* Shared material keeps management groups on the same reading axis. */
-.management-content { padding-top: 8px; gap: var(--section-space); font-size: var(--text-body); line-height: 1.6; }
-.management-content :is(section.card, div.card) { background: var(--surface-gradient); border: 1px solid var(--hairline); border-radius: 16px; padding: 18px 20px; box-shadow: none; }
+.management-content { grid-template-columns: minmax(0, 1fr); padding-top: 8px; gap: var(--section-space); font-size: var(--text-body); line-height: 1.6; }
+.management-content :where(section.card, div.card) { background: var(--surface); border-color: transparent; border-radius: 18px; box-shadow: none; }
 .management-content :is(section.card, div.card) > button { justify-self: start; }
 .management-content h2 { font-size: var(--text-section); font-weight: 600; }
 .management-content :where(.card > .row > button, .card > header > button) { border-color: transparent; background: transparent; }
@@ -344,10 +344,10 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
 .management-content :where(p a, dd a) { text-decoration: underline; text-underline-offset: 3px; }
 .management-content [role='tabpanel']:not([hidden]) { animation: section-arrive var(--motion-base) ease-out; }
 @keyframes section-arrive { from { opacity: .5; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-.management-content form.card { background: var(--surface-gradient); padding: 24px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); }
+.management-content form.card { background: var(--surface); padding: 20px; border-color: transparent; border-radius: 18px; }
 .management-content :where([role='alert']) { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-    :root { --control-hit-size: 44px; --text-body: 1.0625rem; --text-title: 1.75rem; --section-space: 24px; }
+    :root { --control-hit-size: 44px; --text-body: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
     .workspace { grid-template-columns: 1fr; } .sidebar { padding: 12px; border-right: 0; border-bottom: 1px solid var(--border); }
     .sidebar .brand { padding: 0 8px 8px; } nav { display: flex; overflow: auto; } nav a { white-space: nowrap; }
     .fields { grid-template-columns: 1fr; } .content, .page-header { padding: 16px; }
@@ -360,12 +360,9 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
 
 @media (max-width: 760px) { .management-content form.card { padding: 16px; } .management-content { padding-top: 4px; } }
 
-:root[data-appearance="dark"],
-:root[data-appearance="dark"] :is(body, dialog, select, input, textarea) {
-    color-scheme: dark;
-}
 :root[data-appearance="dark"] {
-    --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #1A1A1E; --surface-elevated: #242426; --rail: #000000; --panel: #1C1C1E; --border: #262629; --muted: #A1A1AA; --ink-muted: #A8A8B4;
+    color-scheme: dark;
+    --content: #F5F5F7; --canvas: #000000; --surface: #1C1C1E; --surface-subtle: #1A1A1E; --surface-elevated: #26262A; --rail: #1C1C1E; --panel: #1A1A1E; --border: #323238; --muted: #B8B8C2; --ink-muted: #A8A8B4;
     --hairline: rgba(255, 255, 255, 0.12); --dashed-border: rgba(255, 255, 255, 0.16);
     --glass-bg: rgba(28, 28, 30, 0.78); --glass-rim: rgba(255, 255, 255, 0.16);
     --glass-specular-top: transparent;
@@ -398,15 +395,18 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     --composer-bg: var(--glass-bg); --composer-border: var(--glass-rim); --composer-focus-border: rgba(255, 255, 255, .22); --composer-shadow: var(--shadow-float); --composer-focus-shadow: 0 14px 36px rgba(0, 0, 0, .64), 0 0 0 2px rgba(255, 255, 255, .07), var(--glass-inset-highlight); --composer-pill-bg: rgba(255, 255, 255, .065); --composer-pill-hover-bg: rgba(255, 255, 255, .12);
     --input-bg: rgba(255, 255, 255, .05); --input-border: var(--hairline); --input-hover-border: rgba(255, 255, 255, .18); --input-focus-border: rgba(255, 255, 255, .28);
     --dialog-bg: #1C1C1E; --dialog-border: rgba(255, 255, 255, 0.10); --dialog-shadow: 0 18px 52px rgba(0, 0, 0, .68);
-    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     --surface-highlight: transparent;
     --surface-shadow: none;
     --control-shadow: none;
     --danger: #EB7A7A; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
-    --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-accent); --a2ui-color-accent: var(--accent);
+    --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
     --a2ui-color-border: var(--border); --a2ui-color-danger: var(--danger);
+}
+:root[data-appearance="dark"] :is(body, dialog, select, input, textarea) {
+    color-scheme: dark;
 }
 
 @media(min-width:360px) and (max-width:760px) { .content, .page-header { padding-inline:20px; } }

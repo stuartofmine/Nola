@@ -398,7 +398,6 @@ private struct IOSInformationSummary: Sendable {
     var attentionSourceCount: Int = 0
     var lastUpdatedAt: Date?
 
-    var totalCount: Int { knowledgeCount + memoryCount + dataSourceCount }
 }
 
 struct IOSInformationView: View {
@@ -426,8 +425,28 @@ struct IOSInformationView: View {
                             .accessibilityIdentifier("information.heading")
                     }
 
-                    // Upper Half: Sculptural Liquid Glass Overview Hero
-                    overviewHeroCard
+                    if summary.attentionSourceCount > 0 {
+                        Button {
+                            activeRequest = nil
+                            path.append(.sources)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.circle")
+                                    .foregroundStyle(DesignTokens.warningColor)
+                                Text(String(format: String(localized: "information.hero.attentionSources"),
+                                            summary.attentionSourceCount))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(DesignTokens.contentColor)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption)
+                            }
+                            .padding(16)
+                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 18))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("information.hero.attention")
+                    }
 
                     if let directoryError {
                         HStack(spacing: 10) {
@@ -445,14 +464,7 @@ struct IOSInformationView: View {
                         .glassSurface(in: RoundedRectangle(cornerRadius: 16, style: .continuous), strong: false, showShadow: false, borderColor: Color("NolaDanger").opacity(0.35), interactive: false)
                     }
 
-                    // Lower Half: Primary Library Entries
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("information.section.entries")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                            .tracking(0.5)
-                            .padding(.horizontal, 4)
-
                         VStack(spacing: 0) {
                             ForEach(categories) { item in
                                 Button {
@@ -465,34 +477,29 @@ struct IOSInformationView: View {
                                             .renderingMode(.template)
                                             .scaledToFit()
                                             .frame(width: 18, height: 18)
-                                            .foregroundStyle(entryTint(for: item))
-                                            .frame(width: 38, height: 38)
-                                            .background(entryTint(for: item).opacity(0.13), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                            .foregroundStyle(DesignTokens.contentColor)
+                                            .frame(width: 22, height: 22)
                                             .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(item.informationTitle)
-                                                .font(.body.weight(.semibold))
+                                                .font(.body.weight(.medium))
                                                 .foregroundStyle(DesignTokens.contentColor)
                                             Text(item.informationDetail)
                                                 .font(.footnote)
                                                 .foregroundStyle(DesignTokens.secondaryContentColor)
-                                                .lineLimit(1)
+                                                .fixedSize(horizontal: false, vertical: true)
                                         }
                                         Spacer(minLength: 8)
                                         Text(entryCount(for: item), format: .number)
                                             .font(.subheadline.weight(.medium))
                                             .monospacedDigit()
                                             .foregroundStyle(DesignTokens.secondaryContentColor)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
                                         Image(systemName: "chevron.right")
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.tertiary)
                                     }
-                                    .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.vertical, 6)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(NolaPressableButtonStyle())
@@ -502,17 +509,17 @@ struct IOSInformationView: View {
                                     Rectangle()
                                         .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
                                         .frame(height: 0.5)
-                                        .padding(.leading, 67)
+                                        .padding(.leading, 35)
                                         .accessibilityHidden(true)
                                 }
                             }
                         }
-                        .glassSurface(
-                            in: RoundedRectangle(cornerRadius: 20, style: .continuous),
-                            strong: false,
-                            showShadow: true,
-                            interactive: false
-                        )
+                        if let updated = summary.lastUpdatedAt {
+                            Text(updated, format: .dateTime.month().day().hour().minute())
+                                .font(.footnote)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .padding(.horizontal, 4)
+                        }
                     }
                 }
                 .padding(.horizontal, pageInset)
@@ -548,155 +555,6 @@ struct IOSInformationView: View {
         .onChange(of: pendingRequests) { _, _ in consumePendingRequest() }
         .onChange(of: path) { _, next in
             if next.isEmpty { activeRequest = nil; consumePendingRequest() }
-        }
-    }
-
-    private var overviewHeroCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("information.hero.total")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                    Text(summary.totalCount, format: .number)
-                        .font(.system(size: 38, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(DesignTokens.contentColor)
-                }
-                Spacer(minLength: 8)
-                HStack(spacing: 5) {
-                    Image(systemName: "clock")
-                        .font(.caption2.weight(.semibold))
-                    if let updated = summary.lastUpdatedAt {
-                        Text(updated, format: .dateTime.month().day().hour().minute())
-                            .monospacedDigit()
-                    } else {
-                        Text("information.hero.notSynced")
-                    }
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(DesignTokens.secondaryContentColor)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05), in: Capsule())
-            }
-
-            HStack(spacing: 0) {
-                heroStatCell(titleKey: "information.stat.knowledge", count: summary.knowledgeCount, tint: Color("AccentColor"), target: .knowledge)
-                Rectangle()
-                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                    .frame(width: 0.75, height: 32)
-                heroStatCell(titleKey: "information.stat.memory", count: summary.memoryCount, tint: .purple, target: .memory)
-                Rectangle()
-                    .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                    .frame(width: 0.75, height: 32)
-                heroStatCell(titleKey: "information.stat.sources", count: summary.dataSourceCount, tint: Color("NolaSuccess"), target: .sources)
-            }
-            .padding(.vertical, 10)
-            .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-            Button {
-                activeRequest = nil
-                path.append(.sources)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: attentionSymbol)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(attentionTint)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("information.hero.attention")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(attentionTint)
-                        Text(attentionMessage)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(attentionTint.opacity(colorScheme == .dark ? 0.14 : 0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("information.hero.attention")
-        }
-        .padding(18)
-        .background {
-            RadialGradient(
-                colors: [
-                    Color("AccentColor").opacity(colorScheme == .dark ? 0.18 : 0.10),
-                    Color.clear
-                ],
-                center: .topTrailing,
-                startRadius: 10,
-                endRadius: 200
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-        .glassSurface(
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous),
-            strong: false,
-            showShadow: true,
-            interactive: false
-        )
-    }
-
-    private func heroStatCell(titleKey: LocalizedStringKey, count: Int, tint: Color, target: IOSWorkspaceDestination) -> some View {
-        Button {
-            activeRequest = nil
-            path.append(target)
-        } label: {
-            VStack(spacing: 3) {
-                Text(count, format: .number)
-                    .font(.headline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(DesignTokens.contentColor)
-                HStack(spacing: 4) {
-                    Circle().fill(tint).frame(width: 5, height: 5)
-                    Text(titleKey)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var attentionSymbol: String {
-        if summary.attentionSourceCount > 0 { return "exclamationmark.circle.fill" }
-        if summary.totalCount == 0 { return "sparkles" }
-        return "checkmark.seal.fill"
-    }
-
-    private var attentionTint: Color {
-        if summary.attentionSourceCount > 0 { return Color("NolaWarning") }
-        if summary.totalCount == 0 { return Color("AccentColor") }
-        return Color("NolaSuccess")
-    }
-
-    private var attentionMessage: String {
-        if summary.attentionSourceCount > 0 {
-            return String(format: String(localized: "information.hero.attentionSources"), summary.attentionSourceCount)
-        }
-        if summary.totalCount == 0 {
-            return String(localized: "information.hero.attentionEmpty")
-        }
-        return String(localized: "information.hero.attentionHealthy")
-    }
-
-    private func entryTint(for item: IOSWorkspaceDestination) -> Color {
-        switch item {
-        case .knowledge: return Color("AccentColor")
-        case .memory: return .purple
-        default: return Color("NolaSuccess")
         }
     }
 
@@ -944,7 +802,7 @@ struct IOSWorkspacePageHeading: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title)
-                .font(.system(size: 26, weight: .semibold))
+                .font(.title2.weight(.semibold))
                 .lineSpacing(titleLineSpacing)
                 .foregroundStyle(DesignTokens.contentColor)
                 .frame(minHeight: titleRowHeight, alignment: .leading)
@@ -981,8 +839,7 @@ struct IOSConversationActivityView: View {
                 Image(systemName: "calendar")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(DesignTokens.actionColor)
-                    .frame(width: 34, height: 34)
-                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(width: 22, height: 22)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("workspace.plans").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                     if let nextPlan {
@@ -1000,14 +857,7 @@ struct IOSConversationActivityView: View {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
-            }.frame(maxWidth: .infinity, minHeight: 56, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10)
-                .background(
-                    NolaSurfaceBackground(
-                        fill: DesignTokens.surfaceColor,
-                        border: Color.primary.opacity(0.08),
-                        cornerRadius: DesignTokens.radius_card
-                    )
-                )
+            }.frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                 .contentShape(Rectangle())
         }.buttonStyle(NolaPressableButtonStyle()).padding(.horizontal, pageInset).padding(.top, 8)
             .accessibilityIdentifier("activity.plans")

@@ -400,15 +400,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         for tab in MacExpertsAndSkillsCenterView.Tab.allCases {
             skillsNav.centerTab = tab
-            try await renderHostedView(
-                MacExpertsAndSkillsCenterView(
-                    roomWorkspace: roomWorkspace,
-                    remoteHost: remoteHost,
-                    skillsNavigation: skillsNav
-                ),
-                label: "MacExpertsAndSkillsCenterView.\(tab.rawValue)",
-                colorScheme: .dark
-            )
+            for scheme in (["experts", "tools"].contains(tab.rawValue) ? [ColorScheme.light, .dark] : [.dark]) {
+                try await renderHostedView(
+                    MacExpertsAndSkillsCenterView(
+                        roomWorkspace: roomWorkspace,
+                        remoteHost: remoteHost,
+                        skillsNavigation: skillsNav
+                    ),
+                    label: "MacExpertsAndSkillsCenterView.\(tab.rawValue)",
+                    colorScheme: scheme
+                )
+            }
         }
 
         // Delete custom skill and both MCP servers & verify persistence across cold reopen
@@ -628,6 +630,15 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let port = try MacApplicationPort(databaseURL: dbURL)
         let configStore = MacAppleChatConfigurationStore(applicationPort: port)
         let runtime = MacAgentHostRuntime(credentialStore: configStore)
+
+        let owner = UUID().uuidString
+        _ = try MacConversationPermissions.execute(port, owner: owner, action: .toggle("web", false))
+        let restricted = try MacConversationPermissions.execute(port, owner: owner, action: .toggle("calendar", false))
+        XCTAssertEqual(restricted.blocked, ["web", "calendar"])
+        XCTAssertTrue(restricted.is_overridden)
+        let reset = try MacConversationPermissions.execute(port, owner: owner, action: .reset)
+        XCTAssertFalse(reset.is_overridden)
+        XCTAssertTrue(try MacConversationPermissions.execute(port, owner: owner, action: .read).blocked.isEmpty)
 
         // 3a. Memory full CRUD (create -> search/list -> revise -> delete)
         let workspaceScope = macMemoryWorkspaceScope(for: root)
@@ -1101,6 +1112,64 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
     // MARK: - 5. Conversation Management, Edit-and-Resend, Context Snapshot & Inspector Tabs
 
+    func testExpandedToolPayloads() async throws {
+        let read = MacAssistantTrace(kind: .tool, title: "grep", detail: "notes.txt",
+            arguments: #"{"pattern":"release","path":"notes.txt"}"#,
+            result: "notes.txt:12  release checklist", state: .completed)
+        let failure = MacAssistantTrace(kind: .tool, title: "bash", detail: "exit 1",
+            arguments: #"{"command":"git status"}"#, result: "fatal: not a git repository", state: .failed)
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                VStack(alignment: .leading, spacing: 8) {
+                    MacTraceRow(trace: read, initiallyExpanded: true)
+                    MacTraceRow(trace: failure, initiallyExpanded: true)
+                    Spacer()
+                }.padding(18).background(Color(nsColor: .windowBackgroundColor)),
+                label: "MacToolPayloads", size: NSSize(width: 540, height: 380), colorScheme: scheme)
+        }
+    }
+
+    func testReasoningDisclosureMovesFollowingContent() async throws {
+        for scheme in [ColorScheme.light, .dark] {
+            var heights: [CGFloat] = []
+            let process = MacJournalProcessView(
+                partIDs: ["review"], delivery: nil, requiresAttention: false,
+                toolCount: 0, attentionState: nil, reasoningOnly: true, hasLiveReasoning: false
+            ) {
+                Text("检查会话记录，核对工具调用顺序。\n比较各平台的阅读位置。\n确认展开与收起时，后续消息跟随正文移动。")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 14)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.append($0) }
+            try await renderHostedView(
+                VStack(alignment: .leading) {
+                    process
+                    Text("检查完成。")
+                    Spacer()
+                }.padding(12).frame(width: 450, height: 260, alignment: .topLeading),
+                label: "MacReasoningDisclosure", size: NSSize(width: 450, height: 260), colorScheme: scheme
+            ) { root in
+                let start = try XCTUnwrap(heights.last)
+                try await self.click(x: 60, y: 26, in: root)
+                try await Task.sleep(for: .milliseconds(240))
+                let end = try XCTUnwrap(heights.last)
+                XCTAssertGreaterThan(end, start + 40)
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    XCTAssertTrue(heights.contains { $0 > start + 1 && $0 < end - 1 }, "Expansion heights: \(heights)")
+                }
+                heights.removeAll()
+                try await self.click(x: 60, y: 26, in: root)
+                try await Task.sleep(for: .milliseconds(240))
+                XCTAssertEqual(try XCTUnwrap(heights.last), start, accuracy: 1)
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    XCTAssertTrue(heights.contains { $0 > start + 1 && $0 < end - 1 }, "Collapse heights: \(heights)")
+                }
+                try await self.click(x: 60, y: 26, in: root)
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
     func testConversationManagementEditResendContextAndInspectorTabsUI() async throws {
         let root = try makeTempDirectory("conversations-inspector")
         let dbURL = root.appendingPathComponent("conversations.db")
@@ -1238,6 +1307,22 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             webSources: webSources,
             chromeMessaging: MacChromeMessagingService.shared
         )
+
+        let accessOwner = try XCTUnwrap(wm.selectedConversationID)
+        _ = try await wm.conversationPermissions(accessOwner, .toggle("web", false))
+        for appearance in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                ScrollView {
+                    MacInspectorWorkingContextView(model: wm)
+                        .padding(16)
+                }
+                .background(Color(nsColor: .windowBackgroundColor)),
+                label: "MacChatInspector.permissions",
+                size: NSSize(width: 360, height: 340),
+                colorScheme: appearance
+            )
+        }
+        _ = try await wm.conversationPermissions(accessOwner, .reset)
 
         for tab in MacChatInspector.InspectorTab.allCases {
             let other = try XCTUnwrap(MacChatInspector.InspectorTab.allCases.first { $0 != tab })

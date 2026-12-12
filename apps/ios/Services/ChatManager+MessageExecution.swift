@@ -1319,7 +1319,7 @@ extension ChatManager {
         let permissionMode = conversationId.flatMap {
             try? container.conversationStore?.getConversation(conversationId: $0)?.permissionMode
         } ?? .workspaceAuto
-        let profileWire = permissionMode == .allowAll ? "allow_all" : "cautious"
+        let profileWire = permissionMode.rawValue
 
         let systemPrompt = promptComposition?.rendered ?? PromptTemplates.agentIdentity
         let mediaPayloads = IOSCoreAgentTurnRunner.buildMediaPayloads(
@@ -1481,35 +1481,23 @@ extension ChatManager {
                 flushPendingStreamDeltas()
                 self.refreshCommittedAssistant()
             },
-            onApprovalRequest: { [weak self] reqId, tool, argumentsJSON, reason in
-                guard let self, self.activeGenerationId == owningGeneration else { return false }
+            onApprovalRequest: { [weak self] request, expiresAtMs in
+                guard let self, self.activeGenerationId == owningGeneration else { return .deny }
                 flushPendingStreamDeltas()
-                if permissionMode == .allowAll || self.draftPermissionMode == .allowAll {
-                    return true
+                let expiry = Task { @MainActor [weak self] in
+                    let remaining = expiresAtMs - Int64(Date().timeIntervalSince1970 * 1000)
+                    do { try await Task.sleep(for: .milliseconds(min(300_000, max(0, remaining)))) }
+                    catch { return }
+                    if let cont = self?.coreAgentApprovalContinuations.removeValue(forKey: request.presentationID) {
+                        self?.removeLocalAgentPermission(requestId: request.presentationID)
+                        cont.resume(returning: .deny)
+                    }
                 }
-                let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-                let rationale: String
-                if trimmedReason.isEmpty {
-                    rationale = argumentsJSON
-                } else if argumentsJSON.isEmpty || argumentsJSON == "{}" {
-                    rationale = trimmedReason
-                } else {
-                    rationale = "\(trimmedReason)\n\(argumentsJSON)"
-                }
-                let request = IOSAgentPermissionRequest(
-                    coreRequestID: reqId,
-                    callID: reqId,
-                    capabilityID: tool,
-                    allowConversation: false,
-                    rationale: rationale,
-                    scope: nil,
-                    instructions: [],
-                    childOwner: nil
-                )
+                defer { expiry.cancel() }
                 return await withTaskCancellationHandler {
                     await withCheckedContinuation { continuation in
                         if Task.isCancelled || self.activeGenerationId != owningGeneration {
-                            continuation.resume(returning: false)
+                            continuation.resume(returning: .deny)
                             return
                         }
                         self.coreAgentApprovalContinuations[request.presentationID] = continuation
@@ -1520,7 +1508,7 @@ extension ChatManager {
                         guard let self else { return }
                         if let cont = self.coreAgentApprovalContinuations.removeValue(forKey: request.presentationID) {
                             self.removeLocalAgentPermission(requestId: request.presentationID)
-                            cont.resume(returning: false)
+                            cont.resume(returning: .deny)
                         }
                     }
                 }
@@ -1568,6 +1556,8 @@ extension ChatManager {
                 systemBlocks: systemBlocks,
                 route: route,
                 deviceTools: deviceTools,
+                healthTool: IOSHealthTool(container: container),
+                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, disclosesToCloud: !preparedModel.displayModel.isLocal),
                 permissionProfile: profileWire,
                 localModelClient: localClient,
                 hostExecutor: agentCoreHostExecutor,

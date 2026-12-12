@@ -3066,6 +3066,47 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return try envelope.validated(for: input)
     }
 
+    nonisolated struct ConversationPin: Decodable, Sendable {
+        let isPinned: Bool
+        let configurationRevision: Int64
+        let conversation_id: String?
+    }
+
+    func conversationPins(_ ids: [String]) async throws -> [String: ConversationPin] {
+        nonisolated struct Response: Decodable, Sendable { let pins: [String: ConversationPin] }
+        guard let host = config.expectedHostId else { throw IOSApplicationRuntimeError.invalidResponse }
+        var pins: [String: ConversationPin] = [:]
+        for start in stride(from: 0, to: ids.count, by: 256) {
+            let page = ids[start..<min(start + 256, ids.count)]
+            guard let first = page.first, UUID(uuidString: first) != nil else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            let result: Response = try await pairedReadRequest(AgentCoreJSONValue.object([
+                "expected_host_id": .string(host), "operation": .string("read"),
+                "conversation_id": .string(first), "pin_ids": .array(page.map { .string($0) })
+            ]), path: "chat/conversations/\(first)/configuration")
+            for (id, pin) in result.pins {
+                guard page.contains(id), pin.configurationRevision > 0 else { throw IOSApplicationRuntimeError.invalidResponse }
+                pins[id] = pin
+            }
+        }
+        return pins
+    }
+
+    func setConversationPin(_ id: String, pinned: Bool, expectedRevision: Int64) async throws {
+        guard let host = config.expectedHostId, UUID(uuidString: id) != nil,
+              expectedRevision > 0, expectedRevision < Int64.max else { throw IOSApplicationRuntimeError.invalidResponse }
+        let result: ConversationPin = try await pairedReadRequest(AgentCoreJSONValue.object([
+            "expected_host_id": .string(host), "operation": .string("patch"),
+            "conversation_id": .string(id), "isPinned": .bool(pinned),
+            "expected_revision": .signedInteger(expectedRevision)
+        ]), path: "chat/conversations/\(id)/configuration")
+        guard result.conversation_id == id, result.isPinned == pinned,
+              result.configurationRevision == expectedRevision + 1 else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+    }
+
     func permissionConfiguration(owner: IOSRemoteSubmissionIdentity,
         expectedRevision: Int64? = nil, profile: IOSPermissionMode? = nil, minimumPolicyRevision: Int64? = nil) async throws -> IOSRemotePermissionConfiguration {
         struct Request: Encodable {

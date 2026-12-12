@@ -117,6 +117,7 @@ nonisolated struct AppleExpertConfigurationDraft: Equatable, Sendable {
     var templateID: String
     var reasoningEffort: String
     var systemPrompt: String
+    var toolsetIDs: [String] = []
     var allowedTools: [String]
     var subagentCallable: Bool
 
@@ -171,6 +172,9 @@ nonisolated struct AppleExpertConfigurationDraft: Equatable, Sendable {
             let trimmed = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { fields.removeValue(forKey: "systemPrompt") }
             else { fields["systemPrompt"] = makeString(systemPrompt) }
+        }
+        if toolsetIDs != originalSelection.toolsetIDs {
+            fields["toolsetIds"] = makeStringArray(toolsetIDs)
         }
         if allowedTools != originalSelection.allowedTools {
             if allowedTools.isEmpty { fields.removeValue(forKey: "allowedTools") }

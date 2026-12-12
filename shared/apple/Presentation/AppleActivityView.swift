@@ -418,12 +418,19 @@ private extension View {
                 #endif
             }
             .overlay {
+                #if os(macOS)
                 shape.strokeBorder(
                     accentBorder?.opacity(colorScheme == .dark ? 0.44 : 0.36)
                         ?? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
                     lineWidth: 1
                 )
                 .allowsHitTesting(false)
+                #else
+                if let accentBorder {
+                    shape.strokeBorder(accentBorder.opacity(0.4), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                #endif
             }
     }
 }
@@ -552,8 +559,10 @@ struct AppleActivityView: View {
                     tabButton(.attention, titleKey: "activity.tab.attention", badgeCount: attentionBadgeCount)
                     tabButton(.background, titleKey: "activity.tab.background", badgeCount: 0)
                 }
+                #if os(macOS)
                 .padding(3)
                 .activityLiquidGlass(in: Capsule(), showShadow: false)
+                #endif
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(Text("activity.source"))
 
@@ -582,7 +591,11 @@ struct AppleActivityView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: actionSize)
+                    #if os(macOS)
                     .activityLiquidGlass(in: Capsule(), showShadow: false)
+                    #else
+                    .background(Color("NolaDivider").opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
+                    #endif
 
                     Button { requestReload(more: false) } label: {
                         Label("activity.refresh", systemImage: "arrow.clockwise")
@@ -592,7 +605,9 @@ struct AppleActivityView: View {
                             .frame(width: actionSize, height: actionSize)
                     }
                     .buttonStyle(.plain)
+                    #if os(macOS)
                     .activityLiquidGlass(in: Circle(), showShadow: false)
+                    #endif
                     .disabled(busy)
                     .help(Text("activity.refresh"))
                     .accessibilityIdentifier("activity.refresh")
@@ -1045,7 +1060,9 @@ struct AppleActivityView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
+        #if os(macOS)
         .activityLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: false)
+        #endif
     }
 
     private func statusTint(for status: String, section: String) -> Color {
@@ -1086,6 +1103,7 @@ struct AppleActivityView: View {
                     ? (colorScheme == .dark ? Color.white : Color.primary)
                     : (colorScheme == .dark ? Color.white.opacity(0.62) : Color.secondary)
             )
+            #if os(macOS)
             .frame(maxWidth: .infinity, minHeight: max(32, actionSize - 4))
             .background {
                 if isSelected {
@@ -1098,6 +1116,12 @@ struct AppleActivityView: View {
                         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.05), radius: 4, y: 1)
                 }
             }
+            #else
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .overlay(alignment: .bottom) {
+                if isSelected { Capsule().fill(Color("NolaTextPrimary")).frame(width: 18, height: 2) }
+            }
+            #endif
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

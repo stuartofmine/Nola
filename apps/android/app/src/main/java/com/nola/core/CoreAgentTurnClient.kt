@@ -17,6 +17,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -73,6 +74,11 @@ sealed interface CoreAgentTurnEvent {
 
     /** Native permission / approval confirmation callback. */
     data class ApprovalRequest(
+        val conversationId: String?,
+        val runId: String?,
+        val allowSessionGrant: Boolean,
+        val targetPreview: String?,
+        val expiresAtMs: Long,
         val requestId: String,
         val tool: String,
         val arguments: JsonElement?,
@@ -131,10 +137,17 @@ class CoreAgentTurnSession internal constructor(
         return obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
     }
 
-    fun respondApproval(requestId: String, approved: Boolean): Boolean = respond(
+    fun respondApproval(
+        requestId: String,
+        conversationId: String,
+        decision: AndroidAgentPermissionUserDecision,
+    ): Boolean = respond(
         buildJsonObject {
             put("request_id", requestId)
-            put("approved", approved)
+            put("conversation_id", conversationId)
+            put("decision", decision.wireValue)
+            put("approved", decision == AndroidAgentPermissionUserDecision.AllowOnce ||
+                decision == AndroidAgentPermissionUserDecision.AllowConversation)
         },
     )
 
@@ -143,11 +156,14 @@ class CoreAgentTurnSession internal constructor(
         output: JsonElement,
         isError: Boolean = false,
         errorCode: String? = null,
+        summary: String? = null,
     ): Boolean = respond(
         buildJsonObject {
             put("request_id", requestId)
             put("is_error", isError)
             put("output", output)
+            if (summary != null) put("summary", summary)
+            if (isError && summary != null) put("error", summary)
             if (!errorCode.isNullOrBlank()) put("error_code", errorCode)
         },
     )
@@ -264,6 +280,11 @@ class CoreAgentTurnSession internal constructor(
                     )
                     "approval_request" -> emit(
                         CoreAgentTurnEvent.ApprovalRequest(
+                            conversationId = obj["conversation_id"]?.jsonPrimitive?.contentOrNull,
+                            runId = obj["run_id"]?.jsonPrimitive?.contentOrNull,
+                            targetPreview = obj["target_preview"]?.jsonPrimitive?.contentOrNull,
+                            allowSessionGrant = obj["allow_session_grant"]?.jsonPrimitive?.booleanOrNull == true,
+                            expiresAtMs = obj["expires_at_ms"]?.jsonPrimitive?.longOrNull ?: (System.currentTimeMillis() + 300_000L),
                             requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             tool = obj["tool"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             arguments = obj["arguments"],

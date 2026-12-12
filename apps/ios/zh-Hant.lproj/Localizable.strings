@@ -776,6 +776,7 @@
 "chat.web_host.missing_config_notice" = "宿主機尚未配置。請先在 Mac 版 Nola 中配對此設備，再使用宿主機工具。";
 "chat.web_host.auth_failed" = "宿主機驗證失敗：%@";
 "chat.web_host.connection_failed" = "無法連接宿主機 %@。請在 Mac 上打開 Nola 並啓用設備連接，同時確認兩台設備位於同一網絡。";
+"chat.agent.permission_inactive" = "此核准請求已失效。";
 "chat.agent.permission_resume_failed" = "會話不可用，已無法繼續執行本次宿主機工具授權流程。";
 "chat.model.local" = "本地模型";
 "chat.model.web_backend" = "宿主機";
@@ -2678,7 +2679,7 @@
 "tools.test.passed" = "測試通過";
 "tools.test.failed" = "測試失敗";
 "custom_tools.preset.preset_readonly_code_audit.name" = "唯讀程式碼稽核";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "查閱儲存庫檔案、檢索程式碼並審閱 Git 歷史，不修改檔案也不執行破壞性指令。";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "查閱儲存庫檔案、搜尋程式碼與符號，僅允許唯讀操作。";
 "custom_tools.preset.preset_fullstack_dev.name" = "全端工程開發";
 "custom_tools.preset.preset_fullstack_dev.desc" = "完整本地研發工作流：檔案編輯、沙箱建置與測試、Git 審查與程式碼智慧。";
 "custom_tools.preset.preset_research_web.name" = "聯網與知識研究";
@@ -2704,3 +2705,18 @@
 "tool.action.check_job" = "檢查背景任務";
 "tool.action.stop_job" = "停止背景任務";
 "tool.action.send_input" = "傳送任務輸入";
+
+"tools.ui.edit" = "編輯";
+"tools.ui.duplicate" = "製作副本";
+"tools.ui.advanced" = "進階設定";
+"tools.ui.search" = "搜尋工具";
+"tools.ui.excluded" = "排除工具";
+"tools.ui.newExpert" = "建立專家";
+"tools.ui.templates" = "內建專家";
+"tools.ui.mine" = "我的專家";
+"tools.ui.name" = "名稱";
+"tools.ui.responsibility" = "職責";
+"tools.ui.sets" = "工具集";
+"tools.ui.inherit" = "使用預設工具";
+"tools.ui.unavailable" = "工具集無法使用";
+"tools.ui.strict" = "所選工具集合併使用。排除項和唯讀限制優先。";

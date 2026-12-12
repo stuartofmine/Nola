@@ -266,7 +266,7 @@ internal fun GenerativeUiNode(
                                 TabRowDefaults.SecondaryIndicator(
                                     modifier = Modifier.tabIndicatorOffset(tabPositions[selectedIndex]),
                                     color = if (com.nola.ui.components.NolaColors.isDark) {
-                                        androidx.compose.ui.graphics.Color(0xFFA1A1AA)
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     } else {
                                         MaterialTheme.colorScheme.primary
                                     },

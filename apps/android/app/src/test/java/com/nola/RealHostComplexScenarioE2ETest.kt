@@ -111,6 +111,20 @@ class RealHostComplexScenarioE2ETest {
             // Create a real remote conversation on the live Host (with real mobile Bearer + AES-GCM!)
             val remoteConvId = api.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Real E2E")
             assertTrue("Host must issue a remote conversation id", remoteConvId.isNotEmpty())
+            val health = kotlinx.serialization.json.Json.parseToJsonElement(
+                java.net.URL("$hostUrl/api/health").readText()
+            ).jsonObject
+            val hostId = health.getValue("host").jsonObject.getValue("id").jsonPrimitive.content
+            val pins = com.nola.llm.provider.HostConversationPins(api, com.nola.llm.provider.WebAgentProvider.Config(
+                hostUrl, mobileToken, expectedHostId = hostId, clientId = "android-e2e"
+            ))
+            val initial = pins.read(listOf(remoteConvId)).getValue(remoteConvId)
+            assertTrue(!initial.pinned)
+            pins.set(remoteConvId, initial.revision, true)
+            val pinned = pins.read(listOf(remoteConvId)).getValue(remoteConvId)
+            assertTrue(pinned.pinned)
+            pins.set(remoteConvId, pinned.revision, false)
+            assertTrue(!pins.read(listOf(remoteConvId)).getValue(remoteConvId).pinned)
 
             // Patch control state using the Host-issued `remoteConvId` (NOT a random local UUID!)
             val patchedControl = api.patchConversationRuntimeState(

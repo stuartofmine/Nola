@@ -347,8 +347,7 @@ private struct IOSKeyboardAwareBottomBar<Content: View>: View {
 private struct MainTabBottomBar: View {
     let selectedTab: NolaTab
     let selectedTabBinding: Binding<NolaTab>
-    @Namespace private var tabPillNamespace
-    @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var tabIndicator
 
     var body: some View {
         HStack(spacing: 4) {
@@ -367,36 +366,16 @@ private struct MainTabBottomBar: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
-                    .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                    .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.mutedContentColor)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
+                    .overlay(alignment: .top) {
                         if isSelected {
-                            let pillFill = colorScheme == .dark
-                                ? Color.white.opacity(0.14)
-                                : Color.white.opacity(0.76)
-                            let pillRim = LinearGradient(
-                                colors: colorScheme == .dark
-                                    ? [Color.white.opacity(0.22), Color.white.opacity(0.06)]
-                                    : [Color.white.opacity(0.95), Color.black.opacity(0.06)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                            Capsule(style: .continuous)
-                                .fill(pillFill)
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(pillRim, lineWidth: 0.75)
-                                }
-                                .shadow(
-                                    color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.07),
-                                    radius: 4,
-                                    x: 0,
-                                    y: 1.5
-                                )
-                                .matchedGeometryEffect(id: "main.tab.activePill", in: tabPillNamespace)
+                            Capsule().fill(DesignTokens.contentColor)
+                                .frame(width: 20, height: 2)
+                                .matchedGeometryEffect(id: "tab", in: tabIndicator)
                         }
                     }
-                    .contentShape(Capsule(style: .continuous))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(tab.title))
@@ -405,24 +384,12 @@ private struct MainTabBottomBar: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
-        .padding(5)
-        .frame(height: 58)
-        .glassSurface(in: Capsule(style: .continuous), strong: false)
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
-        .background(
-            LinearGradient(
-                colors: [
-                    DesignTokens.backgroundColor.opacity(0),
-                    DesignTokens.backgroundColor.opacity(colorScheme == .dark ? 0.42 : 0.36),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
-        )
+        .padding(.horizontal, 10)
+        .frame(height: 54)
+        .background(DesignTokens.backgroundColor.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Divider().allowsHitTesting(false)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }

@@ -333,7 +333,7 @@ public final class ChatManager: ObservableObject {
     var permissionHydration: [UUID: IOSPermissionHydrationState] = [:]
     var activeCoreAgentTurnPump: AppleCoreAgentTurnPump?
     var activeCoreAgentTurnTask: Task<IOSCoreAgentTurnResult, Error>?
-    var coreAgentApprovalContinuations: [String: CheckedContinuation<Bool, Never>] = [:]
+    var coreAgentApprovalContinuations: [String: CheckedContinuation<AgentCorePermissionDecision, Never>] = [:]
     var coreAgentUserQuestionContinuations: [String: CheckedContinuation<String?, Never>] = [:]
 
     func cancelCoreAgentInteractions() {
@@ -342,7 +342,7 @@ public final class ChatManager: ObservableObject {
             coreAgentApprovalContinuations.removeAll()
             for (requestId, continuation) in pending {
                 removeLocalAgentPermission(requestId: requestId)
-                continuation.resume(returning: false)
+                continuation.resume(returning: .deny)
             }
         }
         if !coreAgentUserQuestionContinuations.isEmpty {

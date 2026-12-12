@@ -298,7 +298,7 @@ impl LiveJournalPublisher {
                 }
                 let ord = self.alloc_ordinal();
                 let display_title = format_tool_display_title(name, arguments);
-                let initial_resources = extract_initial_tool_resources(arguments);
+                let initial_resources = extract_initial_tool_resources(name, arguments);
                 self.tool_part_meta.insert(
                     call_id.clone(),
                     (ord, name.clone(), arguments.clone(), display_title.clone()),
@@ -815,7 +815,7 @@ pub(crate) fn format_tool_display_title(name: &str, args: &Value) -> String {
     nola_engine::runtime::format_tool_activity_title(name, args)
 }
 
-fn extract_initial_tool_resources(args: &Value) -> Vec<Value> {
+fn extract_initial_tool_resources(name: &str, args: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for key in ["path", "file_path", "target", "url"] {
         if let Some(raw) = args.get(key).and_then(|v| v.as_str()).map(str::trim) {
@@ -828,7 +828,15 @@ fn extract_initial_tool_resources(args: &Value) -> Vec<Value> {
                 } else {
                     format!("file://{raw}")
                 };
-                out.push(json!({"uri": uri, "operation": "read"}));
+                let resource_type = if uri.starts_with("file://") { "file" } else { "url" };
+                let operation = match name {
+                    "write_file" | "append_file" | "edit_file" | "multi_edit_file" | "apply_patch" => "edit",
+                    "delete_file" => "delete",
+                    "move_file" => "move",
+                    "create_directory" => "mkdir",
+                    _ => "read",
+                };
+                out.push(json!({"resource_type": resource_type, "uri": uri, "operation": operation}));
                 break;
             }
         }

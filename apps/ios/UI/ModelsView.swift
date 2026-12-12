@@ -1641,6 +1641,18 @@ struct WebHostConfigurationView: View {
                 // Both responders must exist when Next is pressed, even when
                 // the keyboard covers the bottom of this Form.
                 VStack(spacing: 0) {
+                    // A section footer can disappear below the keyboard when
+                    // validation moves focus back to the address field.
+                    if !isConnecting, let errorMessage, !errorMessage.isEmpty {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("model.web_host.validation_error")
+                    }
                     TextField(
                         NSLocalizedString("model.web_host.url", value: "Host URL", comment: "Web Host URL field"),
                         text: Binding(get: { hostURL }, set: { value in
@@ -1694,9 +1706,7 @@ struct WebHostConfigurationView: View {
                     Text("model.web_host.checking.detail")
                         .accessibilityIdentifier("model.web_host.checking")
                 } else if let errorMessage, !errorMessage.isEmpty {
-                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("model.web_host.validation_error")
+                    EmptyView()
                 } else if verifiedAddress == hostURL && accessToken.isEmpty {
                     HStack(spacing: 8) {
                         Label("chat.host_pairing.verified", systemImage: "checkmark.circle")

@@ -173,7 +173,7 @@ class PreferenceDataStore @Inject constructor(
         it[KEY_HYBRID_DEVICE_CAPABILITIES] ?: emptySet()
     }
 
-    val pinnedConversationIds: Flow<Set<String>> = context.preferenceDataStore.data.map {
+    val legacyPinIds: Flow<Set<String>> = context.preferenceDataStore.data.map {
         it[KEY_PINNED_CONVERSATION_IDS] ?: emptySet()
     }.distinctUntilChanged()
 
@@ -571,17 +571,10 @@ class PreferenceDataStore @Inject constructor(
         }
     }
 
-    suspend fun toggleConversationPinned(conversationId: String) {
+    suspend fun retireLegacyPins(ids: Set<String>) {
+        if (ids.isEmpty()) return
         context.preferenceDataStore.edit { preferences ->
-            val pinned = preferences[KEY_PINNED_CONVERSATION_IDS]?.toMutableSet() ?: mutableSetOf()
-            if (!pinned.remove(conversationId)) {
-                pinned += conversationId
-                val archived = preferences[KEY_ARCHIVED_CONVERSATION_IDS]?.toMutableSet()
-                if (archived != null && archived.remove(conversationId)) {
-                    preferences[KEY_ARCHIVED_CONVERSATION_IDS] = archived
-                }
-            }
-            preferences[KEY_PINNED_CONVERSATION_IDS] = pinned
+            preferences[KEY_PINNED_CONVERSATION_IDS] = preferences[KEY_PINNED_CONVERSATION_IDS].orEmpty() - ids
         }
     }
 

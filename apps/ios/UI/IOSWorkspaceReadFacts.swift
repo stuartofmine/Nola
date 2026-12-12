@@ -9,6 +9,10 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     let knowledgePoints: String
     var sourceID: String? = nil
     var revision: Int64 = 0
+    var isPinned = false
+    var configurationRevision: Int64?
+    var hostBaseURL: String?
+    var hostCertificate: String?
     var canonicalID: String { sourceID ?? id.uuidString }
 }
 
@@ -31,10 +35,17 @@ nonisolated enum IOSWorkspaceReadFacts {
         for summary in summaries {
             try Task.checkCancellation()
             guard let id = UUID(uuidString: summary.id) else { continue }
-            let metadata = try runtime.executeAgentCommand(.object([
-                "type": .string("load_conversation_metadata"), "conversation_id": .string(summary.id)]))
-            guard metadata != .null, case .object(let fields) = metadata else { continue }
-            let settings = try IOSConversationSettingsObject.decode(fields["settings_json"]?.stringScalar)
+            let settingsJSON: String?
+            if let raw = summary.settingsJSON {
+                settingsJSON = raw
+            } else {
+                let metadata = try runtime.executeAgentCommand(.object([
+                    "type": .string("load_conversation_metadata"), "conversation_id": .string(summary.id)]))
+                guard case .object(let fields) = metadata else { continue }
+                settingsJSON = fields["settings_json"]?.stringScalar
+            }
+            let settings = try IOSConversationSettingsObject.decode(settingsJSON)
+            let binding = settings["executionHostBinding"] as? [String: Any]
             if let owner = settings["agentRoomOwner"] {
                 _ = try ConversationAgentRoomOwner.read(owner)
                 continue
@@ -44,7 +55,11 @@ nonisolated enum IOSWorkspaceReadFacts {
             }
             result.append(.init(id: id, title: summary.title,
                 lastActiveAt: Date(timeIntervalSince1970: Double(summary.updatedAtMs) / 1000),
-                knowledgePoints: (settings["knowledge"] as? [String: Any])?["keyPointsMarkdown"] as? String ?? "", sourceID: summary.id, revision: summary.revision))
+                knowledgePoints: (settings["knowledge"] as? [String: Any])?["keyPointsMarkdown"] as? String ?? "", sourceID: summary.id,
+                revision: summary.revision, isPinned: summary.isPinned ?? false,
+                configurationRevision: summary.configurationRevision,
+                hostBaseURL: binding?["baseURL"] as? String,
+                hostCertificate: binding?["tlsCertificateSHA256"] as? String))
         }
         return result.sorted { $0.lastActiveAt > $1.lastActiveAt }
     }

@@ -630,17 +630,18 @@ struct ChatMessageTimeline: View {
                 Color.clear
                     .frame(maxWidth: .infinity, minHeight: 1)
             } else {
-                ChatEmptyStateCard(
-                    hasModels: hasModels,
-                    selectedModel: selectedModel,
-                    hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
-                    hostConnectionPhase: hostConnectionPhase,
-                    onSuggestion: onSuggestion,
-                    onPrimaryAction: onPrimaryAction
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .containerRelativeFrame(.vertical, alignment: .center)
-                .padding(.horizontal, 16)
+                ZStack {
+                    // Center short content, but let large text grow beyond the viewport.
+                    Color.clear.containerRelativeFrame(.vertical)
+                    ChatEmptyStateCard(
+                        hasModels: hasModels,
+                        selectedModel: selectedModel,
+                        hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
+                        hostConnectionPhase: hostConnectionPhase,
+                        onSuggestion: onSuggestion,
+                        onPrimaryAction: onPrimaryAction
+                    )
+                }
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
         } else {

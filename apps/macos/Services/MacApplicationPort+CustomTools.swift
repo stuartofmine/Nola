@@ -63,10 +63,14 @@ extension MacApplicationPort {
     }
 
     nonisolated func listToolsets() throws -> [AppleToolsetDef] {
+        try toolsetDirectory().toolsets
+    }
+
+    nonisolated func toolsetDirectory() throws -> AppleToolsetsListResponse {
         let response: AppleToolsetsListResponse = try runCustomToolsCommand(
             AppleCustomToolsCommands.ListToolsets()
         )
-        return response.toolsets
+        return response
     }
 
     nonisolated func createToolset(_ toolset: AppleToolsetDef) throws -> AppleToolsetDef {

@@ -814,6 +814,7 @@
 "chat.web_host.missing_config_notice" = "ホストが設定されていません。ホストツールを使う前に、Mac の Nola からこのデバイスをペアリングしてください。";
 "chat.web_host.auth_failed" = "ホストの認証に失敗しました：%@";
 "chat.web_host.connection_failed" = "ホスト %@ に接続できません。Mac で Nola を開いてデバイス接続を有効にし、両方のデバイスが同じネットワーク上にあることを確認してください。";
+"chat.agent.permission_inactive" = "この承認リクエストは無効になりました。";
 "chat.agent.permission_resume_failed" = "会話は利用できないため、許可済みのホストツール実行を続行できませんでした。";
 "chat.markdown.code" = "コード";
 "chat.markdown.code.copied" = "コピーされました";
@@ -2892,7 +2893,7 @@
 "tools.test.passed" = "成功";
 "tools.test.failed" = "失敗";
 "custom_tools.preset.preset_readonly_code_audit.name" = "読み取り専用コード監査";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "リポジトリの閲覧・検索・Git 履歴確認のみを行い、ファイル変更は行いません。";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "読み取り専用でリポジトリのファイル、コード、シンボルを調べます。";
 "custom_tools.preset.preset_fullstack_dev.name" = "フルスタック開発";
 "custom_tools.preset.preset_fullstack_dev.desc" = "ファイル編集・サンドボックス実行/テスト・Git レビューを含む完全な開発ワークフロー。";
 "custom_tools.preset.preset_research_web.name" = "Web・ナレッジ調査";
@@ -2918,3 +2919,18 @@
 "tool.action.check_job" = "バックグラウンド処理確認";
 "tool.action.stop_job" = "バックグラウンド処理停止";
 "tool.action.send_input" = "ジョブへ入力送信";
+
+"tools.ui.edit" = "編集";
+"tools.ui.duplicate" = "複製";
+"tools.ui.advanced" = "詳細設定";
+"tools.ui.search" = "ツールを検索";
+"tools.ui.excluded" = "除外するツール";
+"tools.ui.newExpert" = "エキスパートを作成";
+"tools.ui.templates" = "組み込みエキスパート";
+"tools.ui.mine" = "マイエキスパート";
+"tools.ui.name" = "名前";
+"tools.ui.responsibility" = "役割";
+"tools.ui.sets" = "ツールセット";
+"tools.ui.inherit" = "既定のツールを使用";
+"tools.ui.unavailable" = "利用できないツールセット";
+"tools.ui.strict" = "選択したセットを組み合わせます。除外と読み取り専用の制限が優先されます。";

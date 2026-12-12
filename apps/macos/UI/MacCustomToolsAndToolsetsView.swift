@@ -21,7 +21,7 @@ struct MacCustomToolsAndToolsetsView: View {
     }
 
     private enum ActiveSheet: Identifiable {
-        case createToolset
+        case createToolset(AppleToolsetDef?)
         case importToolset
         case createCustomTool
         case testCustomTool(AppleCustomToolDef)
@@ -38,6 +38,7 @@ struct MacCustomToolsAndToolsetsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedSection: Section = .toolsets
+    @State private var directory: AppleToolsetsListResponse?
     @State private var toolsets: [AppleToolsetDef] = []
     @State private var customTools: [AppleCustomToolDef] = []
     @State private var isLoading = false
@@ -99,8 +100,8 @@ struct MacCustomToolsAndToolsetsView: View {
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .createToolset:
-                MacCreateToolsetSheet(customTools: customTools) { newToolset in
+            case .createToolset(let original):
+                MacCreateToolsetSheet(original: original, directory: directory, customTools: customTools) { newToolset in
                     Task { await createToolset(newToolset) }
                 }
             case .importToolset:
@@ -193,7 +194,7 @@ struct MacCustomToolsAndToolsetsView: View {
                 .accessibilityIdentifier("mac.tools.import_toolset")
 
                 Button {
-                    activeSheet = .createToolset
+                    activeSheet = .createToolset(nil)
                 } label: {
                     Label(macToolsText("tools.action.new_toolset", "New Toolset"), systemImage: "plus")
                 }
@@ -331,6 +332,23 @@ struct MacCustomToolsAndToolsetsView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 6) {
+                    Menu {
+                    if !toolset.builtinPreset {
+                        Button("tools.ui.edit") { activeSheet = .createToolset(toolset) }
+                    }
+                    Button("tools.ui.duplicate") {
+                        var copy = toolset
+                        copy.name = toolset.localizedName + " · " + String(localized: "tools.ui.duplicate")
+                        copy.description = toolset.localizedDescription
+                        copy.id = ""
+                        copy.builtinPreset = false
+                        copy.createdAtMs = 0
+                        activeSheet = .createToolset(copy)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(minWidth: 28, minHeight: 28)
+                }
+                .accessibilityLabel(String(localized: "tools.ui.sets"))
                     Button {
                         Task { await exportToolsetToClipboard(toolset) }
                     } label: {
@@ -539,11 +557,12 @@ struct MacCustomToolsAndToolsetsView: View {
         do {
             let result = try await Task.detached(priority: .userInitiated) {
                 let port = MacApplicationPort.shared
-                let loadedToolsets = try port.listToolsets()
+                let loadedToolsets = try port.toolsetDirectory()
                 let loadedTools = try port.listCustomTools()
                 return (loadedToolsets, loadedTools)
             }.value
-            toolsets = result.0
+            directory = result.0
+            toolsets = result.0.toolsets
             customTools = result.1
             errorMessage = nil
         } catch {
@@ -555,9 +574,10 @@ struct MacCustomToolsAndToolsetsView: View {
     private func createToolset(_ toolset: AppleToolsetDef) async {
         do {
             _ = try await Task.detached(priority: .userInitiated) {
-                try MacApplicationPort.shared.createToolset(toolset)
+                let port = MacApplicationPort.shared
+                return try toolset.id.isEmpty ? port.createToolset(toolset) : port.updateToolset(id: toolset.id, toolset: toolset)
             }.value
-            noticeMessage = macToolsText("tools.notice.toolset_created", "Toolset created.")
+            noticeMessage = toolset.id.isEmpty ? macToolsText("tools.notice.toolset_created", "Toolset created.") : nil
             errorMessage = nil
             await reloadAll()
         } catch {
@@ -660,6 +680,8 @@ struct MacCustomToolsAndToolsetsView: View {
 // MARK: - Create Toolset Sheet
 
 private struct MacCreateToolsetSheet: View {
+    let original: AppleToolsetDef?
+    let directory: AppleToolsetsListResponse?
     let customTools: [AppleCustomToolDef]
     let onCreate: (AppleToolsetDef) -> Void
 
@@ -668,15 +690,15 @@ private struct MacCreateToolsetSheet: View {
     @State private var description = ""
     @State private var activationMode: AppleToolsetActivationMode = .onDemand
     @State private var readOnlyOnly = false
-    @State private var builtinToolsCSV = ""
-    @State private var mcpServersCSV = ""
+    @State private var builtins = Set<String>()
+    @State private var servers = Set<String>()
     @State private var excludedToolsCSV = ""
     @State private var selectedCustomToolIDs: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(macToolsText("tools.sheet.new_toolset.title", "New Toolset"))
+                Text(original?.id.isEmpty == false ? String(localized: "tools.ui.edit") : macToolsText("tools.sheet.new_toolset.title", "New Toolset"))
                     .font(.headline)
                 Spacer()
                 Button(macToolsText("tools.action.cancel", "Cancel")) { dismiss() }
@@ -696,14 +718,7 @@ private struct MacCreateToolsetSheet: View {
                         .tag(AppleToolsetActivationMode.alwaysActive)
                 }
                 Toggle(macToolsText("tools.field.read_only_only", "Read-Only Tools Only"), isOn: $readOnlyOnly)
-                TextField(
-                    macToolsText("tools.field.builtin_tools", "Built-in Tools (comma-separated)"),
-                    text: $builtinToolsCSV
-                )
-                TextField(
-                    macToolsText("tools.field.mcp_servers", "MCP Servers (comma-separated)"),
-                    text: $mcpServersCSV
-                )
+                AppleToolsetMembers(directory: directory, builtins: $builtins, servers: $servers)
                 TextField(
                     macToolsText("tools.field.excluded_tools", "Excluded Tools (comma-separated)"),
                     text: $excludedToolsCSV
@@ -732,16 +747,22 @@ private struct MacCreateToolsetSheet: View {
                 Button(macToolsText("tools.action.create", "Create")) {
                     let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmedName.isEmpty else { return }
-                    let toolset = AppleToolsetDef(
+                    var toolset = AppleToolsetDef(
                         name: trimmedName,
                         description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                        builtinTools: AppleCustomToolsHelpers.parseCSVList(builtinToolsCSV),
-                        mcpServers: AppleCustomToolsHelpers.parseCSVList(mcpServersCSV),
+                        builtinTools: builtins.sorted(),
+                        mcpServers: servers.sorted(),
                         customToolIds: Array(selectedCustomToolIDs).sorted(),
                         excludedTools: AppleCustomToolsHelpers.parseCSVList(excludedToolsCSV),
                         activationMode: activationMode,
                         readOnlyOnly: readOnlyOnly
                     )
+                    if let original {
+                        toolset.id = original.id
+                        toolset.icon = original.icon
+                        toolset.enabled = original.enabled
+                        toolset.createdAtMs = original.createdAtMs
+                    }
                     onCreate(toolset)
                     dismiss()
                 }
@@ -751,6 +772,17 @@ private struct MacCreateToolsetSheet: View {
             .padding(16)
         }
         .frame(width: 500, height: 520)
+        .task {
+            guard let original else { return }
+            name = original.name
+            description = original.description
+            activationMode = original.activationMode
+            readOnlyOnly = original.readOnlyOnly
+            builtins = Set(original.builtinTools)
+            servers = Set(original.mcpServers)
+            excludedToolsCSV = original.excludedTools.joined(separator: ", ")
+            selectedCustomToolIDs = Set(original.customToolIds)
+        }
     }
 }
 

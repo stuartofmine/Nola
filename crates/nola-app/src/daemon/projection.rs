@@ -147,7 +147,7 @@ pub(super) fn dispatch_projection_snapshot(
     }
 
     let sessions = if scope_type == "root_conversations" {
-        store.list_root_sessions(200)
+        store.list_root_directory(200)
     } else {
         store.list_sessions(200)
     }

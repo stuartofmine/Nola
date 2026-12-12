@@ -20,6 +20,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
     var projectionCursor: UInt64
     var modelOverride: String?
     var reasoningEffort: String?
+    var activeToolsetIDs: [String] = []
     var updatedAtMs: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -29,6 +30,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
         case projectionCursor = "projection_cursor"
         case modelOverride = "model_override"
         case reasoningEffort = "reasoning_effort"
+        case activeToolsetIDs = "active_toolset_ids"
         case updatedAtMs = "updated_at_ms"
     }
 
@@ -57,12 +59,14 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
         self.planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode) ?? false
         self.projectionCursor = try c.decodeIfPresent(UInt64.self, forKey: .projectionCursor) ?? 0
         self.modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride)
+        activeToolsetIDs = try c.decodeIfPresent([String].self, forKey: .activeToolsetIDs) ?? []
         self.reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 }
 
 nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable {
+    var activeToolsetIDs: [String]?
     var draftText: String?
     var permissionProfile: String?
     var planMode: Bool?
@@ -79,6 +83,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         case projectionCursor = "projection_cursor"
         case modelOverride = "model_override"
         case reasoningEffort = "reasoning_effort"
+        case activeToolsetIDs = "active_toolset_ids"
     }
 
     init(
@@ -89,7 +94,8 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         modelOverride: String? = nil,
         clearModelOverride: Bool = false,
         reasoningEffort: String? = nil,
-        clearReasoningEffort: Bool = false
+        clearReasoningEffort: Bool = false,
+        activeToolsetIDs: [String]? = nil
     ) {
         self.draftText = draftText
         self.permissionProfile = permissionProfile
@@ -98,11 +104,13 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         self.modelOverride = modelOverride
         self.clearModelOverride = clearModelOverride
         self.reasoningEffort = reasoningEffort
+        self.activeToolsetIDs = activeToolsetIDs
         self.clearReasoningEffort = clearReasoningEffort
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(activeToolsetIDs, forKey: .activeToolsetIDs)
         try container.encodeIfPresent(draftText, forKey: .draftText)
         try container.encodeIfPresent(permissionProfile, forKey: .permissionProfile)
         try container.encodeIfPresent(planMode, forKey: .planMode)

@@ -34,41 +34,63 @@ pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value,
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or(("invalid_argument", "A conversation ID is required".into()))?;
-    let blocked = if write {
-        let group = input["group"]
-            .as_str()
-            .filter(|g| GROUPS.iter().any(|entry| entry.id == *g))
-            .ok_or((
-                "invalid_argument",
-                "Unknown conversation access group".into(),
-            ))?;
-        let allowed = input["allowed"]
-            .as_bool()
-            .ok_or(("invalid_argument", "allowed must be a boolean".into()))?;
-        let key = format!("conversation_access:{id}");
+    let key = format!("conversation_access:{id}");
+    let snapshot = |get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>| {
+        let local: BTreeSet<String> = get(&key)?
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        let parent = inherited(&|k| if k == key { Ok(None) } else { get(k) }, id)?;
+        Ok::<_, StoreError>((local, parent))
+    };
+    let (local, parent) = if write {
+        let invalid = ("invalid_argument", "Invalid conversation access change".to_string());
+        let valid_group = |v: &Value| {
+            v.as_str()
+                .filter(|g| GROUPS.iter().any(|entry| entry.id == *g))
+                .map(str::to_owned)
+                .ok_or_else(|| invalid.clone())
+        };
+        // A replacement and a single toggle are mutually exclusive. Validate
+        // the complete patch before touching the conversation's local setting.
+        let replacement = match (input.get("blocked"), input.get("reset")) {
+            (Some(Value::Array(items)), None) => {
+                Some(items.iter().map(valid_group).collect::<Result<BTreeSet<_>, _>>()?)
+            }
+            (None, Some(Value::Bool(true))) => Some(BTreeSet::new()),
+            (None, None) => None,
+            _ => return Err(invalid),
+        };
+        let toggle = if replacement.is_none() {
+            Some((valid_group(&input["group"])?, input["allowed"].as_bool().ok_or(invalid)?))
+        } else if input.get("group").is_some() || input.get("allowed").is_some() {
+            return Err(invalid);
+        } else {
+            None
+        };
         store
             .with_write_tx(|tx| {
-                let mut groups: BTreeSet<String> = tx
-                    .get_kv(&key)?
-                    .map(serde_json::from_value)
-                    .transpose()?
-                    .unwrap_or_default();
-                if allowed {
-                    groups.remove(group);
-                } else {
-                    groups.insert(group.to_string());
+                let (current, parent) = snapshot(&|k| tx.get_kv(k))?;
+                let mut groups = replacement.unwrap_or(current);
+                if let Some((group, allowed)) = toggle {
+                    if allowed {
+                        groups.remove(&group);
+                    } else {
+                        groups.insert(group);
+                    }
                 }
                 if groups.is_empty() {
                     tx.delete_kv(&key)?;
                 } else {
                     tx.set_kv(&key, &json!(groups))?;
                 }
-                inherited(&|key| tx.get_kv(key), id)
+                Ok((groups, parent))
             })
             .map_err(storage_error)?
     } else {
-        blocked(store, id)?
+        store.with_kv_snapshot(snapshot).map_err(storage_error)?
     };
+    let blocked: BTreeSet<_> = local.union(&parent).cloned().collect();
     let restricted: Vec<_> = GROUPS
         .iter()
         .filter(|group| blocked.contains(group.id))
@@ -82,7 +104,14 @@ pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value,
         .flat_map(|group| group.context_kinds.iter())
         .collect();
     Ok(
-        json!({"conversation_id": id, "blocked": blocked, "blocked_tools": blocked_tools, "blocked_context_kinds": blocked_context_kinds}),
+        json!({
+            "conversation_id": id,
+            "blocked": blocked,
+            "inherited_blocked": parent,
+            "is_overridden": !local.is_empty(),
+            "blocked_tools": blocked_tools,
+            "blocked_context_kinds": blocked_context_kinds,
+        }),
     )
 }
 

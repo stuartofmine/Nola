@@ -982,253 +982,6 @@ public final class DefaultContextManager {
     }
 
 
-    private func normalizedDataSourceText(_ text: String?, maxLength: Int) -> String? {
-        guard let text else { return nil }
-        let compacted = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\t", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !compacted.isEmpty else { return nil }
-        if compacted.count <= maxLength {
-            return compacted
-        }
-        return String(compacted.prefix(maxLength)) + "…"
-    }
-
-    private func readableItemsFromFetchedEvents(
-        _ events: [RawEvent],
-        source: URLDataSource,
-        limit: Int
-    ) -> [ReadableDataSourceItem] {
-        events
-            .prefix(max(0, limit))
-            .enumerated()
-            .map { (idx, event) in
-                let dateText = event.date?.formatted(date: .abbreviated, time: .shortened)
-                return ReadableDataSourceItem(
-                    id: "fetched:\(source.id.uuidString):\(idx):\(event.id)",
-                    title: event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? source.name : event.title,
-                    summary: dateText,
-                    content: normalizedDataSourceText(event.notes, maxLength: 3_500),
-                    sourceURL: source.url,
-                    metadata: [
-                        "sourceId": source.id.uuidString,
-                        "sourceName": source.name,
-                        "kind": source.kind.rawValue,
-                        "format": source.format.rawValue,
-                        "origin": "live_fetch"
-                    ]
-                )
-            }
-    }
-
-    private func scheduledRunContextItems(for source: URLDataSource, limit: Int) -> [ReadableDataSourceItem] {
-        guard source.isScheduledAutomation, let storage = localJSONStorage else { return [] }
-        let runs = (try? storage.getScheduledActionRuns(limit: max(limit * 4, 12), actionId: source.id.uuidString)) ?? []
-        guard !runs.isEmpty else { return [] }
-
-        var items: [ReadableDataSourceItem] = []
-        for run in runs {
-            var contentParts: [String] = []
-            if let journalId = run.resultJournalId,
-               !journalId.isEmpty,
-               let journal = try? storage.getJournal(id: journalId),
-               let journalContent = normalizedDataSourceText(journal.content, maxLength: 1_600) {
-                contentParts.append(journalContent)
-            }
-            if let details = normalizedDataSourceText(run.details, maxLength: 500) {
-                contentParts.append("Details: \(details)")
-            }
-            if let failureReason = normalizedDataSourceText(run.failureReason, maxLength: 300) {
-                contentParts.append("Failure: \(failureReason)")
-            } else if let errorMessage = normalizedDataSourceText(run.errorMessage, maxLength: 300) {
-                contentParts.append("Error: \(errorMessage)")
-            }
-
-            let summary = [
-                "status=\(run.status.rawValue)",
-                run.reason.flatMap { normalizedDataSourceText($0, maxLength: 120) }.map { "reason=\($0)" },
-                "started=\(run.startedAt.formatted(date: .abbreviated, time: .shortened))"
-            ]
-            .compactMap { $0 }
-            .joined(separator: ", ")
-
-            let titleSuffix = run.startedAt.formatted(date: .numeric, time: .shortened)
-            let itemTitle = "\(source.name) scheduled run (\(titleSuffix))"
-            items.append(
-                ReadableDataSourceItem(
-                    id: "scheduled_run:\(run.id)",
-                    title: itemTitle,
-                    summary: summary,
-                    content: contentParts.isEmpty ? nil : contentParts.joined(separator: "\n"),
-                    sourceURL: source.url,
-                    metadata: [
-                        "sourceId": source.id.uuidString,
-                        "sourceName": source.name,
-                        "kind": source.kind.rawValue,
-                        "format": source.format.rawValue,
-                        "origin": "scheduled_run_output",
-                        "runId": run.id
-                    ]
-                )
-            )
-
-            if items.count >= limit {
-                break
-            }
-        }
-
-        return items
-    }
-
-    private func contextItems(
-        for source: URLDataSource,
-        fetcher: URLFetcherService,
-        allowLiveFetch: Bool,
-        itemLimit: Int
-    ) async -> [ReadableDataSourceItem] {
-        var aggregated: [ReadableDataSourceItem] = []
-        var seen = Set<String>()
-
-        for item in scheduledRunContextItems(for: source, limit: max(1, itemLimit)) {
-            if seen.insert(item.id).inserted {
-                aggregated.append(item)
-            }
-        }
-
-        if let historyItems = try? await source.readContextItems(limit: max(1, itemLimit)) {
-            for item in historyItems.reversed() {
-                if seen.insert(item.id).inserted {
-                    aggregated.append(item)
-                }
-                if aggregated.count >= itemLimit { break }
-            }
-        }
-
-        if aggregated.isEmpty, allowLiveFetch {
-            if let events = try? await fetcher.fetchEvents(from: source), !events.isEmpty {
-                for item in readableItemsFromFetchedEvents(events, source: source, limit: max(1, itemLimit)) {
-                    if seen.insert(item.id).inserted {
-                        aggregated.append(item)
-                    }
-                    if aggregated.count >= itemLimit { break }
-                }
-            }
-        }
-
-        return aggregated
-    }
-
-    private func dataSourceComponents(
-        for conversation: Conversation,
-        allowLiveFetch: Bool, disclosesToCloud: Bool
-    ) async -> [AgentCoreContextComponent] {
-        guard let fetcher = urlFetcher else { return [] }
-        let readable: [IOSCanonicalReadableSource]
-        do {
-            readable = try await fetcher.canonicalContextSources(
-                conversationID: conversation.id.uuidString, allowLiveFetch: allowLiveFetch, disclosesToCloud: disclosesToCloud
-            )
-        } catch {
-            Logger().log(.warn, "ContextManager", "Canonical data source selection unavailable", metadata: ["error": error.localizedDescription])
-            return []
-        }
-        return readable.compactMap { entry in
-            let source = entry.source
-            let items = readableItemsFromFetchedEvents(entry.events, source: source, limit: 16)
-            guard !items.isEmpty else { return nil }
-            var lines = ["[DataSource: \(source.name)] Source: \(source.contextDisplaySubtitle)"]
-            for (index, item) in items.enumerated() {
-                lines.append("\(index + 1). \(item.title)")
-                if let summary = item.summary, !summary.isEmpty { lines.append("   Summary: \(summary)") }
-                if let content = item.content, !content.isEmpty { lines.append("   Content: \(content)") }
-            }
-            return AgentCoreContextComponent(
-                kind: .platformData, id: "data_source:\(source.id.uuidString)",
-                content: .string(lines.joined(separator: "\n")), contextSourceID: entry.selection.sourceID,
-                source: .init(
-                    platform: .ios, uri: source.url, title: source.name,
-                    observedAt: entry.selection.observedAtMs.map {
-                        ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0) / 1_000))
-                    },
-                    authorization: entry.authorization.state.rawValue,
-                    maximumAgeMinutes: UInt64(source.validationContract?.maximumAgeMinutes ?? 60)
-                )
-            )
-        }
-    }
-
-    private func systemDataSourceComponents(for conversation: Conversation, allowed: Set<String>) async throws -> [AgentCoreContextComponent] {
-        let permissionManager = DataSourcePermissionManager.shared
-        let now = Date()
-        let future = Calendar.current.date(byAdding: .day, value: 30, to: now) ?? now
-        let recent = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
-        var components: [AgentCoreContextComponent] = []
-
-        for type in DataSourceType.systemSources {
-            try Task.checkCancellation()
-            let overrideKey = type.conversationSourceKey
-            guard allowed.contains(overrideKey) else { continue }
-            if type != .health, permissionManager.getPermissionStatus(for: type) != .authorized { continue }
-
-            let range = type == .health
-                ? DateInterval(start: recent, end: now)
-                : DateInterval(start: now, end: future)
-            var sourceError: String?
-            let events: [RawEvent]?
-            switch type {
-            case .contacts:
-                events = try? await ContactsDataSource().fetchEvents(in: range)
-            case .calendars:
-                events = try? await CalendarsDataSource().fetchEvents(in: range)
-            case .reminders:
-                events = try? await RemindersDataSource().fetchEvents(in: range)
-            case .health:
-                // HealthKit only returns samples that are currently readable. A new
-                // turn must not reuse dashboard data cached before a permission change.
-                guard let health = dataSources?.first(where: { $0 is HealthDataSource }) as? HealthDataSource else { continue }
-                do { events = try await health.loadEvents(in: range) }
-                catch is CancellationError { throw CancellationError() }
-                catch {
-                    events = []
-                    sourceError = error.localizedDescription
-                }
-            case .url:
-                continue
-            }
-            guard let events, type == .health || !events.isEmpty else { continue }
-
-            var lines = ["[DataSource: \(type.displayName)]"]
-            if events.isEmpty { lines.append(sourceError ?? String(localized: "health.dashboard.no_readable_data")) }
-            for (index, event) in events.prefix(24).enumerated() {
-                var line = "\(index + 1). \(normalizedDataSourceText(event.title, maxLength: 180) ?? event.title)"
-                if let date = event.date {
-                    line += " · \(date.formatted(date: .abbreviated, time: .shortened))"
-                }
-                lines.append(line)
-                if let notes = normalizedDataSourceText(event.notes, maxLength: 280) {
-                    lines.append("   \(notes)")
-                }
-            }
-            components.append(
-                AgentCoreContextComponent(
-                    kind: .platformData,
-                    id: overrideKey,
-                    content: .string(lines.joined(separator: "\n")), contextSystemSource: overrideKey,
-                    source: .init(
-                        platform: .ios,
-                        uri: "nola://system-data/\(type.rawValue)",
-                        title: type.displayName,
-                        authorization: "authorized",
-                        maximumAgeMinutes: type == .health ? 60 : 15
-                    )
-                )
-            )
-        }
-
-        return components
-    }
-
     private func uploadedItemsSummary(_ items: [UserUploadedContextItem]) -> String {
         items
             .filter { $0.enabled && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -1343,7 +1096,7 @@ public final class DefaultContextManager {
     private func coreComponents(
         conversation: Conversation,
         profile: ChatMemoryProfile,
-        allowLiveFetch: Bool, disclosesToCloud: Bool? = nil, access: IOSConversationAccess.Policy?
+        access: IOSConversationAccess.Policy?
     ) async throws -> [AgentCoreContextComponent] {
         guard PersonalIntelligenceCore.isMemorySelectionAvailable else {
             throw ContextOutboundPreparationError.coreUnavailable
@@ -1460,12 +1213,7 @@ public final class DefaultContextManager {
         for item in profile.uploadedDocuments where item.enabled && access?.blockedContextKinds.contains(AgentCoreContextComponentKind.document.rawValue) != true {
             append(.document, "document:\(item.id)", item.content)
         }
-        components.append(contentsOf: await dataSourceComponents(
-            for: conversation,
-            allowLiveFetch: allowLiveFetch, disclosesToCloud: disclosesToCloud ?? (conversation.selectedModelInfo?.isLocal != true)
-        ))
-        let allowedSystemSources = try (store as? LocalConversationStore)?.allowedSystemSources(for: conversation.id) ?? []
-        components.append(contentsOf: try await systemDataSourceComponents(for: conversation, allowed: allowedSystemSources))
+        // Personal data is retrieved only through the current turn's scoped tools.
         if let language = conversation.language {
             append(.system, "conversation:\(conversation.id.uuidString):language", "Conversation language: \(language)")
         }
@@ -1488,7 +1236,7 @@ public final class DefaultContextManager {
         let components = try await coreComponents(
             conversation: conversation,
             profile: profile,
-            allowLiveFetch: true, disclosesToCloud: disclosesToCloud, access: access
+            access: access
         ) + additionalComponents
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
         let activeMessages = messages.filter { !archivedMessageIDs.contains($0.id) }
@@ -1888,7 +1636,7 @@ public final class DefaultContextManager {
         let usageComponents = try await coreComponents(
             conversation: conversation,
             profile: profile,
-            allowLiveFetch: false, access: access
+            access: access
         )
         let prepared = prepareContextWithCore(
             activeMessages: activeMessages,
@@ -2024,7 +1772,7 @@ public final class DefaultContextManager {
         let components = try await coreComponents(
             conversation: conversation,
             profile: profile,
-            allowLiveFetch: false, disclosesToCloud: disclosesToCloud, access: access
+            access: access
         ) + additionalComponents
         func maintenanceInput(_ messages: [ConversationMessage], summary: String?) -> AgentCoreContextPrepareInput {
             AgentCoreContextPrepareInput(messages: messages.map {

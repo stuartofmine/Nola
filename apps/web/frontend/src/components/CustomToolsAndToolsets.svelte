@@ -1,8 +1,8 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onMount, tick } from 'svelte';
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedToolName, t } from '../lib/i18n';
 
     const api = workspacePageApi(unscopedApi);
 
@@ -68,7 +68,33 @@
     let showToolsetForm = $state(false);
     let tsName = $state('');
     let tsDesc = $state('');
-    let tsBuiltins = $state('read_file, glob, grep');
+    let editingSet = $state<ToolsetDef>();
+    let builtinCatalog = $state<string[]>([]);
+    let servers = $state<string[]>([]);
+    let selectedServers = $state<string[]>([]);
+    let tsBuiltins = $state<string[]>([]);
+    let query = $state('');
+    let editor = $state<HTMLFormElement>();
+    const matchingTools = $derived([...new Set([...tsBuiltins, ...builtinCatalog])].filter(id =>
+        (id + ' ' + localizedToolName($locale, id)).toLowerCase().includes(query.trim().toLowerCase())));
+
+    async function openToolset(set?: ToolsetDef, duplicate = false) {
+        editingSet = duplicate ? undefined : set;
+        tsName = set ? localizedPresetName(set) + (duplicate ? ' · ' + t($locale, 'customTools.duplicate') : '') : '';
+        tsDesc = set ? localizedPresetDesc(set) : '';
+        tsBuiltins = [...(set?.builtin_tools ?? [])];
+        tsSelectedCustomIds = [...(set?.custom_tool_ids ?? [])];
+        selectedServers = [...(set?.mcp_servers ?? [])];
+        tsReadOnlyOnly = set?.read_only_only ?? false;
+        tsActivation = set?.activation_mode ?? 'on_demand';
+        tsExcluded = set?.excluded_tools.join(', ') ?? '';
+        query = '';
+        showImportForm = false;
+        showToolsetForm = true;
+        await tick();
+        editor?.scrollIntoView({ block: 'nearest' });
+        editor?.querySelector('input')?.focus();
+    }
     let tsExcluded = $state('');
     let tsSelectedCustomIds = $state<string[]>([]);
     let tsActivation = $state<'always_active' | 'on_demand'>('on_demand');
@@ -103,8 +129,10 @@
         try {
             const [toolsRes, setsRes] = await Promise.all([
                 api<{ tools?: CustomToolDef[] }>('/api/tools/custom'),
-                api<{ toolsets?: ToolsetDef[] }>('/api/toolsets'),
+                api<{ toolsets?: ToolsetDef[]; builtin_tools?: string[]; mcp_servers?: string[] }>('/api/toolsets'),
             ]);
+            builtinCatalog = setsRes.builtin_tools ?? [];
+            servers = setsRes.mcp_servers ?? [];
             tools = Array.isArray(toolsRes.tools) ? toolsRes.tools : [];
             toolsets = Array.isArray(setsRes.toolsets) ? setsRes.toolsets : [];
         } catch (cause) {
@@ -259,15 +287,13 @@
         busy = true;
         error = '';
         try {
-            await api('/api/toolsets', {
-                method: 'POST',
+            await api(editingSet ? '/api/toolsets/' + encodeURIComponent(editingSet.id) : '/api/toolsets', {
+                method: editingSet ? 'PATCH' : 'POST',
                 body: JSON.stringify({
                     name: tsName.trim(),
                     description: tsDesc.trim(),
-                    builtin_tools: tsBuiltins
-                        .split(',')
-                        .map(s => s.trim())
-                        .filter(Boolean),
+                    builtin_tools: tsBuiltins,
+                    mcp_servers: selectedServers,
                     excluded_tools: tsExcluded
                         .split(',')
                         .map(s => s.trim())
@@ -275,7 +301,7 @@
                     custom_tool_ids: tsSelectedCustomIds,
                     activation_mode: tsActivation,
                     read_only_only: tsReadOnlyOnly,
-                    enabled: true,
+                    enabled: editingSet?.enabled ?? true,
                 }),
             });
             showToolsetForm = false;
@@ -368,7 +394,7 @@
                 <button type="button" class="ct-btn" onclick={() => (showImportForm = !showImportForm)}>
                     {t($locale, 'customTools.importJson')}
                 </button>
-                <button type="button" class="ct-btn primary" onclick={() => (showToolsetForm = !showToolsetForm)}>
+                <button type="button" class="ct-btn primary" onclick={() => openToolset()} disabled={busy || showToolsetForm}>
                     {t($locale, 'customTools.newToolset')}
                 </button>
             </div>
@@ -385,7 +411,8 @@
         {/if}
 
         {#if showToolsetForm}
-            <form class="ct-form" onsubmit={createToolset}>
+            <form class="ct-form" bind:this={editor} onsubmit={createToolset}>
+                <strong>{t($locale, editingSet ? 'customTools.edit' : 'customTools.newToolset')}</strong>
                 <div class="ct-grid">
                     <label>{t($locale, 'customTools.toolsetNameLabel')}<input type="text" required bind:value={tsName} /></label>
                     <label>{t($locale, 'customTools.activationLabel')}
@@ -396,11 +423,34 @@
                     </label>
                 </div>
                 <label>{t($locale, 'customTools.descriptionLabel')}<input type="text" bind:value={tsDesc} /></label>
-                <div class="ct-grid">
-                    <label>{t($locale, 'customTools.builtinToolsLabel')}<input type="text" bind:value={tsBuiltins} /></label>
-                    <label>{t($locale, 'customTools.excludedToolsLabel')}<input type="text" bind:value={tsExcluded} /></label>
+                <label>{t($locale, 'customTools.countBuiltins')} · {tsBuiltins.length}
+                    <input type="search" placeholder={t($locale, 'customTools.search')} bind:value={query} />
+                </label>
+                <div class="ct-chip-group tool-catalog">
+                    {#each matchingTools as id (id)}
+                        <button type="button" class="ct-chip" class:selected={tsBuiltins.includes(id)}
+                            title={id} aria-pressed={tsBuiltins.includes(id)}
+                            onclick={() => (tsBuiltins = tsBuiltins.includes(id) ? tsBuiltins.filter(x => x !== id) : [...tsBuiltins, id])}>
+                            {localizedToolName($locale, id)}
+                        </button>
+                    {/each}
                 </div>
+                {#if servers.length || selectedServers.length}
+                    <strong>{t($locale, 'customTools.countMcp')}</strong>
+                    <div class="ct-chip-group">
+                        {#each [...new Set([...servers, ...selectedServers])] as id (id)}
+                            <button type="button" class="ct-chip" class:selected={selectedServers.includes(id)}
+                                aria-pressed={selectedServers.includes(id)}
+                                onclick={() => (selectedServers = selectedServers.includes(id) ? selectedServers.filter(x => x !== id) : [...selectedServers, id])}>{id}</button>
+                        {/each}
+                    </div>
+                {/if}
+                <details>
+                    <summary>{t($locale, 'customTools.excluded')} · {tsExcluded.split(',').filter(s => s.trim()).length}</summary>
+                    <label>{t($locale, 'customTools.excludedToolsLabel')}<input type="text" bind:value={tsExcluded} /></label>
+                </details>
                 {#if tools.length > 0}
+                    <strong>{t($locale, 'customTools.countCustom')}</strong>
                     <div class="ct-chip-group">
                         {#each tools as tool (tool.id)}
                             <button
@@ -443,9 +493,13 @@
                         <span>{t($locale, 'customTools.countMcp')}: {ts.mcp_servers.length}</span>
                     </div>
                     <div class="ct-card-actions">
+                        {#if !ts.builtin_preset}
+                            <button type="button" class="ct-btn small" disabled={busy || showToolsetForm} onclick={() => openToolset(ts)}>{t($locale, 'customTools.edit')}</button>
+                        {/if}
+                        <button type="button" class="ct-btn small" disabled={busy || showToolsetForm} onclick={() => openToolset(ts, true)}>{t($locale, 'customTools.duplicate')}</button>
                         <button type="button" class="ct-btn small" onclick={() => exportToolset(ts.id)}>{t($locale, 'customTools.exportJson')}</button>
                         {#if !ts.builtin_preset}
-                            <button type="button" class="ct-btn small danger" disabled={busy} onclick={() => removeToolset(ts.id)}>{t($locale, 'customTools.delete')}</button>
+                            <button type="button" class="ct-btn small danger" disabled={busy || showToolsetForm} onclick={() => removeToolset(ts.id)}>{t($locale, 'customTools.delete')}</button>
                         {/if}
                     </div>
                 </article>
@@ -624,4 +678,16 @@
     .ct-alert.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
     .ct-alert.ok { color: var(--success); }
     .ct-empty { margin: 0; font-size: 13px; color: var(--muted); }
+    .ct-section:first-of-type .ct-cards { display: flex; flex-direction: column; gap: 0; }
+    .ct-section:first-of-type .ct-card { border: 0; border-radius: 0; background: transparent; border-top: 1px solid var(--glass-rim); padding: 16px 2px; gap: 7px; }
+    .ct-section:first-of-type .ct-card-top { justify-content: flex-start; flex-wrap: wrap; }
+    .ct-card-actions .ct-btn.small { background: transparent; padding: 4px 8px; min-height: 32px; }
+    .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
+    .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
+    .ct-form input[type="search"] { width: 100%; padding: 9px 12px; background: var(--panel); color: var(--content); border-radius: 10px; border: 1px solid var(--control-border); }
+    .ct-form summary { cursor: pointer; }
+    @media (max-width: 700px) {
+        .ct-form .ct-chip, .ct-card-actions .ct-btn.small { min-height: 40px; }
+        .ct-form-actions { position: sticky; bottom: calc(80px + env(safe-area-inset-bottom)); padding: 6px; background: var(--surface); border-radius: 14px; }
+    }
 </style>

@@ -44,44 +44,6 @@
         <p class="welcome-subtitle">{t($locale, 'chatPage.welcomeSubtitle')}</p>
     </div>
 
-    <div class="suggestion-grid" role="group">
-        {#each suggestions as item (item.id)}
-            <button
-                type="button"
-                class="suggestion-card"
-                onclick={() => (showConfigureModel ? onconfigureModel() : onselectPrompt?.(item.prompt))}
-            >
-                <div class="suggestion-top">
-                    <span class="suggestion-badge" aria-hidden="true">
-                        {#if item.id === 'plan'}
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="12" cy="18" r="2.5" />
-                                <path d="M8.2 7.2L15.8 7.2M7.3 8.2L10.8 15.8M16.7 8.2L13.2 15.8" />
-                            </svg>
-                        {:else if item.id === 'workspace'}
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="m14.5 5.5 4 4L9 19H5v-4l9.5-9.5Z" />
-                                <path d="m12 8 4 4" />
-                            </svg>
-                        {:else}
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                <path d="M14 2v6h6M8 13h8M8 17h5" />
-                            </svg>
-                        {/if}
-                    </span>
-                    <svg class="suggestion-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M7 17L17 7M9 7h8v8" />
-                    </svg>
-                </div>
-                <div class="suggestion-copy">
-                    <span class="suggestion-title">{item.title}</span>
-                    <span class="suggestion-text">{item.prompt}</span>
-                </div>
-            </button>
-        {/each}
-    </div>
-
     {#if showConfigureModel}
         <div class="empty-state-cta">
             <button
@@ -92,22 +54,62 @@
                 {t($locale, 'chatSession.configureModel')}
             </button>
         </div>
+    {:else}
+        <div class="suggestion-grid" role="group">
+            {#each suggestions as item (item.id)}
+                <button
+                    type="button"
+                    class="suggestion-card"
+                    onclick={() => onselectPrompt?.(item.prompt)}
+                >
+                    <div class="suggestion-top">
+                        <span class="suggestion-badge" aria-hidden="true">
+                            {#if item.id === 'plan'}
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="12" cy="18" r="2.5" />
+                                    <path d="M8.2 7.2L15.8 7.2M7.3 8.2L10.8 15.8M16.7 8.2L13.2 15.8" />
+                                </svg>
+                            {:else if item.id === 'workspace'}
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="m14.5 5.5 4 4L9 19H5v-4l9.5-9.5Z" />
+                                    <path d="m12 8 4 4" />
+                                </svg>
+                            {:else}
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                    <path d="M14 2v6h6M8 13h8M8 17h5" />
+                                </svg>
+                            {/if}
+                        </span>
+                        <svg class="suggestion-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M7 17L17 7M9 7h8v8" />
+                        </svg>
+                    </div>
+                    <div class="suggestion-copy">
+                        <span class="suggestion-title">{item.title}</span>
+                        <span class="suggestion-text">{item.prompt}</span>
+                    </div>
+                </button>
+            {/each}
+        </div>
     {/if}
 </div>
 
 <style>
     .empty-state {
-        max-width: 740px;
+        container-type: inline-size;
+        flex: none;
+        max-width: var(--transcript-width);
         width: 100%;
         margin: auto;
-        padding: 36px 8px 48px;
+        overflow-wrap: anywhere;
         text-align: left;
     }
     .welcome-header {
         margin-bottom: 24px;
     }
     .empty-state h1 {
-        font-size: clamp(24px, 2.6vw, 30px);
+        font-size: clamp(27px, 4cqi, 30px);
         font-weight: 700;
         letter-spacing: -0.025em;
         line-height: 1.2;
@@ -116,7 +118,7 @@
     }
     .welcome-subtitle {
         margin: 0;
-        font-size: 14.5px;
+        font-size: 15px;
         line-height: 1.6;
         color: var(--muted);
         max-width: 560px;
@@ -136,17 +138,11 @@
         padding: 14px 16px;
         border-radius: 18px;
         border: 1px solid var(--glass-rim);
-        background: var(--glass-bg, var(--surface));
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
+        background: var(--surface);
         color: var(--content);
         text-align: left;
+        white-space: normal;
         cursor: pointer;
-        transition:
-            transform 180ms var(--motion-spring, cubic-bezier(0.22, 1, 0.36, 1)),
-            border-color 160ms ease,
-            background-color 160ms ease,
-            box-shadow 180ms ease;
     }
     .suggestion-top {
         display: flex;
@@ -156,85 +152,71 @@
     }
     .suggestion-badge {
         display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        background: var(--surface-subtle, rgba(127, 127, 127, 0.08));
-        border: 1px solid var(--border-subtle, var(--glass-rim));
-        color: var(--content);
-        flex-shrink: 0;
     }
     .suggestion-copy {
         display: flex;
         flex-direction: column;
         gap: 4px;
+        min-width: 0;
     }
     .suggestion-title {
-        font-size: 14px;
+        font-size: 15px;
         font-weight: 600;
-        line-height: 1.3;
-        color: var(--content);
+        line-height: 1.35;
     }
-    .suggestion-card:hover:not(:disabled) {
-        transform: translateY(-2px);
-        border-color: var(--outline, var(--glass-rim));
-        background: var(--surface-elevated, var(--surface));
-        box-shadow: var(--shadow-float);
-    }
-    .suggestion-card:active:not(:disabled) {
-        transform: translateY(0) scale(0.985);
-    }
-    .suggestion-card:disabled {
-        opacity: 0.48;
-        cursor: not-allowed;
-        transform: none;
-        box-shadow: none;
+    .suggestion-card:hover, .suggestion-card:active {
+        background: var(--surface-subtle);
     }
     .suggestion-text {
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
-        font-size: 12px;
+        font-size: 13px;
         font-weight: 400;
-        line-height: 1.48;
+        line-height: 1.5;
         color: var(--muted);
     }
     .suggestion-arrow {
         color: var(--muted);
-        opacity: 0.72;
-        transition: transform 160ms ease, color 160ms ease, opacity 160ms ease;
     }
-    .suggestion-card:hover:not(:disabled) .suggestion-arrow {
-        color: var(--content);
-        opacity: 1;
-        transform: translate(1.5px, -1.5px);
-    }
-    .empty-state-cta {
-        margin-top: 22px;
-        display: flex;
-        justify-content: flex-start;
-    }
-    @media (max-width: 680px) {
-        .empty-state {
-            margin-top: 6vh;
-        }
+    @container (max-width: 620px) {
         .suggestion-grid {
             grid-template-columns: minmax(0, 1fr);
-            gap: 10px;
+            gap: 0;
+            background: var(--surface);
+            border-radius: 18px;
         }
         .suggestion-card {
-            min-height: 54px;
-            flex-direction: row;
+            display: grid;
+            grid-template-columns: 22px 1fr 16px;
+            justify-items: start;
             align-items: center;
-            padding: 14px 16px;
+            min-height: 76px;
+            padding: 14px;
+            border: none;
+            border-radius: 0;
+            background: transparent;
+            position: relative;
+            outline-offset: -3px;
+        }
+        .suggestion-card:first-child {
+            border-radius: 18px 18px 0 0;
+        }
+        .suggestion-card:last-child {
+            border-radius: 0 0 18px 18px;
+        }
+        .suggestion-card + .suggestion-card::before {
+            content: '';
+            position: absolute;
+            inset: 0 0 auto 48px;
+            height: 1px;
+            background: var(--border);
+        }
+        .suggestion-top {
+            display: contents;
         }
         .suggestion-arrow {
-            align-self: center;
-            flex-shrink: 0;
+            order: 1;
+        }
+        .suggestion-text {
+            font-size: 14px;
         }
     }
 </style>

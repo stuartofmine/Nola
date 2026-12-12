@@ -12,8 +12,7 @@ import UIKit
 
 @MainActor
 extension ServiceContainer {
-    /// Auto-enable Health data source without checking authorization status.
-    /// Per Apple docs: apps don't know authorization status - just read directly.
+    /// Restore the source after a prior request. Only samples confirm actual read access.
     func checkAndEnableHealthKitIfAuthorized() async {
         logger.log(.debug, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.63a2e315", comment: "AUTOGEN"))
 
@@ -26,18 +25,16 @@ extension ServiceContainer {
             return
         }
 
-        if !dataSources.contains(where: { ($0 as AnyObject) === (h as AnyObject) }) {
-            dataSources.append(h)
-            logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.90b807d8", comment: "AUTOGEN"))
-        }
-
-        if await h.hasRequestedReadAuthorization() {
+        let requested = await h.hasRequestedReadAuthorization()
+        // A newer authorization or toggle may have taken effect during the status query.
+        guard healthDataSource === h, !healthDataSourceEnabled else { return }
+        if requested {
+            if !dataSources.contains(where: { ($0 as AnyObject) === h }) {
+                dataSources.append(h)
+            }
             healthDataSourceEnabled = true
             h.startObserverQueries()
         } else {
-            if healthDataSourceEnabled {
-                healthDataSourceEnabled = false
-            }
             logger.log(.debug, "ServiceContainer", "Deferring HealthKit observer queries until read authorization is requested")
         }
         logger.log(.info, "ServiceContainer", NSLocalizedString("autogen.ServiceContainer.5dacf1e6", comment: "AUTOGEN"))

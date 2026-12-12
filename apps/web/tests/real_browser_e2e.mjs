@@ -400,6 +400,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
             const trRect = transcript ? transcript.getBoundingClientRect() : null;
             const esRect = emptyState ? emptyState.getBoundingClientRect() : null;
+            const composerRect = document.querySelector('.composer-box')?.getBoundingClientRect();
             return {
                 scrollWidth: document.documentElement.scrollWidth,
                 innerWidth: window.innerWidth,
@@ -413,6 +414,9 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 refreshBtn: measureIconCenter(refreshBtn),
                 plusBtn: measureIconCenter(plusBtn),
                 sendBtn: measureIconCenter(sendBtn),
+                columnOffset: esRect && composerRect
+                    ? Math.max(Math.abs(esRect.left - composerRect.left), Math.abs(esRect.right - composerRect.right))
+                    : null,
                 emptyTopGap: trRect && esRect ? esRect.top - trRect.top : -1,
                 transcriptHeight: trRect ? trRect.height : 0,
                 emptyHeight: esRect ? esRect.height : 0,
@@ -458,6 +462,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             Math.abs(chatGeometry.newBtn.right - chatGeometry.refreshBtn.right) <= 2,
             `Sidebar + button right (${chatGeometry.newBtn.right}) and refresh button right (${chatGeometry.refreshBtn.right}) must align vertically`,
         );
+        assert.ok(chatGeometry.columnOffset !== null && chatGeometry.columnOffset <= 1,
+            `Welcome and composer must align on both sides, offset=${chatGeometry.columnOffset}px`);
         if (chatGeometry.transcriptHeight > chatGeometry.emptyHeight + 100) {
             assert.ok(
                 chatGeometry.emptyTopGap >= 20,
@@ -639,6 +645,21 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         assert.equal(contextInspector.hasWrap, true, 'Context Inspector donut wrapper must render');
         assert.equal(contextInspector.hasSvg, true, 'Context Inspector donut SVG must render');
         assert.match(contextInspector.pct, /^\d+%$/, `Expected context donut percentage, got "${contextInspector.pct}"`);
+
+        // Exercise the actual per-conversation policy endpoint and atomic reset.
+        const accessSwitch = '[data-testid="inspector-session-access-section"] input[role="switch"]';
+        const waitAccess = (expected) => cdp.waitFor(
+            `(() => {
+                const switches = [...document.querySelectorAll('${accessSwitch}')];
+                return switches.length === 6 && switches.every(el => !el.disabled)
+                    && switches[0].checked === ${expected};
+            })()`, Boolean, 6000,
+        );
+        await waitAccess(true);
+        await cdp.evalJson(`document.querySelector('${accessSwitch}').click(); true`);
+        await waitAccess(false);
+        await cdp.evalJson(`document.querySelector('[data-testid="inspector-session-access-section"] button').click(); true`);
+        await waitAccess(true);
 
         // Close inspector so workspace stays uncluttered.
         await cdp.evalJson(`(() => {
@@ -1244,8 +1265,18 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
         await verifyMobileViewportLayout('/conversations');
         await verifyMobileViewportLayout('/activity');
-        await verifyMobileViewportLayout('/data-sources');
+        await verifyMobileViewportLayout('/data-sources', '.information-navigation a');
+        const informationRowsFit = await cdp.evalJson(`(() => {
+            const directory = document.querySelector('.information-navigation');
+            return [...directory.querySelectorAll('a')].every(row =>
+                row.getBoundingClientRect().right <= directory.getBoundingClientRect().right + 1 &&
+                row.scrollWidth <= row.clientWidth + 1 && row.scrollHeight <= row.clientHeight + 1
+            );
+        })()`);
+        assert.ok(informationRowsFit, 'Mobile information descriptions and arrows must fit their rows');
         await verifyMobileViewportLayout('/settings');
+        await verifyMobileViewportLayout('/experts', '.mgr-standalone');
+        await verifyMobileViewportLayout('/capabilities', '#capability-panel section.category');
         await verifyMobileViewportLayout('/models');
         await verifyMobileViewportLayout('/models?tab=external', '.external-agent-card:not(.skeleton-card)');
 
@@ -1282,6 +1313,58 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             return true;
         })()`);
+
+        // Copy and edit a preset, bind it to an expert, then reload the expert and conversation.
+        await cdp.navigate(baseUrl + '/capabilities?tab=toolsets');
+        const waitUI = expression => cdp.waitFor(expression, Boolean, 10000);
+        const clickUI = async selector => {
+            const target = 'document.querySelector(' + JSON.stringify(selector) + ')';
+            await waitUI(target + ' && !' + target + '.disabled');
+            await cdp.evalJson(target + '.click();true');
+        };
+        const setName = async (selector, name) => {
+            await waitUI('!!document.querySelector(' + JSON.stringify(selector) + ')');
+            await cdp.evalJson(`(() => {
+                const input = document.querySelector(${JSON.stringify(selector)});
+                input.value = ${JSON.stringify(name)};
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+            })()`);
+        };
+        await clickUI('.ct-section .ct-card .ct-btn.small');
+        await setName('.ct-form input[type=text]', 'E2E Tools');
+        await clickUI('.ct-form button[type=submit]');
+        await waitUI("document.body.innerText.includes('E2E Tools') && !document.querySelector('.ct-form')");
+        await clickUI('.ct-card:has(.danger) .ct-btn.small');
+        await setName('.ct-form input[type=text]', 'E2E Edited');
+        await clickUI('.ct-form button[type=submit]');
+        await waitUI("document.body.innerText.includes('E2E Edited') && !document.querySelector('.ct-form')");
+        await cdp.navigate(baseUrl + '/experts');
+        await waitUI("document.querySelector('.starter-card')?.innerText.includes('系统架构师')");
+        await clickUI('.mgr-header-actions .primary');
+        await setName('.mgr-form-col input[type=text]', 'E2E Expert');
+        await waitUI("Array.from(document.querySelectorAll('.tool-chip')).some(b=>b.innerText.includes('E2E Edited'))");
+        await cdp.evalJson("Array.from(document.querySelectorAll('.tool-chip')).find(b=>b.innerText.includes('E2E Edited')).click();true");
+        await clickUI('.mgr-form-col button[type=submit]');
+        await waitUI("document.querySelector('.entity-list')?.innerText.includes('E2E Expert')");
+        await cdp.navigate(baseUrl + '/experts');
+        await waitUI("document.querySelector('.entity-list')?.innerText.includes('E2E Expert')");
+        await cdp.evalJson("Array.from(document.querySelectorAll('.entity-card')).find(b=>b.innerText.includes('E2E Expert')).querySelector('button').click();true");
+        await waitUI("Array.from(document.querySelectorAll('.tool-chip.selected')).some(b=>b.innerText.includes('E2E Edited'))");
+        const chatURL = baseUrl + '/chat?conversation=' + encodeURIComponent(activeConversationId);
+        await cdp.navigate(chatURL);
+        const setPicker = 'button:has(.toolset-label)';
+        await clickUI(setPicker);
+        await waitUI("Array.from(document.querySelectorAll('.toolset-popover-title')).some(b=>b.innerText === 'E2E Edited')");
+        await cdp.evalJson("Array.from(document.querySelectorAll('.toolset-popover-title')).find(b=>b.innerText === 'E2E Edited').click();true");
+        await waitUI("document.querySelector('button:enabled .toolset-label')?.innerText === 'E2E Edited'");
+        await cdp.navigate(baseUrl + '/conversations');
+        await waitUI("!!document.querySelector('.mobile-primary-navigation')");
+        await cdp.navigate(chatURL);
+        await waitUI("document.querySelector('.toolset-label')?.innerText === 'E2E Edited'");
+        await clickUI(setPicker);
+        await clickUI('.toolset-popover-item');
+        await waitUI("document.querySelector('button:enabled .toolset-label')?.innerText === '工具集'");
 
         // =========================================================================
         // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session
