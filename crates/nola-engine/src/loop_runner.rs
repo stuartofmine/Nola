@@ -45,6 +45,7 @@ use crate::policy::EffectivePolicy;
 const MAX_PARALLEL_READ_TOOLS: usize = 12;
 const MAX_CONSECUTIVE_OUTPUT_LIMITS: usize = 5;
 const MAX_CONSECUTIVE_EMPTY_RESPONSES: usize = 3;
+const MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS: usize = 3;
 const MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS: usize = 24;
 const TOOL_MEDIA_EVICTION_HIGH_WATERMARK: usize = 32;
 const MAX_DYNAMIC_OVERFLOW_HALVINGS: usize = 6;
@@ -1281,6 +1282,7 @@ impl AgentEngine {
         let mut steps = 0usize;
         let mut consecutive_output_limits = 0usize;
         let mut consecutive_empty_responses = 0usize;
+        let mut consecutive_malformed_tool_calls = 0usize;
         let mut cancelled = false;
         let mut stop_reason: Option<String> = None;
         // Real server-token calibration ratio (actual_input / estimated_input), clamped to [1.0, 2.5],
@@ -1425,14 +1427,19 @@ impl AgentEngine {
                 flush_durable_memories_before_fold(&flush_store, &flush_ws_ns, &flush_sid, slice);
             };
 
-            // Three-tier compaction (Tier-1 stale-read/reasoning/micro -> Tier-2 LLM+WorkingState -> Tier-3 hard limit!)
+            // Three-tier compaction:
+            // - Tier-1 (lossless micro-compaction) triggers early at `micro_compact_threshold()` (75%)
+            //   when it reclaims >= 10% of history tokens, keeping sessions out of high-context drift.
+            // - Tier-2 (working-state summary) + Tier-3 (hard limit) fire at `auto_compact_threshold()` (default 85%).
             // Guarded by `CompactionLoopBreaker` (`consecutive_compactions >= 3` without >= 15% reduction
             // blocks further automatic compaction for this turn).
             if !compaction_breaker.is_blocked() {
-                let trigger = calibrated_budget
+                let micro_trigger = calibrated_budget
+                    .history_budget(raw_overhead, calibrated_budget.micro_compact_threshold());
+                let summary_trigger = calibrated_budget
                     .history_budget(raw_overhead, calibrated_budget.auto_compact_threshold());
                 let pre_tokens = crate::compaction::estimate_history_tokens(&history);
-                if pre_tokens > trigger {
+                if pre_tokens > micro_trigger {
                     let comp = compact_history_with_flush(
                         &mut history,
                         calibrated_budget,
@@ -1441,7 +1448,9 @@ impl AgentEngine {
                         Some(&pre_compaction_flush),
                         false,
                     );
-                    compaction_breaker.record_attempt(comp.tokens_before, comp.tokens_after);
+                    if pre_tokens > summary_trigger || comp.saved_tokens() > 0 {
+                        compaction_breaker.record_attempt(comp.tokens_before, comp.tokens_after);
+                    }
                     if comp.saved_tokens() > 0 {
                         self.emit_and_persist(
                             &session_id,
@@ -2078,6 +2087,49 @@ impl AgentEngine {
                         continue;
                     }
                 }
+                // Guard against malformed/leaked raw tool-call XML or control tokens
+                // (e.g. Qwen `<tool_call>=read_file>...</tool_call>`) that the server failed to
+                // parse into structured `tool_calls`: discard the leaked turn and nudge to retry
+                // instead of terminating the agent loop mid-task.
+                if cfg.json_schema.is_none()
+                    && !catalog.active_names().is_empty()
+                    && looks_like_leaked_tool_call_markup(&resp.content)
+                {
+                    consecutive_malformed_tool_calls += 1;
+                    if consecutive_malformed_tool_calls <= MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS {
+                        if accumulated_text_segments
+                            .last()
+                            .is_some_and(|seg| seg == &resp.content)
+                        {
+                            accumulated_text_segments.pop();
+                        }
+                        if matches!(
+                            history.last(),
+                            Some(HistoryMessage::Assistant { content, tool_calls, .. })
+                                if tool_calls.is_empty() && content == &resp.content
+                        ) {
+                            history.pop();
+                        }
+                        if step_streamed_text {
+                            on_event(AgentEvent::StreamReset);
+                        }
+                        pending_reminders.push(RuntimeReminder {
+                            tag: "malformed_tool_call".into(),
+                            text: "Your previous response emitted raw or malformed tool-call markup in plain text instead of a structured tool call, so no tool was executed. Retry by invoking the tool properly via the structured tool-calling interface (or provide your final answer without raw tool-call tags).".into(),
+                        });
+                        persister.save(
+                            &self.store,
+                            &history,
+                            &active_policy,
+                            catalog.active_names(),
+                            &session_usage,
+                            token_calibration,
+                            learned_context_window,
+                            &active_route.model,
+                        )?;
+                        continue;
+                    }
+                }
                 if let Some(schema) = &cfg.json_schema {
                     validate_json_output(&resp.content, schema)?;
                 }
@@ -2099,6 +2151,7 @@ impl AgentEngine {
                 break;
             }
             consecutive_empty_responses = 0;
+            consecutive_malformed_tool_calls = 0;
 
             for tc in &resp.tool_calls {
                 self.emit_and_persist(
@@ -3543,4 +3596,106 @@ fn join_assistant_segments(segments: &[String]) -> String {
         out.push_str(seg);
     }
     out
+}
+
+/// Remove fenced markdown code blocks (` ``` ... ``` `) and inline code spans (`` `...` ``)
+/// so discussions/examples of XML or tool-call syntax never trigger malformed-tool-call recovery.
+fn strip_markdown_code(text: &str) -> String {
+    let mut no_fences = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            no_fences.push_str(line);
+            no_fences.push('\n');
+        }
+    }
+    let mut out = String::with_capacity(no_fences.len());
+    let mut in_inline = false;
+    for ch in no_fences.chars() {
+        if ch == '`' {
+            in_inline = !in_inline;
+            continue;
+        }
+        if !in_inline {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Detect when a model emitted raw/malformed tool-call markup directly into plain text
+/// (e.g. `<tool_call>=read_file>\n<parameter=path>...</parameter>\n</function>\n</tool_call>`)
+/// with no parsed structured `tool_calls`.
+fn looks_like_leaked_tool_call_markup(content: &str) -> bool {
+    let stripped = strip_markdown_code(content);
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Unmistakable raw tool-call wrapper or special control tokens outside code fences/spans.
+    if lower.contains("<tool_call>")
+        || lower.contains("<tool_call=")
+        || lower.contains("<tool_call ")
+        || lower.contains("</tool_call>")
+        || lower.contains("<|tool_call")
+        || lower.contains("<|tool_calls_section")
+        || lower.contains("<|call:")
+        || (lower.contains("<function_calls>") && lower.contains("</function_calls>"))
+    {
+        return true;
+    }
+
+    // Qwen / XML-style function/parameter blocks emitted without a `<tool_call>` wrapper.
+    if (lower.contains("<function=") && lower.contains("</function>"))
+        || (lower.contains("<parameter=") && lower.contains("</parameter>"))
+        || (lower.contains("<invoke ") && lower.contains("</invoke>"))
+    {
+        return true;
+    }
+
+    false
+}
+
+#[cfg(test)]
+mod malformed_tool_call_tests {
+    use super::looks_like_leaked_tool_call_markup;
+
+    #[test]
+    fn detects_qwen_malformed_tool_call_xml_and_special_tokens() {
+        // Exact real-world failure observed on Qwen4 NVFP4 during DeepSWE bandit task:
+        let bandit_leak = "<tool_call>=read_file>\n<parameter=path>\n/app/bandit/formatters/utils.py\n</parameter>\n</function>\n</tool_call>";
+        assert!(looks_like_leaked_tool_call_markup(bandit_leak));
+
+        let prose_then_leak = "Let me check that file first.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"/app/a.py\"}}\n</tool_call>";
+        assert!(looks_like_leaked_tool_call_markup(prose_then_leak));
+
+        let raw_fn_xml = "<function=bash>\n<parameter=command>pytest -q</parameter>\n</function>";
+        assert!(looks_like_leaked_tool_call_markup(raw_fn_xml));
+
+        let special_tok = "<|tool_call_begin|>read_file{\"path\":\"foo.rs\"}";
+        assert!(looks_like_leaked_tool_call_markup(special_tok));
+    }
+
+    #[test]
+    fn ignores_normal_prose_and_markdown_code_examples() {
+        assert!(!looks_like_leaked_tool_call_markup(
+            "Done! All 88 tests pass and the working tree is clean."
+        ));
+        assert!(!looks_like_leaked_tool_call_markup(
+            "Here is an example of the XML format:\n```xml\n<tool_call>\n<function=read_file><parameter=path>a</parameter></function>\n</tool_call>\n```\nLet me know if you need anything else."
+        ));
+        assert!(!looks_like_leaked_tool_call_markup(
+            "The server failed to parse `<tool_call>` and `</tool_call>` tags when the prefix was malformed."
+        ));
+        assert!(!looks_like_leaked_tool_call_markup(
+            "The HTML template renders <div>hello</div> and <span>world</span>."
+        ));
+    }
 }

@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 const RECENT_TOOL_KEEP_COUNT: usize = 6;
 const RECENT_REASONING_KEEP_COUNT: usize = 2;
 const MICRO_COMPACT_CHAR_THRESHOLD: usize = 1_200;
+const EARLY_MICRO_MIN_SAVINGS_PCT: usize = 10;
 const COMPACTION_LOOP_MAX_CONSECUTIVE_LOW_YIELD: usize = 3;
 const COMPACTION_LOOP_MIN_REDUCTION_PCT: usize = 15;
 
@@ -146,11 +147,14 @@ pub(crate) fn compact_history_with_flush(
     force: bool,
 ) -> CompactionReport {
     let tokens_before = estimate_history_tokens(history);
-    let trigger = budget.history_budget(fixed_overhead_tokens, budget.auto_compact_threshold());
+    let micro_trigger =
+        budget.history_budget(fixed_overhead_tokens, budget.micro_compact_threshold());
+    let summary_trigger =
+        budget.history_budget(fixed_overhead_tokens, budget.auto_compact_threshold());
     let target = budget.history_budget(fixed_overhead_tokens, budget.compact_target_tokens());
     let hard_limit = budget.history_budget(fixed_overhead_tokens, budget.prompt_token_limit());
 
-    if !force && tokens_before <= trigger {
+    if !force && tokens_before <= micro_trigger {
         return CompactionReport {
             tokens_before,
             tokens_after: tokens_before,
@@ -158,138 +162,34 @@ pub(crate) fn compact_history_with_flush(
         };
     }
 
-    let mut micro_compacted_tools = 0usize;
-
-    // --- Tier 1A-1: Prune stale `Assistant.reasoning` beyond the last 2 assistant turns ---
-    let assistant_indices: Vec<usize> = history
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| matches!(m, HistoryMessage::Assistant { .. }).then_some(i))
-        .collect();
-    let prune_asst_count = assistant_indices
-        .len()
-        .saturating_sub(RECENT_REASONING_KEEP_COUNT);
-    for &idx in assistant_indices.iter().take(prune_asst_count) {
-        if let HistoryMessage::Assistant {
-            reasoning,
-            continuation,
-            ..
-        } = &mut history[idx]
-        {
-            if reasoning.as_ref().is_some_and(|r| r.len() > 200) {
-                *reasoning = None;
-                strip_continuation_reasoning(continuation);
-            } else if continuation.as_ref().is_some_and(has_continuation_reasoning) {
-                strip_continuation_reasoning(continuation);
-            }
+    // Two-stage threshold: between `micro_trigger` (75%) and `summary_trigger` (default 85%),
+    // run ONLY lossless Tier-1 micro-compaction, and commit it only if it reclaims >= 10%
+    // of estimated tokens so we never bust the KV cache prefix for negligible savings.
+    if !force && tokens_before <= summary_trigger {
+        let mut candidate = history.clone();
+        let micro_compacted_tools = run_tier1_micro_compaction(&mut candidate, false);
+        let after_tier1 = estimate_history_tokens(&candidate);
+        let saved = tokens_before.saturating_sub(after_tier1);
+        let enough_savings = saved.saturating_mul(100)
+            >= tokens_before.saturating_mul(EARLY_MICRO_MIN_SAVINGS_PCT);
+        if enough_savings && saved > 0 {
+            *history = candidate;
+            return CompactionReport {
+                tokens_before,
+                tokens_after: after_tier1,
+                micro_compacted_tools,
+                summary_compacted_messages: 0,
+                lineage: None,
+            };
         }
+        return CompactionReport {
+            tokens_before,
+            tokens_after: tokens_before,
+            ..Default::default()
+        };
     }
 
-    // --- Tier 1A-2: Deduplicate superseded `read_file` observations ---
-    // Only collapse an earlier `read_file` if a later mutating tool (`write_file`, `edit_file`,
-    // `multi_edit_file`, `delete_file`) modified that path OR a later `read_file` covered a
-    // superset `(start_line, end_line)` / full-file read — never wipe earlier disjoint paginated ranges.
-    #[derive(Default)]
-    struct LaterFileCoverage {
-        full_or_mutated: bool,
-        line_ranges: Vec<(u64, u64)>,
-    }
-    let mut later_coverage: BTreeMap<String, LaterFileCoverage> = BTreeMap::new();
-    for msg in history.iter_mut().rev() {
-        if let HistoryMessage::Tool {
-            tool_name,
-            payload,
-            media,
-            ..
-        } = msg
-        {
-            if !matches!(
-                tool_name.as_str(),
-                "write_file" | "edit_file" | "multi_edit_file" | "delete_file" | "read_file"
-            ) {
-                continue;
-            }
-            let val = payload.to_model_value();
-            let path = val
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string);
-            if matches!(
-                tool_name.as_str(),
-                "write_file" | "edit_file" | "multi_edit_file" | "delete_file"
-            ) {
-                if let Some(p) = path {
-                    later_coverage.entry(p).or_default().full_or_mutated = true;
-                }
-            } else if tool_name == "read_file" {
-                if let Some(p) = path {
-                    let start_line = val.get("start_line").and_then(Value::as_u64);
-                    let end_line = val.get("end_line").and_then(Value::as_u64);
-                    let has_byte_range =
-                        val.get("start_byte").is_some() || val.get("end_byte").is_some();
-                    let is_full_line_read = start_line == Some(1)
-                        && val.get("truncated").and_then(Value::as_bool) == Some(false);
-                    let entry = later_coverage.entry(p.clone()).or_default();
-                    let superseded = match (start_line, end_line) {
-                        (Some(s), Some(e)) => {
-                            entry.full_or_mutated
-                                || entry
-                                    .line_ranges
-                                    .iter()
-                                    .any(|&(later_s, later_e)| later_s <= s && later_e >= e)
-                        }
-                        _ => entry.full_or_mutated,
-                    };
-                    if superseded {
-                        let serialized_len = payload.to_model_string().len();
-                        if serialized_len > 300 {
-                            *payload = ToolModelPayload::structured(
-                                json!({
-                                    "compacted": true,
-                                    "reason": "superseded_by_newer_read_or_edit",
-                                    "tool": "read_file",
-                                    "path": p,
-                                    "original_bytes": serialized_len,
-                                }),
-                                format!("Superseded earlier read of {p}"),
-                            );
-                            media.clear();
-                            micro_compacted_tools += 1;
-                        }
-                    } else {
-                        match (start_line, end_line) {
-                            (Some(s), Some(e)) => {
-                                if is_full_line_read {
-                                    entry.full_or_mutated = true;
-                                } else {
-                                    entry.line_ranges.push((s, e));
-                                }
-                            }
-                            _ if has_byte_range => {}
-                            _ => {
-                                entry.full_or_mutated = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // --- Tier 1B: Zero-cost Micro-Compaction on older oversized tool payloads ---
-    let tool_indices: Vec<usize> = history
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| matches!(m, HistoryMessage::Tool { .. }).then_some(i))
-        .collect();
-    let keep_recent_tools = if force { 2 } else { RECENT_TOOL_KEEP_COUNT };
-    let eligible_count = tool_indices.len().saturating_sub(keep_recent_tools);
-
-    for &idx in tool_indices.iter().take(eligible_count) {
-        if shrink_tool_message(&mut history[idx], MICRO_COMPACT_CHAR_THRESHOLD, 240) {
-            micro_compacted_tools += 1;
-        }
-    }
+    let mut micro_compacted_tools = run_tier1_micro_compaction(history, force);
 
     let after_tier1 = estimate_history_tokens(history);
     if !force && after_tier1 <= target {
@@ -919,4 +819,254 @@ fn format_merged_working_state_summary(
         ));
     }
     sections.join("\n")
+}
+
+/// Lossless Tier-1 micro-compaction pass:
+/// 1A-1) Prunes stale `Assistant.reasoning` beyond the last 2 assistant turns.
+/// 1A-2) Deduplicates superseded `read_file` observations (re-read or mutated later).
+/// 1B) Shrinks older oversized tool payloads while keeping the most recent tool outputs intact.
+fn run_tier1_micro_compaction(history: &mut [HistoryMessage], force: bool) -> usize {
+    let mut micro_compacted_tools = 0usize;
+
+    // --- Tier 1A-1: Prune stale `Assistant.reasoning` beyond the last 2 assistant turns ---
+    let assistant_indices: Vec<usize> = history
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| matches!(m, HistoryMessage::Assistant { .. }).then_some(i))
+        .collect();
+    let prune_asst_count = assistant_indices
+        .len()
+        .saturating_sub(RECENT_REASONING_KEEP_COUNT);
+    for &idx in assistant_indices.iter().take(prune_asst_count) {
+        if let HistoryMessage::Assistant {
+            reasoning,
+            continuation,
+            ..
+        } = &mut history[idx]
+        {
+            if reasoning.as_ref().is_some_and(|r| r.len() > 200) {
+                *reasoning = None;
+                strip_continuation_reasoning(continuation);
+            } else if continuation.as_ref().is_some_and(has_continuation_reasoning) {
+                strip_continuation_reasoning(continuation);
+            }
+        }
+    }
+
+    // --- Tier 1A-2: Deduplicate superseded `read_file` observations ---
+    // Only collapse an earlier `read_file` if a later mutating tool (`write_file`, `edit_file`,
+    // `multi_edit_file`, `delete_file`) modified that path OR a later `read_file` covered a
+    // superset `(start_line, end_line)` / full-file read — never wipe earlier disjoint paginated ranges.
+    #[derive(Default)]
+    struct LaterFileCoverage {
+        full_or_mutated: bool,
+        line_ranges: Vec<(u64, u64)>,
+    }
+    let mut later_coverage: BTreeMap<String, LaterFileCoverage> = BTreeMap::new();
+    for msg in history.iter_mut().rev() {
+        if let HistoryMessage::Tool {
+            tool_name,
+            payload,
+            media,
+            ..
+        } = msg
+        {
+            if !matches!(
+                tool_name.as_str(),
+                "write_file" | "edit_file" | "multi_edit_file" | "delete_file" | "read_file"
+            ) {
+                continue;
+            }
+            let val = payload.to_model_value();
+            let path = val
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            if matches!(
+                tool_name.as_str(),
+                "write_file" | "edit_file" | "multi_edit_file" | "delete_file"
+            ) {
+                if let Some(p) = path {
+                    later_coverage.entry(p).or_default().full_or_mutated = true;
+                }
+            } else if tool_name == "read_file" {
+                if let Some(p) = path {
+                    let start_line = val.get("start_line").and_then(Value::as_u64);
+                    let end_line = val.get("end_line").and_then(Value::as_u64);
+                    let has_byte_range =
+                        val.get("start_byte").is_some() || val.get("end_byte").is_some();
+                    let is_full_line_read = start_line == Some(1)
+                        && val.get("truncated").and_then(Value::as_bool) == Some(false);
+                    let entry = later_coverage.entry(p.clone()).or_default();
+                    let superseded = match (start_line, end_line) {
+                        (Some(s), Some(e)) => {
+                            entry.full_or_mutated
+                                || entry
+                                    .line_ranges
+                                    .iter()
+                                    .any(|&(later_s, later_e)| later_s <= s && later_e >= e)
+                        }
+                        _ => entry.full_or_mutated,
+                    };
+                    if superseded {
+                        let serialized_len = payload.to_model_string().len();
+                        if serialized_len > 300 {
+                            *payload = ToolModelPayload::structured(
+                                json!({
+                                    "compacted": true,
+                                    "reason": "superseded_by_newer_read_or_edit",
+                                    "tool": "read_file",
+                                    "path": p,
+                                    "original_bytes": serialized_len,
+                                }),
+                                format!("Superseded earlier read of {p}"),
+                            );
+                            media.clear();
+                            micro_compacted_tools += 1;
+                        }
+                    } else {
+                        match (start_line, end_line) {
+                            (Some(s), Some(e)) => {
+                                if is_full_line_read {
+                                    entry.full_or_mutated = true;
+                                } else {
+                                    entry.line_ranges.push((s, e));
+                                }
+                            }
+                            _ if has_byte_range => {}
+                            _ => {
+                                entry.full_or_mutated = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Tier 1B: Zero-cost Micro-Compaction on older oversized tool payloads ---
+    let tool_indices: Vec<usize> = history
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| matches!(m, HistoryMessage::Tool { .. }).then_some(i))
+        .collect();
+    let keep_recent_tools = if force { 2 } else { RECENT_TOOL_KEEP_COUNT };
+    let eligible_count = tool_indices.len().saturating_sub(keep_recent_tools);
+
+    for &idx in tool_indices.iter().take(eligible_count) {
+        if shrink_tool_message(&mut history[idx], MICRO_COMPACT_CHAR_THRESHOLD, 240) {
+            micro_compacted_tools += 1;
+        }
+    }
+
+    micro_compacted_tools
+}
+
+#[cfg(test)]
+mod two_stage_compaction_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn make_tool_msg(id: &str, size_chars: usize) -> HistoryMessage {
+        HistoryMessage::Tool {
+            call_id: id.into(),
+            tool_name: "bash".into(),
+            payload: ToolModelPayload::structured(
+                json!({ "exit_code": 0, "stdout": "x".repeat(size_chars) }),
+                "ok",
+            ),
+            is_error: false,
+            media: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn early_tier1_micro_compaction_fires_at_75pct_without_tier2_summary() {
+        // Window 32K, reasoning=true -> prompt_token_limit = 32768 - 8192 - 2048 = 22528
+        // micro_trigger (75%) = 16896, summary_trigger (85%) = 19148
+        let budget = ContextBudget::for_window(32_768, true);
+        let micro_t = budget.micro_compact_threshold();
+        let summary_t = budget.auto_compact_threshold();
+        assert!(micro_t < summary_t);
+
+        let mut history = vec![HistoryMessage::User {
+            content: "Implement feature".into(),
+            media: Vec::new(),
+        }];
+        // Add 10 older oversized tool outputs + 6 small recent tool outputs so total sits
+        // strictly between micro_trigger (75%) and summary_trigger (85%).
+        for i in 0..10 {
+            history.push(HistoryMessage::Assistant {
+                content: format!("step {i}"),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                continuation: None,
+            });
+            history.push(make_tool_msg(&format!("old_{i}"), 7_000));
+        }
+        for i in 0..6 {
+            history.push(HistoryMessage::Assistant {
+                content: format!("recent {i}"),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                continuation: None,
+            });
+            history.push(make_tool_msg(&format!("rec_{i}"), 120));
+        }
+
+        let before = estimate_history_tokens(&history);
+        assert!(
+            before > micro_t && before <= summary_t,
+            "expected {micro_t} < {before} <= {summary_t}"
+        );
+
+        let summarizer_calls = AtomicUsize::new(0);
+        let report = compact_history_budgeted(
+            &mut history,
+            budget,
+            0,
+            &|_slice, _max_tokens| {
+                summarizer_calls.fetch_add(1, Ordering::SeqCst);
+                Some("summary".into())
+            },
+            false,
+        );
+
+        assert_eq!(summarizer_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(report.summary_compacted_messages, 0);
+        assert!(report.micro_compacted_tools >= 10);
+        assert!(report.tokens_after < before / 2);
+    }
+
+    #[test]
+    fn early_tier1_skips_mutation_when_savings_below_10pct_to_preserve_kv_cache() {
+        let budget = ContextBudget::for_window(32_768, true);
+        let micro_t = budget.micro_compact_threshold();
+        let summary_t = budget.auto_compact_threshold();
+
+        // Build history in the 75%..85% band using compact assistant prose (no oversized old tools).
+        let mut history = vec![HistoryMessage::User {
+            content: "Keep KV cache".into(),
+            media: Vec::new(),
+        }];
+        for i in 0..18 {
+            history.push(HistoryMessage::Assistant {
+                content: format!("turn {i}: {}", "a".repeat(3_800)),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                continuation: None,
+            });
+        }
+        let before = estimate_history_tokens(&history);
+        assert!(
+            before > micro_t && before <= summary_t,
+            "expected {micro_t} < {before} <= {summary_t}"
+        );
+        let snapshot = history.clone();
+
+        let report = compact_history_budgeted(&mut history, budget, 0, &|_, _| Some("s".into()), false);
+        assert_eq!(report.saved_tokens(), 0);
+        assert_eq!(report.summary_compacted_messages, 0);
+        assert_eq!(history.len(), snapshot.len());
+    }
 }

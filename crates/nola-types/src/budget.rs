@@ -527,6 +527,20 @@ impl ContextBudget {
             .max(1_024.min(hard_cap))
     }
 
+    /// Early trigger for lossless Tier-1 micro-compaction (pruning stale reasoning,
+    /// superseded `read_file` observations, and older oversized tool outputs without
+    /// folding conversation history into a lossy summary).
+    ///
+    /// Capped at `75%` of `prompt_token_limit()` (and never above `auto_compact_threshold()`)
+    /// so long-horizon sessions stay out of the high-context degradation zone while
+    /// reserving lossy Tier-2 summary compaction for the configured `auto_compact_percent`
+    /// (default `85%`).
+    pub fn micro_compact_threshold(&self) -> usize {
+        let summary_thresh = self.auto_compact_threshold();
+        let micro_cap = self.prompt_token_limit().saturating_mul(75) / 100;
+        summary_thresh.min(micro_cap.max(1_024.min(summary_thresh)))
+    }
+
     /// Auto-compaction threshold: uses per-model explicit token threshold when configured
     /// (safely clamped to `<= 92%` of `prompt_token_limit`), otherwise scales cleanly at
     /// `auto_compact_percent` (default 85%) of `prompt_token_limit`.
@@ -609,5 +623,20 @@ mod tests {
         let err = "engine reported request exceeds the context window: prompt (142912 tokens) + max tokens (131072) exceeds the context (262144); requests are never truncated";
         assert_eq!(extract_context_limit_from_overflow_error(err), Some(262_144));
         assert_eq!(extract_prompt_tokens_from_overflow_error(err), Some(142_912));
+    }
+
+    #[test]
+    fn micro_compact_threshold_triggers_earlier_than_default_85pct_summary() {
+        let default_qwen = ContextBudget::for_window(262_144, true)
+            .with_explicit_output_limit(Some(131_072));
+        let limit = default_qwen.prompt_token_limit();
+        assert_eq!(default_qwen.micro_compact_threshold(), limit * 75 / 100);
+        assert_eq!(default_qwen.auto_compact_threshold(), limit * 85 / 100);
+        assert!(default_qwen.micro_compact_threshold() < default_qwen.auto_compact_threshold());
+
+        // When user explicitly configures a threshold below 75%, micro threshold matches it.
+        let lower = default_qwen.with_auto_compact_percent(Some(65));
+        assert_eq!(lower.micro_compact_threshold(), lower.auto_compact_threshold());
+        assert_eq!(lower.micro_compact_threshold(), limit * 65 / 100);
     }
 }
