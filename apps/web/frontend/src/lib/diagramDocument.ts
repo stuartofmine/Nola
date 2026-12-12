@@ -72,9 +72,9 @@ export function diagramDocument(source: string, libraryUrl: string, dark: boolea
               signalTextColor: '#0f172a',
           };
     const varsJson = JSON.stringify(themeVars).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
-    const bg = dark ? '#0b0f17' : '#fafcff';
+    const bg = dark ? '#000000' : '#f6f6f8';
     const dot = dark ? 'rgba(148,163,184,0.14)' : 'rgba(15,23,42,0.08)';
-    const fg = dark ? '#f1f5f9' : '#0f172a';
+    const fg = dark ? '#f5f5f7' : '#111113';
     const nodeShadow = dark
         ? 'drop-shadow(0 4px 12px rgba(2,6,23,0.55)) drop-shadow(0 0 1px rgba(56,189,248,0.28))'
         : 'drop-shadow(0 3px 10px rgba(15,23,42,0.08))';

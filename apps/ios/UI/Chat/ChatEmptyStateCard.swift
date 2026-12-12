@@ -16,7 +16,7 @@ struct ChatEmptyStateCard: View {
     let onSuggestion: (String) -> Void
     let onPrimaryAction: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct SuggestionItem: Identifiable {
         let id: String
@@ -52,7 +52,7 @@ struct ChatEmptyStateCard: View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(NSLocalizedString("chat.empty.greeting", value: "Where shall we start?", comment: "Chat empty greeting"))
-                    .font(.system(size: 30, weight: .bold, design: .default))
+                    .font(.title2.weight(.semibold))
                     .tracking(-0.6)
                     .foregroundStyle(DesignTokens.contentColor)
                     .multilineTextAlignment(.leading)
@@ -68,23 +68,27 @@ struct ChatEmptyStateCard: View {
                         .accessibilityIdentifier("chat.empty.description")
                 }
             }
-            .padding(.horizontal, 4)
 
             if hasModels && modelIsReady {
                 let items = suggestions
-                if horizontalSizeClass == .compact {
-                    VStack(spacing: 10) {
+                ViewThatFits(in: .horizontal) {
+                    if horizontalSizeClass == .regular && typeSize <= .large {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(items) { item in
+                                suggestionButton(item, verticalCard: true)
+                                    .frame(minWidth: 180)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    VStack(spacing: 0) {
                         ForEach(items) { item in
+                            if item.id != items.first?.id {
+                                Divider().padding(.leading, 34)
+                            }
                             suggestionButton(item, verticalCard: false)
                         }
                     }
-                } else {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(items) { item in
-                            suggestionButton(item, verticalCard: true)
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             } else if selectedModel?.isWebBackend == true,
                       hostConnectionPhase == .checking || hostConnectionPhase == .notApplicable {
@@ -95,112 +99,70 @@ struct ChatEmptyStateCard: View {
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 4)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("chat.empty.host_checking")
             } else {
                 Button(action: onPrimaryAction) {
-                    Text(primaryActionTitle)
-                        .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 12)
+                    Label(primaryActionTitle, systemImage: "plus")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
+                .buttonStyle(.nolaTactileControl)
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 24)
-        .frame(maxWidth: 600, alignment: .leading)
+        .frame(maxWidth: 960, alignment: .leading)
     }
 
     private func suggestionButton(_ item: SuggestionItem, verticalCard: Bool) -> some View {
-        let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-        let badgeShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let layout = verticalCard
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(spacing: 12))
         return Button {
             NolaHaptics.selection()
             onSuggestion(item.prompt)
         } label: {
-            Group {
+            layout {
+                Image(systemName: item.symbol)
+                    .font(.body)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.subheadline.weight(.semibold))
+                    Text(item.prompt)
+                        .font(.footnote)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .lineSpacing(2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !verticalCard { suggestionArrow }
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .overlay(alignment: .topTrailing) {
+                if verticalCard { suggestionArrow }
+            }
+            .frame(minHeight: verticalCard ? 88 : 48, alignment: verticalCard ? .topLeading : .leading)
+            .padding(.vertical, verticalCard ? 14 : 8)
+            .padding(.horizontal, verticalCard ? 14 : 0)
+            .background {
                 if verticalCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .center, spacing: 8) {
-                            suggestionIconBadge(item.symbol, shape: badgeShape)
-                            Spacer(minLength: 4)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.68))
-                                .accessibilityHidden(true)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(1)
-                            Text(item.prompt)
-                                .font(.system(size: 12))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .lineLimit(2)
-                                .lineSpacing(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 104, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    HStack(alignment: .center, spacing: 12) {
-                        suggestionIconBadge(item.symbol, shape: badgeShape)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(1)
-                            Text(item.prompt)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .lineLimit(2)
-                                .lineSpacing(1.5)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.65))
-                            .accessibilityHidden(true)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(DesignTokens.surfaceColor)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(
-                cardShape
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.surfaceColor)
-                    .overlay {
-                        cardShape
-                            .strokeBorder(
-                                colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
-                                lineWidth: 1
-                            )
-                    }
-            )
-            .contentShape(cardShape)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.nolaTactileCard)
     }
 
-    private func suggestionIconBadge(_ icon: String, shape: RoundedRectangle) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(DesignTokens.contentColor)
-            .frame(width: 30, height: 30)
-            .background(
-                colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.045),
-                in: shape
-            )
-            .overlay {
-                shape.strokeBorder(
-                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06),
-                    lineWidth: 0.75
-                )
-            }
+    private var suggestionArrow: some View {
+        Image(systemName: "arrow.up.right")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(DesignTokens.secondaryContentColor)
             .accessibilityHidden(true)
     }
 

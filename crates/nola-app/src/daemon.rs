@@ -1607,11 +1607,8 @@ pub fn dispatch_command(
                 "output": res.payload.to_model_value(),
             }))
         }
-        "toolsets_list" => {
-            let toolsets = nola_modules::custom_tools::list_toolsets(store)
-                .map_err(|e| ("storage_error", e.to_string()))?;
-            Ok(json!({ "ok": true, "toolsets": toolsets }))
-        }
+        "toolsets_list" => nola_modules::custom_tools::toolset_directory(suite)
+            .map_err(|e| ("storage_error", e.to_string())),
         "toolset_create" => {
             let payload = args.get("toolset").unwrap_or(args);
             let mut ts: nola_modules::custom_tools::ToolsetDef =
@@ -1657,38 +1654,43 @@ pub fn dispatch_command(
                 .map_err(|e| ("invalid_params", e.to_string()))?;
             Ok(json!({ "ok": true, "toolset": saved }))
         }
-        "sessions_list" | "list_conversations" => {
-            let sessions = store
-                .list_sessions(200)
-                .storage_err()?;
-            let conversations: Vec<Value> = sessions
-                .iter()
-                .map(|s| crate::web_api::session_to_conversation_json(store, s))
-                .collect();
+        "sessions_list" | "list_conversations" | "list_root_conversations" => {
+            let roots = cmd_type == "list_root_conversations";
+            let query = args.get("query").unwrap_or(args);
+            let limit = query.u64_any(&["limit"]).unwrap_or(200).clamp(1, 1024) as usize;
+            let offset = query.u64_any(&["offset"]).unwrap_or(0).min(i64::MAX as u64) as usize;
+            let sessions = store.list_session_page(limit, offset, roots).storage_err()?;
+            // Mobile directories need settings and revisions, never reconstructed histories.
+            let compact = query.bool_any(&["directory_only"]) == Some(true);
+            let mut conversations = Vec::with_capacity(sessions.len());
+            for session in &sessions {
+                if !compact {
+                    conversations.push(crate::web_api::session_to_conversation_json(store, session));
+                    continue;
+                }
+                let meta = store.get_kv(&crate::web_api::session_meta_key(&session.id))
+                    .storage_err()?.unwrap_or(Value::Null);
+                let settings = store.get_kv(&format!("conv_settings:{}", session.id)).storage_err()?;
+                let settings_json = match settings {
+                    None | Some(Value::Null) => "{}".to_owned(),
+                    Some(Value::String(raw)) => raw,
+                    Some(value) => value.to_string(),
+                };
+                conversations.push(json!({
+                    "id": session.id, "title": session.title,
+                    "created_at_ms": session.created_at_ms, "updated_at_ms": session.updated_at_ms,
+                    "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
+                    "revision": meta.i64_any(&["revision"]).unwrap_or(1).max(1),
+                    "configurationRevision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
+                    "settings_json": settings_json
+                }));
+            }
+            if roots {
+                return Ok(json!({"conversations": conversations, "sessions": sessions}));
+            }
             let goals: Vec<Value> = suite.list_records("goal").unwrap_or_default();
             let rooms: Vec<Value> = suite.list_records("agent_room").unwrap_or_default();
-            Ok(json!({
-                "sessions": sessions,
-                "conversations": conversations,
-                "goals": goals,
-                "rooms": rooms
-            }))
-        }
-        "list_root_conversations" => {
-            let limit = args.u64_any(&["limit"]).unwrap_or(200) as usize;
-            let sessions = store
-                .list_root_sessions(limit.clamp(1, 500))
-                .storage_err()?;
-            let root_sessions: Vec<&Session> =
-                sessions.iter().filter(|s| !s.id.contains(':')).collect();
-            let conversations: Vec<Value> = root_sessions
-                .iter()
-                .map(|s| crate::web_api::session_to_conversation_json(store, s))
-                .collect();
-            Ok(json!({
-                "conversations": conversations,
-                "sessions": root_sessions
-            }))
+            Ok(json!({"sessions": sessions, "conversations": conversations, "goals": goals, "rooms": rooms}))
         }
         "load_conversation" => {
             let id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
@@ -3974,7 +3976,7 @@ pub fn dispatch_command(
             let plan_mode_opt = effective.bool_any(&["plan_mode", "planMode"]);
             let next_cfg = current_cfg + 1;
             meta["configurationRevision"] = json!(next_cfg);
-            let _ = store.set_kv(&key, &meta);
+            store.set_kv(&key, &meta).storage_err()?;
 
             // Merge updated settings into `conv_settings:{id}` so `load_conversation`, `load_conversation_metadata`, & `load_conversation_settings` see them.
             let mut settings_map = load_conversation_settings_str(store, id)
@@ -4003,6 +4005,7 @@ pub fn dispatch_command(
                     Some("model") => {
                         if let Some(mid) = selection_obj.str_any(&["model_id", "id"])
                         {
+                            settings_map.remove("executionHostBinding");
                             settings_map.insert("modelSelectionID".into(), json!(mid));
                             if let Some(params) =
                                 selection_obj.get("parameters").filter(|v| !v.is_null())
@@ -4030,6 +4033,19 @@ pub fn dispatch_command(
                         }
                     }
                     Some("host") => {
+                        if let Some(binding) = selection_obj.get("binding").filter(|v| v.is_object()) {
+                            settings_map.insert("executionHostBinding".into(), binding.clone());
+                            settings_map.remove("modelSelectionID");
+                            model_override = Some(None);
+                            sess.model_id = None;
+                            sess.model_connection = None;
+                        }
+                        if let Some(presentation) = selection_obj.get("presentation").filter(|v| v.is_object()) {
+                            let mut clients = settings_map.get("clientModelPresentation")
+                                .and_then(Value::as_object).cloned().unwrap_or_default();
+                            clients.insert("execution-host".into(), presentation.clone());
+                            settings_map.insert("clientModelPresentation".into(), Value::Object(clients));
+                        }
                         if let Some(host) = selection_obj.str_any(&["execution_host", "host"])
                         {
                             settings_map.insert("executionHostRawValue".into(), json!(host));
@@ -4041,6 +4057,7 @@ pub fn dispatch_command(
                         }
                     }
                     Some("inherit") => {
+                        settings_map.remove("executionHostBinding");
                         settings_map.remove("modelSelectionID");
                         model_override = Some(None);
                         sess.model_id = None;
@@ -4116,10 +4133,16 @@ pub fn dispatch_command(
                 .unwrap_or_else(|_| "{}".into());
             let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
 
-            sess.updated_at_ms = now_ms();
-            store
-                .upsert_session(&sess)
-                .storage_err()?;
+            // A pin changes organization only. Leave last activity and resume order intact.
+            let pin_only = effective.bool_any(&["isPinned", "is_pinned"]).is_some()
+                && effective.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(
+                    key.as_str(), "conversation_id" | "id" | "expected_revision" | "updated_at_ms"
+                        | "patch_json" | "patch" | "isPinned" | "is_pinned" | "type"
+                )));
+            if !pin_only {
+                sess.updated_at_ms = now_ms();
+                store.upsert_session(&sess).storage_err()?;
+            }
             let rt = crate::shared_conversation_runtime();
             if matches!(validated_perm, Some(None)) {
                 crate::runtime_state::clear_conversation_permission_override(store, &rt, id)?;
@@ -5046,7 +5069,15 @@ pub fn dispatch_command(
             let config_rev = sess_meta.i64_any(&["configurationRevision", "configuration_revision"])
                 .unwrap_or(1)
                 .max(1);
-            let settings_json = load_conversation_settings_str(store, eff_id);
+            let mut settings_json = load_conversation_settings_str(store, eff_id);
+            // Mac reads settings_json. Web writes the authoritative flag in session metadata.
+            if let Some(pin) = sess_meta.bool_any(&["isPinned"]) {
+                let raw = settings_json.as_deref().unwrap_or("{}");
+                if let Ok(Value::Object(mut fields)) = serde_json::from_str(raw) {
+                    fields.insert("isPinned".into(), json!(pin));
+                    settings_json = Some(Value::Object(fields).to_string());
+                }
+            }
             let conv = crate::web_api::session_to_conversation_json(store, &sess);
             Ok(json!({
                 "id": eff_id,

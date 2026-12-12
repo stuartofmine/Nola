@@ -27,6 +27,7 @@ use nola_engine::{
     EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState,
     UserInputCallback,
 };
+use nola_engine::runtime::ApprovalResolution;
 use nola_llm::{CallParams, LlmError};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -59,6 +60,8 @@ const DESKTOP_ONLY_BUILTIN_TOOLS: &[&str] = &[
 /// Opaque handle for an active Core-owned `AgentEngine` turn pump.
 pub struct CoreAgentTurnPump {
     rx: mpsc::Receiver<Value>,
+    conversation_id: String,
+    approval_prefix: String,
     cancel: Arc<AtomicBool>,
     pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>>,
     worker: Option<JoinHandle<()>>,
@@ -79,6 +82,9 @@ impl CoreAgentTurnPump {
         let next_req = Arc::new(AtomicU64::new(1));
         let (ev_tx, ev_rx) = mpsc::channel::<Value>();
 
+        let conversation_id = parsed.conversation_id.clone();
+        let approval_prefix = format!("approval-{}-", new_id());
+        let worker_prefix = approval_prefix.clone();
         let worker_cancel = Arc::clone(&cancel);
         let worker_pending = Arc::clone(&pending);
         let worker_name = format!(
@@ -97,6 +103,7 @@ impl CoreAgentTurnPump {
                     worker_cancel,
                     worker_pending,
                     next_req,
+                    worker_prefix,
                     ev_tx,
                 );
             })
@@ -104,6 +111,8 @@ impl CoreAgentTurnPump {
 
         Ok(Self {
             rx: ev_rx,
+            conversation_id,
+            approval_prefix,
             cancel,
             pending,
             worker: Some(worker),
@@ -114,7 +123,17 @@ impl CoreAgentTurnPump {
     pub fn poll(&self, wait_ms: u32) -> Value {
         let timeout = Duration::from_millis(u64::from(wait_ms).min(30_000));
         match self.rx.recv_timeout(timeout) {
-            Ok(ev) => ev,
+            Ok(ev) => {
+                // An earlier session grant may already have released a queued sibling.
+                if ev["kind"] == "approval_request"
+                    && crate::shared_conversation_runtime().interactions()
+                        .peek_approval(&self.conversation_id, ev.str_or(&["request_id"], ""))
+                        .is_none()
+                {
+                    return json!({"kind": "idle"});
+                }
+                ev
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => json!({"kind": "idle"}),
             Err(mpsc::RecvTimeoutError::Disconnected) => json!({"kind": "eof"}),
         }
@@ -126,6 +145,19 @@ impl CoreAgentTurnPump {
         let Some(req_id) = request_id else {
             return json!({"ok": false, "error": "missing request_id"});
         };
+        if self.cancel.load(Ordering::Acquire)
+            || payload.get("conversation_id").is_some_and(|id| id != &self.conversation_id)
+        {
+            return json!({"ok": false, "error": "inactive_request_owner"});
+        }
+        if req_id.starts_with(&self.approval_prefix) {
+            let Some(decision) = parse_approval_reply(payload) else {
+                return json!({"ok": false, "error": "invalid_permission_decision"});
+            };
+            let resolved = crate::shared_conversation_runtime().interactions()
+                .resolve_approval(&self.conversation_id, req_id, decision);
+            return json!({"ok": resolved, "request_id": req_id});
+        }
         let sender = self
             .pending
             .lock()
@@ -175,7 +207,7 @@ struct HostCallbackBridge {
 impl HostCallbackBridge {
     fn register(&self) -> (String, mpsc::Receiver<Value>) {
         let seq = self.next_req.fetch_add(1, Ordering::AcqRel);
-        let req_id = format!("req-{seq}");
+        let req_id = format!("req-{seq}-{}", new_id());
         let (tx, rx) = mpsc::channel::<Value>();
         if let Ok(mut map) = self.pending.lock() {
             map.insert(req_id.clone(), tx);
@@ -629,9 +661,18 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .unwrap_or(false);
 
     let cfg = crate::config::load_active_config(store);
-    let explicit_permission_override = obj
-        .str_any(&["permission_profile", "permissionProfile"])
-        .and_then(|s| PermissionProfile::parse_strict(s).ok());
+    let mut explicit_permission_override = None;
+    for key in ["permission_profile", "permissionProfile"] {
+        if let Some(raw) = obj.get(key) {
+            let profile = PermissionProfile::parse_strict(
+                raw.as_str().ok_or("permission profile must be a string")?,
+            )?;
+            if explicit_permission_override.is_some_and(|p| p != profile) {
+                return Err("conflicting permission profiles".into());
+            }
+            explicit_permission_override = Some(profile);
+        }
+    }
     let explicit_auto_recall = obj.bool_any(&["auto_recall_memory"]);
     let turn_policy = crate::turn_context::resolve_turn_policy(
         store,
@@ -825,6 +866,7 @@ fn run_agent_turn_worker(
     cancel: Arc<AtomicBool>,
     pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>>,
     next_req: Arc<AtomicU64>,
+    approval_prefix: String,
     ev_tx: mpsc::Sender<Value>,
 ) {
     let bridge = HostCallbackBridge {
@@ -903,19 +945,67 @@ fn run_agent_turn_worker(
         }));
     }
 
+    let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
+    nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
+
     let approval_cb: Option<ApprovalCallback> = if req.enable_approval_callback {
-        let bridge_appr = bridge.clone();
+        let hub = crate::shared_conversation_runtime().interactions();
+        let owner = req.conversation_id.clone();
+        let run = req.run_id.clone();
+        let profile = req.permission_profile;
+        let workspace = workspace_root.clone();
+        let events = ev_tx.clone();
+        let stopped = cancel.clone();
+        // Pair FIFO admission with native publication, never hold this lock while waiting.
+        let admission = Mutex::new(());
         Some(Arc::new(move |spec: &ToolSpec, args: &Value, reason: &str| {
-            let ev = json!({
-                "kind": "approval_request",
-                "tool": spec.schema.name,
-                "arguments": args,
-                "reason": reason,
-            });
-            match bridge_appr.request_once(ev, Duration::from_secs(300)) {
-                Ok(reply) => parse_approval_reply(&reply),
-                Err(_) => false,
+            let name = &spec.schema.name;
+            let meta = nola_engine::classify_approval_metadata_for_profile(name, args, reason, profile);
+            let target = nola_engine::approval_target_key_for_workspace(name, args, &workspace);
+            let request = format!("{approval_prefix}{}", new_id());
+            let expires = now_ms() + 300_000;
+            let rx = {
+                let _guard = admission.lock().unwrap();
+                if stopped.load(Ordering::Acquire) {
+                    return false;
+                }
+                if meta.allow_session_grant && hub.has_session_grant(&owner, name, &target) {
+                    return true;
+                }
+                let rx = hub.register_approval_for_run_with_profile(
+                    request.clone(), owner.clone(), Some(run.clone()), name.clone(),
+                    target.clone(), reason.to_owned(), args.clone(), expires, profile,
+                );
+                // A parallel approval can land between lookup and registration.
+                if meta.allow_session_grant && hub.has_session_grant(&owner, name, &target) {
+                    hub.remove_interaction(&owner, &request);
+                    return !stopped.load(Ordering::Acquire);
+                }
+                let mut review = args.clone();
+                nola_llm::PrivacyRedactor::redact_json_value(&mut review);
+                let event = json!({
+                    "kind": "approval_request", "request_id": request,
+                    "conversation_id": owner, "run_id": run, "tool": name,
+                    "arguments": review, "reason": nola_llm::PrivacyRedactor::redact_text(reason),
+                    "allow_session_grant": meta.allow_session_grant,
+                    "risk_level": meta.risk_level, "target_preview": meta.target_preview,
+                    "expires_at_ms": expires,
+                });
+                if events.send(event).is_err() {
+                    hub.remove_interaction(&owner, &request);
+                    return false;
+                }
+                rx
+            };
+            while !stopped.load(Ordering::Acquire) && now_ms() < expires {
+                match rx.recv_timeout(Duration::from_millis(40)) {
+                    Ok(approved) => return approved && !stopped.load(Ordering::Acquire),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
             }
+            hub.remove_interaction(&owner, &request);
+            false
         }))
     } else {
         None
@@ -1011,7 +1101,6 @@ fn run_agent_turn_worker(
             "run_id": req.run_id,
             "assistant_message_id": req.assistant_message_id,
             "status": "running",
-            "journal_identity": format!("core-turn:{}", req.conversation_id),
             "journal_seq": 0,
             "started_at_ms": now_ms(),
         });
@@ -1062,12 +1151,6 @@ fn run_agent_turn_worker(
             } else {
                 "completed"
             };
-            runtime.finish_turn_ok(
-                &req.conversation_id,
-                &res.final_text,
-                res.usage.clone(),
-                status == "cancelled",
-            );
             if let Some(j) = journal.as_mut() {
                 for frame in j.finish_and_seal(
                     &store,
@@ -1099,6 +1182,12 @@ fn run_agent_turn_worker(
                     50_000,
                 );
             }
+            runtime.finish_turn_ok(
+                &req.conversation_id,
+                &res.final_text,
+                res.usage.clone(),
+                status == "cancelled",
+            );
             let _ = ev_tx.send(json!({
                 "kind": "turn_completed",
                 "session_id": res.session_id,
@@ -1116,7 +1205,6 @@ fn run_agent_turn_worker(
             let msg = err.user_friendly_message();
             let canon = CanonicalError::from(&err);
             let status = if cancelled { "cancelled" } else { "failed" };
-            runtime.finish_turn_error(&req.conversation_id, msg.clone());
             if let Some(j) = journal.as_mut() {
                 for frame in j.finish_and_seal(
                     &store,
@@ -1149,6 +1237,7 @@ fn run_agent_turn_worker(
                     50_000,
                 );
             }
+            runtime.finish_turn_error(&req.conversation_id, msg.clone());
             let _ = ev_tx.send(json!({
                 "kind": "turn_failed",
                 "session_id": req.conversation_id,
@@ -1420,15 +1509,20 @@ fn parse_media_array(raw: Option<&Value>) -> Vec<MediaAttachment> {
         .collect()
 }
 
-fn parse_approval_reply(reply: &Value) -> bool {
-    if let Some(b) = reply.bool_any(&["approved"]) {
-        return b;
-    }
-    if let Some(decision) = reply.str_any(&["decision"]) {
-        return matches!(
-            decision.trim().to_ascii_lowercase().as_str(),
-            "allow_once" | "allow_conversation" | "allow" | "approve" | "approved" | "yes" | "true"
-        );
-    }
-    false
+fn parse_approval_reply(reply: &Value) -> Option<ApprovalResolution> {
+    let approved = match reply.get("approved") {
+        Some(value) => Some(value.as_bool()?),
+        None => None,
+    };
+    let decision = match reply.get("decision") {
+        None if approved? => ApprovalResolution::AllowOnce,
+        None => ApprovalResolution::Deny,
+        Some(value) => match value.as_str()?.trim().to_ascii_lowercase().as_str() {
+            "allow_once" | "allow" | "approve" | "approved" | "yes" | "true" => ApprovalResolution::AllowOnce,
+            "allow_conversation" | "allow_session" => ApprovalResolution::AllowSession,
+            "deny" | "reject" | "no" | "false" => ApprovalResolution::Deny,
+            _ => return None,
+        },
+    };
+    approved.is_none_or(|value| value == decision.is_allowed()).then_some(decision)
 }

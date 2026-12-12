@@ -143,7 +143,7 @@ internal object AndroidCoreAgentTurnRunner {
             val obj = raw as? JsonObject ?: continue
             val fn = (obj["function"] as? JsonObject) ?: obj
             val name = fn["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (name.isEmpty() || name in rustNativeTools) continue
+            if (name.isEmpty() || name in rustNativeTools || name in AndroidConversationDataTools.names) continue
             val description = fn["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val parameters = fn["parameters"] ?: obj["input_schema"] ?: buildJsonObject {
                 put("type", "object")
@@ -199,6 +199,8 @@ internal object AndroidCoreAgentTurnRunner {
     }
 
     fun startTurn(
+        permissionBroker: AndroidAgentPermissionBroker,
+        dataTools: AndroidConversationDataTools,
         applicationRuntime: AndroidApplicationRuntime,
         hostExecutor: AndroidAgentHostExecutor,
         request: AndroidAgentTurnRequest,
@@ -209,16 +211,13 @@ internal object AndroidCoreAgentTurnRunner {
         preparedReferences: List<AgentCoreMessage> = emptyList(),
     ): CoreTurnStartResult {
         val descriptor = request.canonicalTurn
-        val permissionProfile = if (request.toolPlan.permissionMode == AndroidAgentPermissionMode.AllowAll) {
-            "allow_all"
-        } else {
-            "cautious"
-        }
+        val permissionProfile = request.toolPlan.permissionMode.wireValue
         val effectiveSystemPrompt = composeEffectiveSystemPrompt(
             baseSystemPrompt = systemPrompt,
             turnContextComponents = turnContextComponents,
             preparedReferences = preparedReferences,
         )
+        val cloud = model.model.source != com.nola.domain.model.ModelInfo.ModelSource.Local
         val reqJson = buildJsonObject {
             put("conversation_id", descriptor.conversationId)
             put("run_id", descriptor.submissionId)
@@ -245,7 +244,11 @@ internal object AndroidCoreAgentTurnRunner {
             if (cancelledFlag.get()) {
                 throw CancellationException("Turn cancelled before start")
             }
-            val session = applicationRuntime.startAgentTurn(reqJson)
+            val scoped = if (model.model.executionCapabilities.toolCalls) {
+                dataTools.schemas(descriptor.conversationId, cloud)
+            } else emptyList()
+            val tools = (reqJson.getValue("device_tools") as JsonArray) + scoped
+            val session = applicationRuntime.startAgentTurn(JsonObject(reqJson + ("device_tools" to JsonArray(tools))))
             sessionRef.set(session)
             if (cancelledFlag.get()) {
                 session.cancel()
@@ -262,6 +265,11 @@ internal object AndroidCoreAgentTurnRunner {
                             }
                         }
                         is CoreAgentTurnEvent.DeviceToolRequest -> {
+                            if (ev.toolName in AndroidConversationDataTools.names) {
+                                val result = dataTools.call(descriptor.conversationId, cloud, ev.toolName, ev.arguments)
+                                session.respondDeviceTool(ev.requestId, result.output, result.error, result.code, result.summary)
+                                return@collect
+                            }
                             val cap = resolveCapability(ev.toolName, request.toolPlan)
                             val callReq = AndroidAgentHostCallRequest(
                                 callId = ev.requestId,
@@ -281,29 +289,37 @@ internal object AndroidCoreAgentTurnRunner {
                             handleLocalModelRequest(session, ev, localClient)
                         }
                         is CoreAgentTurnEvent.ApprovalRequest -> {
-                            if (request.toolPlan.permissionMode == AndroidAgentPermissionMode.AllowAll) {
-                                session.respondApproval(ev.requestId, true)
-                            } else {
-                                val deferred = interactionBridge.registerApproval(ev.requestId)
-                                val permReq = AndroidAgentPermissionRequest(
-                                    allowConversation = true,
-                                    requestId = ev.requestId,
-                                    callId = ev.requestId,
-                                    toolName = ev.tool,
-                                    capability = resolveCapability(ev.tool, request.toolPlan),
-                                    authorization = "confirm",
-                                    rationale = ev.reason.ifBlank { ev.tool },
-                                    scope = ev.arguments?.toString(),
-                                    allowsInstruction = true,
-                                )
-                                emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
-                                val decision = try {
-                                    deferred.await()
-                                } finally {
-                                    interactionBridge.removeApproval(ev.requestId)
-                                }
-                                session.respondApproval(ev.requestId, decision.isAllowed)
+                            check((ev.conversationId == null || ev.conversationId == descriptor.conversationId) &&
+                                (ev.runId == null || ev.runId == descriptor.submissionId)) {
+                                permissionBroker.inactiveApprovalMessage
                             }
+                            val permReq = AndroidAgentPermissionRequest(
+                                allowConversation = ev.allowSessionGrant,
+                                requestId = ev.requestId,
+                                callId = ev.requestId,
+                                toolName = ev.tool,
+                                capability = "none",
+                                authorization = "none",
+                                rationale = ev.reason.ifBlank { ev.tool },
+                                scope = ev.arguments?.toString(),
+                                targetPreview = ev.targetPreview,
+                                allowsInstruction = false,
+                            )
+                            val deferred = interactionBridge.registerApproval(ev.requestId)
+                            val decision = try {
+                                permissionBroker.bindCoreConfirmation(permReq)
+                                emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
+                                val remaining = ev.expiresAtMs - System.currentTimeMillis()
+                                kotlinx.coroutines.withTimeoutOrNull(remaining.coerceAtMost(300_000L)) {
+                                    deferred.await()
+                                }
+                            } finally {
+                                permissionBroker.clearPermissionRequest(ev.requestId)
+                                interactionBridge.removeApproval(ev.requestId)
+                            }
+                            val accepted = session.respondApproval(ev.requestId, descriptor.conversationId,
+                                decision?.decision ?: AndroidAgentPermissionUserDecision.Deny)
+                            check(accepted || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.UserQuestion -> {
                             val deferred = interactionBridge.registerQuestion(ev.requestId)

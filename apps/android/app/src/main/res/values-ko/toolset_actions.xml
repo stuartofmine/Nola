@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolset_ui_edit">편집</string>
+    <string name="toolset_ui_duplicate">복제</string>
+    <string name="toolset_ui_advanced">고급 설정</string>
+    <string name="toolset_ui_search">도구 검색</string>
+    <string name="toolset_ui_excluded">제외된 도구</string>
+    <string name="toolset_ui_newexpert">전문가 만들기</string>
+    <string name="toolset_ui_templates">기본 전문가</string>
+    <string name="toolset_ui_mine">내 전문가</string>
+    <string name="toolset_ui_name">이름</string>
+    <string name="toolset_ui_responsibility">역할</string>
+    <string name="toolset_ui_sets">도구 세트</string>
+    <string name="toolset_ui_inherit">기본 도구 사용</string>
+    <string name="toolset_ui_unavailable">사용할 수 없는 도구 세트</string>
+    <string name="toolset_ui_strict">선택한 세트를 결합하며 제외 및 읽기 전용 제한이 우선합니다.</string>
+</resources>

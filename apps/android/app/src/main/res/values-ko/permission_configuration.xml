@@ -11,4 +11,5 @@
     <string name="chat_cache_conversation_rate">대화 캐시 적중률</string>
     <string name="chat_cache_request_identity">요청: %1$s</string>
     <string name="chat_cache_coverage">보고됨: %1$d · 미보고: %2$d</string>
+    <string name="chat_permission_inactive">이 승인 요청은 더 이상 유효하지 않습니다.</string>
 </resources>

@@ -11,4 +11,5 @@
     <string name="chat_cache_conversation_rate">對話累計快取命中率</string>
     <string name="chat_cache_request_identity">請求：%1$s</string>
     <string name="chat_cache_coverage">已回報：%1$d · 未回報：%2$d</string>
+    <string name="chat_permission_inactive">此核准請求已失效。</string>
 </resources>

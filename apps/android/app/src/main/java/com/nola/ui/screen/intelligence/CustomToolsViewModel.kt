@@ -23,6 +23,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
 data class CustomToolsUiState(
+    val builtins: List<String> = emptyList(),
+    val servers: List<String> = emptyList(),
     val toolsets: List<ToolsetDef> = emptyList(),
     val customTools: List<CustomToolDef> = emptyList(),
     val isLoading: Boolean = true,
@@ -49,12 +51,12 @@ class CustomToolsViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                val (toolsets, tools) = withContext(Dispatchers.IO) {
-                    repository.listToolsets() to repository.listCustomTools()
+                val (directory, tools) = withContext(Dispatchers.IO) {
+                    repository.directory() to repository.listCustomTools()
                 }
                 _uiState.update {
                     it.copy(
-                        toolsets = toolsets,
+                        toolsets = directory.sets, builtins = directory.builtins, servers = directory.servers,
                         customTools = tools,
                         isLoading = false,
                     )
@@ -77,14 +79,14 @@ class CustomToolsViewModel @Inject constructor(
             _uiState.update { it.copy(isBusy = true, errorMessage = null) }
             try {
                 withContext(Dispatchers.IO) {
-                    repository.createToolset(toolset)
+                    if (toolset.id.isBlank()) repository.createToolset(toolset) else repository.updateToolset(toolset.id, toolset)
                 }
                 val toolsets = withContext(Dispatchers.IO) { repository.listToolsets() }
                 _uiState.update {
                     it.copy(
                         toolsets = toolsets,
                         isBusy = false,
-                        statusMessage = context.getString(R.string.custom_tools_toolset_created),
+                        statusMessage = if (toolset.id.isBlank()) context.getString(R.string.custom_tools_toolset_created) else null,
                     )
                 }
                 onSuccess()

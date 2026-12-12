@@ -388,13 +388,17 @@
     .conversation-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
     .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .conversation-heading small { flex-shrink: 0; max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
-    .page-list { gap: 20px; }
+    .page-list { gap: 16px; }
+    .page-list .conversation-search { background: var(--surface); border-radius: 16px; }
+    .page-list .conversation-search:not(:focus-within) { border-color: transparent; }
+    .page-list .refresh-list { width: 44px; min-height: 44px; background: var(--surface); border-color: transparent; }
+    .page-list .conversation-search input { font-size: 16px; min-width: 0; }
     .page-list .list-heading { min-height: 44px; flex-wrap: wrap; }
     .page-list .list-heading h1 { white-space: normal; overflow-wrap: anywhere; }
     .page-list .new-conversation { flex: 0 0 auto; max-width: 100%; padding-inline: 4px; }
     .page-list .conversation-list { max-height: none; overflow: visible; gap: 0; }
     .page-list .conversation-row { border-bottom: 1px solid var(--border); }
-    .page-list .conversation { padding: 16px 0; gap: 6px; border-radius: 0; min-height: 80px; align-content: start; }
+    .page-list .conversation { padding: 12px 4px; gap: 4px; border-radius: 12px; min-height: 68px; align-content: start; }
     .page-list .conversation-heading > span { font-size: 17px; line-height: 24px; font-weight: 550; }
     .page-list .conversation :global(.row-details) { padding-right: 44px; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }

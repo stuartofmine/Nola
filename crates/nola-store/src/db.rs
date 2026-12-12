@@ -1258,21 +1258,32 @@ impl Store {
     }
 
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
-        self.list_session_rows(limit, false)
+        self.list_session_page(limit, 0, false)
     }
 
     /// Directory and resume views exclude owned expert conversations before applying their page limit.
     pub fn list_root_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
-        self.list_session_rows(limit, true)
+        self.list_session_rows(limit, 0, true, false, false)
     }
 
-    fn list_session_rows(&self, limit: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
+    pub fn list_session_page(&self, limit: usize, offset: usize, roots_only: bool) -> Result<Vec<Session>, StoreError> {
+        self.list_session_rows(limit, offset, roots_only, roots_only, false)
+    }
+
+    /// Bounded desktop directories include older pinned rows without changing resume order.
+    pub fn list_root_directory(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
+        self.list_session_rows(limit, 0, true, false, true)
+    }
+
+    fn list_session_rows(
+        &self, limit: usize, offset: usize, roots_only: bool, exclude_namespaced: bool, pins_first: bool,
+    ) -> Result<Vec<Session>, StoreError> {
         self.with_conn(|conn| {
             query_vec(
                 conn,
                 "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
                  FROM sessions
-                 WHERE NOT ?2 OR (
+                 WHERE (NOT ?3 OR instr(sessions.id, ':') = 0) AND (NOT ?2 OR (
                     NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
                     AND NOT EXISTS (
                         SELECT 1 FROM module_records
@@ -1280,9 +1291,12 @@ impl Store {
                           AND json_extract(json,'$.session_id')=sessions.id
                           AND length(json_extract(json,'$.parent_session_id'))>0
                     )
-                 )
-                 ORDER BY updated_at_ms DESC, id LIMIT ?1",
-                params![limit.max(1) as i64, roots_only],
+                 ))
+                 ORDER BY CASE WHEN ?5 THEN COALESCE((
+                    SELECT json_extract(value_json, '$.isPinned') FROM kv
+                    WHERE key = 'conv_meta:' || sessions.id
+                 ), 0) END DESC, updated_at_ms DESC, id LIMIT ?1 OFFSET ?4",
+                params![limit.max(1) as i64, roots_only, exclude_namespaced, offset as i64, pins_first],
                 row_to_session,
             )
         })

@@ -814,6 +814,7 @@
 "chat.web_host.missing_config_notice" = "El host no está configurado. Empareja primero este dispositivo desde Nola en tu Mac.";
 "chat.web_host.auth_failed" = "Error de autenticación del host: %@";
 "chat.web_host.connection_failed" = "No se puede conectar al host %@. Abre Nola en tu Mac, activa las conexiones de dispositivos y confirma que ambos dispositivos estén en la misma red.";
+"chat.agent.permission_inactive" = "Esta solicitud de aprobación ya no está activa.";
 "chat.agent.permission_resume_failed" = "La conversación ya no está disponible, por lo que no se pudo reanudar la ejecución de la herramienta del host autorizada.";
 "chat.markdown.code" = "Código";
 "chat.markdown.code.copied" = "Copiado";
@@ -2904,7 +2905,7 @@
 "tools.test.passed" = "Éxito";
 "tools.test.failed" = "Error";
 "custom_tools.preset.preset_readonly_code_audit.name" = "Auditoría de código (solo lectura)";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "Inspecciona archivos, busca código y revisa el historial de Git sin modificar nada.";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "Consulta archivos, código y símbolos con herramientas de solo lectura.";
 "custom_tools.preset.preset_fullstack_dev.name" = "Ingeniería Full-Stack";
 "custom_tools.preset.preset_fullstack_dev.desc" = "Flujo completo de desarrollo local: edición, compilación/pruebas en sandbox y revisión Git.";
 "custom_tools.preset.preset_research_web.name" = "Investigación web y conocimiento";
@@ -2930,3 +2931,18 @@
 "tool.action.check_job" = "Comprobar tarea en segundo plano";
 "tool.action.stop_job" = "Detener tarea en segundo plano";
 "tool.action.send_input" = "Enviar entrada a la tarea";
+
+"tools.ui.edit" = "Editar";
+"tools.ui.duplicate" = "Duplicar";
+"tools.ui.advanced" = "Ajustes avanzados";
+"tools.ui.search" = "Buscar herramientas";
+"tools.ui.excluded" = "Herramientas excluidas";
+"tools.ui.newExpert" = "Nuevo experto";
+"tools.ui.templates" = "Expertos integrados";
+"tools.ui.mine" = "Mis expertos";
+"tools.ui.name" = "Nombre";
+"tools.ui.responsibility" = "Responsabilidades";
+"tools.ui.sets" = "Conjuntos de herramientas";
+"tools.ui.inherit" = "Usar herramientas predeterminadas";
+"tools.ui.unavailable" = "Conjunto no disponible";
+"tools.ui.strict" = "Los conjuntos se combinan. Las exclusiones y el modo de solo lectura tienen prioridad.";

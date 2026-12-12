@@ -9,14 +9,6 @@
 import SwiftUI
 import UIKit
 
-private struct ConversationFilterBounds: PreferenceKey {
-    static var defaultValue: [Bool: Anchor<CGRect>] { [:] }
-
-    static func reduce(value: inout [Bool: Anchor<CGRect>], nextValue: () -> [Bool: Anchor<CGRect>]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
-    }
-}
-
 nonisolated enum IOSConversationTitlePresentationPolicy {
     static func displayTitle(
         _ title: String?,
@@ -146,27 +138,13 @@ nonisolated struct IOSConversationListPreview: Sendable {
         return ""
     }
 
-    private static func flattenMarkdownPreview(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let slice = trimmed.count > 320 ? String(trimmed.prefix(320)) : trimmed
-        var out = String()
-        out.reserveCapacity(slice.count)
-        var lastWasSpace = false
-        for ch in slice {
-            if ch.isNewline || ch == "\t" || ch == " " {
-                if !lastWasSpace {
-                    out.append(" ")
-                    lastWasSpace = true
-                }
-            } else if ch == "*" || ch == "`" || ch == "#" || ch == "_" || ch == "~" {
-                continue
-            } else {
-                out.append(ch)
-                lastWasSpace = false
-            }
-        }
-        return out.trimmingCharacters(in: .whitespaces)
+    // Strip presentation markers from the excerpt only. Preserve C#, paths and identifiers.
+    static func flattenMarkdownPreview(_ text: String) -> String {
+        String(text.prefix(320))
+            .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*])[ \t]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"!?\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(\*\*|`+|~~)(.+?)\1"#, with: "$2", options: .regularExpression)
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 }
 
@@ -225,7 +203,9 @@ struct ChatConversationsList: View {
     @State private var previewRefreshRevision = 0
     @State private var needsResponseOnly = false
     @State private var persistedWaitingIDs: Set<UUID> = []
-    @State private var pinnedIDs: Set<String> = IOSConversationOrganizationStore.loadPinned()
+    @State private var pinnedIDs: Set<UUID> = []
+    @State private var hostPins: [String: WebAgentProvider.ConversationPin] = [:]
+    @State private var writingIDs: Set<UUID> = []
     @State private var archivedIDs: Set<String> = IOSConversationOrganizationStore.loadArchived()
     @State private var isArchivedSectionExpanded = false
 
@@ -233,6 +213,10 @@ struct ChatConversationsList: View {
         let lastActiveAt: Date
         let refreshRevision: Int
         let searching: Bool
+    }
+
+    private var showListControls: Bool {
+        !conversations.isEmpty || !search.isEmpty || needsResponseOnly || searchFocused
     }
 
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -252,46 +236,71 @@ struct ChatConversationsList: View {
     }
 
     private func isPinned(_ id: UUID) -> Bool {
-        pinnedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: id))
+        pinnedIDs.contains(id)
     }
 
     private func isArchived(_ id: UUID) -> Bool {
-        archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: id))
+        !isPinned(id) && archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: id))
     }
 
-    private func togglePin(_ id: UUID) {
-        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
-        if pinnedIDs.contains(key) {
-            pinnedIDs.remove(key)
+    private func pairedProvider(for row: IOSConversationDirectoryEntry) -> WebAgentProvider? {
+        guard let host = WebAgentProvider.activePairedHostCredentials(),
+              row.hostBaseURL == host.baseURL.absoluteString,
+              WebAgentProvider.Config.normalizedFingerprint(row.hostCertificate) ==
+                WebAgentProvider.Config.normalizedFingerprint(host.pinnedCertificateSHA256),
+              let identity = ModelSelectionManager.pairedWebHostIdentity(for: host.baseURL) else { return nil }
+        return WebAgentProvider(config: .init(baseURL: host.baseURL, token: host.token,
+            pinnedCertificateSHA256: host.pinnedCertificateSHA256, expectedHostId: identity))
+    }
+
+    private func setPin(_ row: IOSConversationDirectoryEntry, pinned: Bool) async throws {
+        let id = row.canonicalID
+        if row.hostBaseURL != nil {
+            guard let provider = pairedProvider(for: row), let pin = hostPins[id] else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            try await provider.setConversationPin(id, pinned: pinned, expectedRevision: pin.configurationRevision)
         } else {
-            pinnedIDs.insert(key)
-            if archivedIDs.remove(key) != nil {
+            guard let revision = row.configurationRevision else { throw IOSApplicationRuntimeError.invalidResponse }
+            let runtime = container.applicationRuntime
+            try await Task.detached {
+                let patch = String(decoding: try JSONEncoder().encode(["isPinned": pinned]), as: UTF8.self)
+                let result = try runtime.patchConversationConfiguration(id: id, expectedRevision: revision,
+                    patchJSON: patch, updatedAtMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+                try result.requireCommitted()
+                guard result.snapshot?["isPinned"] == .bool(pinned) else { throw IOSApplicationRuntimeError.invalidResponse }
+            }.value
+        }
+    }
+
+    private func togglePin(_ id: UUID) { organize(id, archive: false) }
+    private func toggleArchive(_ id: UUID) { organize(id, archive: true) }
+
+    private func organize(_ id: UUID, archive: Bool) {
+        guard let row = conversations.first(where: { $0.id == id }), writingIDs.insert(id).inserted else { return }
+        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
+        let wasPinned = isPinned(id)
+        let willArchive = archive && !isArchived(id)
+        Task {
+            defer { writingIDs.remove(id) }
+            do {
+                if !archive || (willArchive && wasPinned) {
+                    try await setPin(row, pinned: !archive && !wasPinned)
+                }
+                if willArchive { archivedIDs.insert(key) } else { archivedIDs.remove(key) }
                 IOSConversationOrganizationStore.saveArchived(archivedIDs)
+                NolaHaptics.selection()
+                await refresh()
+            } catch {
+                await refresh()
+                loadError = StorageError.saveFailed(String(localized: "chat.history.retry")).localizedDescription
             }
         }
-        IOSConversationOrganizationStore.savePinned(pinnedIDs)
-        NolaHaptics.selection()
-    }
-
-    private func toggleArchive(_ id: UUID) {
-        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
-        if archivedIDs.contains(key) {
-            archivedIDs.remove(key)
-        } else {
-            archivedIDs.insert(key)
-            if pinnedIDs.remove(key) != nil {
-                IOSConversationOrganizationStore.savePinned(pinnedIDs)
-            }
-        }
-        IOSConversationOrganizationStore.saveArchived(archivedIDs)
-        NolaHaptics.selection()
     }
 
     private func removeOrganizationState(for id: UUID) {
         let key = IOSConversationOrganizationStore.normalizedKey(for: id)
-        if pinnedIDs.remove(key) != nil {
-            IOSConversationOrganizationStore.savePinned(pinnedIDs)
-        }
+        pinnedIDs.remove(id)
         if archivedIDs.remove(key) != nil {
             IOSConversationOrganizationStore.saveArchived(archivedIDs)
         }
@@ -317,10 +326,12 @@ struct ChatConversationsList: View {
                 .padding(.bottom, 6)
                 .background(DesignTokens.backgroundColor)
             List {
-                listHeader
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(DesignTokens.backgroundColor)
+                if showListControls {
+                    listHeader
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(DesignTokens.backgroundColor)
+                }
             if let loadError {
                 Section {
                     Text(loadError).foregroundStyle(.secondary)
@@ -372,6 +383,13 @@ struct ChatConversationsList: View {
                 Section {
                     ForEach(regularConversations, id: \.id) { conversation in
                         conversationRow(conversation)
+                    }
+                } header: {
+                    if !pinnedConversations.isEmpty {
+                        Text("workspace.today.recent")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                            .textCase(nil)
                     }
                 }
             }
@@ -479,191 +497,182 @@ struct ChatConversationsList: View {
         }
     }
 
+    private func conversationSummary(_ conversation: IOSConversationDirectoryEntry, isActive: Bool) -> some View {
+        let preview = previews[conversation.id]
+        let date = conversation.lastActiveAt
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                if waiting(conversation.id) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.warningColor)
+                        .accessibilityLabel(Text("workspace.today.needsResponse"))
+                }
+                Text(title(conversation))
+                    .font(.callout.weight(isActive ? .semibold : .medium))
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.month().day())
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DesignTokens.mutedContentColor)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            HStack(spacing: 6) {
+                if let experts = preview?.experts, !experts.isEmpty {
+                    Label(experts.count == 1 ? experts[0] : String(experts.count), systemImage: "person.2")
+                        .font(.caption).lineLimit(1).frame(maxWidth: 100, alignment: .leading)
+                }
+                if let draft = preview?.draft, !draft.isEmpty {
+                    Text("chat.history.draft").foregroundStyle(DesignTokens.warningColor).fixedSize()
+                    Text(verbatim: draft).lineLimit(1)
+                } else if let error = preview?.error {
+                    Text(verbatim: error).font(.caption).lineLimit(3)
+                        .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
+                } else if let execution = container.chatManager.executionForConversation(conversation.id) {
+                    ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
+                } else if let preview {
+                    Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message)
+                        .lineLimit(1)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(DesignTokens.secondaryContentColor)
+        }
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .overlay(alignment: .leading) {
+            if isActive {
+                Capsule().fill(DesignTokens.contentColor).frame(width: 2, height: 16)
+                    .padding(.leading, -10)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
     private func conversationRow(_ conversation: IOSConversationDirectoryEntry) -> some View {
-                    let isActive = container.chatManager.currentConversationId == conversation.id
-                    return VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .center, spacing: 4) {
-                            Button {
-                                dismissSearchKeyboard()
-                                guard conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame else {
-                                    NotificationCenter.default.post(name: .nolaOpenChatTab, object: conversation.canonicalID)
-                                    return
-                                }
-                                onSelect(conversation.id)
-                            } label: {
-                                HStack(alignment: .top, spacing: 0) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                            if waiting(conversation.id) {
-                                                Circle()
-                                                    .fill(DesignTokens.actionColor)
-                                                    .frame(width: 7, height: 7)
-                                                    .accessibilityHidden(true)
-                                            }
-                                            if isPinned(conversation.id) {
-                                                Image(systemName: "pin.fill")
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundStyle(DesignTokens.primaryColor)
-                                                    .accessibilityHidden(true)
-                                            }
-                                            Text(title(conversation)).font(.body.weight(isActive ? .semibold : .medium))
-                                                .foregroundStyle(DesignTokens.contentColor).lineLimit(1)
-                                                .layoutPriority(1)
-                                            if let experts = previews[conversation.id]?.experts, !experts.isEmpty {
-                                                HStack(spacing: 3) {
-                                                    Image(systemName: "person.2.fill")
-                                                        .font(.system(size: 9, weight: .semibold))
-                                                    Text(experts.count == 1 ? experts[0] : "\(experts.count)")
-                                                        .lineLimit(1)
-                                                }
-                                                .font(.caption2.weight(.medium))
-                                                .foregroundStyle(DesignTokens.actionColor)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(DesignTokens.accentSubtleColor, in: Capsule())
-                                            }
-                                            Spacer(minLength: 8)
-                                            Text(conversation.lastActiveAt, format: Calendar.current.isDateInToday(conversation.lastActiveAt) ? .dateTime.hour().minute() : .dateTime.month().day())
-                                                .font(.caption).foregroundStyle(.secondary)
-                                                .fixedSize(horizontal: true, vertical: false)
-                                        }
-                                        if let draft = previews[conversation.id]?.draft, !draft.isEmpty {
-                                            (Text(String(localized: "chat.history.draft")).foregroundColor(DesignTokens.warningColor) + Text(verbatim: " · " + draft).foregroundColor(.secondary))
-                                                .font(.subheadline).lineLimit(1)
-                                        } else if let previewError = previews[conversation.id]?.error {
-                                            Text(previewError).font(.caption).foregroundStyle(.secondary)
-                                                .lineLimit(3)
-                                                .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
-                                        } else if let execution = container.chatManager.executionForConversation(conversation.id) {
-                                            ChatConversationLivePreview(execution: execution, fallback: previews[conversation.id]?.message ?? "")
-                                        } else if let preview = previews[conversation.id] {
-                                            Text(preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message)
-                                                .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-
-                                    }
-                                }.frame(maxWidth: .infinity, minHeight: 55, alignment: .leading)
-                                    .padding(.horizontal, isActive ? 14 : 4)
-                                    .padding(.vertical, isActive ? 10 : 4)
-                                    .background {
-                                        if isActive {
-                                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                                                .fill(DesignTokens.activePillColor)
-                                                .overlay {
-                                                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                                                }
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.nolaTactileCard)
-                            .accessibilityIdentifier("chat.conversation.\(conversation.id.uuidString.lowercased())")
-                            .task(id: PreviewLoadIdentity(lastActiveAt: conversation.lastActiveAt, refreshRevision: previewRefreshRevision, searching: !query.isEmpty)) {
-                                if query.isEmpty { await loadPreview(conversation) }
-                            }
-                            .contextMenu {
-                                let pinned = isPinned(conversation.id)
-                                let archived = isArchived(conversation.id)
-                                Button(
-                                    pinned
-                                        ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
-                                        : String(localized: "chat.conversations.pin", defaultValue: "Pin"),
-                                    systemImage: pinned ? "pin.slash" : "pin"
-                                ) {
-                                    togglePin(conversation.id)
-                                }
-                                Button(
-                                    archived
-                                        ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive")
-                                        : String(localized: "chat.conversations.archive", defaultValue: "Archive"),
-                                    systemImage: archived ? "tray.and.arrow.up" : "archivebox"
-                                ) {
-                                    toggleArchive(conversation.id)
-                                }
-                                if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
-                                    Button(String(localized: "chat.conversations.rename", defaultValue: "Rename"),
-                                           systemImage: "pencil") {
-                                        let current = title(conversation)
-                                        renameDraft = current
-                                        renameTarget = (conversation.id, current)
-                                    }
-                                    let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
-                                    Button(isRunning ? String(localized: "chat.history.stop_before_delete") : L10n.chatClearAction,
-                                           systemImage: "trash", role: .destructive) { pendingDelete = conversation }
-                                        .disabled(isRunning)
-                                }
-                            }
-                            if previews[conversation.id]?.hasRoom == true { Button {
-                                dismissSearchKeyboard()
-                                if !expandedParents.insert(conversation.id).inserted { expandedParents.remove(conversation.id) }
-                            } label: {
-                                Image(systemName: expandedParents.contains(conversation.id) ? "chevron.down" : "chevron.right")
-                                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            .accessibilityLabel(Text("expert.history.title"))
-                            .accessibilityValue(expandedParents.contains(conversation.id) ? Text("expert.history.expanded") : Text("expert.history.collapsed"))
-                            .accessibilityIdentifier("chat.children.toggle." + conversation.id.uuidString.lowercased())
-                            }
-                        }
-                        if expandedParents.contains(conversation.id) {
-                            IOSExpertChildrenBranch(parentID: conversation.canonicalID, runtime: container.applicationRuntime,
-                                refreshRevision: previewRefreshRevision, onContinue: onContinueExpert)
-                                .padding(.leading, 20)
-                        }
+        let isActive = container.chatManager.currentConversationId == conversation.id
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 4) {
+                Button {
+                    dismissSearchKeyboard()
+                    guard conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame else {
+                        NotificationCenter.default.post(name: .nolaOpenChatTab, object: conversation.canonicalID)
+                        return
                     }
-                    .listRowSeparator(isActive ? .hidden : .visible, edges: .bottom)
-                    .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
-                    .listRowBackground(DesignTokens.backgroundColor)
-                    .listRowInsets(EdgeInsets(top: 6, leading: pageInset - 4, bottom: 6, trailing: pageInset - 4))
-                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        let pinned = isPinned(conversation.id)
-                        Button {
-                            togglePin(conversation.id)
-                        } label: {
-                            Label(
-                                pinned
-                                    ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
-                                    : String(localized: "chat.conversations.pin", defaultValue: "Pin"),
-                                systemImage: pinned ? "pin.slash" : "pin"
-                            )
-                        }
-                        .tint(DesignTokens.primaryColor)
+                    onSelect(conversation.id)
+                } label: {
+                    conversationSummary(conversation, isActive: isActive)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+                .accessibilityIdentifier("chat.conversation.\(conversation.id.uuidString.lowercased())")
+                .task(id: PreviewLoadIdentity(lastActiveAt: conversation.lastActiveAt, refreshRevision: previewRefreshRevision, searching: !query.isEmpty)) {
+                    if query.isEmpty { await loadPreview(conversation) }
+                }
+                .contextMenu {
+                    let pinned = isPinned(conversation.id)
+                    let archived = isArchived(conversation.id)
+                    Button(
+                        pinned
+                            ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
+                            : String(localized: "chat.conversations.pin", defaultValue: "Pin"),
+                        systemImage: pinned ? "pin.slash" : "pin"
+                    ) {
+                        togglePin(conversation.id)
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
-                            let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
-                            Button(role: .destructive) {
-                                pendingDelete = conversation
-                            } label: {
-                                Label(L10n.chatClearAction, systemImage: "trash")
-                            }
+                    Button(
+                        archived
+                            ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive")
+                            : String(localized: "chat.conversations.archive", defaultValue: "Archive"),
+                        systemImage: archived ? "tray.and.arrow.up" : "archivebox"
+                    ) {
+                        toggleArchive(conversation.id)
+                    }
+                    if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
+                        Button(String(localized: "chat.conversations.rename", defaultValue: "Rename"),
+                               systemImage: "pencil") {
+                            let current = title(conversation)
+                            renameDraft = current
+                            renameTarget = (conversation.id, current)
+                        }
+                        let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
+                        Button(isRunning ? String(localized: "chat.history.stop_before_delete") : L10n.chatClearAction,
+                               systemImage: "trash", role: .destructive) { pendingDelete = conversation }
                             .disabled(isRunning)
-
-                            Button {
-                                let current = title(conversation)
-                                renameDraft = current
-                                renameTarget = (conversation.id, current)
-                            } label: {
-                                Label(String(localized: "chat.conversations.rename", defaultValue: "Rename"), systemImage: "pencil")
-                            }
-                            .tint(DesignTokens.choiceSelectedFillColor)
-                        }
-
-                        let archived = isArchived(conversation.id)
-                        Button {
-                            toggleArchive(conversation.id)
-                        } label: {
-                            Label(
-                                archived
-                                    ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive")
-                                    : String(localized: "chat.conversations.archive", defaultValue: "Archive"),
-                                systemImage: archived ? "tray.and.arrow.up" : "archivebox"
-                            )
-                        }
-                        .tint(.indigo)
                     }
+                }
+                if previews[conversation.id]?.hasRoom == true {
+                    Button {
+                        dismissSearchKeyboard()
+                        if !expandedParents.insert(conversation.id).inserted { expandedParents.remove(conversation.id) }
+                    } label: {
+                        Image(systemName: expandedParents.contains(conversation.id) ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel(Text("expert.history.title"))
+                    .accessibilityValue(expandedParents.contains(conversation.id) ? Text("expert.history.expanded") : Text("expert.history.collapsed"))
+                    .accessibilityIdentifier("chat.children.toggle." + conversation.id.uuidString.lowercased())
+                }
+            }
+            if expandedParents.contains(conversation.id) {
+                IOSExpertChildrenBranch(parentID: conversation.canonicalID, runtime: container.applicationRuntime,
+                    refreshRevision: previewRefreshRevision, onContinue: onContinueExpert)
+                    .padding(.leading, 20)
+            }
+        }
+        .listRowSeparator(.visible, edges: .bottom)
+        .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
+        .listRowBackground(DesignTokens.backgroundColor)
+        .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            let pinned = isPinned(conversation.id)
+            Button {
+                togglePin(conversation.id)
+            } label: {
+                Label(
+                    pinned
+                        ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
+                        : String(localized: "chat.conversations.pin", defaultValue: "Pin"),
+                    systemImage: pinned ? "pin.slash" : "pin"
+                )
+            }
+            .tint(DesignTokens.primaryColor)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
+                let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
+                Button(role: .destructive) {
+                    pendingDelete = conversation
+                } label: {
+                    Label(L10n.chatClearAction, systemImage: "trash")
+                }
+                .disabled(isRunning)
+
+                Button {
+                    let current = title(conversation)
+                    renameDraft = current
+                    renameTarget = (conversation.id, current)
+                } label: {
+                    Label(String(localized: "chat.conversations.rename", defaultValue: "Rename"), systemImage: "pencil")
+                }
+                .tint(DesignTokens.choiceSelectedFillColor)
+            }
+
+            let archived = isArchived(conversation.id)
+            Button {
+                toggleArchive(conversation.id)
+            } label: {
+                Label(
+                    archived
+                        ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive")
+                        : String(localized: "chat.conversations.archive", defaultValue: "Archive"),
+                    systemImage: archived ? "tray.and.arrow.up" : "archivebox"
+                )
+            }
+            .tint(.indigo)
+        }
     }
 
     private var emptyConversationsView: some View {
@@ -671,8 +680,7 @@ struct ChatConversationsList: View {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.title2.weight(.medium))
                 .foregroundStyle(.secondary)
-                .frame(width: 52, height: 52)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(height: 34)
             Text(String(localized: "chat.history.empty.title"))
                 .font(.headline)
             Text(String(localized: "chat.history.empty.message"))
@@ -689,27 +697,40 @@ struct ChatConversationsList: View {
             } label: {
                 Label(String(localized: "chat.history.empty.action"), systemImage: "square.and.pencil")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
-                    .padding(.horizontal, 20)
+                    .foregroundStyle(DesignTokens.contentColor)
                     .frame(minHeight: 44)
-                    .background(DesignTokens.choiceSelectedFillColor, in: Capsule(style: .continuous))
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
-                    )
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.nolaTactileControl)
             .padding(.top, 6)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
+        .padding(.vertical, 80)
         .padding(.horizontal, 24)
     }
 
     private var pinnedTopBar: some View {
         HStack {
             IOSWorkspacePageHeading(title: L10n.chatTitle)
-            HStack {
+            HStack(spacing: 0) {
+                if showListControls {
+                    Menu {
+                        Picker("notifications.filter.title", selection: $needsResponseOnly) {
+                            Text("activity.all").tag(false)
+                            Text("workspace.today.needsResponse").tag(true)
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Image(systemName: needsResponseOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(Text("notifications.filter.title"))
+                    .accessibilityValue(needsResponseOnly ? Text("workspace.today.needsResponse") : Text("activity.all"))
+                    .accessibilityIdentifier("chat.conversations.filter")
+                }
                 Button {
                     dismissSearchKeyboard()
                     if let id = container.chatManager.startConversation(title: nil, language: nil) {
@@ -720,7 +741,6 @@ struct ChatConversationsList: View {
                         .frame(width: 17, height: 17)
                         .foregroundStyle(DesignTokens.contentColor)
                         .frame(width: 44, height: 44)
-                        .glassSurface(in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(.nolaTactileControl)
@@ -732,7 +752,7 @@ struct ChatConversationsList: View {
     }
 
     private var listHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 9) {
                 Image("nola-search").renderingMode(.template).resizable().scaledToFit()
                     .frame(width: 16, height: 16).foregroundStyle(.secondary)
@@ -756,52 +776,30 @@ struct ChatConversationsList: View {
             }
             .padding(.leading, 16).padding(.trailing, search.isEmpty ? 16 : 2)
             .frame(minHeight: 44)
-            .glassSurface(
-                in: Capsule(style: .continuous),
-                showShadow: false,
-                borderColor: searchFocused
-                    ? DesignTokens.focusBorderColor(for: colorScheme)
-                    : DesignTokens.glassRimColor(for: colorScheme),
-                borderWidth: 1
-            )
-            .contentShape(Capsule(style: .continuous))
-            .onTapGesture { searchFocused = true }
-            HStack(spacing: 3) {
-                filterButton("activity.all", waitingOnly: false)
-                filterButton("workspace.today.needsResponse", waitingOnly: true)
-            }
-            .padding(3)
-            .backgroundPreferenceValue(ConversationFilterBounds.self) { anchors in
-                GeometryReader { proxy in
-                    if let anchor = anchors[needsResponseOnly] {
-                        let target = proxy[anchor]
-                        Capsule(style: .continuous)
-                            .fill(DesignTokens.activePillColor)
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
-                            }
-                            .frame(width: target.width, height: target.height)
-                            .position(x: target.midX, y: target.midY)
-                            .animation(DesignTokens.disclosureAnimation, value: needsResponseOnly)
-                    }
+            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay {
+                if searchFocused {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(DesignTokens.focusBorderColor(for: colorScheme), lineWidth: 1)
+                        .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
-            .background(
-                Capsule(style: .continuous)
-                    .fill(DesignTokens.rowFillColor)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
-                    }
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { searchFocused = true }
+            if needsResponseOnly {
+                Button { needsResponseOnly = false } label: {
+                    Label("workspace.today.needsResponse", systemImage: "xmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("chat.conversations.filter.clear")
+            }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, pageInset)
-        .padding(.top, 4).padding(.bottom, 14)
+        .padding(.vertical, 4)
         .background(DesignTokens.backgroundColor)
     }
 
@@ -813,21 +811,6 @@ struct ChatConversationsList: View {
             || execution.remoteRunNeedsResume
             || execution.unknownEffectRecovery != nil
     }
-    private func filterButton(_ key: String, waitingOnly: Bool) -> some View {
-        let selected = needsResponseOnly == waitingOnly
-        return Button { needsResponseOnly = waitingOnly } label: {
-            Text(LocalizedStringKey(key))
-                .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .frame(minHeight: 38)
-                .anchorPreference(key: ConversationFilterBounds.self, value: .bounds) { [waitingOnly: $0] }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.nolaTactileControl)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
     private func dismissSearchKeyboard() {
         searchFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -880,6 +863,28 @@ struct ChatConversationsList: View {
             }
             previewRefreshRevision += 1
             loadError = nil
+            var legacy = IOSConversationOrganizationStore.loadPinned()
+            var migrated = false
+            for row in conversations where row.hostBaseURL == nil && legacy.contains(row.id.uuidString.lowercased()) {
+                guard directoryRequest == request, !Task.isCancelled else { return }
+                if !row.isPinned { try await setPin(row, pinned: true) }
+                legacy.remove(row.id.uuidString.lowercased())
+                IOSConversationOrganizationStore.savePinned(legacy)
+                migrated = true
+            }
+            guard directoryRequest == request, !Task.isCancelled else { return }
+            if migrated { await refresh(); return }
+            let local = Set(conversations.filter { $0.isPinned && $0.hostBaseURL == nil }.map(\.id))
+            let remote = conversations.filter { $0.hostBaseURL != nil }
+            pinnedIDs = local.union(remote.filter { hostPins[$0.canonicalID]?.isPinned == true }.map(\.id))
+            guard let first = remote.first(where: { pairedProvider(for: $0) != nil }),
+                  let provider = pairedProvider(for: first) else { return }
+            let ids = remote.filter { $0.hostBaseURL == first.hostBaseURL && $0.hostCertificate == first.hostCertificate }
+            let pins = try await provider.conversationPins(ids.map(\.canonicalID))
+            guard directoryRequest == request, !Task.isCancelled, let current = pairedProvider(for: first),
+                  provider.sameExpertConnection(as: current) else { return }
+            hostPins = pins
+            pinnedIDs = local.union(ids.filter { pins[$0.canonicalID]?.isPinned == true }.map(\.id))
         } catch {
             if !Task.isCancelled && directoryRequest == request { loadError = error.localizedDescription }
         }
@@ -898,12 +903,12 @@ private struct ChatConversationLivePreview: View {
                 Label(String(localized: "chat.history.running"), systemImage: "ellipsis.circle")
                     .foregroundStyle(DesignTokens.primaryColor)
             }
-            let preview = execution.currentResponse.isEmpty ? fallback : execution.currentResponse
+            let preview = execution.currentResponse.isEmpty ? fallback : IOSConversationListPreview.flattenMarkdownPreview(execution.currentResponse)
             if !preview.isEmpty {
-                Text(preview).foregroundStyle(.secondary).lineLimit(2)
+                Text(verbatim: preview).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
             } else if !execution.processingState.blocksInput {
                 Text(String(localized: "chat.history.no_messages"))
-                    .foregroundStyle(.secondary).lineLimit(2)
+                    .foregroundStyle(DesignTokens.mutedContentColor).lineLimit(1)
             }
         }.font(.subheadline)
     }

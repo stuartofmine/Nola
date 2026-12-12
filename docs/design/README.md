@@ -2,11 +2,15 @@
 
 # UI 和交互设计
 
+[原生手机浅色实拍](shared/figures/mobile-overview-light.webp) · [深色实拍](shared/figures/mobile-overview-dark.webp)　从左到右为 iOS 新对话、iOS 设置、Android 活动、Android 能力库。
+
+[Mac、移动端与 Web 设计对照与实施记录](shared/CONVERSATION_STUDY.md) · [交互原型](prototype/conversation-study.html) · [客户端明暗实拍](shared/CONVERSATION_STUDY.md#首轮实机与模拟器对照) · [原生对话列表](shared/CONVERSATION_STUDY.md#原生对话列表) · [活动、资料与设置](shared/CONVERSATION_STUDY.md#活动资料与设置实拍)
+
 ## 按平台核对界面
 
 [HTML 交互原型](prototype/README.md)：[iOS](prototype/mobile.html?platform=ios) · [Android](prototype/mobile.html?platform=android) · [桌面](prototype/index.html) · [跨端业务场景](prototype/scenarios.html)。启动本地预览的方式见下文。
 
-当前各端界面与交互契约见[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[视觉系统](shared/DESIGN_SYSTEM.md)及[平台目录](../platforms/README.md)。
+当前各端界面与交互契约见[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[工具调用详情](shared/CONVERSATION_UI_DESIGN.md#工具调用)、[视觉系统](shared/DESIGN_SYSTEM.md)及[平台目录](../platforms/README.md)。
 
 
 [插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。

@@ -30,7 +30,8 @@
     let notice = $state('');
     let runConversationHref = $state<string>();
     let query = $state('');
-    let filter = $state('all');
+    const filters = ['all', 'enabled', 'disabled', 'pending'] as const;
+    let filter = $state<(typeof filters)[number]>('all');
     let draft = $state(newAutomationDraft());
     let hostDefaultWorkspace = $state('');
     const workspaceHintId = $props.id();
@@ -292,8 +293,8 @@
             <input type="search" bind:this={searchInput} bind:value={query} aria-label={t($locale, 'automation.search')} placeholder={t($locale, 'automation.searchPlaceholder')} />
         </div>
         <div class="mac-filter-tabs" role="tablist" aria-label={t($locale, 'automation.filter')}>
-            {#each ['all', 'enabled', 'disabled', 'pending'] as value}
-                <button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value as AutomationFilter)}>
+            {#each filters as value}
+                <button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value)}>
                     {t($locale, `automation.${value}`)}
                 </button>
             {/each}

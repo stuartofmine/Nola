@@ -56,6 +56,7 @@ pub fn shared_conversation_runtime() -> std::sync::Arc<nola_engine::Conversation
 pub(crate) fn build_subagent_tool_factory(
     suite: &std::sync::Arc<nola_modules::ModulesSuite>,
     mcp_tools: Vec<std::sync::Arc<dyn nola_tools::ToolHandler>>,
+    active_toolsets: Vec<String>,
 ) -> nola_engine::SubagentToolFactory {
     let store = suite.store.clone();
     let user_home = suite.user_home.clone();
@@ -74,6 +75,7 @@ pub(crate) fn build_subagent_tool_factory(
         for tool in shared_mcp_tools.iter() {
             reg.register(std::sync::Arc::clone(tool));
         }
+        nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &active_toolsets);
         reg
     })
 }

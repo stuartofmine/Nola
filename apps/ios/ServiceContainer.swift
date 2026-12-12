@@ -729,9 +729,11 @@ public final class ServiceContainer: ObservableObject {
     
     private func observeHealthDataSourceToggle() {
         $healthDataSourceEnabled
+            .dropFirst() // The initial false must not remove a source being restored at startup.
             .sink { [weak self] enabled in
                 guard let self = self else { return }
                 Task { @MainActor in
+                    guard self.healthDataSourceEnabled == enabled else { return }
                     self.setHealthDataSourceEnabled(enabled)
                 }
             }

@@ -503,14 +503,24 @@ class AndroidDataSourceRepository @Inject constructor(
         }
     }
 
+    internal fun selectedSources(conversationId: String, cloud: Boolean): List<CustomDataSourceConfig> {
+        val selected = store.resolveDataSources(conversationId, cloud).associateBy { it.sourceId }
+        return store.dataSources(emptySet()).filter { source ->
+            val selection = selected[source.id]
+            selection?.enabled == true && selection.sourceRevision == source.canonicalRevision &&
+                (selection.usable || selection.shouldRefresh)
+        }
+    }
+
     suspend fun sourcesForConversation(
         conversationId: String,
         disclosesToCloud: Boolean,
+        sourceId: String? = null,
     ): List<CustomDataSourceConfig> {
         val selections = store.resolveDataSources(conversationId, disclosesToCloud).associateBy { it.sourceId }
         val allowedBeforeRefresh = store.dataSources(emptySet()).filter { source ->
             val selection = selections[source.id]
-            selection?.enabled == true && selection.sourceRevision == source.canonicalRevision
+            (sourceId == null || source.id == sourceId) && selection?.enabled == true && selection.sourceRevision == source.canonicalRevision
         }
         allowedBeforeRefresh.forEach { source ->
             val resolution = selections[source.id]
@@ -519,10 +529,12 @@ class AndroidDataSourceRepository @Inject constructor(
             }
         }
         val resolved = store.resolveDataSources(conversationId, disclosesToCloud).associateBy { it.sourceId }
-        val current = store.dataSources(resolved.filterValues { it.usable }.keys)
+        val current = store.dataSources(resolved.filter { (id, row) ->
+            (sourceId == null || id == sourceId) && row.enabled && row.usable
+        }.keys)
         return current.filter { source ->
             val selection = resolved[source.id]
-            selection?.enabled == true && selection.usable &&
+            (sourceId == null || source.id == sourceId) && selection?.enabled == true && selection.usable &&
                 selection.sourceRevision == source.canonicalRevision && source.cachedContent.isNotBlank()
         }
     }

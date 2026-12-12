@@ -811,7 +811,7 @@
         e.preventDefault();
         closeDirectoryPicker();
     }}
-    onclick={e => dialogBackdropDismiss(e, closeDirectoryPicker)}
+    use:dialogBackdropDismiss={closeDirectoryPicker}
 >
     {#if pickerTarget !== null}
         <div class="dir-picker-modal">
@@ -825,37 +825,39 @@
                 <p class="notice-banner error" role="alert">{pickerError}</p>
             {/if}
             {#if pickerListing}
-                <div class="dir-picker-path">
-                    <code>{pickerListing.path}</code>
-                </div>
-                <div class="dir-picker-nav">
-                    <button
-                        type="button"
-                        class="dir-action-btn"
-                        disabled={pickerLoading || !pickerListing.parent}
-                        onclick={() => void loadDirectoryPicker(pickerListing?.parent)}
-                    >
-                        ↑ {t($locale, 'chatWorkspace.parentDir')}
-                    </button>
-                    {#if pickerListing.home && pickerListing.home !== pickerListing.path}
+                {#if pickerListing.path}
+                    <div class="dir-picker-path">
+                        <code>{pickerListing.path}</code>
+                    </div>
+                    <div class="dir-picker-nav">
+                        <button
+                            type="button"
+                            class="dir-action-btn"
+                            disabled={pickerLoading || !pickerListing.parent}
+                            onclick={() => void loadDirectoryPicker(pickerListing?.parent)}
+                        >
+                            ↑ {t($locale, 'chatWorkspace.parentDir')}
+                        </button>
                         <button
                             type="button"
                             class="dir-action-btn"
                             disabled={pickerLoading}
-                            onclick={() => void loadDirectoryPicker(pickerListing?.home)}
+                            onclick={() => void loadDirectoryPicker()}
                         >
-                            {t($locale, 'securityPolicy.browseHome')}
+                            {t($locale, 'chatWorkspace.sharedRoots')}
                         </button>
-                    {/if}
-                    <button
-                        type="button"
-                        class="primary"
-                        disabled={pickerLoading}
-                        onclick={() => applyPickedDirectory(pickerListing?.path ?? '')}
-                    >
-                        {t($locale, 'chatWorkspace.useCurrentDir')}
-                    </button>
-                </div>
+                        <button
+                            type="button"
+                            class="primary"
+                            disabled={pickerLoading}
+                            onclick={() => applyPickedDirectory(pickerListing?.path ?? '')}
+                        >
+                            {t($locale, 'chatWorkspace.useCurrentDir')}
+                        </button>
+                    </div>
+                {:else}
+                    <span class="muted">{t($locale, 'chatWorkspace.sharedRoots')}</span>
+                {/if}
                 <div class="dir-picker-list">
                     {#if pickerListing.entries.length === 0}
                         <p class="muted">{t($locale, 'chatWorkspace.emptyDirs')}</p>
@@ -1284,6 +1286,7 @@
     }
     .dir-picker-modal {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 12px;
         padding: 16px;
     }
@@ -1302,6 +1305,7 @@
         background: var(--surface-subtle, rgba(128, 128, 128, 0.08));
         overflow-wrap: anywhere;
     }
+    .dir-picker-path code { white-space: normal; overflow-wrap: anywhere; }
     .dir-picker-nav {
         display: flex;
         flex-wrap: wrap;

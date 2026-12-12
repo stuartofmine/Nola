@@ -5,7 +5,10 @@
 // real AES-GCM encrypted mobile transport, and local `IOSCoreAgentTurnRunner` real media delivery).
 
 import Foundation
+import Contacts
+import EventKit
 import UniformTypeIdentifiers
+import SwiftUI
 import XCTest
 @testable import Nola
 
@@ -17,6 +20,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let workspace_dir: String
         let model_url: String
         let model_id: String
+        var device_fixture_id: String? = nil
     }
 
     private func loadBootstrapEnv() -> BootstrapEnv? {
@@ -30,7 +34,8 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 fixture_dir: fixtures,
                 workspace_dir: env["NOLA_REAL_E2E_WORKSPACE_DIR"] ?? "",
                 model_url: env["NOLA_REAL_E2E_MODEL_URL"] ?? "",
-                model_id: env["NOLA_REAL_E2E_MODEL_ID"] ?? "e2e-vision-pro"
+                model_id: env["NOLA_REAL_E2E_MODEL_ID"] ?? "e2e-vision-pro",
+                device_fixture_id: env["NOLA_DATA_TOOLS_SIMULATOR"]
             )
         }
         let bootstrapURL = URL(fileURLWithPath: "/tmp/nola_ios_real_e2e_env.json")
@@ -73,6 +78,372 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         return raw
     }
 
+    @MainActor
+    private func installQueryFixture(runtime: IOSApplicationRuntime, owner: UUID) throws -> URLDataSource {
+        var source = URLDataSource(url: "https://example.invalid/nola-fixture", format: .json, name: "FixtureFeed")
+        var contract = URLDataSourceValidationContract(sourceID: source.id, connectorID: "ios.url-session",
+            connectorVersion: 1, readerDescription: "ios.url-session -> json -> RawEvent",
+            schemaFields: ["title", "notes"], redactedSample: "<redacted>", recordCount: 20, maximumAgeMinutes: 60,
+            validationState: .verified, validatedAt: Date(), observedAt: Date())
+        contract.configureReadRecipe(method: .httpGet, operationID: "ios.url-session.get", configurationKeys: ["url", "maximumBytes"])
+        source.validationContract = contract
+        let saved = try runtime.saveDataSource(XCTUnwrap(source.canonicalSubmission))
+        let now = Int64(Date().timeIntervalSince1970 * 1_000)
+        try runtime.setDataSourceOverride(conversationID: owner.uuidString, sourceID: saved.id, value: .enabled, updatedAtMs: now)
+        let pending = try runtime.requestDataSourceRefresh(id: saved.id, expectedRevision: saved.revision,
+            reason: "source_refresh", requestedAtMs: now)
+        let version = UUID().uuidString
+        let dir = runtime.dataSourceContentDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(version + ".json")
+        // Exceed Core's ordinary 24 KiB spill threshold without using private device data.
+        let records = (0..<20).map { i in
+            RawEvent(id: "item-\(i)", source: .url, title: "NolaFixture",
+                     date: nil, notes: "FixturePayload-\(i) " + String(repeating: "é", count: 700))
+        }
+        let content = try JSONEncoder().encode(records)
+        try content.write(to: url)
+        _ = try runtime.recordDataSourceRead(id: saved.id, readToken: XCTUnwrap(pending.readState.readToken),
+            result: .succeeded(contentReference: .init(uri: url.absoluteString, mimeType: "application/json",
+                byteCount: UInt64(content.count), contentVersion: version), observedAtMs: now, schemaVersion: 1, recordCount: UInt64(records.count)),
+            recordedAtMs: now)
+        return source
+    }
+
+    @concurrent
+    private static func installDeviceFixtures(id: String) async throws {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard env["SIMULATOR_DEVICE_NAME"] == "Nola-Data-Tools-E2E",
+              env["SIMULATOR_UDID"] == id else {
+            throw XCTSkip("Requires a dedicated data tool simulator")
+        }
+        let contacts = CNContactStore()
+        let person = CNMutableContact()
+        person.givenName = "NolaFixture"
+        person.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "fixture@example.invalid" as NSString)]
+        let save = CNSaveRequest()
+        save.add(person, toContainerWithIdentifier: nil)
+        try contacts.execute(save)
+        let events = EKEventStore()
+        let event = EKEvent(eventStore: events)
+        event.calendar = try XCTUnwrap(events.defaultCalendarForNewEvents)
+        event.title = "NolaFixtureCalendar"
+        event.startDate = Date().addingTimeInterval(600)
+        event.endDate = event.startDate.addingTimeInterval(600)
+        try events.save(event, span: .thisEvent)
+        let reminder = EKReminder(eventStore: events)
+        reminder.calendar = try XCTUnwrap(events.defaultCalendarForNewReminders())
+        reminder.title = "NolaFixtureReminder"
+        try events.save(reminder, commit: true)
+        #else
+        throw XCTSkip("Simulator only")
+        #endif
+    }
+
+    @MainActor
+    func testDirectModelDataSourceToolsAndScope() async throws {
+        guard let cfg = loadBootstrapEnv(), URL(string: cfg.model_url)?.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E model endpoint")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("health.db"))
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let owner = try store.createConversation(title: "健康数据", language: "zh-Hans").id
+        let other = try store.createConversation(title: "独立会话", language: "zh-Hans").id
+        let source = DataSourceType.health.conversationSourceKey
+        let manager = DefaultContextManager(store: store, profileStore: CanonicalChatMemoryProfileStore(applicationRuntime: runtime))
+        manager.dataSources = [HealthDataSource()]
+        let tool = IOSHealthTool(enabled: { true }) { metric, start, _ in
+            let today = Calendar.current.isDateInToday(start)
+            switch metric {
+            case .steps: return .init(value: today ? 6543 : 3210, unit: "steps")
+            case .sleep: return today ? nil : .init(value: 7.25, unit: "h")
+            default: throw HealthDashboardError.unavailable
+            }
+        }
+        func prepare(_ id: UUID) async throws -> [AgentCoreContextComponent] {
+            try await manager.prepareOutboundPayload(for: id, maxTokens: 32768,
+                additionalComponents: [], tools: []).contextComponents
+        }
+        func deliver(_ components: [AgentCoreContextComponent], prompt: String, dataTools: IOSDataSourceTools? = nil) async throws -> String {
+            let turn = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
+            let result = try await IOSCoreAgentTurnRunner.run(runtime: runtime, conversationID: owner.uuidString,
+                runID: turn.submissionID, userMessageID: turn.userMessageID, assistantMessageID: turn.assistantMessageID,
+                prompt: prompt, systemPrompt: "Test conversation",
+                systemBlocks: IOSCoreAgentTurnRunner.buildSystemBlocks(from: components),
+                route: ["protocol": "openai_chat", "endpoint": cfg.model_url, "api_key": "isolated-e2e",
+                    "model": cfg.model_id, "context_window": 32768, "max_output_tokens": 512],
+                deviceTools: IOSCoreAgentTurnRunner.buildDeviceToolSchemas(), healthTool: tool, dataTools: dataTools, permissionProfile: "cautious", localModelClient: nil,
+                hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), onPumpCreated: { _ in },
+                callbacks: .init(onUserMessageCommitted: {}, onTextDelta: { _ in }, onReasoningDelta: { _ in },
+                    onStreamReset: {}, onToolStarted: { _, _, _ in }, onToolFinished: { _, _, _, _ in },
+                    onJournalCommitted: {}, onApprovalRequest: { _, _ in .deny }, onUserQuestion: { _, _, _ in nil }))
+            return result.finalText
+        }
+
+        try store.setSourceSelection(owner: owner, source: source, allowed: true)
+        let components = try await prepare(owner)
+        XCTAssertFalse(components.contains { $0.contextSystemSource == source })
+        XCTAssertNil(try tool.schema(owner: other.uuidString, runtime: runtime))
+        let idle = try await deliver(components, prompt: "[E2E_HEALTH_IDLE]")
+        XCTAssertEqual(idle, "HEALTH_idle")
+        let received = try await deliver(components, prompt: "[E2E_HEALTH_READ]")
+        XCTAssertEqual(received, "HEALTH_sample")
+        let month = await tool.respond(owner: owner.uuidString, runtime: runtime, arguments: [
+            "metrics": ["steps", "sleep"], "start_date": "2024-03-01", "end_date": "2024-03-31"
+        ])
+        let rows = (month["output"] as? [String: Any])?["days"] as? [[String: Any]]
+        XCTAssertEqual(rows?.count, 31)
+        XCTAssertEqual(rows?.first?["date"] as? String, "2024-03-01")
+        XCTAssertEqual(rows?.last?["date"] as? String, "2024-03-31")
+        let expanded = await tool.respond(owner: owner.uuidString, runtime: runtime, arguments: [
+            "metrics": ["weight", "body_fat", "blood_oxygen", "hrv", "systolic_pressure", "diastolic_pressure", "steps"],
+            "start_date": "today", "end_date": "today"
+        ])
+        let expandedOutput = try XCTUnwrap(expanded["output"] as? [String: Any])
+        XCTAssertEqual((expandedOutput["failed_metrics"] as? [String])?.count, 6)
+        let invalid = await tool.respond(owner: owner.uuidString, runtime: runtime, arguments: [
+            "metrics": ["steps"], "start_date": "-31d", "end_date": "today"
+        ])
+        XCTAssertEqual(invalid["is_error"] as? Bool, true)
+        let revokingTool = IOSHealthTool(enabled: { true }) { _, _, _ in
+            try await MainActor.run { try store.setSourceSelection(owner: owner, source: source, allowed: false) }
+            return .init(value: 6543, unit: "steps")
+        }
+        let revoked = await revokingTool.respond(owner: owner.uuidString, runtime: runtime, arguments: [
+            "metrics": ["steps"], "start_date": "today", "end_date": "today"
+        ])
+        XCTAssertNil(revoked["output"])
+        XCTAssertEqual(revoked["is_error"] as? Bool, true)
+        let disabled = try await prepare(owner)
+        let absent = try await deliver(disabled, prompt: "[E2E_HEALTH_DISABLED]")
+        XCTAssertEqual(absent, "HEALTH_absent")
+
+        let feed = try installQueryFixture(runtime: runtime, owner: owner)
+        let fetcher = URLFetcherService(logger: Logger(), applicationRuntime: runtime)
+        manager.urlFetcher = fetcher
+        let tools = IOSDataSourceTools(fetcher: fetcher, disclosesToCloud: true)
+        XCTAssertTrue(try tools.schemas(owner: other.uuidString, runtime: runtime).isEmpty)
+        let active = try await prepare(owner)
+        XCTAssertFalse(active.contains { $0.contextSourceID != nil })
+        let response = try await deliver(active, prompt: "[E2E_CUSTOM_READ]", dataTools: tools)
+        XCTAssertEqual(response, "SOURCE_ok")
+        let lastPage = await tools.respond(.custom, owner: owner.uuidString, runtime: runtime, arguments: [
+            "source_id": feed.id.uuidString, "offset": 18, "limit": 2
+        ])
+        let output = try XCTUnwrap(lastPage["output"] as? [String: Any])
+        XCTAssertEqual((output["items"] as? [[String: String]])?.count, 2)
+        XCTAssertNil(output["next_offset"])
+        let search = await tools.respond(.custom, owner: owner.uuidString, runtime: runtime, arguments: [
+            "source_id": feed.id.uuidString, "query": "FixturePayload-19"
+        ])
+        let filtered = try XCTUnwrap(search["output"] as? [String: Any])
+        XCTAssertEqual((filtered["items"] as? [[String: String]])?.count, 1)
+        try store.setSourceSelection(owner: owner, source: feed.id.uuidString, allowed: false)
+        let denied = await tools.respond(.custom, owner: owner.uuidString, runtime: runtime, arguments: ["source_id": feed.id.uuidString])
+        XCTAssertNil(denied["output"])
+        let off = try await deliver(disabled, prompt: "[E2E_SOURCE_OFF]", dataTools: tools)
+        XCTAssertEqual(off, "SOURCE_off")
+
+        if let id = cfg.device_fixture_id {
+            try await Self.installDeviceFixtures(id: id)
+            for type in [DataSourceType.contacts, .calendars, .reminders] {
+                try store.setSourceSelection(owner: owner, source: type.conversationSourceKey, allowed: true)
+            }
+            let scoped = try await prepare(owner)
+            XCTAssertFalse(scoped.contains { $0.contextSystemSource != nil })
+            let device = try await deliver(scoped, prompt: "[E2E_DEVICE_READ]", dataTools: tools)
+            XCTAssertEqual(device, "SOURCE_device")
+            let blocked = await tools.respond(.contacts, owner: other.uuidString, runtime: runtime, arguments: [:])
+            XCTAssertNil(blocked["output"])
+            _ = try IOSConversationAccess.policy(owner.uuidString, runtime: runtime, change: (.calendar, false))
+            XCTAssertEqual(try tools.schemas(owner: owner.uuidString, runtime: runtime).compactMap { $0["name"] as? String },
+                           ["device_search_contacts"])
+            _ = try IOSConversationAccess.policy(owner.uuidString, runtime: runtime, change: (.calendar, true))
+            for type in [DataSourceType.contacts, .calendars, .reminders] {
+                try store.setSourceSelection(owner: owner, source: type.conversationSourceKey, allowed: false)
+            }
+            let after = try await deliver(disabled, prompt: "[E2E_SOURCE_OFF]", dataTools: tools)
+            XCTAssertEqual(after, "SOURCE_off")
+        }
+    }
+
+    @MainActor
+    func testExpandedToolPayloads() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let events: [HostAgentToolEvent] = [
+            .init(id: "search", name: "grep", argsPreview: #"{"pattern":"release","path":"notes.txt"}"#,
+                  status: .succeeded, display: "notes.txt", text: "notes.txt:12  release checklist"),
+            .init(id: "command", name: "bash", argsPreview: #"{"command":"git status"}"#,
+                  status: .failed, display: "exit 1", text: "fatal: not a git repository"),
+            .init(id: "sensitive", name: "web_fetch", status: .succeeded, display: "private", text: "private", sensitive: true)
+        ]
+        for scheme in [ColorScheme.light, .dark] {
+            let content = ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(events) { event in
+                        HostToolEventCard(event: event, activity: nil, readingExpansion: .constant(true))
+                    }
+                }.padding()
+            }.environment(\.colorScheme, scheme)
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(rootView: content)
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(400))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "tool-detail-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    @MainActor
+    func testReasoningDisclosureGeometry() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let part = IOSConversationProjectionV1.Part.reasoning(.init(
+            partID: "review", revision: 1, state: .completed, title: "思考过程",
+            summary: "检查会话记录，核对工具调用顺序。\n比较各平台的阅读位置。\n确认展开与收起时，后续消息跟随正文移动。"
+        ))
+        for scheme in [ColorScheme.light, .dark] {
+            var heights: [CGFloat] = []
+            func timeline(open: Bool) -> some View {
+                VStack(alignment: .leading) {
+                    ChatCanonicalExecutionProcess(parts: [part], events: [], activities: [], isLive: false,
+                        expanded: .constant(open), toolExpanded: { _ in .constant(false) },
+                        technicalExpanded: { _ in .constant(false) }, reader: { _ in .constant(nil) })
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.append($0) }
+                    Text("检查完成。")
+                    Spacer()
+                }.padding().environment(\.colorScheme, scheme)
+            }
+            let window = UIWindow(windowScene: scene)
+            let controller = UIHostingController(rootView: timeline(open: false))
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(350))
+            let closed = try XCTUnwrap(heights.last)
+            controller.rootView = timeline(open: true)
+            try await Task.sleep(for: .milliseconds(450))
+            let opened = try XCTUnwrap(heights.last)
+            XCTAssertGreaterThan(opened, closed + 30)
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "reasoning-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if !UIAccessibility.isReduceMotionEnabled {
+                XCTAssertTrue(heights.contains { $0 > closed + 1 && $0 < opened - 1 }, "Expansion: \(heights)")
+            }
+            heights.removeAll()
+            controller.rootView = timeline(open: false)
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(try XCTUnwrap(heights.last), closed, accuracy: 1)
+            if !UIAccessibility.isReduceMotionEnabled {
+                XCTAssertTrue(heights.contains { $0 > closed + 1 && $0 < opened - 1 }, "Collapse: \(heights)")
+            }
+        }
+    }
+
+    @MainActor
+    func testDirectApprovalScope() async throws {
+        guard let cfg = loadBootstrapEnv(), URL(string: cfg.model_url)?.host == "127.0.0.1" else {
+            throw XCTSkip("Requires the isolated mobile E2E model endpoint")
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("approval.db"))
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let owner = try store.createConversation(title: "工具审批", language: "zh-Hans").id
+        var copy = try XCTUnwrap(runtime.listToolsets().first { $0.id == "preset_readonly_code_audit" })
+        copy.description = copy.localizedDescription
+        copy.id = ""
+        copy.builtinPreset = false
+        copy.name = "本地审计"
+        var saved = try runtime.createToolset(copy)
+        saved.name = "代码检查"
+        _ = try runtime.updateToolset(id: saved.id, toolset: saved)
+        let id = owner.uuidString
+        _ = try runtime.patchConversationControlState(conversationID: id, patch: .init(activeToolsetIDs: [saved.id]))
+        let reopened = try IOSApplicationRuntime(databaseURL: runtime.databaseURL)
+        XCTAssertEqual(try reopened.conversationRuntimeSnapshot(conversationID: id).control.activeToolsetIDs, [saved.id])
+        XCTAssertEqual(try reopened.listToolsets().first { $0.id == saved.id }?.name, saved.name)
+        _ = try runtime.patchConversationControlState(conversationID: id, patch: .init(activeToolsetIDs: []))
+        let previous = IOSApplicationRuntime.shared
+        IOSApplicationRuntime.installShared(runtime)
+        defer { IOSApplicationRuntime.installShared(previous) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            let content = ScrollView { IOSCustomToolsAndToolsetsView().padding() }
+                .environment(\.colorScheme, scheme)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(rootView: content)
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(nanoseconds: 1_600_000_000)
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let screenshot = XCTAttachment(image: image)
+            screenshot.name = "toolsets-\(scheme)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+        let file = dir.appendingPathComponent("review.txt")
+        for choice in [AgentCorePermissionDecision.deny, .allowConversation, nil] {
+            try Data("old".utf8).write(to: file)
+            let turn = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
+            var reviewed = false
+            _ = try await IOSCoreAgentTurnRunner.run(runtime: runtime, conversationID: owner.uuidString,
+                runID: turn.submissionID, userMessageID: turn.userMessageID, assistantMessageID: turn.assistantMessageID,
+                prompt: "[E2E_DIRECT_APPROVAL]", systemPrompt: "Test conversation", systemBlocks: [],
+                route: ["protocol": "openai_chat", "endpoint": cfg.model_url, "api_key": "isolated-e2e",
+                    "model": cfg.model_id, "context_window": 32768, "max_output_tokens": 512],
+                deviceTools: IOSCoreAgentTurnRunner.buildDeviceToolSchemas(), permissionProfile: "cautious", localModelClient: nil,
+                hostExecutor: IOSAgentHostExecutor(applicationRuntime: runtime), onPumpCreated: { _ in },
+                callbacks: .init(onUserMessageCommitted: {}, onTextDelta: { _ in }, onReasoningDelta: { _ in },
+                    onStreamReset: {}, onToolStarted: { _, _, _ in }, onToolFinished: { _, _, _, _ in },
+                    onJournalCommitted: {}, onApprovalRequest: { request, expiry in
+                        XCTAssertFalse(reviewed)
+                        reviewed = true
+                        XCTAssertEqual(request.toolName, "write_file")
+                        XCTAssertTrue(request.allowConversation)
+                        XCTAssertGreaterThan(expiry, Int64(Date().timeIntervalSince1970 * 1000))
+                        XCTAssertTrue(request.permissionCard.argsPreview.contains("review.txt"))
+                        XCTAssertEqual(request.permissionCard.match, "review.txt")
+                        if choice == .deny {
+                            for scheme in [ColorScheme.light, .dark] {
+                                let card = HostPermissionDecisionCard(request: request.permissionCard) { _, _ in }
+                                    .padding().frame(width: 390).background(Color(uiColor: .systemBackground))
+                                    .environment(\.colorScheme, scheme)
+                                let renderer = ImageRenderer(content: card)
+                                guard let image = renderer.uiImage else { XCTFail("Missing approval card"); return .deny }
+                                let screenshot = XCTAttachment(image: image)
+                                screenshot.name = "approval-\(scheme)"
+                                screenshot.lifetime = .keepAlways
+                                self.add(screenshot)
+                            }
+                        }
+                        return choice ?? .deny
+                    }, onUserQuestion: { _, _, _ in nil }))
+            XCTAssertEqual(reviewed, choice != nil)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), choice == .deny ? "old" : "new")
+        }
+    }
+
     func testRealHEICTranscodingStrictVisionLiveHostApprovalAndControlState() async throws {
         guard let cfg = loadBootstrapEnv(), let baseURL = URL(string: cfg.host_url) else {
             throw XCTSkip("Run via scripts/run_mobile_real_scenario_e2e.py --platform ios to attach live nola web Host")
@@ -108,6 +479,20 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let createdObj = decryptSSEObjectIfNeeded(rawCreated, token: cfg.token)
         let remoteConvID = try XCTUnwrap((createdObj["conversationId"] as? String) ?? (createdObj["id"] as? String))
         XCTAssertFalse(remoteConvID.isEmpty)
+        let (healthData, _) = try await URLSession.shared.data(from: baseURL.appendingPathComponent("api/health"))
+        let health = try XCTUnwrap(JSONSerialization.jsonObject(with: healthData) as? [String: Any])
+        let hostID = try XCTUnwrap((health["host"] as? [String: Any])?["id"] as? String)
+        let pinClient = WebAgentProvider(config: .init(baseURL: baseURL, token: cfg.token, expectedHostId: hostID))
+        let initialPins = try await pinClient.conversationPins([remoteConvID])
+        let initial = try XCTUnwrap(initialPins[remoteConvID])
+        XCTAssertFalse(initial.isPinned)
+        try await pinClient.setConversationPin(remoteConvID, pinned: true, expectedRevision: initial.configurationRevision)
+        let pinnedRows = try await pinClient.conversationPins([remoteConvID])
+        let pinned = try XCTUnwrap(pinnedRows[remoteConvID])
+        XCTAssertTrue(pinned.isPinned)
+        try await pinClient.setConversationPin(remoteConvID, pinned: false, expectedRevision: pinned.configurationRevision)
+        let finalPins = try await pinClient.conversationPins([remoteConvID])
+        XCTAssertEqual(finalPins[remoteConvID]?.isPinned, false)
 
         // 3. Patch control state (`cautious`, `reasoning_effort = high`, `model_override`) & verify snapshot
         let patched = try await provider.patchConversationControlState(
@@ -355,6 +740,17 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let localRuntime = try IOSApplicationRuntime(databaseURL: tempDir.appendingPathComponent("nola-e2e.db"))
+        let localID = UUID().uuidString
+        try localRuntime.createConversation(id: localID, title: "本机对话", settingsJSON: "{}",
+            createdAtMs: 1000, updatedAtMs: 1000)
+        let localRow = try XCTUnwrap(IOSWorkspaceReadFacts.conversationDirectory(runtime: localRuntime)
+            .first { $0.canonicalID == localID })
+        XCTAssertFalse(localRow.isPinned)
+        let receipt = try localRuntime.patchConversationConfiguration(id: localID,
+            expectedRevision: XCTUnwrap(localRow.configurationRevision), patchJSON: #"{"isPinned":true}"#, updatedAtMs: 2000)
+        try receipt.requireCommitted()
+        let refreshed = try IOSWorkspaceReadFacts.conversationDirectory(runtime: localRuntime)
+        XCTAssertEqual(refreshed.first { $0.canonicalID == localID }?.isPinned, true)
         let initialMemories = try localRuntime.listMemories(limit: 100)
         XCTAssertNotNil(initialMemories)
 

@@ -9,6 +9,7 @@ struct MacTraceRow: View {
     let trace: MacAssistantTrace
     let allowsCollapse: Bool
     @Environment(\.macOpenFileReference) private var openFileReference
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded: Bool
     @State private var showsFullResult = false
 
@@ -27,12 +28,21 @@ struct MacTraceRow: View {
         )
     }
 
+    private var headerIsButton: Bool {
+        allowsCollapse && !(trace.tool == nil && fileReadOperation != nil)
+    }
+
+    private var headerInsets: EdgeInsets {
+        headerIsButton ? MacDesignTokens.Control.textInsets : EdgeInsets()
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             traceHeader
 
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 4) {
+            ReasoningReveal(expanded: isExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    payload
                     if let tool = trace.tool {
                         if let summary = tool.summary {
                             traceDetailBlock(title: String(localized: "Summary"), text: summary)
@@ -63,50 +73,52 @@ struct MacTraceRow: View {
                     if !secondaryFileLinks.isEmpty {
                         fileLinks(secondaryFileLinks)
                     }
-                    // The read header already owns the file and line range.
-                    // Repeating Path/Offset/Limit below it adds three rows but
-                    // no information. Other tools keep their parameters open.
-                    if trace.tool != nil || fileReadOperation == nil,
-                       let arguments = MacToolTraceDisplayPolicy.parameters(for: trace) {
-                        traceDetailBlock(title: String(localized: "Parameters"), text: arguments)
-                    }
-                    if let result = displayedResult {
-                        traceDetailBlock(title: String(localized: "Result"), text: result)
-                        if resultIsTruncated {
-                            Button {
-                                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
-                                    showsFullResult.toggle()
-                                }
-                            } label: {
-                                Text(
-                                    showsFullResult
-                                        ? String(localized: "Show Less")
-                                        : String(localized: "Show All")
-                                )
-                                    .font(.system(size: 10.5, weight: .semibold))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                        }
-                    } else if trace.state == .failed, !trace.detail.isEmpty {
-                        traceDetailBlock(
-                            title: String(localized: "Details"),
-                            text: trace.detail
-                        )
-                    }
                 }
-                .padding(.leading, 24)
-                .macDisclosureTransition()
+                .padding(.leading, headerInsets.leading + 16 + 8)
+                .padding(.trailing, headerInsets.trailing)
+                .padding(.top, 6)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var payload: some View {
+        let arguments = trace.tool != nil || fileReadOperation == nil
+            ? MacToolTraceDisplayPolicy.parameters(for: trace) : nil
+        let output = displayedResult ?? (trace.state == .failed ? trace.detail : "")
+        return AppleToolPayload(outputTitle: String(localized: "Result"), inputTitle: String(localized: "Parameters"),
+                                hasOutput: !output.isEmpty, hasInput: arguments?.isEmpty == false) {
+            payloadText(output, failed: trace.state == .failed)
+            if resultIsTruncated {
+                Button(showsFullResult ? String(localized: "Show Less") : String(localized: "Show All")) {
+                    showsFullResult.toggle()
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+            }
+        } input: {
+            payloadText(arguments ?? "", failed: false)
+        }
+    }
+
+    private func payloadText(_ text: String, failed: Bool) -> some View {
+        let body = Text(verbatim: text)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(failed ? MacDesignColor.danger : Color.primary)
+            .lineSpacing(2).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        return ViewThatFits(in: .vertical) {
+            body
+            ScrollView { body }
+        }.frame(maxHeight: 190, alignment: .topLeading)
+    }
+
     @ViewBuilder
     private var traceHeader: some View {
-        if allowsCollapse, !(trace.tool == nil && fileReadOperation != nil) {
+        if headerIsButton {
             Button(action: toggleDetails) { traceHeaderContent }
-                .buttonStyle(MacActionButtonStyle())
+                .buttonStyle(MacActionButtonStyle(contentInsets: headerInsets))
                 .help(isExpanded ? String(localized: "Collapse Details") : String(localized: "Expand Details"))
                 .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
         } else {
@@ -115,7 +127,7 @@ struct MacTraceRow: View {
     }
 
     private func toggleDetails() {
-        withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
+        withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
             isExpanded.toggle()
         }
     }
@@ -179,7 +191,7 @@ struct MacTraceRow: View {
             if trace.state == .failed {
                 Text(String(localized: "Failed"))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(MacDesignColor.danger)
             } else if trace.state == .waiting {
                 Text(String(localized: "Waiting"))
                     .font(.system(size: 11, weight: .semibold))

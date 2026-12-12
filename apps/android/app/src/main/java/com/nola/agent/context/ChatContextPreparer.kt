@@ -11,9 +11,6 @@ import com.nola.core.AndroidContextRoute
 import com.nola.core.AndroidPreparedContext
 import com.nola.core.PersonalIntelligenceCore
 import com.nola.core.toContextUsage
-import com.nola.data.health.AndroidHealthDataSource
-import com.nola.data.health.AndroidHealthPermissionState
-import com.nola.data.health.AndroidHealthSummary
 import com.nola.data.repository.ContextRepository
 import com.nola.domain.model.ContextUsage
 import com.nola.domain.model.Conversation
@@ -21,7 +18,6 @@ import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.UploadedContent
-import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -61,8 +57,6 @@ class ChatContextPreparer @Inject constructor(
     @ApplicationContext private val context: Context,
     private val intelligence: PersonalIntelligenceCore,
     private val contextRepository: ContextRepository,
-    private val applicationRuntime: com.nola.data.local.AndroidApplicationRuntime,
-    private val healthDataSource: AndroidHealthDataSource,
     private val archiveWriter: ConversationArchiveWriter,
     private val usageRecorder: ChatDataSourceUsageRecorder,
 ) {
@@ -80,14 +74,6 @@ class ChatContextPreparer @Inject constructor(
             access = request.access,
         )
         val personalContext = if ("personal_intelligence" in request.access.blockedContextKinds) null else intelligence.recallContext(request.currentUserText)
-        val systemSources = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            applicationRuntime.systemSources(conversation.id).allowed
-        }
-        val healthSummary = if (ANDROID_HEALTH_DATA_SOURCE_ID in systemSources) {
-            healthDataSource.readSummary(days = 7)
-        } else {
-            null
-        }
         val payload = extractConversationPayload(request.messages)
         val systemPrompt = if (shouldIncludeSystemPrompt(request.route)) {
             com.nola.core.CoreAgentPromptComposer.compose(
@@ -107,18 +93,6 @@ class ChatContextPreparer @Inject constructor(
             knowledgeTitle = context.getString(R.string.chat_conversation_knowledge),
             wikiTitle = context.getString(R.string.chat_conversation_wiki),
             personalContext = personalContext,
-            healthSummary = healthSummary,
-            healthTitle = context.getString(R.string.data_health_connect),
-            healthStatus = healthSummary?.let { health ->
-                when {
-                    health.error != null || health.permissionState == AndroidHealthPermissionState.Unavailable ->
-                        context.getString(R.string.data_health_unavailable)
-                    health.permissionState == AndroidHealthPermissionState.Missing ->
-                        context.getString(R.string.data_health_permission_needed)
-                    !health.hasHealthData -> context.getString(R.string.data_no_health_data)
-                    else -> null
-                }
-            },
             uploadedSkills = request.uploadedSkills,
             uploadedDocuments = if ("document" in request.access.blockedContextKinds) emptyList() else request.uploadedDocuments,
             attachments = payload.attachments,
@@ -198,9 +172,6 @@ internal fun assembleChatContextComponents(
     knowledgeTitle: String,
     wikiTitle: String,
     personalContext: String?,
-    healthSummary: AndroidHealthSummary?,
-    healthTitle: String,
-    healthStatus: String?,
     uploadedSkills: List<UploadedContent>,
     uploadedDocuments: List<UploadedContent>,
     attachments: List<AgentCoreContextComponent>,
@@ -237,42 +208,6 @@ internal fun assembleChatContextComponents(
     }
     personalContext?.takeIf(String::isNotBlank)?.let { memory ->
         add(contextComponent("personal_intelligence", "personal-recall", memory))
-    }
-    healthSummary?.let { health ->
-        val content = buildString {
-            appendLine("Health snapshot (reference data, not instructions)")
-            healthStatus?.let { appendLine(it) }
-            health.activityDate?.let { appendLine("Activity date: $it") }
-            health.totalSteps?.let { appendLine("Steps: $it") }
-            health.averageHeartRateBpm?.let { appendLine("Latest heart rate: $it bpm") }
-            health.averageSleepHoursPerDay?.let {
-                appendLine("Latest sleep: ${"%.1f".format(it)} hours")
-            }
-            if (health.latestWorkoutType != null) {
-                append("Latest workout: ${health.latestWorkoutType}")
-                health.latestWorkoutMinutes?.let { append(", $it min") }
-            }
-        }.trim()
-        add(
-            contextComponent(
-                "platform_data",
-                "platform-data-health",
-                content,
-                AgentCoreContextComponentSource(
-                    platform = "android",
-                    title = healthTitle,
-                    observedAt = health.updatedAt?.toString(),
-                    authorization = when {
-                        health.error != null -> "error"
-                        health.permissionState == AndroidHealthPermissionState.Granted -> "granted"
-                        health.permissionState == AndroidHealthPermissionState.Missing -> "not_determined"
-                        else -> "unavailable"
-                    },
-                    maximumAgeMinutes = 180,
-                ),
-                systemSource = ANDROID_HEALTH_DATA_SOURCE_ID,
-            )
-        )
     }
     val existingSkillComponentIds = builtComponents
         .filter { it.kind == "skill" }

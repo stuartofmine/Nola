@@ -2,17 +2,19 @@ package com.nola.ui.screen.chat
 
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.components.NolaRootPageTitle
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
+import com.nola.ui.components.NolaListSearch
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.buildAnnotatedString
@@ -27,7 +29,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,9 +36,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.LaunchedEffect
@@ -46,21 +44,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,8 +67,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,13 +75,8 @@ import com.nola.ui.components.nolaPageGutter
 import com.nola.R
 import com.nola.domain.model.Conversation
 import com.nola.domain.model.ConversationTitlePresentationPolicy
-import com.nola.ui.components.NolaCard
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaEmptyState
-import com.nola.ui.components.NolaIconBadge
-import com.nola.ui.components.NolaMotion
-import com.nola.ui.components.NolaRadius
-import com.nola.ui.components.NolaSpacing
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -155,6 +137,9 @@ fun ConversationListScreen(
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
     var needsResponseOnly by rememberSaveable { mutableStateOf(false) }
+    var filterExpanded by remember { mutableStateOf(false) }
+    val showControls = conversations.isNotEmpty() || search.isNotEmpty() || needsResponseOnly
+    val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
     val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
@@ -244,6 +229,28 @@ fun ConversationListScreen(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             NolaRootPageTitle(stringResource(R.string.conversations_title), Modifier.padding(horizontal = nolaPageGutter())) {
+                if (showControls) {
+                    Box {
+                        IconButton(
+                            onClick = { focusManager.clearFocus(); filterExpanded = true },
+                            modifier = Modifier.testTag("chat.conversations.filter").semantics { selected = needsResponseOnly },
+                        ) {
+                            Icon(Icons.Filled.FilterList, stringResource(R.string.conversations_filter), Modifier.size(21.dp))
+                        }
+                        DropdownMenu(expanded = filterExpanded, onDismissRequest = { filterExpanded = false }) {
+                            val waiting = stringResource(R.string.conversations_waiting)
+                            listOf(stringResource(R.string.activity_all), if (waitingCount > 0) "$waiting ($waitingCount)" else waiting)
+                                .forEachIndexed { index, label ->
+                                    val waitingOnly = index == 1
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        trailingIcon = { if (waitingOnly == needsResponseOnly) Icon(Icons.Filled.Check, null) },
+                                        onClick = { needsResponseOnly = waitingOnly; filterExpanded = false },
+                                    )
+                                }
+                        }
+                    }
+                }
                 IconButton(onClick = onNewConversation, modifier = Modifier.size(48.dp).testTag("chat.conversations.new")) {
                     Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))
                 }
@@ -251,53 +258,27 @@ fun ConversationListScreen(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-            OutlinedTextField(value = search, onValueChange = onSearchChange,
-                placeholder = { Text(stringResource(R.string.conversations_search_title)) }, singleLine = true,
-                leadingIcon = { Icon(painterResource(R.drawable.nola_search), contentDescription = null, modifier = Modifier.size(17.dp)) },
-                trailingIcon = if (search.isNotEmpty()) { {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.notifications_clear_search))
-                    }
-                } } else null,
-                shape = RoundedCornerShape(999.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                    focusedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    focusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 8.dp).testTag("chat.conversations.search"))
+            if (showControls) {
+                NolaListSearch(
+                    search, stringResource(R.string.conversations_search_title), onSearchChange,
+                    onSearch = { focusManager.clearFocus(); keyboard?.hide() },
+                    onClear = { onSearchChange("") },
+                    modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = nolaPageGutter())
+                        .testTag("chat.conversations.search"),
+                )
+            }
             if (error != null) {
                 Text(error, Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
             }
-            val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
-            val chipColors = com.nola.ui.components.nolaChoiceChipColors()
-            Row(
-                Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = !needsResponseOnly,
-                    onClick = { needsResponseOnly = false },
-                    colors = chipColors,
-                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = !needsResponseOnly),
-                    shape = CircleShape,
-                    label = { Text(stringResource(R.string.activity_all)) },
-                )
-                FilterChip(
-                    selected = needsResponseOnly,
-                    onClick = { needsResponseOnly = true },
-                    colors = chipColors,
-                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = needsResponseOnly),
-                    shape = CircleShape,
-                    label = {
-                        val base = stringResource(R.string.conversations_waiting)
-                        Text(if (waitingCount > 0) "$base ($waitingCount)" else base)
-                    },
-                )
+            if (needsResponseOnly) {
+                Box(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter())) {
+                    TextButton(onClick = { needsResponseOnly = false }, modifier = Modifier.testTag("chat.conversations.filter.clear")) {
+                        Icon(Icons.Filled.Close, stringResource(R.string.notifications_reset_filters), Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.conversations_waiting))
+                    }
+                }
             }
             val visible = conversations.filter {
                 (!needsResponseOnly || activity[it.id]?.isWaitingForUser == true) &&
@@ -310,7 +291,7 @@ fun ConversationListScreen(
             val showArchivedItems = archivedExpanded || search.isNotBlank()
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(bottom = 88.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
                 modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list")
             ) {
                 if (visible.isEmpty()) item {
@@ -318,6 +299,9 @@ fun ConversationListScreen(
                     NolaEmptyState(
                         icon = if (unfiltered) Icons.AutoMirrored.Filled.Chat else Icons.Filled.Search,
                         title = stringResource(if (unfiltered) R.string.conversations_empty_message else R.string.conversations_no_results),
+                        action = if (unfiltered) { {
+                            TextButton(onClick = onNewConversation) { Text(stringResource(R.string.chat_new_chat)) }
+                        } } else null,
                     )
                 }
                 if (partitioned.pinned.isNotEmpty()) {
@@ -337,7 +321,7 @@ fun ConversationListScreen(
                             isCurrent = currentConversationId != null && conv.id == currentConversationId,
                             isPinned = true,
                             isArchived = false,
-                            showDivider = conv.id != partitioned.pinned.lastOrNull()?.id || partitioned.active.isNotEmpty(),
+                            showDivider = conv.id != partitioned.pinned.lastOrNull()?.id,
                             menuExpanded = menuTargetId == conv.id,
                             onOpenMenu = { menuTargetId = conv.id },
                             onDismissMenu = { menuTargetId = null },
@@ -355,6 +339,17 @@ fun ConversationListScreen(
                             previewText = previews[conv.id].orEmpty(),
                             timeFmt = timeFmt,
                             dayFmt = dayFmt,
+                        )
+                    }
+                }
+                if (partitioned.pinned.isNotEmpty() && partitioned.active.isNotEmpty()) {
+                    item(key = "section.recent") {
+                        Text(
+                            stringResource(R.string.conversations_section_recent),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp)
+                                .testTag("chat.conversations.section.recent")
                         )
                     }
                 }
@@ -473,64 +468,79 @@ private fun ConversationListRow(
         stringResource(R.string.chat_new_chat)
     )
     val isBusy = live?.processingState?.blocksInput == true
+    val gutter = nolaPageGutter()
+    val marker = MaterialTheme.colorScheme.onSurface
+    val menuLabel = stringResource(R.string.conversation_more_options, displayedTitle)
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isCurrent) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f) else Color.Transparent)
+            .heightIn(min = 66.dp)
+            .semantics { selected = isCurrent }
+            .drawBehind {
+                if (isCurrent) {
+                    val inset = gutter.toPx() / 2
+                    val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) inset else size.width - inset
+                    val half = 8.dp.toPx()
+                    drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half), 2.dp.toPx())
+                }
+            }
             .combinedClickable(onClick = onSelect, onLongClick = onOpenMenu)
             .testTag("chat.conversation.${conv.id}")
-            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+            .padding(horizontal = gutter, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    displayedTitle,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.width(8.dp))
-                if (conv.lastActiveAt > 0L) {
-                    Text(
-                        (if (android.text.format.DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 3.dp)
-                    )
-                }
-            }
+            Text(
+                displayedTitle,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.sp, lineHeight = 22.sp,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             val status = when {
                 draft.isNotBlank() -> stringResource(R.string.chat_draft)
                 live?.isWaitingForUser == true -> stringResource(R.string.conversations_waiting)
                 live?.processingState?.blocksInput == true -> stringResource(R.string.conversations_running)
                 else -> null
             }
-            val preview = draft.takeIf { it.isNotBlank() } ?: live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
+            val message = live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
+            val preview = if (draft.isNotBlank()) draft.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                else remember(message) { conversationExcerpt(message) }
             Text(
                 buildAnnotatedString {
                     if (status != null) {
-                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)) { append(status) }
+                        val tint = if (draft.isNotBlank() || live?.isWaitingForUser == true) NolaColors.warning else marker
+                        withStyle(SpanStyle(color = tint, fontWeight = FontWeight.Medium)) { append(status) }
                         if (preview.isNotBlank()) append(" · ")
                     }
                     append(preview)
                 },
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(Modifier.width(10.dp))
         Box {
-            IconButton(onClick = onOpenMenu) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.conversation_more_options, displayedTitle),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Column(
+                modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onOpenMenu)
+                    .semantics { contentDescription = menuLabel },
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (conv.lastActiveAt > 0L) {
+                    Text(
+                        (if (android.text.format.DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                        color = NolaColors.inkMuted,
+                        maxLines = 1,
+                    )
+                }
+                Icon(Icons.Filled.MoreHoriz, null, Modifier.size(18.dp), tint = NolaColors.inkMuted)
             }
             DropdownMenu(
                 expanded = menuExpanded,
@@ -583,3 +593,16 @@ private fun ConversationListRow(
         )
     }
 }
+
+private val headingMarker = Regex("""(?m)^[ \t]*(?:#{1,6}|>|[-+*])[ \t]+""")
+private val markdownLink = Regex("""!?\[([^\]]+)\]\([^)]+\)""")
+private val pairedMarkers = Regex("""(\*\*|`+|~~)(.+?)\1""")
+private val excerptWhitespace = Regex("""\s+""")
+
+// Keep the source text intact for search and for the conversation itself.
+private fun conversationExcerpt(message: String): String = message.take(320)
+    .replace(headingMarker, "")
+    .replace(markdownLink, "$1")
+    .replace(pairedMarkers, "$2")
+    .replace(excerptWhitespace, " ")
+    .trim()

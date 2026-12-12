@@ -1288,6 +1288,8 @@
     <string name="conversation_unpin">取消置顶</string>
     <string name="conversation_archive">归档</string>
     <string name="conversation_unarchive">取消归档</string>
+    <string name="conversations_filter">筛选对话</string>
+    <string name="conversations_section_recent">最近对话</string>
     <string name="conversations_section_pinned">已置顶</string>
     <string name="conversations_section_archived">已归档 (%1$d)</string>
     <string name="composer_command_goal">目标</string>
@@ -1590,7 +1592,7 @@
     <string name="custom_tools_error_import">导入工具集失败。</string>
     <string name="custom_tools_error_test">工具试运行失败。</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">只读代码审计</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">查阅仓库文件、检索代码并审阅 Git 历史，不修改文件也不执行破坏性命令。</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">查阅仓库文件、检索代码与符号，只允许只读操作。</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">全栈工程开发</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">完整本地研发工作流：文件编辑、沙箱构建与测试、Git 审查与代码智能。</string>
     <string name="custom_tools_preset_preset_research_web_name">联网与知识研究</string>
@@ -1616,4 +1618,7 @@
     <string name="tool_action_check_job">检查后台任务</string>
     <string name="tool_action_stop_job">停止后台任务</string>
     <string name="tool_action_send_input">发送任务输入</string>
+    <string name="conversation_refresh_failed">无法刷新对话列表，请重试。</string>
+    <string name="chat_calendar_reminders">日历提醒</string>
+    <string name="chat_calendar_events">日历日程</string>
 </resources>

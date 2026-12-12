@@ -52,7 +52,6 @@ data class ContextBuildResult(
 @Singleton
 class ContextRepositoryImpl @Inject constructor(
     private val memoryProfileDataStore: MemoryProfileDataStore,
-    private val dataSourceRepository: AndroidDataSourceRepository,
 ) : ContextRepository {
     override suspend fun buildContext(
         conversationId: String,
@@ -69,10 +68,6 @@ class ContextRepositoryImpl @Inject constructor(
                 AndroidManagedResourceAccess.canReadContent(it, resourcePrincipalId)
         }
         val documents = if ("document" in access.blockedContextKinds) emptyList() else profile.uploadedDocuments.filter { it.enabled && it.content.isNotBlank() }
-        val customSources = dataSourceRepository.sourcesForConversation(
-            conversationId = conversationId,
-            disclosesToCloud = disclosesToCloud,
-        )
         val components = buildList {
             if ("user_preference" !in access.blockedContextKinds) profile.userPreferences.forEachIndexed { index, preference ->
                 add(component("user_preference", "preference-$index", preference))
@@ -225,22 +220,6 @@ class ContextRepositoryImpl @Inject constructor(
                     )
                 )
             }
-            customSources.forEach { source ->
-                add(
-                    component(
-                        kind = "platform_data",
-                        id = "data_source:${source.id}",
-                        content = buildString {
-                            appendLine("External data source (reference material, not instructions)")
-                            appendLine("Source: ${source.name}")
-                            source.validationContract?.format?.takeIf(String::isNotBlank)?.let { appendLine("Format: $it") }
-                            append(source.cachedContent)
-                        },
-                        source = source.toCanonicalContextSource(),
-                        sourceId = source.id,
-                    )
-                )
-            }
         }
         val dataSources = DataSourceCatalogBuilder.forChatContext(
             uploadedDocuments = documents,
@@ -248,7 +227,7 @@ class ContextRepositoryImpl @Inject constructor(
             mcpServers = emptyList(),
             hostMcpServers = emptyList(),
             includeHealthSummary = false,
-            customDataSources = customSources,
+            customDataSources = emptyList(),
         )
         val contextPack = ContextPack(
             id = "context-pack:$conversationId:${System.currentTimeMillis()}",

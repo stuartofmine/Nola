@@ -1,2105 +1,2109 @@
 {
-  "sourceLanguage": "en",
-  "strings": {
-    "Accept Edits": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Änderungen zulassen"
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Accept Edits" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Änderungen zulassen"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Accept Edits"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accept Edits"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aceptar cambios"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aceptar cambios"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Accepter les modifications"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accepter les modifications"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "編集を自動許可"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集を自動許可"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "편집 자동 허용"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "편집 자동 허용"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Принимать правки"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Принимать правки"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动接受编辑"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动接受编辑"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自動接受編輯"
-          }
-        }
-      }
-    },
-    "Always Allow": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Immer erlauben"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Always Allow"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permitir siempre"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toujours autoriser"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "常に許可"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "항상 허용"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Разрешать всегда"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "始终允许"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "始終允許"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自動接受編輯"
           }
         }
       }
     },
-    "Always Allow \"%@\"": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "„%@“ immer erlauben"
+    "Always Allow" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Immer erlauben"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Always Allow \"%@\""
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Always Allow"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permitir siempre «%@»"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir siempre"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Toujours autoriser « %@ »"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toujours autoriser"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "「%@」を常に許可"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "常に許可"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "“%@” 항상 허용"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "항상 허용"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Всегда разрешать «%@»"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешать всегда"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "始终允许“%@”"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终允许"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "始終允許「%@」"
-          }
-        }
-      }
-    },
-    "Attempt": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Physischer Versuch"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Attempt"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Intento físico"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tentative physique"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物理試行"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "시도"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Физическая попытка"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物理尝试"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "物理嘗試"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始終允許"
           }
         }
       }
     },
-    "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In der Workspace-Sandbox automatisch erlauben; bei sensiblen Pfaden, destruktiven Befehlen oder Aktionen außerhalb des Workspaces fragen."
+    "Always Allow \"%@\"" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ immer erlauben"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Always Allow \"%@\""
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permitir automáticamente dentro del espacio de trabajo; preguntar ante rutas sensibles, comandos destructivos o acciones fuera del espacio de trabajo."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir siempre «%@»"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Autoriser automatiquement dans le bac à sable de l'espace de travail ; demander pour les chemins sensibles, les commandes destructrices ou les actions hors de l'espace de travail."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toujours autoriser « %@ »"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワークスペースのサンドボックス内は自動許可し、機密パス、破壊的コマンド、またはワークスペース外の操作は確認します。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」を常に許可"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "워크스페이스 샌드박스 내부는 자동 허용하고, 민감한 경로, 파괴적 명령 또는 워크스페이스 외부 작업은 확인합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” 항상 허용"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Автоматически разрешать в песочнице рабочей области; запрашивать подтверждение для конфиденциальных путей, разрушительных команд и действий вне рабочей области."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Всегда разрешать «%@»"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区沙箱内自动放行；涉及敏感路径、破坏性命令或工作区外操作时先确认。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始终允许“%@”"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作區沙箱內自動放行；涉及敏感路徑、破壞性指令或工作區外操作時先確認。"
-          }
-        }
-      }
-    },
-    "Auto-allow workspace file edits. Confirm shell commands, outside-workspace writes, outgoing content, and new connections.": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dateibearbeitungen im Arbeitsbereich automatisch zulassen. Shell-Befehle, Schreibvorgänge außerhalb, ausgehende Inhalte und neue Verbindungen bestätigen."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto-allow workspace file edits. Confirm shell commands, outside-workspace writes, outgoing content, and new connections."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permite automáticamente ediciones en el espacio de trabajo. Confirma comandos de shell, escrituras externas, envíos y conexiones nuevas."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Autoriser automatiquement les modifications dans l’espace de travail. Confirmer les commandes shell, écritures externes, envois et nouvelles connexions."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワークスペース内のファイル編集を自動許可します。シェルコマンド、ワークスペース外への書き込み、外部送信、新規接続は確認します。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "작업 공간 내 파일 편집은 자동 허용합니다. 셸 명령, 작업 공간 외부 쓰기, 외부 전송 및 새 연결은 확인 후 진행합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Автоматически разрешать правки файлов в рабочей области. Подтверждать команды оболочки, запись вне рабочей области, отправку и новые подключения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区内文件编辑自动放行；Shell 命令、工作区外写入、外发内容和新连接仍需确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作區內檔案編輯自動放行；Shell 指令、工作區外寫入、外發內容和新連接仍需確認。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "始終允許「%@」"
           }
         }
       }
     },
-    "Cautious": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vorsichtig"
+    "Attempt" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Physischer Versuch"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cautious"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attempt"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Prudente"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intento físico"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Prudent"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tentative physique"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "慎重"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "物理試行"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "신중함"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시도"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Осторожный"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Физическая попытка"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "谨慎"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "物理尝试"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "謹慎"
-          }
-        }
-      }
-    },
-    "Checking permission status…": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Berechtigungsstatus wird geprüft…"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Checking permission status…"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Comprobando el estado de los permisos…"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Vérification des autorisations…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "権限の状態を確認中…"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "권한 상태 확인 중…"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Проверка состояния разрешений…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在核对权限状态…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在核對權限狀態…"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "物理嘗試"
           }
         }
       }
     },
-    "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Löschen, Überschreiben, sensible Daten, ausgehende Inhalte und neue Verbindungen bestätigen. Normales Lesen und neue Dateien sind erlaubt."
+    "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Workspace-Sandbox automatisch erlauben; bei sensiblen Pfaden, destruktiven Befehlen oder Aktionen außerhalb des Workspaces fragen."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirma borrados, sobrescrituras, datos sensibles, envíos y conexiones nuevas. Las lecturas normales y los archivos nuevos continúan."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permitir automáticamente dentro del espacio de trabajo; preguntar ante rutas sensibles, comandos destructivos o acciones fuera del espacio de trabajo."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirmer suppressions, écrasements, accès sensibles, envois et nouvelles connexions. Les lectures ordinaires et créations continuent."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser automatiquement dans le bac à sable de l'espace de travail ; demander pour les chemins sensibles, les commandes destructrices ou les actions hors de l'espace de travail."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "削除、上書き、機密データへのアクセス、外部送信、新規接続を確認します。通常の読み取りと新規作成は続行します。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークスペースのサンドボックス内は自動許可し、機密パス、破壊的コマンド、またはワークスペース外の操作は確認します。"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "삭제, 덮어쓰기, 민감한 데이터 접근, 콘텐츠 외부 전송 및 새 연결은 확인 후 진행합니다. 일반 읽기와 새 파일 생성은 그대로 진행합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "워크스페이스 샌드박스 내부는 자동 허용하고, 민감한 경로, 파괴적 명령 또는 워크스페이스 외부 작업은 확인합니다."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Подтверждать удаление, перезапись, доступ к конфиденциальным данным, отправку и новые подключения. Обычное чтение и создание файлов разрешены."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматически разрешать в песочнице рабочей области; запрашивать подтверждение для конфиденциальных путей, разрушительных команд и действий вне рабочей области."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除、覆盖、敏感数据访问、外发内容和新连接先确认；普通读取与新建直接执行。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作区沙箱内自动放行；涉及敏感路径、破坏性命令或工作区外操作时先确认。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刪除、覆蓋、敏感數據訪問、外發內容和新連接先確認；普通讀取與新建直接執行。"
-          }
-        }
-      }
-    },
-    "Estimated next request": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Schätzung der nächsten Anfrage"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimated next request"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimación de la próxima solicitud"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Estimation de la prochaine requête"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "次のリクエストの推定"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "다음 요청 예상치"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Оценка следующего запроса"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "预计下次请求"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "預計下次請求"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作區沙箱內自動放行；涉及敏感路徑、破壞性指令或工作區外操作時先確認。"
           }
         }
       }
     },
-    "For the next message": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Für die nächste Nachricht"
+    "Auto-allow workspace file edits. Confirm shell commands, outside-workspace writes, outgoing content, and new connections." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dateibearbeitungen im Arbeitsbereich automatisch zulassen. Shell-Befehle, Schreibvorgänge außerhalb, ausgehende Inhalte und neue Verbindungen bestätigen."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "For the next message"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-allow workspace file edits. Confirm shell commands, outside-workspace writes, outgoing content, and new connections."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Para el próximo mensaje"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permite automáticamente ediciones en el espacio de trabajo. Confirma comandos de shell, escrituras externas, envíos y conexiones nuevas."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pour le prochain message"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser automatiquement les modifications dans l’espace de travail. Confirmer les commandes shell, écritures externes, envois et nouvelles connexions."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "次の送信に使用"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークスペース内のファイル編集を自動許可します。シェルコマンド、ワークスペース外への書き込み、外部送信、新規接続は確認します。"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "다음 메시지에 적용"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업 공간 내 파일 편집은 자동 허용합니다. 셸 명령, 작업 공간 외부 쓰기, 외부 전송 및 새 연결은 확인 후 진행합니다."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Для следующего сообщения"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Автоматически разрешать правки файлов в рабочей области. Подтверждать команды оболочки, запись вне рабочей области, отправку и новые подключения."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下次发送使用"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作区内文件编辑自动放行；Shell 命令、工作区外写入、外发内容和新连接仍需确认。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "下次發送使用"
-          }
-        }
-      }
-    },
-    "Measured request context": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gemessener Anfragekontext"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Measured request context"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Contexto medido de la solicitud"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Contexte mesuré de la requête"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リクエストの実測コンテキスト"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "요청 컨텍스트 측정값"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Измеренный контекст запроса"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请求实测上下文"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請求實測上下文"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作區內檔案編輯自動放行；Shell 指令、工作區外寫入、外發內容和新連接仍需確認。"
           }
         }
       }
     },
-    "No Nola approval prompts in this conversation. System permissions still apply.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keine Nola-Bestätigungen in diesem Gespräch. Systemberechtigungen gelten weiterhin."
+    "Cautious" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vorsichtig"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Nola approval prompts in this conversation. System permissions still apply."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cautious"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sin confirmaciones de Nola en esta conversación. Siguen vigentes los permisos del sistema."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prudente"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aucune confirmation Nola dans cette conversation. Les autorisations système restent actives."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prudent"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "この会話では Nola の確認を省略します。システム権限は引き続き必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "慎重"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 대화에서는 Nola 승인 요청이 표시되지 않습니다. 시스템 권한은 계속 적용됩니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "신중함"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Без подтверждений Nola в этой беседе. Системные разрешения остаются в силе."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Осторожный"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此会话内无需 Nola 确认，系统权限仍然生效。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "谨慎"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此會話內無需 Nola 確認，系統權限仍然生效。"
-          }
-        }
-      }
-    },
-    "Permissions active": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Für laufende Aufgabe aktiv"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permissions active"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Activos para la tarea actual"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Actives pour la tâche en cours"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "実行中のタスクに適用済み"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "권한 활성화됨"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Действует для текущей задачи"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前任务已生效"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "當前任務已生效"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "謹慎"
           }
         }
       }
     },
-    "Permissions saved": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Berechtigungen gespeichert"
+    "Checking permission status…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berechtigungsstatus wird geprüft…"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permissions saved"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking permission status…"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Permisos guardados"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comprobando el estado de los permisos…"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Autorisations enregistrées"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérification des autorisations…"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "権限を保存しました"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限の状態を確認中…"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "권한 저장됨"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "권한 상태 확인 중…"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Разрешения сохранены"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверка состояния разрешений…"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "权限已保存"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在核对权限状态…"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "權限已保存"
-          }
-        }
-      }
-    },
-    "policy.reason.cautious_overwrite": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Im vorsichtigen Modus ist deine Zustimmung erforderlich, um eine vorhandene Datei über %@ zu überschreiben."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cautious mode requires your approval to overwrite an existing file via %@."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El modo cauteloso requiere tu aprobación para sobrescribir un archivo existente mediante %@."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le mode prudent nécessite votre approbation pour écraser un fichier existant via %@."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "慎重モードでは「%@」で既存ファイルを上書きする前に承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "신중 모드에서는 '%@'로 기존 파일을 덮어쓰기 전에 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Осторожный режим требует подтверждения для перезаписи существующего файла через %@."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "谨慎模式需要你确认后才能通过「%@」覆盖现有文件。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "謹慎模式需要你確認後才能透過「%@」覆寫現有檔案。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在核對權限狀態…"
           }
         }
       }
     },
-    "policy.reason.cautious_tool": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Im vorsichtigen Modus ist deine Zustimmung erforderlich, bevor %@ ausgeführt wird."
+    "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Löschen, Überschreiben, sensible Daten, ausgehende Inhalte und neue Verbindungen bestätigen. Normales Lesen und neue Dateien sind erlaubt."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cautious mode requires your approval before running %@."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El modo cauteloso requiere tu aprobación antes de ejecutar %@."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirma borrados, sobrescrituras, datos sensibles, envíos y conexiones nuevas. Las lecturas normales y los archivos nuevos continúan."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le mode prudent nécessite votre approbation avant d’exécuter %@."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmer suppressions, écrasements, accès sensibles, envois et nouvelles connexions. Les lectures ordinaires et créations continuent."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "慎重モードでは「%@」を実行する前に承認が必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "削除、上書き、機密データへのアクセス、外部送信、新規接続を確認します。通常の読み取りと新規作成は続行します。"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "신중 모드에서는 '%@'을(를) 실행하기 전에 승인이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "삭제, 덮어쓰기, 민감한 데이터 접근, 콘텐츠 외부 전송 및 새 연결은 확인 후 진행합니다. 일반 읽기와 새 파일 생성은 그대로 진행합니다."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Осторожный режим требует подтверждения перед выполнением %@."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждать удаление, перезапись, доступ к конфиденциальным данным, отправку и новые подключения. Обычное чтение и создание файлов разрешены."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "谨慎模式需要你确认后才能执行「%@」。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除、覆盖、敏感数据访问、外发内容和新连接先确认；普通读取与新建直接执行。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "謹慎模式需要你確認後才能執行「%@」。"
-          }
-        }
-      }
-    },
-    "policy.reason.computer_control": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Desktop-Steuerung erfordert deine ausdrückliche Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Desktop control requires your explicit approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El control del escritorio requiere tu aprobación explícita."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le contrôle du bureau nécessite votre approbation explicite."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "デスクトップ操作には明示的な承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "데스크톱 제어에는 명시적인 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Управление рабочим столом требует явного подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "桌面控制操作需要你的明确确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "桌面控制操作需要你的明確確認。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除、覆蓋、敏感數據訪問、外發內容和新連接先確認；普通讀取與新建直接執行。"
           }
         }
       }
     },
-    "policy.reason.dangerous_shell": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ein potenziell gefährlicher Shell-Befehl (%@) erfordert deine Zustimmung."
+    "Estimated next request" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schätzung der nächsten Anfrage"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Potentially dangerous shell command (%@) requires your approval."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estimated next request"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Un comando de shell potencialmente peligroso (%@) requiere tu aprobación."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estimación de la próxima solicitud"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Une commande shell potentiellement dangereuse (%@) nécessite votre approbation."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estimation de la prochaine requête"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "危険な可能性のあるシェルコマンド（%@）には承認が必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次のリクエストの推定"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "위험할 수 있는 셸 명령(%@)에는 승인이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다음 요청 예상치"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Потенциально опасная команда оболочки (%@) требует подтверждения."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Оценка следующего запроса"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "潜在高风险终端命令（%@）需要你的确认。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预计下次请求"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "潛在高風險終端指令（%@）需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.delete_file": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Löschen von Dateien erfordert deine ausdrückliche Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deleting files requires your explicit approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eliminar archivos requiere tu aprobación explícita."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La suppression de fichiers nécessite votre approbation explicite."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ファイルの削除には明示的な承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "파일 삭제에는 명시적인 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Удаление файлов требует явного подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "删除文件需要你的明确确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "刪除檔案需要你的明確確認。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "預計下次請求"
           }
         }
       }
     },
-    "policy.reason.destructive_git": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die destruktive Git-Aktion (%@) erfordert deine Zustimmung."
+    "For the next message" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für die nächste Nachricht"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Destructive Git action (%@) requires your approval."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For the next message"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La acción destructiva de Git (%@) requiere tu aprobación."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para el próximo mensaje"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’action Git destructive (%@) nécessite votre approbation."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour le prochain message"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破壊的な Git 操作（%@）には承認が必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次の送信に使用"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "위험한 Git 작업(%@)에는 승인이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다음 메시지에 적용"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Опасная операция Git (%@) требует подтверждения."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для следующего сообщения"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破坏性 Git 操作（%@）需要你的确认。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次发送使用"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "破壞性 Git 操作（%@）需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.mutating_mcp": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Ausführen des ändernden MCP-Tools %@ erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running the external MCP tool %@ requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ejecutar la herramienta MCP %@ requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’exécution de l’outil MCP %@ nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "変更を伴う MCP ツール「%@」の実行には承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "변경 작업을 수행하는 MCP 도구 '%@' 실행에는 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выполнение изменяющего MCP-инструмента %@ требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "执行具有修改能力的 MCP 工具「%@」需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "執行具有修改能力的 MCP 工具「%@」需要你的確認。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次發送使用"
           }
         }
       }
     },
-    "policy.reason.network_tool": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Netzwerkzugriff über %@ erfordert deine Zustimmung."
+    "High Risk" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hohes Risiko"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Network access via %@ requires your approval."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "High Risk"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El acceso a la red mediante %@ requiere tu aprobación."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alto riesgo"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’accès réseau via %@ nécessite votre approbation."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Risque élevé"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "「%@」によるネットワークアクセスには承認が必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高リスク"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "'%@'을(를) 통한 네트워크 액세스에는 승인이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "고위험"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сетевой доступ через %@ требует подтверждения."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Высокий риск"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过「%@」访问网络需要你的确认。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高风险"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "透過「%@」存取網路需要你的確認。"
-          }
-        }
-      }
-    },
-    "policy.reason.outside_workspace": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Ausführen von %@ außerhalb des aktuellen Arbeitsbereichs erfordert deine Zustimmung."
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Running %@ outside the current workspace requires your approval."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ejecutar %@ fuera del espacio de trabajo actual requiere tu aprobación."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’exécution de %@ hors de l’espace de travail actuel nécessite votre approbation."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "現在のワークスペース外で「%@」を実行するには承認が必要です。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "현재 작업 공간 외부에서 '%@'을(를) 실행하려면 승인이 필요합니다."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выполнение %@ вне текущей рабочей области требует подтверждения."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在当前工作区之外执行「%@」需要你的确认。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在目前工作區之外執行「%@」需要你的確認。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高風險"
           }
         }
       }
     },
-    "policy.reason.protected_metadata": {
-      "extractionState": "stale",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Ändern geschützter Arbeitsbereichs-Metadaten (%@) erfordert deine Zustimmung."
+    "Measured request context" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gemessener Anfragekontext"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modifying protected workspace metadata (%@) requires your approval."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Measured request context"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modificar metadatos protegidos del espacio de trabajo (%@) requiere tu aprobación."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contexto medido de la solicitud"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La modification de métadonnées protégées de l’espace de travail (%@) nécessite votre approbation."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contexte mesuré de la requête"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保護されたワークスペースメタデータ（%@）の変更には承認が必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リクエストの実測コンテキスト"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "보호된 작업 공간 메타데이터(%@)를 수정하려면 승인이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청 컨텍스트 측정값"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Изменение защищённых метаданных рабочей области (%@) требует подтверждения."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Измеренный контекст запроса"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改受保护的工作区元数据（%@）需要你的确认。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请求实测上下文"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "修改受保護的工作區中繼資料（%@）需要你的確認。"
-          }
-        }
-      }
-    },
-    "Request": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Anfrage"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Request"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Solicitud"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Requête"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "リクエスト"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "요청"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Запрос"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请求"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請求"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請求實測上下文"
           }
         }
       }
     },
-    "Save not confirmed. Refresh and retry.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Speichern nicht bestätigt. Aktualisieren und erneut versuchen."
+    "No Nola approval prompts in this conversation. System permissions still apply." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Nola-Bestätigungen in diesem Gespräch. Systemberechtigungen gelten weiterhin."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save not confirmed. Refresh and retry."
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Nola approval prompts in this conversation. System permissions still apply."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guardado sin confirmar. Actualiza y reintenta."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin confirmaciones de Nola en esta conversación. Siguen vigentes los permisos del sistema."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enregistrement non confirmé. Actualisez et réessayez."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune confirmation Nola dans cette conversation. Les autorisations système restent actives."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存を確認できません。更新して再試行してください。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この会話では Nola の確認を省略します。システム権限は引き続き必要です。"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "저장 여부를 확인하지 못했습니다. 새로고침한 후 다시 시도하세요."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 대화에서는 Nola 승인 요청이 표시되지 않습니다. 시스템 권한은 계속 적용됩니다."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сохранение не подтверждено. Обновите и повторите."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Без подтверждений Nola в этой беседе. Системные разрешения остаются в силе."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存未确认，请刷新后重试。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此会话内无需 Nola 确认，系统权限仍然生效。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存未確認，請刷新後重試。"
-          }
-        }
-      }
-    },
-    "Saved; waiting for the running task": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gespeichert; wartet auf laufende Aufgabe"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Saved; waiting for the running task"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Guardados; esperando la tarea actual"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enregistrées ; en attente de la tâche"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存済み・実行中のタスクの反映待ち"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "저장됨 · 실행 중인 작업 대기 중"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сохранено; ожидание текущей задачи"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存，等待当前任务生效"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已保存，等待當前任務生效"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此會話內無需 Nola 確認，系統權限仍然生效。"
           }
         }
       }
     },
-    "Switching permissions…": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Berechtigungen werden geändert…"
+    "Permissions active" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für laufende Aufgabe aktiv"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switching permissions…"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permissions active"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cambiando permisos…"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activos para la tarea actual"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Modification des autorisations…"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actives pour la tâche en cours"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "権限を変更中…"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中のタスクに適用済み"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "권한 전환 중…"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "권한 활성화됨"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Изменение разрешений…"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Действует для текущей задачи"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在切换权限…"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前任务已生效"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在切換權限…"
-          }
-        }
-      }
-    },
-    "Workspace Auto": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace Auto"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Workspace Auto"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Espacio automático"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Espace auto"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワークスペース自動"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "워크스페이스 자동"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Авто в рабочей области"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作区自主"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "工作區自主"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "當前任務已生效"
           }
         }
       }
     },
-    "High Risk": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "High Risk"
+    "Permissions saved" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berechtigungen gespeichert"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高风险"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permissions saved"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高風險"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permisos guardados"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高リスク"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorisations enregistrées"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "고위험"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限を保存しました"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hohes Risiko"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "권한 저장됨"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Alto riesgo"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешения сохранены"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Risque élevé"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "权限已保存"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Высокий риск"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "權限已保存"
           }
         }
       }
     },
-    "policy.reason.sandbox_escalation": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Command failed inside workspace sandbox (%@). Run outside sandbox?"
+    "policy.reason.cautious_overwrite" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im vorsichtigen Modus ist deine Zustimmung erforderlich, um eine vorhandene Datei über %@ zu überschreiben."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令在工作区沙箱内执行失败（%@）。是否允许在沙箱外运行？"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cautious mode requires your approval to overwrite an existing file via %@."
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "命令在工作區沙箱內執行失敗（%@）。是否允許在沙箱外執行？"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo cauteloso requiere tu aprobación para sobrescribir un archivo existente mediante %@."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワークスペースのサンドボックス内でコマンドが失敗しました（%@）。サンドボックス外で実行しますか？"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le mode prudent nécessite votre approbation pour écraser un fichier existant via %@."
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "작업 공간 샌드박스 내에서 명령 실행에 실패했습니다(%@). 샌드박스 밖에서 실행할까요?"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "慎重モードでは「%@」で既存ファイルを上書きする前に承認が必要です。"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%@). Außerhalb der Sandbox ausführen?"
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "신중 모드에서는 '%@'로 기존 파일을 덮어쓰기 전에 승인이 필요합니다."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El comando falló dentro del entorno aislado del espacio de trabajo (%@). ¿Ejecutar fuera del entorno aislado?"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Осторожный режим требует подтверждения для перезаписи существующего файла через %@."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "La commande a échoué dans le bac à sable de l’espace de travail (%@). Exécuter hors du bac à sable ?"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "谨慎模式需要你确认后才能通过「%@」覆盖现有文件。"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Команда завершилась ошибкой в песочнице рабочей области (%@). Запустить вне песочницы?"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "謹慎模式需要你確認後才能透過「%@」覆寫現有檔案。"
           }
         }
       }
     },
-    "policy.reason.require_escalated": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This command requested execution outside the workspace sandbox."
+    "policy.reason.cautious_tool" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im vorsichtigen Modus ist deine Zustimmung erforderlich, bevor %@ ausgeführt wird."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此命令请求在工作区沙箱外执行，需要你的确认。"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cautious mode requires your approval before running %@."
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此命令請求在工作區沙箱外執行，需要你的確認。"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El modo cauteloso requiere tu aprobación antes de ejecutar %@."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このコマンドはワークスペースのサンドボックス外での実行を要求しています。"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le mode prudent nécessite votre approbation avant d’exécuter %@."
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다."
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "慎重モードでは「%@」を実行する前に承認が必要です。"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "신중 모드에서는 '%@'을(를) 실행하기 전에 승인이 필요합니다."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Осторожный режим требует подтверждения перед выполнением %@."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cette commande a demandé une exécution hors du bac à sable de l’espace de travail."
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "谨慎模式需要你确认后才能执行「%@」。"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Эта команда запросила выполнение вне песочницы рабочей области."
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "謹慎模式需要你確認後才能執行「%@」。"
           }
         }
       }
     },
-    "policy.reason.sensitive_file": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Accessing sensitive file or secret (%@) requires your confirmation."
+    "policy.reason.computer_control" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Desktop-Steuerung erfordert deine ausdrückliche Zustimmung."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "访问敏感文件或凭据（%@）需要你的确认。"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desktop control requires your explicit approval."
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "存取敏感檔案或憑證（%@）需要你的確認。"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El control del escritorio requiere tu aprobación explícita."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "機密ファイルまたは認証情報（%@）へのアクセスには確認が必要です。"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le contrôle du bureau nécessite votre approbation explicite."
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "민감한 파일 또는 자격 증명(%@)에 접근하려면 확인이 필요합니다."
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デスクトップ操作には明示的な承認が必要です。"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Der Zugriff auf sensible Dateien oder Zugangsdaten (%@) erfordert deine Bestätigung."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "데스크톱 제어에는 명시적인 승인이 필요합니다."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El acceso a un archivo sensible o credencial (%@) requiere tu confirmación."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Управление рабочим столом требует явного подтверждения."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’accès à un fichier sensible ou à un identifiant (%@) nécessite votre confirmation."
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "桌面控制操作需要你的明确确认。"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Доступ к конфиденциальному файлу или учётным данным (%@) требует подтверждения."
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "桌面控制操作需要你的明確確認。"
           }
         }
       }
     },
-    "policy.reason.outbound_send": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sending data externally via %@ requires your confirmation."
+    "policy.reason.dangerous_shell" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein potenziell gefährlicher Shell-Befehl (%@) erfordert deine Zustimmung."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通过 %@ 向外部发送内容需要你的确认。"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Potentially dangerous shell command (%@) requires your approval."
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "透過 %@ 向外部傳送內容需要你的確認。"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un comando de shell potencialmente peligroso (%@) requiere tu aprobación."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ を使った外部への送信には確認が必要です。"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une commande shell potentiellement dangereuse (%@) nécessite votre approbation."
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@을(를) 통해 외부로 전송하려면 확인이 필요합니다."
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "危険な可能性のあるシェルコマンド（%@）には承認が必要です。"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das externe Senden über %@ erfordert deine Bestätigung."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위험할 수 있는 셸 명령(%@)에는 승인이 필요합니다."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "El envío externo mediante %@ requiere tu confirmación."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Потенциально опасная команда оболочки (%@) требует подтверждения."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "L’envoi externe via %@ nécessite votre confirmation."
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "潜在高风险终端命令（%@）需要你的确认。"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отправка данных вовне через %@ требует подтверждения."
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "潛在高風險終端指令（%@）需要你的確認。"
           }
         }
       }
     },
-    "policy.reason.switch_workspace": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch active workspace to %@ (grants read/write access inside this directory)."
+    "policy.reason.delete_file" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Löschen von Dateien erfordert deine ausdrückliche Zustimmung."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换当前工作区到 %@（将授予此目录的读写权限）。"
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deleting files requires your explicit approval."
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切換目前工作區至 %@（將授予此目錄的讀寫權限）。"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eliminar archivos requiere tu aprobación explícita."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "アクティブなワークスペースを %@ に切り替えます（このディレクトリ内の読み書き権限を付与します）。"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La suppression de fichiers nécessite votre approbation explicite."
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "활성 작업 공간을 %@(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여)."
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルの削除には明示的な承認が必要です。"
           }
         },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Aktiven Arbeitsbereich auf %@ umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis)."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일 삭제에는 명시적인 승인이 필요합니다."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cambiar el espacio de trabajo activo a %@ (otorga acceso de lectura/escritura en este directorio)."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удаление файлов требует явного подтверждения."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Basculer l’espace de travail actif vers %@ (accorde l’accès en lecture/écriture à ce répertoire)."
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除文件需要你的明确确认。"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Переключить активную рабочую область на %@ (предоставляет права чтения и записи в этой папке)."
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刪除檔案需要你的明確確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.destructive_git" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die destruktive Git-Aktion (%@) erfordert deine Zustimmung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Destructive Git action (%@) requires your approval."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La acción destructiva de Git (%@) requiere tu aprobación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’action Git destructive (%@) nécessite votre approbation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "破壊的な Git 操作（%@）には承認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위험한 Git 작업(%@)에는 승인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Опасная операция Git (%@) требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "破坏性 Git 操作（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "破壞性 Git 操作（%@）需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.mutating_mcp" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ausführen des ändernden MCP-Tools %@ erfordert deine Zustimmung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running the external MCP tool %@ requires your approval."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ejecutar la herramienta MCP %@ requiere tu aprobación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’exécution de l’outil MCP %@ nécessite votre approbation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更を伴う MCP ツール「%@」の実行には承認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "변경 작업을 수행하는 MCP 도구 '%@' 실행에는 승인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выполнение изменяющего MCP-инструмента %@ требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "执行具有修改能力的 MCP 工具「%@」需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "執行具有修改能力的 MCP 工具「%@」需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.network_tool" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Netzwerkzugriff über %@ erfordert deine Zustimmung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Network access via %@ requires your approval."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El acceso a la red mediante %@ requiere tu aprobación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’accès réseau via %@ nécessite votre approbation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」によるネットワークアクセスには承認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "'%@'을(를) 통한 네트워크 액세스에는 승인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сетевой доступ через %@ требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过「%@」访问网络需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過「%@」存取網路需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.outbound_send" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das externe Senden über %@ erfordert deine Bestätigung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sending data externally via %@ requires your confirmation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El envío externo mediante %@ requiere tu confirmación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’envoi externe via %@ nécessite votre confirmation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ を使った外部への送信には確認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@을(를) 통해 외부로 전송하려면 확인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отправка данных вовне через %@ требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过 %@ 向外部发送内容需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過 %@ 向外部傳送內容需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.outside_workspace" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ausführen von %@ außerhalb des aktuellen Arbeitsbereichs erfordert deine Zustimmung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Running %@ outside the current workspace requires your approval."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ejecutar %@ fuera del espacio de trabajo actual requiere tu aprobación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’exécution de %@ hors de l’espace de travail actuel nécessite votre approbation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在のワークスペース外で「%@」を実行するには承認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "현재 작업 공간 외부에서 '%@'을(를) 실행하려면 승인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выполнение %@ вне текущей рабочей области требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在当前工作区之外执行「%@」需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在目前工作區之外執行「%@」需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.protected_metadata" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Ändern geschützter Arbeitsbereichs-Metadaten (%@) erfordert deine Zustimmung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifying protected workspace metadata (%@) requires your approval."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modificar metadatos protegidos del espacio de trabajo (%@) requiere tu aprobación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La modification de métadonnées protégées de l’espace de travail (%@) nécessite votre approbation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保護されたワークスペースメタデータ（%@）の変更には承認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보호된 작업 공간 메타데이터(%@)를 수정하려면 승인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменение защищённых метаданных рабочей области (%@) требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改受保护的工作区元数据（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改受保護的工作區中繼資料（%@）需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.require_escalated" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This command requested execution outside the workspace sandbox."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette commande a demandé une exécution hors du bac à sable de l’espace de travail."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このコマンドはワークスペースのサンドボックス外での実行を要求しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эта команда запросила выполнение вне песочницы рабочей области."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此命令请求在工作区沙箱外执行，需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此命令請求在工作區沙箱外執行，需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.sandbox_escalation" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%@). Außerhalb der Sandbox ausführen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Command failed inside workspace sandbox (%@). Run outside sandbox?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El comando falló dentro del entorno aislado del espacio de trabajo (%@). ¿Ejecutar fuera del entorno aislado?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La commande a échoué dans le bac à sable de l’espace de travail (%@). Exécuter hors du bac à sable ?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークスペースのサンドボックス内でコマンドが失敗しました（%@）。サンドボックス外で実行しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업 공간 샌드박스 내에서 명령 실행에 실패했습니다(%@). 샌드박스 밖에서 실행할까요?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Команда завершилась ошибкой в песочнице рабочей области (%@). Запустить вне песочницы?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "命令在工作区沙箱内执行失败（%@）。是否允许在沙箱外运行？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "命令在工作區沙箱內執行失敗（%@）。是否允許在沙箱外執行？"
+          }
+        }
+      }
+    },
+    "policy.reason.sensitive_file" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Zugriff auf sensible Dateien oder Zugangsdaten (%@) erfordert deine Bestätigung."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accessing sensitive file or secret (%@) requires your confirmation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El acceso a un archivo sensible o credencial (%@) requiere tu confirmación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’accès à un fichier sensible ou à un identifiant (%@) nécessite votre confirmation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "機密ファイルまたは認証情報（%@）へのアクセスには確認が必要です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "민감한 파일 또는 자격 증명(%@)에 접근하려면 확인이 필요합니다."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Доступ к конфиденциальному файлу или учётным данным (%@) требует подтверждения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问敏感文件或凭据（%@）需要你的确认。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存取敏感檔案或憑證（%@）需要你的確認。"
+          }
+        }
+      }
+    },
+    "policy.reason.switch_workspace" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktiven Arbeitsbereich auf %@ umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis)."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch active workspace to %@ (grants read/write access inside this directory)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambiar el espacio de trabajo activo a %@ (otorga acceso de lectura/escritura en este directorio)."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Basculer l’espace de travail actif vers %@ (accorde l’accès en lecture/écriture à ce répertoire)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクティブなワークスペースを %@ に切り替えます（このディレクトリ内の読み書き権限を付与します）。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "활성 작업 공간을 %@(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여)."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Переключить активную рабочую область на %@ (предоставляет права чтения и записи в этой папке)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换当前工作区到 %@（将授予此目录的读写权限）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切換目前工作區至 %@（將授予此目錄的讀寫權限）。"
+          }
+        }
+      }
+    },
+    "Request" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anfrage"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solicitud"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Requête"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "リクエスト"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Запрос"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请求"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請求"
+          }
+        }
+      }
+    },
+    "Save not confirmed. Refresh and retry." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speichern nicht bestätigt. Aktualisieren und erneut versuchen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save not confirmed. Refresh and retry."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardado sin confirmar. Actualiza y reintenta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrement non confirmé. Actualisez et réessayez."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存を確認できません。更新して再試行してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "저장 여부를 확인하지 못했습니다. 새로고침한 후 다시 시도하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранение не подтверждено. Обновите и повторите."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存未确认，请刷新后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存未確認，請刷新後重試。"
+          }
+        }
+      }
+    },
+    "Saved; waiting for the running task" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gespeichert; wartet auf laufende Aufgabe"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved; waiting for the running task"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardados; esperando la tarea actual"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrées ; en attente de la tâche"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存済み・実行中のタスクの反映待ち"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "저장됨 · 실행 중인 작업 대기 중"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранено; ожидание текущей задачи"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存，等待当前任务生效"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存，等待當前任務生效"
+          }
+        }
+      }
+    },
+    "Switching permissions…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berechtigungen werden geändert…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switching permissions…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambiando permisos…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modification des autorisations…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "権限を変更中…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "권한 전환 중…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменение разрешений…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在切换权限…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在切換權限…"
+          }
+        }
+      }
+    },
+    "Workspace Auto" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Workspace Auto"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Workspace Auto"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Espacio automático"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Espace auto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークスペース自動"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "워크스페이스 자동"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Авто в рабочей области"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作区自主"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作區自主"
           }
         }
       }
     }
   },
-  "version": "1.0"
+  "version" : "1.0"
 }

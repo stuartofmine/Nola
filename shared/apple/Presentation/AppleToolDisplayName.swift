@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import SwiftUI
 
 nonisolated enum AppleToolDisplayName {
     private struct Catalog: Decodable {
@@ -23,7 +24,11 @@ nonisolated enum AppleToolDisplayName {
             guard (catalog.aliases[titleKey] ?? titleKey) == canonical || labels.values.contains(title) else { return nil }
         }
         let preferred = language ?? Bundle.main.preferredLocalizations.first ?? "en"
-        return labels[preferred] ?? labels["en"]
+        if let label = labels[preferred] { return label }
+        // A regional locale or Base may not be a key in the shared tool catalog.
+        let supported = ["en"] + labels.keys.filter { $0 != "en" }.sorted()
+        let match = Bundle.preferredLocalizations(from: supported, forPreferences: language.map { [$0] } ?? Locale.preferredLanguages)
+        return labels[match.first ?? "en"]
     }
 
     /// Localizes structured English action prefixes produced by Rust Core's
@@ -77,5 +82,64 @@ nonisolated enum AppleToolDisplayName {
             return "\(verb)\(sep)\(rest)"
         }
         return trimmed
+    }
+}
+
+/// A call owns its visible payload. Keep large inputs out of the result's reading path.
+struct AppleToolPayload<Output: View, Input: View>: View {
+    let outputTitle: String
+    let inputTitle: String
+    let hasOutput: Bool
+    let hasInput: Bool
+    @ViewBuilder var output: () -> Output
+    @ViewBuilder var input: () -> Input
+    @State private var selectedInput = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if hasInput || hasOutput {
+            VStack(alignment: .leading, spacing: 0) {
+                if hasInput && hasOutput {
+                    HStack(spacing: 18) {
+                        selector(outputTitle, input: false)
+                        selector(inputTitle, input: true)
+                    }
+                } else {
+                    Text(verbatim: hasOutput ? outputTitle : inputTitle)
+                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    if hasInput && (selectedInput || !hasOutput) { input() } else { output() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+            }
+            .padding(.horizontal, 12)
+            .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.035),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    private func selector(_ title: String, input: Bool) -> some View {
+        let selected = selectedInput == input
+        let ink = scheme == .dark ? Color.white : Color.black
+        return Button { selectedInput = input } label: {
+            Text(verbatim: title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .foregroundStyle(ink.opacity(selected ? 0.94 : 0.62))
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #else
+                .frame(minHeight: 30)
+                #endif
+                .contentShape(Rectangle())
+                .overlay(alignment: .bottom) {
+                    if selected { Capsule().fill(ink.opacity(0.82)).frame(height: 2) }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

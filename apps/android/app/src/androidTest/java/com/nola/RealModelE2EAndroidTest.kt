@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -204,8 +205,15 @@ class RealModelE2EAndroidTest {
         }
         val newChat = composeRule.onNodeWithTag("chat.conversations.new")
         val newChatBounds = newChat.getUnclippedBoundsInRoot()
-        val searchBounds = composeRule.onNodeWithTag("chat.conversations.search").getUnclippedBoundsInRoot()
-        assertTrue("New chat must have a full-size target above search", newChatBounds.height >= 48.dp && newChatBounds.bottom <= searchBounds.top)
+        assertTrue("New chat must have a full-size target", newChatBounds.height >= 48.dp)
+        val search = composeRule.onNodeWithTag("chat.conversations.search")
+        if (runtime.listConversations().isEmpty()) {
+            search.assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.conversations_empty_message)).assertIsDisplayed()
+        } else {
+            val searchBounds = search.assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("New chat must sit above search", newChatBounds.bottom <= searchBounds.top)
+        }
         newChat.assertIsDisplayed().performTouchInput { click() }
         composeRule.waitUntil(20_000) {
             composeRule.onAllNodes(hasTestTag("chat.composer.input") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
@@ -609,6 +617,130 @@ class RealModelE2EAndroidTest {
     }
 
     @Test
+    fun directApprovalScope() {
+        val port = InstrumentationRegistry.getArguments().getString("dataToolFixturePort")?.toIntOrNull()
+        assumeTrue("Requires the isolated mobile E2E model endpoint", port != null)
+        requireIsolatedProductTestUser(context)
+        val app = context.applicationContext
+        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val secure = SecureTokenStore(app)
+        val preferences = PreferenceDataStore(app, secure)
+        val store = MemoryProfileDataStore(app, secure, runtime)
+        runBlocking {
+            preferences.setOnboardingCompleted()
+            preferences.setAgentModeEnabled(true)
+            configureRealLanModel(runtime, secure, store, preferences,
+                RealModelFixture("http://127.0.0.1:$port/v1", "e2e-vision-pro", "isolated", "chat_completions"))
+        }
+        waitForWorkspaceReady()
+        selectTab(R.string.tab_chat)
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("chat.conversations.new").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("chat.topbar.more").fetchSemanticsNodes().isNotEmpty() }
+        val picker = "chat.composer.toolsets"
+        fun openToolsets() {
+            composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag(picker).performProductClick()
+            composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasText(context.getString(R.string.toolset_ui_inherit))).fetchSemanticsNodes().isNotEmpty() }
+        }
+        openToolsets()
+        captureScreenshot("android-toolsets.png")
+        val preset = context.getString(R.string.custom_tools_preset_preset_research_web_name)
+        composeRule.onNodeWithText(preset).performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and hasText(preset)).fetchSemanticsNodes().isNotEmpty() }
+        openToolsets()
+        composeRule.onNodeWithText(context.getString(R.string.toolset_ui_inherit)).performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and hasText(context.getString(R.string.toolset_ui_sets))).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("chat.composer.permissionMode").performProductClick()
+        composeRule.onNodeWithTag("chat.permissionMode.cautious").performProductClick()
+        composeRule.waitUntil(10_000) {
+            composeRule.onAllNodes(hasTestTag("chat.composer.permissionMode") and isEnabled() and
+                hasText(context.getString(R.string.chat_permission_mode_cautious))).fetchSemanticsNodes().isNotEmpty()
+        }
+        val file = File(runtime.databaseFile.parentFile, "review.txt")
+        check(file.createNewFile())
+        try {
+            file.writeText("old")
+            composeRule.onNodeWithTag("chat.composer.input").performProductInput("[E2E_DIRECT_APPROVAL]")
+            composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
+            val approve = hasText(context.getString(R.string.permission_action_allow_conversation)) and isEnabled()
+            composeRule.waitUntil(25_000) { composeRule.onAllNodes(approve).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("old", file.readText())
+            captureScreenshot("android-direct-approval.png")
+            composeRule.onNode(approve).performProductClick()
+            awaitRealReply("SOURCE_reviewed")
+            assertEquals("new", file.readText())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun conversationDataTools() {
+        val args = InstrumentationRegistry.getArguments()
+        val port = args.getString("dataToolFixturePort")?.toIntOrNull()
+        assumeTrue("Requires an isolated AVD with seeded Contacts, calendar and reminder providers", port != null)
+        requireIsolatedProductTestUser(context)
+        val app = context.applicationContext
+        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val secure = SecureTokenStore(app)
+        val preferences = PreferenceDataStore(app, secure)
+        val store = MemoryProfileDataStore(app, secure, runtime)
+        val id = "81a97a1d-5267-4b34-914a-9815df9e0262"
+        runBlocking {
+            preferences.setOnboardingCompleted()
+            preferences.setAgentModeEnabled(true)
+            configureRealLanModel(runtime, secure, store, preferences,
+                RealModelFixture("http://127.0.0.1:$port/v1", "e2e-vision-pro", "isolated", "chat_completions"))
+            if (runtime.listDataSources(emptySet()).none { it.id == id }) runtime.saveDataSource(com.nola.domain.model.CustomDataSourceConfig(
+                id = id, name = "FixtureFeed", location = "https://example.invalid/fixture",
+                cachedContent = "NolaFixture FixturePayload", lastSuccessfulReadAt = System.currentTimeMillis(),
+                validationContract = com.nola.domain.model.DataSourceValidationContract(
+                    sourceId = id, readerDescription = "Fixture text", format = "text", schemaFields = listOf("text"),
+                    recordCount = 1, redactedSample = "<redacted>",
+                    readRecipe = com.nola.domain.model.DataSourceReadRecipe(
+                        com.nola.domain.model.DataSourceReadMethod.HttpGet, "android.http.get", listOf("url"), """{"type":"object"}"""
+                    )
+                )
+            ))
+        }
+        waitForWorkspaceReady()
+        selectTab(R.string.tab_chat)
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("chat.conversations.new").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("chat.topbar.more").fetchSemanticsNodes().isNotEmpty() }
+        val includeHealth = args.getString("seededHealthConnect") == "true"
+        val keys = listOfNotNull("data_source:$id", "health:android".takeIf { includeHealth }, "system:contacts", "system:calendars", "system:reminders")
+        fun setSources(enabled: Boolean) {
+            openConversationAccessMenu()
+            for (key in keys) {
+                val tag = "chat.access.source.$key"
+                composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                val node = composeRule.onNodeWithTag(tag)
+                node.performProductScrollTo().performProductClick()
+                val expected = if (enabled) androidx.compose.ui.test.isOn() else androidx.compose.ui.test.isOff()
+                composeRule.waitUntil(8_000) { composeRule.onAllNodes(hasTestTag(tag) and expected).fetchSemanticsNodes().size == 1 }
+            }
+            if (enabled) {
+                composeRule.onNodeWithText(context.getString(R.string.chat_calendar_reminders)).assertIsDisplayed()
+                captureScreenshot("android-source-tools.png")
+            }
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("chat.access.web").fetchSemanticsNodes().isEmpty() }
+        }
+        fun send(prompt: String, marker: String) {
+            composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
+            composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
+            awaitRealReply(marker)
+        }
+        setSources(true)
+        if (args.getString("sourceScreenshotOnly") == "true") return
+        send(if (includeHealth) "[E2E_ANDROID_HEALTH]" else "[E2E_ANDROID_READ]", "SOURCE_android")
+        setSources(false)
+        send("[E2E_SOURCE_OFF]", "SOURCE_off")
+    }
+
+    @Test
     fun conversationAccessAndHostRecovery() {
         val args = InstrumentationRegistry.getArguments()
         val origin = args.getString("testHostUrl")
@@ -743,10 +875,17 @@ class RealModelE2EAndroidTest {
     @Test
     fun testHostToolRetryDisclosure() {
         requireIsolatedProductTestUser(context)
-        val attempt = HostAgentToolEvent(id = "attempt", toolName = "read_file", status = "error")
+        val attempt = HostAgentToolEvent(id = "attempt", toolName = "bash", status = "error",
+            argsPreview = "git status", resultSummary = "exit 128", detailPreview = "fatal: not a git repository")
         val events = mutableStateOf(listOf(attempt))
         composeRule.activityRule.scenario.onActivity { activity ->
-            activity.setContent { NolaTheme { HostToolTimeline(events.value) } }
+            activity.setContent {
+                NolaTheme {
+                    androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                        Box(Modifier.statusBarsPadding().padding(16.dp)) { HostToolTimeline(events.value) }
+                    }
+                }
+            }
         }
         val toggle = composeRule.onNodeWithText(context.getString(R.string.chat_tool_activity))
         val failed = composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_status_failed))
@@ -758,7 +897,8 @@ class RealModelE2EAndroidTest {
         composeRule.waitForIdle()
         failed.assertDoesNotExist()
 
-        composeRule.runOnIdle { events.value += attempt.copy(id = "retry", status = "done") }
+        composeRule.runOnIdle { events.value += attempt.copy(id = "retry", status = "done",
+            resultSummary = "exit 0", detailPreview = "On branch main") }
         composeRule.onNodeWithText(context.getString(R.string.chat_steps_count, 2)).assertIsDisplayed()
         failed.assertDoesNotExist()
         captureScreenshot("android-tools-recovered-collapsed.png")
@@ -766,6 +906,14 @@ class RealModelE2EAndroidTest {
         failed.assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_status_succeeded)).assertIsDisplayed()
         captureScreenshot("android-tools-recovered-expanded.png")
+        failed.performProductClick()
+        composeRule.onNodeWithText("fatal: not a git repository").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_parameters)).performProductClick()
+        composeRule.onNodeWithText("git status").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_result)).performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.chat_host_tool_status_succeeded)).performProductClick()
+        composeRule.onNodeWithText("On branch main").assertIsDisplayed()
+        captureScreenshot("android-tool-detail.png")
     }
 
     @Test
@@ -829,6 +977,21 @@ class RealModelE2EAndroidTest {
                     composeRule.onAllNodesWithText("第 180 步", substring = true, useUnmergedTree = true)
                         .fetchSemanticsNodes().isNotEmpty(),
                 )
+                val toggle = composeRule.onNodeWithText(context.getString(R.string.chat_thinking))
+                captureScreenshot("reasoning-open.png")
+                toggle.performClick()
+                composeRule.mainClock.advanceTimeBy(100)
+                val halfway = thinkingNode.getUnclippedBoundsInRoot().height
+                captureScreenshot("reasoning-collapsing.png")
+                composeRule.mainClock.advanceTimeBy(240)
+                val closed = thinkingNode.getUnclippedBoundsInRoot().height
+                assertTrue("Collapse: ${thinkingBounds.height}, $halfway, $closed", halfway > closed && halfway < thinkingBounds.height)
+                toggle.performClick()
+                composeRule.mainClock.advanceTimeBy(100)
+                val opening = thinkingNode.getUnclippedBoundsInRoot().height
+                assertTrue("Expansion: $closed, $opening", opening > closed && opening < thinkingBounds.height)
+                composeRule.mainClock.advanceTimeBy(240)
+                assertEquals(thinkingBounds.height, thinkingNode.getUnclippedBoundsInRoot().height)
             } finally {
                 composeRule.mainClock.autoAdvance = previousAutoAdvance
             }
@@ -1008,6 +1171,10 @@ class RealModelE2EAndroidTest {
 
             AndroidApplicationRuntime(context, v2Db).use { runtime ->
                 runtime.createConversation(convId, "Android v2 Roundtrip", now, now, null)
+                val row = runtime.listRootConversationHeaders().single { it.id == convId }
+                assertTrue(!row.isPinned)
+                runtime.patchConversationConfiguration(convId, requireNotNull(row.configurationRevision),
+                    """{"isPinned":true}""").requireCommitted()
                 runtime.upsertModelProfile(
                     CanonicalModelProfile(
                         id = modelId,
@@ -1046,6 +1213,12 @@ class RealModelE2EAndroidTest {
                 val conversation = reopened.loadConversation(convId)
                 assertNotNull("Conversation must survive cold SQLite reopen", conversation)
                 assertEquals("Android v2 Roundtrip", conversation?.title)
+                val pinned = reopened.listRootConversationHeaders().single { it.id == convId }
+                assertTrue("Pinned state must survive cold SQLite reopen", pinned.isPinned)
+                assertEquals("Pinning must not change last activity", now, pinned.updatedAtMs)
+                reopened.patchConversationConfiguration(convId, requireNotNull(pinned.configurationRevision),
+                    """{"isPinned":false}""").requireCommitted()
+                assertTrue(!reopened.listRootConversationHeaders().single { it.id == convId }.isPinned)
 
                 val profile = reopened.listModelProfiles().singleOrNull { it.id == modelId }
                 assertNotNull("Model profile must survive cold SQLite reopen", profile)

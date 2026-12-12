@@ -169,11 +169,7 @@ struct IOSAgentRoomsView: View {
         }
         .padding(.leading, 14)
         .frame(minHeight: 44)
-        .background(DesignTokens.surfaceColor, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
+        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private var starterRolesShelf: some View {
@@ -233,10 +229,6 @@ struct IOSAgentRoomsView: View {
                             .padding(14)
                             .frame(width: 196, height: 118, alignment: .topLeading)
                             .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("experts.starter." + role.id)
@@ -298,10 +290,6 @@ struct IOSAgentRoomsView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity)
                 .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                )
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(filteredAgents) { agent in
@@ -402,13 +390,9 @@ struct IOSAgentRoomsView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
-            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 54) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -426,13 +410,15 @@ struct IOSAgentRoomsView: View {
                         identityFields
                     }
                     Section(NSLocalizedString("experts.section.model", value: "Model & Reasoning", comment: "Model and reasoning section")) {
-                        modelPicker
-                        if let editing, configuration.hasSelectedModelOverride(in: editing.defaults),
-                           !removedModelOverrides.contains(configuration.modelID) {
-                            Button("experts.useModelDefaults") { removedModelOverrides.insert(configuration.modelID) }
-                                .accessibilityIdentifier("experts.model.restoreDefaults")
+                        DisclosureGroup("tools.ui.advanced") {
+                            modelPicker
+                            if let editing, configuration.hasSelectedModelOverride(in: editing.defaults),
+                               !removedModelOverrides.contains(configuration.modelID) {
+                                Button("experts.useModelDefaults") { removedModelOverrides.insert(configuration.modelID) }
+                                    .accessibilityIdentifier("experts.model.restoreDefaults")
+                            }
+                            reasoningControl
                         }
-                        reasoningControl
                     }
                     Section(NSLocalizedString("experts.section.role", value: "Template & System Prompt", comment: "Role and prompt section")) {
                         if !roles.isEmpty {
@@ -453,7 +439,8 @@ struct IOSAgentRoomsView: View {
                         .accessibilityIdentifier("experts.templates.manage")
                     }
                     Section(NSLocalizedString("experts.section.tools", value: "Tool Suite & Subagent", comment: "Tools and subagent section")) {
-                        toolSuitePickerControl
+                        AppleExpertToolsets(selection: $configuration.toolsetIDs) { try IOSApplicationRuntime.requireShared().listToolsets() }
+                        DisclosureGroup("tools.ui.advanced") { toolSuitePickerControl }
                         Toggle(isOn: $configuration.subagentCallable) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(NSLocalizedString("experts.subagent.toggle", value: "Allow direct calls as Subagent", comment: "Callable as subagent toggle"))
@@ -551,10 +538,6 @@ struct IOSAgentRoomsView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(NSLocalizedString("experts.bubble_color.title", value: "Bubble Tint", comment: "Bubble tint color picker"))

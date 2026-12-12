@@ -2268,41 +2268,36 @@ nonisolated struct IOSCanonicalReadableSource {
 }
 
 extension URLFetcherService {
-    func canonicalContextSources(conversationID: String, allowLiveFetch: Bool, disclosesToCloud: Bool = true) async throws -> [IOSCanonicalReadableSource] {
-        let initial = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
-        if allowLiveFetch {
-            for selection in initial.selections where selection.enabled && selection.shouldRefresh {
-                guard let record = initial.records.first(where: { $0.id == selection.sourceID && $0.revision == selection.sourceRevision }),
-                      let source = record.iosURLSource else { continue }
-                do { _ = try await refreshCanonicalSource(from: source) }
-                catch {
-                    if Task.isCancelled { throw CancellationError() }
-                    logger.log(.warn, "URLFetcher", "Context source refresh failed", metadata: ["sourceId": selection.sourceID, "error": error.localizedDescription])
-                }
-            }
-        }
-        let current = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
-        var candidates: [IOSCanonicalReadableSource] = []
-        for selection in current.selections where selection.enabled && selection.usable {
+    /// Refresh only the selected source. Every suspension can invalidate its selection.
+    func canonicalQuerySource(id: String, conversationID: String, disclosesToCloud: Bool,
+                              offset: Int, limit: Int, matches: @escaping @Sendable (RawEvent) -> Bool) async throws -> IOSCanonicalReadableSource {
+        func snapshot() async throws -> (IOSCanonicalDataSourceContextSelection, IOSCanonicalDataSource, URLDataSource) {
             try Task.checkCancellation()
-            guard let reference = selection.contentReference, selection.schemaVersion == 1,
-                  let record = current.records.first(where: { $0.id == selection.sourceID && $0.revision == selection.sourceRevision }),
-                  let source = record.iosURLSource else { continue }
-            do {
-                let events = try await readCanonicalContextContent(reference)
-                candidates.append(.init(source: source, authorization: record.authorization, selection: selection, events: events))
-            } catch {
-                logger.log(.warn, "URLFetcher", "Context source content unavailable", metadata: ["sourceId": selection.sourceID, "error": error.localizedDescription])
+            let state = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
+            guard let selection = state.selections.first(where: { $0.sourceID == id && $0.enabled }),
+                  let record = state.records.first(where: { $0.id == id && $0.revision == selection.sourceRevision }),
+                  let source = record.iosURLSource, source.id.uuidString == id else {
+                throw IOSApplicationRuntimeError.invalidResponse
             }
+            return (selection, record, source)
         }
-        // Source configuration, permissions or conversation switches may change
-        // while Host I/O is suspended. A prior selection never authorizes injection.
-        let final = try await canonicalContextSnapshot(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
-        return candidates.filter { candidate in
-            final.selections.contains {
-                $0 == candidate.selection && $0.enabled && $0.usable
+        var (selection, record, source) = try await snapshot()
+        if selection.shouldRefresh {
+            _ = try await refreshCanonicalSource(from: source)
+            (selection, record, source) = try await snapshot()
+        }
+        guard selection.usable else { throw IOSApplicationRuntimeError.invalidResponse }
+        let events: [RawEvent]
+        if selection.reason == .readyEmpty {
+            events = []
+        } else {
+            guard selection.schemaVersion == 1, let reference = selection.contentReference else {
+                throw IOSApplicationRuntimeError.invalidResponse
             }
+            events = try await readCanonicalContextContent(reference, offset: offset, limit: limit, matches: matches)
         }
+        guard try await snapshot().0 == selection else { throw IOSApplicationRuntimeError.invalidResponse }
+        return .init(source: source, authorization: record.authorization, selection: selection, events: events)
     }
 
     private func canonicalContextSnapshot(conversationID: String, disclosesToCloud: Bool) async throws -> (records: [IOSCanonicalDataSource], selections: [IOSCanonicalDataSourceContextSelection]) {
@@ -2318,7 +2313,8 @@ extension URLFetcherService {
         }
     }
 
-    private func readCanonicalContextContent(_ reference: IOSCanonicalDataSourceContentReference) async throws -> [RawEvent] {
+    private func readCanonicalContextContent(_ reference: IOSCanonicalDataSourceContentReference, offset: Int, limit: Int,
+                                             matches: @escaping @Sendable (RawEvent) -> Bool) async throws -> [RawEvent] {
         try await withCheckedThrowingContinuation { continuation in
             persistenceQueue.async { [self] in
                 do {
@@ -2342,12 +2338,8 @@ extension URLFetcherService {
                     let decoder = JSONDecoder()
                     decoder.dateDecodingStrategy = .deferredToDate
                     let events = try decoder.decode([RawEvent].self, from: data)
-                    // Model context is a bounded projection, not the full source artifact.
-                    let bounded = events.prefix(16).map { event in
-                        RawEvent(id: String(event.id.prefix(512)), source: event.source,
-                                 title: String(event.title.prefix(256)), date: event.date,
-                                 notes: event.notes.map { String($0.prefix(4_096)) }, metadata: [:])
-                    }
+                    // Search the entire verified artifact before paging. One extra match indicates another page.
+                    let bounded = Array(events.lazy.filter(matches).dropFirst(offset).prefix(limit + 1))
                     continuation.resume(returning: bounded)
                 } catch { continuation.resume(throwing: error) }
             }

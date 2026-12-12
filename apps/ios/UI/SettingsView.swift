@@ -75,42 +75,43 @@ struct SettingsView: View {
                 IOSWorkspacePageHeading(title: L10n.settings).frame(minHeight: 64)
             }
             ForEach(categoryGroups.indices, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
                     settingsSectionTitle(NSLocalizedString(["settings.group.preferences", "settings.group.connections", "settings.group.security"][group], comment: "Settings group heading"), compactSpacing: true)
-                    NolaSettingsCard {
+                    VStack(spacing: 0) {
                         ForEach(categoryGroups[group], id: \.rawValue) { category in
                             NavigationLink { destination(category) } label: { categoryLabel(category) }
                             .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier(category == .providers ? "settings.models" : "settings.category." + category.rawValue)
                             if category != categoryGroups[group].last {
-                                Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5).padding(.leading, 48).accessibilityHidden(true)
+                                Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5).padding(.leading, 34).accessibilityHidden(true)
                             }
                         }
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
                 settingsSectionTitle(
                     NSLocalizedString("settings.group.about_diagnostics", value: "About & Diagnostics", comment: "About and diagnostics settings section"),
                     compactSpacing: true
                 )
-                NolaSettingsCard {
-                    NolaSettingsValueRow(
-                        icon: "info.circle",
-                        tint: DesignTokens.secondaryContentColor,
-                        title: NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"),
-                        value: appVersionLabel
-                    )
-                    NolaSettingsDivider()
-                    NavigationLink {
-                        LogViewerView()
-                    } label: {
-                        NolaSettingsLinkLabel(
-                            icon: "doc.text.magnifyingglass",
-                            tint: DesignTokens.actionColor,
-                            title: NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"),
-                            trailingIcon: "chevron.right"
-                        )
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "info.circle").frame(width: 22)
+                        Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))
+                        Spacer(minLength: 8)
+                        Text(appVersionLabel).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 50)
+                    Divider().padding(.leading, 34)
+                    NavigationLink { LogViewerView() } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.text.magnifyingglass").frame(width: 22)
+                            Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(NolaPressableButtonStyle())
                     .accessibilityIdentifier("settings.diagnostics.logs")
@@ -129,7 +130,6 @@ struct SettingsView: View {
     }
 
     private func categoryLabel(_ category: Category) -> some View {
-        let iconTint = categoryIconTint(category)
         return HStack(spacing: 12) {
             Group {
                 if category == .permissionsAndData {
@@ -140,31 +140,14 @@ struct SettingsView: View {
                         .frame(width: 19, height: 19)
                 }
             }
-            .foregroundStyle(iconTint)
-            .frame(width: 34, height: 34)
-            .background(iconTint.opacity(colorScheme == .dark ? 0.18 : 0.11), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(iconTint.opacity(colorScheme == .dark ? 0.26 : 0.14), lineWidth: 0.5)
-            )
-            Text(LocalizedStringKey(category.titleKey)).font(.body.weight(.medium)).foregroundStyle(.primary)
+            .foregroundStyle(DesignTokens.contentColor)
+            .frame(width: 22, height: 22)
+            Text(LocalizedStringKey(category.titleKey)).font(.body).foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 56)
-        .padding(.vertical, 8)
-        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 50)
         .contentShape(Rectangle())
-    }
-
-    private func categoryIconTint(_ category: Category) -> Color {
-        switch category {
-        case .general: return Color(red: 0.35, green: 0.42, blue: 0.62)
-        case .providers: return Color(red: 0.06, green: 0.58, blue: 0.53)
-        case .agents: return Color(red: 0.42, green: 0.35, blue: 0.88)
-        case .agent: return Color(red: 0.82, green: 0.48, blue: 0.12)
-        case .permissionsAndData: return Color(red: 0.16, green: 0.45, blue: 0.84)
-        }
     }
 
     private func categoryIcon(_ category: Category) -> String {
@@ -358,8 +341,6 @@ struct SettingsView: View {
         Text(title)
             .font(.caption.weight(.semibold))
             .foregroundStyle(DesignTokens.secondaryContentColor)
-            .textCase(.uppercase)
-            .tracking(0.5)
             .padding(.horizontal, 4)
             .padding(.bottom, compactSpacing ? 0 : -12)
     }
@@ -743,8 +724,10 @@ private struct NolaSettingsCard<Content: View>: View {
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(tint?.opacity(0.28) ?? Color.primary.opacity(0.08), lineWidth: 1)
+            if let tint {
+                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+            }
         }
     }
 }
@@ -903,28 +886,6 @@ private struct NolaSettingsPickerRow: View {
         .accessibilityLabel(title)
     }
 
-}
-
-private struct NolaSettingsValueRow: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            NolaSettingsIconTile(icon: icon, tint: tint)
-            Text(title)
-                .font(.body.weight(.medium))
-            Spacer(minLength: 8)
-            Text(value)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(minHeight: 58)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-    }
 }
 
 private struct NolaSettingsDivider: View {

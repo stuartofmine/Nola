@@ -418,8 +418,7 @@ fun ModelsScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                            .size(38.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -457,8 +456,7 @@ fun ModelsScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                                    .size(38.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -484,8 +482,7 @@ fun ModelsScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                                .size(38.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (state.isLoading) {
@@ -514,51 +511,17 @@ fun ModelsScreen(
         val tabHaptics = rememberNolaHaptics()
         val isDark = NolaColors.isDark
         Row(
-            Modifier.fillMaxWidth().selectableGroup()
-                .background(NolaColors.segmentTrack, CircleShape)
-                .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, CircleShape) else Modifier)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             listOf(R.string.models_service_tab, R.string.models_local_models, R.string.models_web_host).forEachIndexed { index, title ->
-                val selected = sourceTab == index
-                val tabBg by animateColorAsState(
-                    targetValue = if (selected) NolaColors.segmentSelected else Color.Transparent,
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
-                    label = "models-source-tab-bg",
-                )
-                val tabFg by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
-                    label = "models-source-tab-fg",
-                )
-                Box(
-                    modifier = Modifier.weight(1f).heightIn(min = 42.dp).clip(CircleShape)
-                        .background(tabBg)
-                        .selectable(selected = selected, role = Role.Tab, onClick = {
-                            if (!selected) {
-                                tabHaptics.selection()
-                                viewModel.clearConnectionStatus()
-                            }
-                            sourceTab = index
-                        })
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(title),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = tabFg,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                com.nola.ui.components.NolaListTab(stringResource(title), sourceTab == index, onSelect = {
+                    if (sourceTab != index) {
+                        tabHaptics.selection()
+                        viewModel.clearConnectionStatus()
+                        sourceTab = index
+                    }
+                })
             }
         }
         AnimatedVisibility(

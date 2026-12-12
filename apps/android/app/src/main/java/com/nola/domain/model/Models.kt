@@ -54,7 +54,8 @@ data class Conversation(
     val executionBackend: String = "nola",
     val externalExecutionSessions: Map<String, String> = emptyMap(),
     val persistenceEnabled: Boolean = true,
-    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList()
+    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(),
+    @kotlinx.serialization.Transient val isPinned: Boolean = false,
 )
 
 @Serializable

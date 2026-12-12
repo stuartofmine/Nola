@@ -624,7 +624,7 @@
     {/if}
 </dialog>
 <style>
-    .models-header { max-width: 1320px; margin-inline: auto; border-bottom: 0; padding: 40px 32px 24px; align-items: start; }
+    .models-header { max-width: 1320px; margin-inline: auto; border-bottom: 0; padding: 32px 32px 20px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
     .models-content { max-width: 1320px; padding: 0 32px 48px; gap: 20px; }
@@ -680,11 +680,11 @@
     dialog { max-width: 720px; padding: 32px; }
     dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
-    .models-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-    .default-model-picker { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
-    .default-model-picker span { white-space: nowrap; }
-    .default-model-picker select { border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
-    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+    .models-header-actions { min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
+    .default-model-picker span { white-space: normal; overflow-wrap: anywhere; }
+    .default-model-picker select { min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
+    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
         display: grid;
         gap: 14px;
@@ -913,16 +913,6 @@
         color: var(--muted);
     }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
-    .skeleton-card { pointer-events: none; }
-    .skeleton-block, .skeleton-line, .skeleton-bar {
-        background: linear-gradient(90deg, color-mix(in srgb, var(--border) 40%, transparent) 25%, color-mix(in srgb, var(--border) 70%, transparent) 50%, color-mix(in srgb, var(--border) 40%, transparent) 75%);
-        background-size: 200% 100%;
-        animation: shimmer 1.4s ease-in-out infinite;
-    }
-    .skeleton-line { display: block; height: 12px; border-radius: 6px; }
-    .skeleton-line.wide { width: 120px; }
-    .skeleton-line.narrow { width: 180px; height: 10px; margin-top: 4px; }
-    .skeleton-bar { height: 7px; border-radius: 999px; width: 100%; }
     @keyframes agentCardEnter {
         from { opacity: 0; transform: translateY(8px); }
         to { opacity: 1; transform: translateY(0); }
@@ -931,18 +921,18 @@
         0%, 100% { opacity: 1; transform: scale(1); }
         50% { opacity: 0.45; transform: scale(0.82); }
     }
-    @keyframes shimmer {
-        from { background-position: 200% 0; }
-        to { background-position: -200% 0; }
-    }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }
     }
     @media (max-width: 760px) {
-        .models-header { padding: 24px 16px 20px; gap: 12px; }
+        .models-header { padding: 14px 18px 18px; gap: 12px; }
         .models-header h1 { font-size: 1.5rem; }
-        .models-content { padding: 0 16px 32px; }
+        .models-content { padding: 0 18px 32px; }
+        .models-header-actions { width: 100%; }
+        .default-model-picker { flex: 1 1 185px; padding-inline: 10px; }
+        .default-model-picker select { flex: 1; min-height: 36px; }
+        .tabs button { padding-inline: 10px; }
         .model-row { padding-block: 20px; }
         dialog { padding: 20px 16px; }
     }

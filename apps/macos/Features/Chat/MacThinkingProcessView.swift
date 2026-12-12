@@ -18,6 +18,7 @@ enum MacThinkingDisclosurePolicy {
 }
 
 struct MacThinkingProcessRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let traces: [MacAssistantTrace]
     let isStreaming: Bool
     @State private var isExpanded: Bool
@@ -138,9 +139,9 @@ struct MacThinkingProcessRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
                     let nextValue = !showsTimeline
                     hasExplicitDisclosureChoice = true
                     isExpanded = nextValue
@@ -207,7 +208,7 @@ struct MacThinkingProcessRow: View {
                     : String(localized: "Collapsed")
             )
 
-            if showsTimeline {
+            ReasoningReveal(expanded: showsTimeline) {
                 VStack(alignment: .leading, spacing: 8) {
                     if tracePage.earlierEndID != nil || tracePage.isHistory {
                         HStack {
@@ -255,10 +256,11 @@ struct MacThinkingProcessRow: View {
                     }
                 }
                 .padding(.leading, 18)
-                .macDisclosureTransition()
+                .padding(.top, 7)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: showsTimeline)
         .animation(nil, value: visibleTraces)
     }
 
@@ -354,6 +356,7 @@ struct MacThinkingProcessRow: View {
 }
 
 private struct MacGroupedToolTraceRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let group: MacAssistantTraceGroup
     @State private var isExpanded = false
 
@@ -373,7 +376,7 @@ private struct MacGroupedToolTraceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -402,8 +405,8 @@ private struct MacGroupedToolTraceRow: View {
             .buttonStyle(MacPressFeedbackButtonStyle())
             .help(isExpanded ? String(localized: "Collapse Details") : String(localized: "Expand Details"))
 
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 7) {
+            ReasoningReveal(expanded: isExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(group.traces) { trace in
                         MacTraceRow(
                             trace: trace,
@@ -413,7 +416,7 @@ private struct MacGroupedToolTraceRow: View {
                     }
                 }
                 .padding(.leading, 18)
-                .macDisclosureTransition()
+                .padding(.top, 7)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -423,6 +426,7 @@ private struct MacGroupedToolTraceRow: View {
 }
 
 struct MacThinkingPhaseRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let trace: MacAssistantTrace
     let summary: String
     @State private var localExpanded: Bool
@@ -447,9 +451,9 @@ struct MacThinkingPhaseRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
                     isExpanded.toggle()
                     if isExpanded { journalOwner?.retainProcessExpansion(partIDs: trace.externalID.map { [$0] } ?? [], in: processPartIDs) }
                 }
@@ -478,7 +482,7 @@ struct MacThinkingPhaseRow: View {
             .disabled(trace.detail.isEmpty)
             .help(isExpanded ? String(localized: "Collapse Details") : String(localized: "Expand Details"))
 
-            if isExpanded, !trace.detail.isEmpty {
+            ReasoningReveal(expanded: isExpanded && !trace.detail.isEmpty) {
                 Text(trace.detail)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -486,7 +490,7 @@ struct MacThinkingPhaseRow: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 24)
-                    .macDisclosureTransition()
+                    .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

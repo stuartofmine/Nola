@@ -53,7 +53,8 @@ struct MacInspectorWorkingContextView: View {
     @Environment(\.macOpenFileReference) private var openFileReference
     @State private var displayedMemoryDefault: Bool?
     @State private var displayedRetrievalDefault: Bool?
-    @State private var blockedAccessGroups: Set<String> = []
+    @State private var access: MacConversationPermissions?
+    @State private var accessRequest: UUID?
     @State private var accessErrorMessage: String?
 
     private var allowsLocalFileActions: Bool {
@@ -215,8 +216,8 @@ struct MacInspectorWorkingContextView: View {
 
     @ViewBuilder
     private var conversationCapabilityAccessSection: some View {
-        let hasConversation = model.selectedConversationID != nil
-        let isOverridden = !blockedAccessGroups.isEmpty
+        let current = access?.conversation_id == model.selectedConversationID ? access : nil
+        let isOverridden = current?.is_overridden == true
 
         VStack(alignment: .leading, spacing: 8) {
             Divider()
@@ -231,22 +232,24 @@ struct MacInspectorWorkingContextView: View {
                     HStack(spacing: 4) {
                         Text(inspectorAccessText("mac.inspector.access.status.overridden", "Overridden"))
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.primary)
                         Text(verbatim: "·")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Button(inspectorAccessText("mac.inspector.access.reset", "Reset")) {
-                            resetConversationAccess()
+                            saveConversationAccess(.reset)
                         }
                         .buttonStyle(.plain)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.primary)
+                        .underline()
+                        .disabled(accessRequest != nil)
                         .accessibilityIdentifier("mac-inspector-access-reset")
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.12), in: Capsule())
-                } else {
+                    .background(Color.secondary.opacity(0.10), in: Capsule())
+                } else if current != nil {
                     Text(inspectorAccessText("mac.inspector.access.status.inherited", "Inherited"))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
@@ -270,12 +273,12 @@ struct MacInspectorWorkingContextView: View {
                 spacing: 6
             ) {
                 ForEach(MacConversationAccessGroup.allCases) { group in
-                    let isAllowed = !blockedAccessGroups.contains(group.rawValue)
+                    let isAllowed = current?.blocked.contains(group.rawValue) == false
                     Toggle(
                         isOn: Binding(
                             get: { isAllowed },
                             set: { allowed in
-                                setConversationAccess(group: group.rawValue, allowed: allowed)
+                                saveConversationAccess(.toggle(group.rawValue, allowed))
                             }
                         )
                     ) {
@@ -285,7 +288,7 @@ struct MacInspectorWorkingContextView: View {
                     }
                     .toggleStyle(.checkbox)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(!hasConversation)
+                    .disabled(accessRequest != nil || current == nil || current?.inherited_blocked.contains(group.rawValue) == true)
                     .accessibilityIdentifier("mac-inspector-access-\(group.rawValue)")
                 }
             }
@@ -293,103 +296,31 @@ struct MacInspectorWorkingContextView: View {
     }
 
     private func loadConversationAccess() async {
-        guard let conversationID = model.selectedConversationID, !conversationID.isEmpty else {
-            blockedAccessGroups = []
-            accessErrorMessage = nil
-            return
-        }
-        let result = await Task.detached(priority: .userInitiated) {
-            Self.executeAccessCommand([
-                "type": "get_conversation_access",
-                "conversation_id": conversationID,
-            ])
-        }.value
-        guard !Task.isCancelled, model.selectedConversationID == conversationID else { return }
-        switch result {
-        case .success(let blocked):
-            blockedAccessGroups = blocked
-            accessErrorMessage = nil
-        case .failure:
-            blockedAccessGroups = []
-        }
+        access = nil
+        accessRequest = nil
+        accessErrorMessage = nil
+        guard let owner = model.selectedConversationID, !owner.isEmpty else { return }
+        await requestAccess(owner, .read)
     }
 
-    private func setConversationAccess(group: String, allowed: Bool) {
-        guard let conversationID = model.selectedConversationID, !conversationID.isEmpty else { return }
-        let previous = blockedAccessGroups
-        if allowed {
-            blockedAccessGroups.remove(group)
-        } else {
-            blockedAccessGroups.insert(group)
-        }
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.executeAccessCommand([
-                    "type": "set_conversation_access",
-                    "conversation_id": conversationID,
-                    "group": group,
-                    "allowed": allowed,
-                ])
-            }.value
-            guard model.selectedConversationID == conversationID else { return }
-            switch result {
-            case .success(let blocked):
-                blockedAccessGroups = blocked
-                accessErrorMessage = nil
-            case .failure(let error):
-                blockedAccessGroups = previous
-                accessErrorMessage = error.localizedDescription
-            }
-        }
+    private func saveConversationAccess(_ action: MacConversationPermissions.Action) {
+        guard let owner = model.selectedConversationID, access?.conversation_id == owner else { return }
+        Task { await requestAccess(owner, action) }
     }
 
-    private func resetConversationAccess() {
-        guard let conversationID = model.selectedConversationID, !conversationID.isEmpty else { return }
-        let groupsToUnblock = Array(blockedAccessGroups)
-        guard !groupsToUnblock.isEmpty else { return }
-        let previous = blockedAccessGroups
-        blockedAccessGroups = []
-        Task {
-            var latestBlocked: Set<String> = []
-            var firstError: Error?
-            for group in groupsToUnblock {
-                let result = await Task.detached(priority: .userInitiated) {
-                    Self.executeAccessCommand([
-                        "type": "set_conversation_access",
-                        "conversation_id": conversationID,
-                        "group": group,
-                        "allowed": true,
-                    ])
-                }.value
-                switch result {
-                case .success(let blocked):
-                    latestBlocked = blocked
-                case .failure(let error):
-                    if firstError == nil { firstError = error }
-                }
-            }
-            guard model.selectedConversationID == conversationID else { return }
-            if let firstError {
-                blockedAccessGroups = previous
-                accessErrorMessage = firstError.localizedDescription
-            } else {
-                blockedAccessGroups = latestBlocked
-                accessErrorMessage = nil
-            }
-        }
-    }
-
-    nonisolated private static func executeAccessCommand(_ payload: [String: Any]) -> Result<Set<String>, Error> {
+    private func requestAccess(_ owner: String, _ action: MacConversationPermissions.Action) async {
+        guard model.selectedConversationID == owner, accessRequest == nil else { return }
+        let request = UUID()
+        accessRequest = request
+        defer { if accessRequest == request { accessRequest = nil } }
         do {
-            let commandData = try JSONSerialization.data(withJSONObject: payload)
-            let responseData = try MacApplicationPort.shared.executeRawCommand(commandData)
-            guard let json = try JSONSerialization.jsonObject(with: responseData) as? [String: Any] else {
-                return .success([])
-            }
-            let blocked = (json["blocked"] as? [String]) ?? []
-            return .success(Set(blocked))
+            let updated = try await model.conversationPermissions(owner, action)
+            guard accessRequest == request, model.selectedConversationID == owner else { return }
+            access = updated
+            accessErrorMessage = nil
         } catch {
-            return .failure(error)
+            guard accessRequest == request, model.selectedConversationID == owner else { return }
+            accessErrorMessage = error.localizedDescription
         }
     }
 

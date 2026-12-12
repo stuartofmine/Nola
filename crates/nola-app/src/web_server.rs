@@ -1750,7 +1750,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Conversations & Live Streaming Chat (v2 Native) ---
         (Method::Get, "/api/chat/conversations") | (Method::Get, "/api/sessions") => {
-            let directory = if path == "/api/sessions" { store.list_sessions(200) } else { store.list_root_sessions(200) };
+            let directory = if path == "/api/sessions" { store.list_sessions(200) } else { store.list_root_directory(200) };
             match directory {
                 Ok(list) => {
                     let conversations: Vec<Value> = list
@@ -2127,6 +2127,43 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let paired = has_expected_host_id(&body);
             let op = body.str_any(&["operation"]);
+            if paired && body.str_any(&["expected_host_id"]) != Some(host_id) {
+                reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+                return;
+            }
+            // A directory read is scoped to already-known conversations on this Host.
+            if paired && op == Some("read") && body.get("pin_ids").is_some() {
+                let Some(ids) = body.arr_any(&["pin_ids"]).filter(|ids| ids.len() <= 256) else {
+                    reply_err(req, 400, "invalid_pin_ids", crypto_tok);
+                    return;
+                };
+                let mut pins = serde_json::Map::new();
+                for value in ids {
+                    let Some(key) = value.as_str().filter(|key| !key.is_empty() && key.len() <= 256) else {
+                        reply_err(req, 400, "invalid_pin_ids", crypto_tok);
+                        return;
+                    };
+                    match store.get_session(key) {
+                        Ok(None) => continue,
+                        Ok(Some(_)) => {}
+                        Err(_) => {
+                            reply_err(req, 500, "storage_error", crypto_tok);
+                            return;
+                        }
+                    }
+                    let Ok(meta) = store.get_kv(&session_meta_key(key)) else {
+                        reply_err(req, 500, "storage_error", crypto_tok);
+                        return;
+                    };
+                    let meta = meta.unwrap_or(Value::Null);
+                    pins.insert(key.to_string(), json!({
+                        "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
+                        "configurationRevision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1)
+                    }));
+                }
+                reply_ok(req, &wrap_paired_result(&store, host_id, &body, json!({"pins": pins})), crypto_tok);
+                return;
+            }
             let action_obj = body.get("action").and_then(|v| v.as_object());
             if let Some(act) = action_obj {
                 let act_type = act.str_or(&["type"], "read");
@@ -2492,9 +2529,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                     let next_cfg_rev = current_cfg_rev + 1;
                     meta["configurationRevision"] = json!(next_cfg_rev);
-                    sess.updated_at_ms = now_ms();
-                    let _ = store.set_kv(&meta_key, &meta);
-                    let _ = store.upsert_session(&sess);
+                    if store.set_kv(&meta_key, &meta).is_err() {
+                        reply_err(req, 500, "storage_error", crypto_tok);
+                        return;
+                    }
+                    let pin_only = body.bool_any(&["isPinned"]).is_some()
+                        && model_override.is_none() && reasoning_effort.is_none()
+                        && perm_opt.is_none() && body.get("knowledge").is_none()
+                        && body.get("selectedModelSource").is_none();
+                    if !pin_only {
+                        sess.updated_at_ms = now_ms();
+                        if store.upsert_session(&sess).is_err() {
+                            reply_err(req, 500, "storage_error", crypto_tok);
+                            return;
+                        }
+                    }
                     crate::runtime_state::sync_control_state_after_legacy_write(
                         &store,
                         &pending_interactions.runtime,
@@ -2505,7 +2554,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         None,
                     );
                     let snapshot = conversation_configuration_json(&store, &sess);
-                    let resp_val = if paired {
+                    let resp_val = if paired && body.get("isPinned").is_some() {
+                        wrap_paired_result(&store, host_id, &body, json!({
+                            "conversation_id": id, "configurationRevision": next_cfg_rev,
+                            "isPinned": snapshot["isPinned"]
+                        }))
+                    } else if paired {
                         let perm = snapshot.str_or(&["permissionProfile"], "workspace_auto");
                         let settings_snap = build_agent_settings_snapshot(&store, &suite);
                         wrap_paired_result(
@@ -3152,8 +3206,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/access"),
             );
-            let mut merged = body.clone();
+            // The route owns the conversation even for an enveloped command.
+            let mut merged = body.get("input").unwrap_or(&body).clone();
             if let Some(obj) = merged.as_object_mut() {
+                obj.remove("input");
                 obj.insert("conversation_id".into(), json!(id));
             } else {
                 merged = json!({"conversation_id": id});
@@ -6065,9 +6121,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Get, "/api/toolsets") => {
-            match nola_modules::custom_tools::list_toolsets(&store) {
-                Ok(items) => {
-                    let _ = respond_api_json(req, 200, &json!({"ok": true, "toolsets": items}), crypto_tok);
+            match nola_modules::custom_tools::toolset_directory(&suite) {
+                Ok(directory) => {
+                    let _ = respond_api_json(req, 200, &directory, crypto_tok);
                 }
                 Err(e) => {
                     let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);

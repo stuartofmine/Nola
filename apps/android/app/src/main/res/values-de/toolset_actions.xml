@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolset_ui_edit">Bearbeiten</string>
+    <string name="toolset_ui_duplicate">Duplizieren</string>
+    <string name="toolset_ui_advanced">Erweiterte Einstellungen</string>
+    <string name="toolset_ui_search">Tools suchen</string>
+    <string name="toolset_ui_excluded">Ausgeschlossene Tools</string>
+    <string name="toolset_ui_newexpert">Neuer Experte</string>
+    <string name="toolset_ui_templates">Integrierte Experten</string>
+    <string name="toolset_ui_mine">Meine Experten</string>
+    <string name="toolset_ui_name">Name</string>
+    <string name="toolset_ui_responsibility">Aufgaben</string>
+    <string name="toolset_ui_sets">Toolsets</string>
+    <string name="toolset_ui_inherit">Standardtools verwenden</string>
+    <string name="toolset_ui_unavailable">Toolset nicht verfügbar</string>
+    <string name="toolset_ui_strict">Ausgewählte Sets werden kombiniert. Ausschlüsse und Leseschutz haben Vorrang.</string>
+</resources>

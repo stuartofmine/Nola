@@ -2507,6 +2507,18 @@ fn real_custom_tools_all_4_drivers_toolsets_vault_and_export_import_e2e() {
     assert!(reg.get("write_file").is_none(), "mutating tool must be removed under read_only_only");
     assert!(reg.get("calc_discount").is_some(), "read-only custom tool must stay active");
 
+    assert!(reg.get("read_file").is_some());
+    assert!(reg.get("glob").is_none(), "positive membership must narrow the catalog");
+    let mut mixed = nola_tools::ToolRegistry::with_builtin_tools();
+    apply_active_toolsets(&store, &mut mixed, &[
+        "preset_fullstack_dev".into(), "preset_readonly_code_audit".into(),
+    ]);
+    assert!(mixed.get("read_file").is_some());
+    assert!(mixed.get("write_file").is_none());
+    assert!(mixed.all_specs().iter().all(|s| s.read_only || s.schema.name == "tool_search"));
+    apply_active_toolsets(&store, &mut mixed, &["deleted-set".into()]);
+    assert!(mixed.all_specs().is_empty());
+
     // Export strips secret presence and flags requires_secrets
     let bundle = export_toolset_bundle(&store, &ts.id).expect("export bundle");
     assert!(bundle.requires_secrets.contains(&"internal_ping".to_string()));
@@ -2520,4 +2532,153 @@ fn real_custom_tools_all_4_drivers_toolsets_vault_and_export_import_e2e() {
     assert_eq!(imported_tools.len(), 2);
     assert_eq!(list_custom_tools(&store2).unwrap().len(), 2);
     assert!(list_toolsets(&store2).unwrap().iter().any(|t| t.id == imported_ts.id));
+}
+
+#[test]
+fn real_mobile_directory_paging_and_pin_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("mobile-directory.db");
+    let open = || {
+        let store = nola_store::Store::open(&path).unwrap();
+        let suite = nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_owned(), None);
+        (store, suite)
+    };
+    let (store, suite) = open();
+    for index in 0..1025 {
+        store.upsert_session(&nola_types::Session {
+            id: format!("11111111-2222-3333-4444-{index:012}"),
+            title: format!("会话 {index}"),
+            workspace_root: tmp.path().to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: index,
+            updated_at_ms: index,
+        }).unwrap();
+    }
+    let page = |offset| nola_app::daemon::dispatch_command(&store, &suite, "list_root_conversations",
+        &json!({"query":{"directory_only":true,"limit":1024,"offset":offset}})).unwrap();
+    assert_eq!(page(0)["conversations"].as_array().unwrap().len(), 1024);
+    let last = page(1024);
+    assert_eq!(last["conversations"].as_array().unwrap().len(), 1);
+    let row = &last["conversations"][0];
+    assert_eq!(row["title"], "会话 0");
+    let patch = |pin| nola_app::daemon::dispatch_command(&store, &suite, "patch_conversation_configuration",
+        &json!({"input":{"conversation_id":row["id"],"expected_revision":row["configurationRevision"],
+            "patch_json":json!({"isPinned":pin}).to_string()}})).unwrap();
+    assert_eq!(patch(true)["snapshot"]["isPinned"], true);
+    assert_eq!(patch(false)["status"], "conflict");
+    drop(suite);
+    drop(store);
+    let (store, suite) = open();
+    let result = nola_app::daemon::dispatch_command(&store, &suite, "list_root_conversations",
+        &json!({"query":{"directory_only":true,"limit":1,"offset":1024}})).unwrap();
+    assert_eq!(store.list_root_directory(1).unwrap()[0].id, row["id"]);
+    assert_eq!(result["conversations"][0]["updated_at_ms"], row["updated_at_ms"]);
+    assert_eq!(result["conversations"][0]["id"], row["id"]);
+    assert_eq!(result["conversations"][0]["isPinned"], true);
+
+    let id = &row["id"];
+    let select = |revision, selection| {
+        nola_app::daemon::dispatch_command(&store, &suite, "select_conversation_execution",
+            &json!({"input":{"conversation_id":id,"expected_revision":revision,"selection":selection}})).unwrap()
+    };
+    let binding = json!({"baseURL":"http://127.0.0.1:12345"});
+    let host = select(2, json!({"kind":"host","binding":binding,"parameters":{},"presentation":{}}));
+    assert_eq!(host["snapshot"]["executionHostBinding"], binding);
+    let metadata = || nola_app::daemon::dispatch_command(&store, &suite, "load_conversation_metadata",
+        &json!({"conversation_id":id})).unwrap();
+    let settings = || serde_json::from_str::<serde_json::Value>(metadata()["settings_json"].as_str().unwrap()).unwrap();
+    assert_eq!(settings()["executionHostBinding"], binding);
+    assert_eq!(settings()["isPinned"], true);
+    select(3, json!({"kind":"model","model_id":"configured:test"}));
+    assert!(settings().get("executionHostBinding").is_none());
+    assert_eq!(settings()["modelSelectionID"], "configured:test");
+}
+
+#[test]
+fn real_embedded_approval_scope_and_cancellation() {
+    use nola_app::core_agent_turn::CoreAgentTurnPump;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let store = nola_store::Store::open(&tmp.path().join("approval.db")).unwrap();
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(), root.clone(), Some(tmp.path().to_path_buf()),
+    ));
+    let owner = nola_types::new_id();
+    let other = nola_types::new_id();
+    let launch = |id: &str, profile: &str| {
+        CoreAgentTurnPump::start(store.clone(), suite.clone(), root.clone(), &json!({
+            "conversation_id": id, "route": {"mode": "local_host", "model": "device"},
+            "prompt": "Save the updated document", "mobile_safe_builtins": true,
+            "permission_profile": profile, "resume": false,
+        }))
+    };
+    assert!(launch(&owner, "invalid").is_err());
+    let mut last_request = String::new();
+    for (id, path, decision) in [
+        (&owner, "a.txt", "allow_once"),
+        (&owner, "a.txt", "deny"),
+        (&owner, "a.txt", "allow_conversation"),
+        (&owner, "a.txt", "reuse"),
+        (&owner, "b.txt", "cancel"),
+        (&other, "a.txt", "deny"),
+        (&owner, ".env", "deny"),
+    ] {
+        std::fs::write(root.join(path), "old").unwrap();
+        let pump = launch(id, "cautious").unwrap();
+        let mut sent = false;
+        let mut requested = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "stalled turn {decision}");
+            let event = pump.poll(100);
+            let request = &event["request_id"];
+            match event["kind"].as_str().unwrap() {
+                "local_model_request" => {
+                    let response = if sent {
+                        json!({"request_id": request, "kind":"completed", "content":"Finished"})
+                    } else {
+                        sent = true;
+                        json!({"request_id": request, "kind":"completed", "tool_calls":[{
+                            "id": nola_types::new_id(), "name":"write_file",
+                            "arguments":{"path":path, "content":"new","expected_sha256":nola_types::sha256_hex(b"old")}
+                        }]})
+                    };
+                    assert_eq!(pump.respond(&response)["ok"], true);
+                }
+                "approval_request" => {
+                    assert!(!requested && decision != "reuse", "{event}");
+                    requested = true;
+                    assert_eq!(event["conversation_id"], *id);
+                    assert_eq!(event["allow_session_grant"], path != ".env");
+                    if path == ".env" {
+                        assert_eq!(event["risk_level"], "high");
+                        assert_eq!(pump.respond(&json!({"request_id":request, "decision":"allow_conversation"}))["ok"], false);
+                    }
+                    assert_ne!(request, &last_request);
+                    assert_eq!(pump.respond(&json!({"request_id": last_request, "approved":true}))["ok"], false);
+                    last_request = request.as_str().unwrap().to_owned();
+                    assert_eq!(pump.respond(&json!({"request_id":request, "conversation_id":"wrong", "approved":true}))["ok"], false);
+                    assert_eq!(pump.respond(&json!({"request_id":request, "approved":true, "decision":"deny"}))["ok"], false);
+                    if decision == "cancel" {
+                        pump.cancel();
+                    } else {
+                        assert_eq!(pump.respond(&json!({"request_id":request, "decision":decision}))["ok"], true);
+                    }
+                    assert_eq!(pump.respond(&json!({"request_id":request, "approved":true}))["ok"], false);
+                }
+                "turn_completed" => break,
+                "turn_failed" if decision == "cancel" && event["cancelled"] == true => break,
+                "turn_failed" | "eof" => panic!("unexpected {event}"),
+                _ => {}
+            }
+        }
+        assert_eq!(requested, decision != "reuse", "{decision}");
+        let expected = if matches!(decision, "cancel" | "deny") { "old" } else { "new" };
+        assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), expected, "{decision}");
+        assert!(nola_app::shared_conversation_runtime().interactions().pending_for_conversation(id).is_empty());
+    }
+    nola_app::shared_conversation_runtime().interactions().cancel_conversation(&owner, true);
 }

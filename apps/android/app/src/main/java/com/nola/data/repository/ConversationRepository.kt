@@ -504,6 +504,7 @@ private fun CanonicalConversation.toDomain(model: ModelInfo?): Conversation {
     return Conversation(
         id = id,
         title = title.ifEmpty { null },
+        isPinned = isPinned,
         createdAt = createdAtMs,
         lastActiveAt = updatedAtMs,
         language = settings.language,

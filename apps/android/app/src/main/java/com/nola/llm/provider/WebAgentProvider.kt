@@ -129,6 +129,8 @@ class WebAgentProvider @Inject constructor(
             configuration.clientId, conversationId, displayedParentMessageId)
     }
 
+    internal fun conversationPins(configuration: Config) = HostConversationPins(webHostApi, configuration)
+
     suspend fun permissionConfiguration(owner: com.nola.data.remote.api.RemoteRunKey, configuration: Config,
         expectedRevision: Long? = null, profile: AndroidAgentPermissionMode? = null, minimumPolicyRevision: Long? = null): JsonObject {
         require(configuration.expectedHostId.isNotBlank() && configuration.clientId.isNotBlank() &&
@@ -1032,5 +1034,53 @@ data class WebAgentSummaryText(
                 )
             }
         }
+    }
+}
+
+internal class HostConversationPins(
+    private val api: WebHostApiService,
+    private val config: WebAgentProvider.Config,
+) {
+    data class Pin(val pinned: Boolean, val revision: Long)
+
+    private suspend fun request(id: String, fields: JsonObject): JsonObject {
+        require(config.expectedHostId.isNotBlank() && id.matches(Regex("[a-zA-Z0-9_-]+")))
+        val response = api.permissionConfiguration(config.hostBaseUrl, config.token, buildJsonObject {
+            put("expected_host_id", config.expectedHostId)
+            put("conversation_id", id)
+            put("client_id", config.clientId)
+            fields.forEach { (key, value) -> put(key, value) }
+        }, config.pinnedCertificateSha256)
+        require(response["source_host_id"]?.jsonPrimitive?.content == config.expectedHostId)
+        return response.getValue("result").jsonObject
+    }
+
+    suspend fun read(ids: List<String>): Map<String, Pin> {
+        val result = mutableMapOf<String, Pin>()
+        for (page in ids.chunked(256)) {
+            val response = request(page.first(), buildJsonObject {
+                put("operation", "read")
+                put("pin_ids", JsonArray(page.map(::JsonPrimitive)))
+            })
+            for ((id, value) in response.getValue("pins").jsonObject) {
+                require(id in page)
+                val fields = value.jsonObject
+                val revision = fields.getValue("configurationRevision").jsonPrimitive.content.toLong()
+                require(revision > 0)
+                result[id] = Pin(fields.getValue("isPinned").jsonPrimitive.boolean, revision)
+            }
+        }
+        return result
+    }
+
+    suspend fun set(id: String, expectedRevision: Long, pinned: Boolean) {
+        val result = request(id, buildJsonObject {
+            put("operation", "patch")
+            put("expected_revision", expectedRevision)
+            put("isPinned", pinned)
+        })
+        require(result.getValue("conversation_id").jsonPrimitive.content == id &&
+            result.getValue("isPinned").jsonPrimitive.boolean == pinned &&
+            result.getValue("configurationRevision").jsonPrimitive.content.toLong() == expectedRevision + 1)
     }
 }

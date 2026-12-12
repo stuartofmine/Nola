@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
     import { errorMessage, isAbortError } from '../lib/api';
@@ -108,7 +109,7 @@
     let recallSectionOpen = $state(false);
     let dataSourcesSectionOpen = $state(true);
     let knowledgeSectionOpen = $state(false);
-    let accessSectionOpen = $state(false);
+    let accessSectionOpen = $state(true);
     $effect(() => {
         if (!initialTab) return;
         activeTab = normalizeInspectorTab(initialTab);
@@ -1752,6 +1753,134 @@
                 </div>
             </details>
         {:else if activeTab === 'context'}
+            <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'conversationAccess.title')}</span>
+                    <span class="status-pill" hidden={!conversationAccess} class:access-pill-overridden={accessOverridden}>
+                        {t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}
+                    </span>
+                </summary>
+                <div class="inspector-collapsible-body">
+                    <section class="inspector-section session-access-card" aria-busy={accessLoading || accessSaving}>
+                        <div class="section-row">
+                            <p class="inspector-muted">{t($locale, 'conversationAccess.hint')}</p>
+                            {#if accessOverridden}
+                                <button
+                                    type="button"
+                                    class="compact-btn"
+                                    disabled={accessSaving || accessLoading}
+                                    onclick={handleResetConversationAccess}
+                                >
+                                    {t($locale, 'conversationAccess.reset')}
+                                </button>
+                            {/if}
+                        </div>
+                        {#if conversationAccess}
+                            <div class="access-options" role="group" aria-label={t($locale, 'conversationAccess.title')}>
+                                {#each CONVERSATION_CAPABILITY_GROUPS as group (group)}
+                                    {@const allowed = isCapabilityAllowed(conversationAccess, group)}
+                                    {@const groupLabel = t($locale, `conversationAccess.group.${group}`)}
+                                    {@const inherited = conversationAccess.inherited_blocked?.includes(group)}
+                                    <label class="access-option">
+                                        <span>{groupLabel}{#if inherited} <small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
+                                        <input
+                                            type="checkbox"
+                                            role="switch"
+                                            checked={allowed}
+                                            disabled={accessLoading || inherited}
+                                            aria-disabled={accessSaving || inherited}
+                                            onchange={event => {
+                                                event.currentTarget.checked = allowed;
+                                                void handleToggleCapabilityAccess(group);
+                                            }}
+                                        />
+                                    </label>
+                                {/each}
+                            </div>
+                        {/if}
+                        {#if accessError}
+                            <p class="inspector-error" role="alert">{accessError}</p>
+                        {/if}
+                    </section>
+                </div>
+            </details>
+
+            <!-- Data Sources Toggles -->
+            <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
+                <summary class="inspector-collapsible-summary">
+                    <span>{t($locale, 'chatDataSources.title')}</span>
+                    {#if dataSources.length}
+                        <span class="status-pill">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
+                    {/if}
+                </summary>
+                <div class="inspector-collapsible-body">
+                    <section class="inspector-section source-settings">
+                        <div class="section-row">
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
+                            {#if onopenPage}
+                                <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
+                                    {t($locale, 'chatDataSources.manage')}
+                                </button>
+                            {/if}
+                        </div>
+                        {#if dataSourcesNotice}
+                            <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
+                        {/if}
+                        {#if dataSourcesLoading}
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
+                        {:else if dataSources.length === 0}
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
+                        {:else}
+                            <ul class="source-list">
+                                {#each dataSources as src (src.id)}
+                                    {@const isBlocked = src.blocked}
+                                    <li class="source-item" class:blocked={isBlocked}>
+                                        <label class="source-toggle">
+                                            <strong>{src.name}</strong>
+                                            {#if isBlocked}
+                                                <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
+                                            {/if}
+                                            <input
+                                                type="checkbox"
+                                                role="switch"
+                                                checked={!isBlocked && src.enabled}
+                                                disabled={dataSourcesSaving || isBlocked}
+                                                onchange={() => void toggleDataSource(src.id)}
+                                            />
+                                        </label>
+                                        <div class="source-row">
+                                            {#if src.location}
+                                                <details class="source-location inspector-muted">
+                                                    <summary>{sourceKindLabel(src.kind, $locale)}</summary>
+                                                    <bdi>{src.location}</bdi>
+                                                </details>
+                                            {:else}
+                                                <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
+                                            {/if}
+                                            {#if !isBlocked}
+                                                <button
+                                                    type="button"
+                                                    class="index-btn"
+                                                    disabled={Boolean(indexingSourceIds[src.id])}
+                                                    onclick={() => void handleIndexDataSource(src)}
+                                                >
+                                                    {indexingSourceIds[src.id]
+                                                        ? t($locale, 'chatInspector.indexing')
+                                                        : t($locale, 'chatInspector.indexNow')}
+                                                </button>
+                                            {/if}
+                                        </div>
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
+                        {#if dataSourcesError}
+                            <p class="inspector-error" role="alert">{dataSourcesError}</p>
+                        {/if}
+                    </section>
+                </div>
+            </details>
+
             <InspectorBrowserPdfPanel section="browser" {conversationId} {messages} {refreshToken} />
 
             <section class="inspector-section context-overview-section">
@@ -1869,129 +1998,6 @@
                     <p class="inspector-error" role="alert">{compactError}</p>
                 {/if}
             </section>
-
-            <!-- Session Access Overrides (per-conversation capability pills) -->
-            <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'conversationAccess.title')}</span>
-                    <span class="status-pill" class:access-pill-overridden={accessOverridden}>
-                        {t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}
-                    </span>
-                </summary>
-                <div class="inspector-collapsible-body">
-                    <section class="inspector-section session-access-card" aria-busy={accessLoading || accessSaving}>
-                        <div class="section-row">
-                            <p class="inspector-muted">{t($locale, 'conversationAccess.hint')}</p>
-                            {#if accessOverridden}
-                                <button
-                                    type="button"
-                                    class="compact-btn access-reset-btn"
-                                    disabled={accessSaving || accessLoading}
-                                    onclick={handleResetConversationAccess}
-                                >
-                                    {t($locale, 'conversationAccess.reset')}
-                                </button>
-                            {/if}
-                        </div>
-                        <div class="session-access-pills" role="group" aria-label={t($locale, 'conversationAccess.title')}>
-                            {#each CONVERSATION_CAPABILITY_GROUPS as group (group)}
-                                {@const allowed = isCapabilityAllowed(conversationAccess, group)}
-                                {@const groupLabel = t($locale, `conversationAccess.group.${group}`)}
-                                {@const statusLabel = t($locale, allowed ? 'conversationAccess.statusAllowed' : 'conversationAccess.statusBlocked')}
-                                <button
-                                    type="button"
-                                    class="access-cap-pill"
-                                    class:blocked={!allowed}
-                                    aria-pressed={allowed}
-                                    aria-label={t($locale, 'conversationAccess.pillAria', { capability: groupLabel, status: statusLabel })}
-                                    disabled={accessSaving || accessLoading}
-                                    onclick={() => handleToggleCapabilityAccess(group)}
-                                >
-                                    <span class="access-cap-dot" aria-hidden="true"></span>
-                                    <span>{groupLabel}</span>
-                                </button>
-                            {/each}
-                        </div>
-                        {#if accessError}
-                            <p class="inspector-error" role="alert">{accessError}</p>
-                        {/if}
-                    </section>
-                </div>
-            </details>
-
-            <!-- Data Sources Toggles -->
-            <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatDataSources.title')}</span>
-                    {#if dataSources.length}
-                        <span class="status-pill">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
-                    {/if}
-                </summary>
-                <div class="inspector-collapsible-body">
-                    <section class="inspector-section">
-                        <div class="section-row">
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
-                            {#if onopenPage}
-                                <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
-                                    {t($locale, 'chatDataSources.manage')}
-                                </button>
-                            {/if}
-                        </div>
-                        {#if dataSourcesNotice}
-                            <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
-                        {/if}
-                        {#if dataSourcesLoading}
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
-                        {:else if dataSources.length === 0}
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
-                        {:else}
-                            <ul class="source-list">
-                                {#each dataSources as src (src.id)}
-                                    {@const isBlocked = src.blocked}
-                                    <li class="source-item" class:blocked={isBlocked}>
-                                        <div class="source-row">
-                                            <label class="source-toggle">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={!isBlocked && src.enabled}
-                                                    disabled={dataSourcesSaving || isBlocked}
-                                                    onchange={() => void toggleDataSource(src.id)}
-                                                />
-                                                <div class="source-meta">
-                                                    <div class="source-meta-head">
-                                                        <strong>{src.name}</strong>
-                                                        {#if isBlocked}
-                                                            <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
-                                                        {/if}
-                                                    </div>
-                                                    <small class="inspector-muted">
-                                                        {src.kind}{src.location ? ` · ${src.location}` : ''}
-                                                    </small>
-                                                </div>
-                                            </label>
-                                            {#if !isBlocked}
-                                                <button
-                                                    type="button"
-                                                    class="index-btn"
-                                                    disabled={Boolean(indexingSourceIds[src.id])}
-                                                    onclick={() => void handleIndexDataSource(src)}
-                                                >
-                                                    {indexingSourceIds[src.id]
-                                                        ? t($locale, 'chatInspector.indexing')
-                                                        : t($locale, 'chatInspector.indexNow')}
-                                                </button>
-                                            {/if}
-                                        </div>
-                                    </li>
-                                {/each}
-                            </ul>
-                        {/if}
-                        {#if dataSourcesError}
-                            <p class="inspector-error" role="alert">{dataSourcesError}</p>
-                        {/if}
-                    </section>
-                </div>
-            </details>
 
             <!-- Session Recall & Document Search -->
             <details class="inspector-collapsible" bind:open={recallSectionOpen} data-testid="inspector-recall-section">
@@ -2795,60 +2801,35 @@
         font-variant-numeric: tabular-nums;
     }
     .source-item {
-        padding: 12px 14px;
-        border-radius: 16px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
+        min-width: 0;
+        border-top: 1px solid var(--hairline);
+        overflow-wrap: anywhere;
     }
-    .source-row {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .index-btn {
-        flex: none;
-        min-height: 28px;
-        padding: 2px 10px;
-        font-size: 11px;
-        border-radius: 999px;
-        white-space: nowrap;
-    }
-    .source-item.blocked {
-        opacity: 0.65;
-        background: var(--panel);
-    }
+    .source-row,
     .source-toggle {
         display: flex;
-        align-items: flex-start;
-        gap: 8px;
-        min-height: 0;
-        padding: 0;
-        border-radius: 0;
-        cursor: pointer;
-        flex: 1;
-        min-width: 0;
-    }
-    .source-toggle input[type='checkbox'] {
-        margin-top: 2px;
-    }
-    .source-item.blocked .source-toggle {
-        cursor: not-allowed;
-    }
-    .source-meta {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-        flex: 1;
-        overflow-wrap: anywhere;
-        font-size: 12px;
-    }
-    .source-meta-head {
-        display: flex;
         align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: space-between;
+    }
+    .source-toggle {
+        min-height: 44px;
+        padding: 0;
+        font-size: 13px;
+    }
+    .source-toggle strong { flex: 1; }
+    .source-row { flex-wrap: wrap; }
+    .source-location { flex: 1 1 110px; min-width: 0; }
+    .source-location[open] { flex-basis: 100%; }
+    .source-location summary {
+        min-height: 34px;
+        padding-block: 8px;
+        cursor: pointer;
+    }
+    .index-btn {
+        min-height: 34px;
+        padding: 2px 10px;
+        font-size: 12px;
     }
     .source-blocked-badge {
         display: inline-flex;
@@ -3164,50 +3145,45 @@
         gap: 10px;
     }
     .access-pill-overridden {
-        background: rgba(245, 158, 11, 0.16);
-        color: #b45309;
+        background: color-mix(in srgb, var(--warning) 12%, transparent);
+        color: var(--warning);
     }
-    :global([data-theme='dark']) .access-pill-overridden {
-        color: #fcd34d;
-    }
-    .access-reset-btn {
-        flex-shrink: 0;
-        white-space: nowrap;
-    }
-    .session-access-pills {
-        display: flex;
+    .session-access-card .section-row,
+    .source-settings .section-row {
         flex-wrap: wrap;
-        gap: 6px;
     }
-    .access-cap-pill {
-        display: inline-flex;
+    .session-access-card .inspector-muted,
+    .source-settings .section-row > .inspector-muted { flex: 1 1 150px; }
+    .access-options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+        column-gap: 18px;
+    }
+    .access-option {
+        display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 5px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
-        color: var(--content);
-        font-size: 12px;
-        font-weight: 500;
-        min-height: 28px;
-        box-shadow: none;
-        transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+        justify-content: space-between;
+        min-height: 44px;
+        padding: 4px 0;
+        font-size: 13px;
+        overflow-wrap: anywhere;
     }
-    .access-cap-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #22c55e;
-        flex-shrink: 0;
+    .inspector-collapsible-summary:focus-visible {
+        outline: 2px solid var(--info);
+        outline-offset: -2px;
     }
-    .access-cap-pill.blocked {
-        border-color: rgba(239, 68, 68, 0.35);
-        background: rgba(239, 68, 68, 0.08);
-        color: var(--muted);
-        text-decoration: line-through;
+    .inspector-collapsible-summary > span:first-child {
+        flex: 1;
+        overflow-wrap: anywhere;
     }
-    .access-cap-pill.blocked .access-cap-dot {
-        background: #ef4444;
+    .inspector-collapsible-summary::after {
+        content: '';
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-right: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: rotate(-45deg);
     }
+    .inspector-collapsible[open] > summary::after { transform: rotate(45deg); }
 </style>

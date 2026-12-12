@@ -42,6 +42,7 @@ nonisolated public struct IOSAgentPermissionRequest: Sendable, Equatable {
     public let manifestValidUntilMs: Int64
     public let rationale: String
     public let originKind: String?
+    let targetPreview: String?
     public let scope: String?
     public let permissionInstructions: [AgentPermissionInstruction]
 
@@ -85,13 +86,15 @@ nonisolated public struct IOSAgentPermissionRequest: Sendable, Equatable {
         self.manifestValidUntilMs = plan.output.manifestValidUntilMs
         self.rationale = rationale
         self.originKind = nil
+        self.targetPreview = nil
         self.scope = scope
         self.permissionInstructions = permissionInstructions
     }
     /// Constructed only after Core verifies the exact started permission effect.
     init(coreRequestID: String, callID: String, capabilityID: String, allowConversation: Bool,
-         rationale: String, scope: String?, originKind: String? = nil, instructions: [AgentPermissionInstruction], childOwner: IOSChildPermissionOwner?) {
+         rationale: String, scope: String?, originKind: String? = nil, targetPreview: String? = nil, instructions: [AgentPermissionInstruction], childOwner: IOSChildPermissionOwner?) {
         self.childOwner = childOwner
+        self.targetPreview = targetPreview
         requestId = coreRequestID; callId = callID; toolId = capabilityID
         self.allowConversation = allowConversation
         route = "core"; capability = .none; permission = "agent_approval"; authorization = "ask"

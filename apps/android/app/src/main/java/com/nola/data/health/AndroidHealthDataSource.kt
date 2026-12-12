@@ -5,10 +5,11 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.SleepSessionRecord
-import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.*
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import kotlinx.serialization.json.*
+import java.time.Period
+import kotlin.math.round
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -62,12 +63,17 @@ class AndroidHealthDataSource @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     companion object {
-        val readPermissions: Set<String> = setOf(
-            HealthPermission.getReadPermission(StepsRecord::class),
-            HealthPermission.getReadPermission(HeartRateRecord::class),
-            HealthPermission.getReadPermission(SleepSessionRecord::class),
-            HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+        private val records = mapOf(
+            "steps" to StepsRecord::class, "distance" to DistanceRecord::class,
+            "exercise" to ExerciseSessionRecord::class, "workout" to ExerciseSessionRecord::class,
+            "active_energy" to ActiveCaloriesBurnedRecord::class, "sleep" to SleepSessionRecord::class,
+            "heart_rate" to HeartRateRecord::class, "resting_heart_rate" to RestingHeartRateRecord::class,
+            "weight" to WeightRecord::class, "body_fat" to BodyFatRecord::class,
+            "blood_oxygen" to OxygenSaturationRecord::class, "hrv" to HeartRateVariabilityRmssdRecord::class,
+            "systolic_pressure" to BloodPressureRecord::class, "diastolic_pressure" to BloodPressureRecord::class,
         )
+        internal val metrics = records.keys
+        val readPermissions = records.values.mapTo(mutableSetOf()) { HealthPermission.getReadPermission(it) }
 
         fun permissionContract() =
             PermissionController.createRequestPermissionResultContract()
@@ -93,10 +99,111 @@ class AndroidHealthDataSource @Inject constructor(
         emptySet()
     }
 
+    suspend fun hasAllReadPermissions(): Boolean = availability() == AndroidHealthAvailability.Available &&
+        safeGrantedPermissions().containsAll(readPermissions)
+
     suspend fun hasReadPermission(): Boolean {
         if (availability() != AndroidHealthAvailability.Available) return false
         val granted = safeGrantedPermissions()
         return readPermissions.any(granted::contains)
+    }
+
+    /** Group totals by local calendar day. Only request record types selected by the model. */
+    internal suspend fun query(metrics: Set<String>, start: LocalDate, end: LocalDate): JsonObject {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        require(metrics.isNotEmpty() && records.keys.containsAll(metrics))
+        require(ChronoUnit.DAYS.between(start, end) in 0L..30L && end <= today)
+        val granted = safeGrantedPermissions()
+        val rows = (0L..ChronoUnit.DAYS.between(start, end)).associate { offset ->
+            val date = start.plusDays(offset)
+            date to mutableMapOf<String, JsonElement>("date" to JsonPrimitive(date.toString()))
+        }
+        val units = mutableMapOf<String, JsonElement>()
+        val failed = mutableSetOf<String>()
+        val totals = mapOf(
+            "steps" to StepsRecord.COUNT_TOTAL,
+            "distance" to DistanceRecord.DISTANCE_TOTAL,
+            "active_energy" to ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL,
+            "exercise" to ExerciseSessionRecord.EXERCISE_DURATION_TOTAL,
+            "sleep" to SleepSessionRecord.SLEEP_DURATION_TOTAL,
+        )
+        val localRange = TimeRangeFilter.between(start.atStartOfDay(), end.plusDays(1).atStartOfDay())
+        val range = TimeRangeFilter.between(start.atStartOfDay(zone).toInstant(),
+            minOf(Instant.now(), end.plusDays(1).atStartOfDay(zone).toInstant()))
+        for ((type, names) in metrics.groupBy { records.getValue(it) }) {
+            if (HealthPermission.getReadPermission(type) !in granted) {
+                failed.addAll(names)
+                continue
+            }
+            for (name in names) {
+                fun value(day: LocalDate, number: Number?, unit: String, at: Instant? = null) {
+                    val row = rows[day] ?: return
+                    val n = number?.toDouble()?.takeIf { it.isFinite() } ?: return
+                    row[name] = JsonPrimitive(round(n * 100) / 100)
+                    units[name] = JsonPrimitive(unit)
+                    if (at != null) row[name + "_at"] = JsonPrimitive(at.toString())
+                }
+                try {
+                    val aggregate = totals[name]
+                    if (aggregate != null) {
+                        val buckets = client.aggregateGroupByPeriod(
+                            AggregateGroupByPeriodRequest(setOf(aggregate), localRange, Period.ofDays(1))
+                        )
+                        for (bucket in buckets) {
+                            val day = bucket.startTime.toLocalDate()
+                            val result = bucket.result
+                            when (name) {
+                                "steps" -> value(day, result[StepsRecord.COUNT_TOTAL], "steps")
+                                "distance" -> value(day, result[DistanceRecord.DISTANCE_TOTAL]?.inKilometers, "km")
+                                "active_energy" -> value(day, result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories, "kcal")
+                                "exercise" -> value(day, result[ExerciseSessionRecord.EXERCISE_DURATION_TOTAL]?.seconds?.div(60.0), "min")
+                                "sleep" -> value(day, result[SleepSessionRecord.SLEEP_DURATION_TOTAL]?.seconds?.div(3600.0), "h")
+                            }
+                        }
+                        continue
+                    }
+                    var token: String? = null
+                    val latest = mutableMapOf<LocalDate, Instant>()
+                    fun sample(time: Instant, n: Number, unit: String, activity: String? = null) {
+                        val day = time.atZone(zone).toLocalDate()
+                        if (day !in rows || latest[day]?.let { time <= it } == true) return
+                        latest[day] = time
+                        value(day, n, unit, time)
+                        if (activity != null) rows.getValue(day)["workout_type"] = JsonPrimitive(activity)
+                    }
+                    do {
+                        val page = client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = false, pageToken = token))
+                        for (record in page.records) when (record) {
+                            is HeartRateRecord -> record.samples.forEach { sample(it.time, it.beatsPerMinute, "bpm") }
+                            is RestingHeartRateRecord -> sample(record.time, record.beatsPerMinute, "bpm")
+                            is WeightRecord -> sample(record.time, record.weight.inKilograms, "kg")
+                            is BodyFatRecord -> sample(record.time, record.percentage.value, "%")
+                            is OxygenSaturationRecord -> sample(record.time, record.percentage.value, "%")
+                            is HeartRateVariabilityRmssdRecord -> sample(record.time, record.heartRateVariabilityMillis, "ms (RMSSD)")
+                            is BloodPressureRecord -> sample(record.time,
+                                (if (name == "systolic_pressure") record.systolic else record.diastolic).inMillimetersOfMercury, "mmHg")
+                            is ExerciseSessionRecord -> sample(record.startTime,
+                                Duration.between(record.startTime, record.endTime).seconds / 60.0, "min", exerciseTypeName(record.exerciseType))
+                            else -> Unit
+                        }
+                        token = page.pageToken
+                    } while (token != null && latest.size < rows.size)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { failed.add(name) }
+            }
+        }
+        val remaining = safeGrantedPermissions()
+        check(metrics.all { name ->
+            val permission = HealthPermission.getReadPermission(records.getValue(name))
+            permission !in granted || permission in remaining
+        })
+        return buildJsonObject {
+            put("days", JsonArray(rows.values.map { JsonObject(it) }))
+            put("units", JsonObject(units))
+            put("failed_metrics", JsonArray(failed.map { JsonPrimitive(it) }))
+            put("status", if (units.isEmpty()) "no_readable_data" else "ok")
+        }
     }
 
     suspend fun readSummary(days: Int = 7): AndroidHealthSummary {

@@ -3453,7 +3453,8 @@ final class MacWorkspaceModel {
                 : hasExtractingAttachments
                     ? String(localized: "Waiting for attachments to finish processing…", table: "Chat")
                 : nil,
-            attachmentImportNotice: selectedAttachmentImportNotice
+            attachmentImportNotice: selectedAttachmentImportNotice,
+            localToolsetsEnabled: executionHost == .local
         )
     }
 
@@ -10707,5 +10708,41 @@ final class MacWorkspaceModel {
         archiveScheduler.invalidate(conversationID: conversationID)
         scheduledConfigurationOwners.remove(conversationID)
         resumeConfigurationWaitersIfSettled(conversationID)
+    }
+}
+
+nonisolated struct MacConversationPermissions: Decodable, Sendable {
+    enum Action: Sendable {
+        case read
+        case toggle(String, Bool)
+        case reset
+    }
+
+    let conversation_id: String
+    let blocked: Set<String>
+    let inherited_blocked: Set<String>
+    let is_overridden: Bool
+
+    static func execute(_ port: MacApplicationPort, owner: String, action: Action) throws -> Self {
+        var command: [String: Any] = ["conversation_id": owner, "type": "set_conversation_access"]
+        switch action {
+        case .read: command["type"] = "get_conversation_access"
+        case .toggle(let group, let allowed):
+            command["group"] = group
+            command["allowed"] = allowed
+        case .reset: command["reset"] = true
+        }
+        let data = try port.executeRawCommand(JSONSerialization.data(withJSONObject: command))
+        let result = try JSONDecoder().decode(Self.self, from: data)
+        guard result.conversation_id == owner else { throw CocoaError(.coderReadCorrupt) }
+        return result
+    }
+}
+
+extension MacWorkspaceModel {
+    func conversationPermissions(_ owner: String, _ action: MacConversationPermissions.Action) async throws -> MacConversationPermissions {
+        try await Task.detached(priority: .userInitiated) { [modelApplication] in
+            try MacConversationPermissions.execute(modelApplication, owner: owner, action: action)
+        }.value
     }
 }

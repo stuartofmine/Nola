@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolset_ui_edit">编辑</string>
+    <string name="toolset_ui_duplicate">创建副本</string>
+    <string name="toolset_ui_advanced">高级设置</string>
+    <string name="toolset_ui_search">搜索工具</string>
+    <string name="toolset_ui_excluded">排除工具</string>
+    <string name="toolset_ui_newexpert">创建专家</string>
+    <string name="toolset_ui_templates">内置专家</string>
+    <string name="toolset_ui_mine">我的专家</string>
+    <string name="toolset_ui_name">名称</string>
+    <string name="toolset_ui_responsibility">职责</string>
+    <string name="toolset_ui_sets">工具集</string>
+    <string name="toolset_ui_inherit">使用默认工具</string>
+    <string name="toolset_ui_unavailable">工具集不可用</string>
+    <string name="toolset_ui_strict">已选工具集合并使用。排除项和只读限制优先。</string>
+</resources>

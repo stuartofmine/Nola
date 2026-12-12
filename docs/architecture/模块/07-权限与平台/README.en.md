@@ -10,6 +10,8 @@ Approval binds the concrete call, resource, scope and policy in force. Resolve a
 
 “Allow once” expires after the current tool call. “Allow for conversation” applies to the same tool and target within that conversation. Earlier v2 session records can lack the chosen scope. On upgrade, Nola asks again when it encounters such a record. The original records are preserved and the SQLite format stays at version 2.
 
+When iOS or Android connects directly to a model, Core assigns each approval a unique request ID and sends its conversation, run ID, available scope, redacted target and expiry time. The client offers conversation access only when Core permits it. These grants stay in memory and expire when the process ends. Each approval waits up to five minutes. Cancelled, expired and repeated responses cannot authorize another operation. The operating system handles device permissions separately.
+
 ## Failure and verification
 
 Test a denied permission, a revoked grant, an obsolete approval and a tool unavailable on the executing Host. Show the user which resource was affected and where they can act. A UI control cannot grant a system privilege.
