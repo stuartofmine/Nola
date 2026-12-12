@@ -325,6 +325,7 @@
             isLive={isStreamingMessage}
             hasContent={Boolean(msg.content?.trim())}
             stage={isStreamingMessage ? (liveTurn?.stage ?? msg.stage ?? null) : (msg.stage ?? null)}
+            stageDetail={isStreamingMessage ? (liveTurn?.stage_detail ?? null) : null}
             stepCount={isStreamingMessage ? (liveTurn?.step_count ?? msg.stepCount ?? null) : (msg.stepCount ?? null)}
             startedAtMs={isStreamingMessage ? (liveTurn?.started_at_ms ?? msg.startedAtMs ?? msg.createdAtMs ?? null) : (msg.startedAtMs ?? msg.createdAtMs ?? null)}
             updatedAtMs={isStreamingMessage ? (liveTurn?.updated_at_ms ?? null) : (msg.finishedAtMs ?? null)}

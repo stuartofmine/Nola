@@ -181,7 +181,7 @@ data class ChatUiState(
     val customDataSources: List<CustomDataSourceConfig> = emptyList(),
     val selectedDataSourceIds: List<String> = emptyList(),
     val selectableSourceIds: Set<String> = emptySet(),
-    val autoCompactTriggerPercent: Int = 80,
+    val autoCompactTriggerPercent: Int = 85,
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,

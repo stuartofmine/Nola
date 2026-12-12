@@ -784,6 +784,12 @@ pub(super) fn execute_agent_turn(
         let mut r = ToolRegistry::with_builtin_tools();
         suite.register_tools(&mut r);
         crate::orchestrator::tools::register_orchestration_tools(&mut r, store.clone());
+        let active_toolsets = crate::runtime_state::load_conversation_control_state(
+            store,
+            &effective_session_id,
+        )
+        .active_toolset_ids;
+        nola_modules::custom_tools::apply_active_toolsets(store, &mut r, &active_toolsets);
         r
     };
 
@@ -991,6 +997,11 @@ pub(super) fn execute_agent_turn(
                         let answer = parse_user_input_answer(&msg, req_id.as_deref()).flatten();
                         resolve_host_question(&hub_reader, &sid_reader, req_id.as_deref(), answer);
                     }
+                    "device_tool_result" => {
+                        if let Some(id) = req_id.as_deref() {
+                            let _ = hub_reader.resolve_device_tool(Some(&sid_reader), id, msg.clone());
+                        }
+                    }
                     "cancel" => {
                         cancel_reader.store(true, Ordering::SeqCst);
                         let _ = rt_reader.request_cancel(&sid_reader);
@@ -1058,6 +1069,20 @@ pub(super) fn execute_agent_turn(
         });
 
         let hub_ap = Arc::clone(&host_interactions);
+        #[cfg(target_os = "macos")]
+        if !opts.no_tools {
+            if let Some(base_computer) = registry.get("computer") {
+                let computer_spec = base_computer.spec();
+                registry.register(Arc::new(MacHostComputerProxyTool {
+                    spec: computer_spec,
+                    hub: Arc::clone(&host_interactions),
+                    session_id: effective_session_id.clone(),
+                    stdout_lock: Arc::clone(&stdout_lock),
+                    stdin_closed: Arc::clone(&stdin_closed),
+                    cancel: Arc::clone(&cancel),
+                }));
+            }
+        }
         let store_ap = store.clone();
         let closed_ap = Arc::clone(&stdin_closed);
         let cancel_ap = Arc::clone(&cancel);
@@ -2768,4 +2793,138 @@ pub(crate) fn build_committed_context_usage_event(
         );
     }
     event
+}
+
+#[cfg(target_os = "macos")]
+struct MacHostComputerProxyTool {
+    spec: nola_types::ToolSpec,
+    hub: Arc<nola_engine::InteractionHub>,
+    session_id: String,
+    stdout_lock: Arc<Mutex<()>>,
+    stdin_closed: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "macos")]
+impl nola_tools::ToolHandler for MacHostComputerProxyTool {
+    fn spec(&self) -> nola_types::ToolSpec {
+        self.spec.clone()
+    }
+
+    fn execute(&self, ctx: &nola_tools::ToolContext, args: Value) -> nola_types::ToolExecutionResult {
+        let ctx_cancelled = || {
+            ctx.cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::SeqCst))
+        };
+        if self.stdin_closed.load(Ordering::SeqCst)
+            || self.cancel.load(Ordering::SeqCst)
+            || ctx_cancelled()
+        {
+            return nola_types::ToolExecutionResult::err_structured(
+                "cancelled",
+                "computer action cancelled",
+                None,
+            );
+        }
+        let req_id = format!("mac_comp_{}", nola_types::new_id());
+        let user_supplied_path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        let max_width = args
+            .get("max_width")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32)
+            .unwrap_or(1280);
+        let rx = self.hub.register_device_tool(
+            req_id.clone(),
+            self.session_id.clone(),
+            "computer".into(),
+            "computer_use".into(),
+            args.clone(),
+            Some("nola-mac-app".into()),
+            Some(nola_types::now_ms() + 60_000),
+        );
+        {
+            let _g = self.stdout_lock.lock().unwrap();
+            emit_compact_json_line(&json!({
+                "type": "device_tool_request",
+                "request_id": req_id,
+                "session_id": self.session_id,
+                "tool_name": "computer",
+                "arguments": args,
+            }));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let reply = loop {
+            if self.stdin_closed.load(Ordering::SeqCst)
+                || self.cancel.load(Ordering::SeqCst)
+                || ctx_cancelled()
+            {
+                let _ = self.hub.resolve_device_tool(
+                    Some(&self.session_id),
+                    &req_id,
+                    json!({"is_error": true, "display": "cancelled"}),
+                );
+                return nola_types::ToolExecutionResult::err_structured(
+                    "cancelled",
+                    "computer action cancelled",
+                    None,
+                );
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                let _ = self.hub.resolve_device_tool(
+                    Some(&self.session_id),
+                    &req_id,
+                    json!({"is_error": true, "display": "timeout"}),
+                );
+                return nola_types::ToolExecutionResult::err_structured(
+                    "computer_timeout",
+                    "macOS native computer bridge timed out waiting for Nola.app response",
+                    None,
+                );
+            }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(120))) {
+                Ok(v) => break v,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return nola_types::ToolExecutionResult::err_structured(
+                        "computer_disconnected",
+                        "macOS native computer bridge disconnected",
+                        None,
+                    );
+                }
+            }
+        };
+
+        let is_err = reply
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let display = reply
+            .get("display")
+            .and_then(Value::as_str)
+            .unwrap_or("Computer action completed")
+            .to_string();
+        let mut output = reply.get("output").cloned().unwrap_or_else(|| json!({}));
+        let media = nola_tools::computer::attach_screenshot_media_from_output(
+            &mut output,
+            max_width,
+            !user_supplied_path,
+        );
+        if is_err {
+            let msg = output
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&display)
+                .to_string();
+            return nola_types::ToolExecutionResult::err_structured("computer_error", msg, None);
+        }
+        let mut res = nola_types::ToolExecutionResult::ok_structured(output, display);
+        res.media = media;
+        res
+    }
 }

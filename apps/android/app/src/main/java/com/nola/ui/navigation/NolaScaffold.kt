@@ -137,6 +137,7 @@ fun NolaScaffold(
         activityViewModel.resume(source = null, needsResponse = false, search = "")
     }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
+    var settingsDetailVisible by rememberSaveable { mutableStateOf(false) }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     LaunchedEffect(openModelsAfterWelcome, currentRoute) {
@@ -175,7 +176,12 @@ fun NolaScaffold(
         val usesSideNavigation = navigationLayout != NolaNavigationLayout.Bottom
         val usesExpandedSideNavigation = navigationLayout == NolaNavigationLayout.ExpandedSide
 
-        val showBottomBar = !usesSideNavigation && !(currentRoute == NolaTab.Chat.route && chatDetailVisible || modelsFromChat)
+        val isRootTabRoute = currentRoute == null
+            || (currentRoute == NolaTab.Chat.route && !chatDetailVisible)
+            || currentRoute == NolaTab.Activity.route
+            || currentRoute == NolaTab.Information.route
+            || (currentRoute == NolaTab.Settings.route && !settingsDetailVisible)
+        val showBottomBar = !usesSideNavigation && isRootTabRoute && !modelsFromChat
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -202,6 +208,7 @@ fun NolaScaffold(
                 NolaNavigationHost(
                     navController = navController,
                     onChatDetailChanged = { chatDetailVisible = it },
+                    onSettingsDetailChanged = { settingsDetailVisible = it },
                     compact = !usesSideNavigation,
                     modifier = Modifier
                         .weight(1f)
@@ -234,30 +241,30 @@ internal fun NolaBottomNavigation(
     val capsuleShape = RoundedCornerShape(999.dp)
     val glassFillBrush = Brush.verticalGradient(
         colors = if (isDark) {
-            listOf(Color(0xBA28282E), Color(0xA616161B))
+            listOf(Color(0xEB1D1D22), Color(0xE6131317))
         } else {
-            listOf(Color(0xC7FFFFFF), Color(0xA8F5F6FA))
+            listOf(Color(0xECF2F2EF), Color(0xE2EAEAE6))
         }
     )
     val glassRimBrush = Brush.verticalGradient(
         colors = if (isDark) {
-            listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+            listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))
         } else {
-            listOf(Color.White.copy(alpha = 0.94f), Color.Black.copy(alpha = 0.08f))
+            listOf(Color.White.copy(alpha = 0.96f), Color.Black.copy(alpha = 0.09f))
         }
     )
-    val activePillColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.84f)
+    val activePillColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White
     val activePillBorder = Brush.verticalGradient(
         colors = if (isDark) {
-            listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
+            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.05f))
         } else {
-            listOf(Color.White.copy(alpha = 0.96f), Color.Black.copy(alpha = 0.06f))
+            listOf(Color.White, Color.Black.copy(alpha = 0.08f))
         }
     )
     val bottomFeatherBrush = Brush.verticalGradient(
         colors = listOf(
             Color.Transparent,
-            MaterialTheme.colorScheme.background.copy(alpha = if (isDark) 0.44f else 0.36f),
+            MaterialTheme.colorScheme.background.copy(alpha = if (isDark) 0.56f else 0.48f),
         )
     )
 
@@ -578,6 +585,7 @@ private fun NolaTabIcon(
 private fun NolaNavigationHost(
     navController: androidx.navigation.NavHostController,
     onChatDetailChanged: (Boolean) -> Unit,
+    onSettingsDetailChanged: (Boolean) -> Unit = {},
     compact: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -679,6 +687,7 @@ private fun NolaNavigationHost(
             }
             composable(NolaTab.Settings.route) {
                 SettingsScreen(
+                    onDetailChanged = onSettingsDetailChanged,
                     onOpenConversation = { openChat(it) },
                     onOpenDataSources = {
                         workspacePage = 0

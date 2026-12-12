@@ -131,6 +131,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    onDetailChanged: (Boolean) -> Unit = {},
     onOpenDataSources: () -> Unit = {},
     onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
@@ -141,6 +142,13 @@ fun SettingsScreen(
     var activeScreen by rememberSaveable { mutableStateOf<String?>(null) }
     val detailState = rememberSaveable { mutableStateOf<String?>(null) }
     val pageState = rememberSaveableStateHolder()
+
+    androidx.compose.runtime.LaunchedEffect(activeScreen, detailState.value) {
+        onDetailChanged(activeScreen != null || detailState.value != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDetailChanged(false) }
+    }
 
     BackHandler(enabled = activeScreen != null) {
         activeScreen = null

@@ -76,9 +76,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -127,11 +129,13 @@ enum class IntelligenceSection {
 
 private enum class CapabilitySection {
     SKILLS,
+    TOOLS,
     MCP,
     PLUGINS
 }
 
 internal const val INTELLIGENCE_CAPABILITY_SKILLS_TAB_TAG = "intelligence.capabilities.skills"
+internal const val INTELLIGENCE_CAPABILITY_TOOLS_TAB_TAG = "intelligence.capabilities.tools"
 internal const val INTELLIGENCE_CAPABILITY_MCP_TAB_TAG = "intelligence.capabilities.mcp"
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -241,6 +245,7 @@ fun IntelligenceScreen(
     var activeSection by rememberSaveable(section) { mutableStateOf(section ?: IntelligenceSection.MEMORY) }
     var activeCapabilitySection by rememberSaveable { mutableStateOf(CapabilitySection.SKILLS) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(savedMcpEditorOpen, savedMcpServerId, mcpEditor, state.isLoadingProfile, state.profileLoadError) {
         if (savedMcpEditorOpen && savedMcpServerId != null && mcpEditor == null &&
             !state.isLoadingProfile && state.profileLoadError == null) {
@@ -443,6 +448,15 @@ fun IntelligenceScreen(
                         }
                     )
                 }
+                CapabilitySection.TOOLS -> item {
+                    CustomToolsAndToolsetsPanel(
+                        onShowMessage = { message ->
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar(message)
+                            }
+                        }
+                    )
+                }
                 CapabilitySection.MCP -> item {
                     McpLibraryCard(
                         servers = profile.mcpServers,
@@ -636,11 +650,13 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
         CapabilitySection.entries.forEach { section ->
             val label = when (section) {
                 CapabilitySection.SKILLS -> stringResource(R.string.chat_control_skills)
+                CapabilitySection.TOOLS -> stringResource(R.string.custom_tools_tab_title)
                 CapabilitySection.MCP -> "MCP"
                 CapabilitySection.PLUGINS -> stringResource(R.string.harness_plugins)
             }
             val tag = when (section) {
                 CapabilitySection.SKILLS -> INTELLIGENCE_CAPABILITY_SKILLS_TAB_TAG
+                CapabilitySection.TOOLS -> INTELLIGENCE_CAPABILITY_TOOLS_TAB_TAG
                 CapabilitySection.MCP -> INTELLIGENCE_CAPABILITY_MCP_TAB_TAG
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }

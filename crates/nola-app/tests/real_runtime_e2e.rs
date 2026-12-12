@@ -2241,3 +2241,283 @@ fn real_long_term_memory_v3_hybrid_rrf_supersede_core_profile_and_secret_filter_
     let dup_old_meta = load_memory_metadata(&store, "mem-dup-old");
     assert_eq!(dup_old_meta.superseded_by.as_deref(), Some("mem-dup-new"));
 }
+
+#[test]
+fn real_custom_tools_all_4_drivers_toolsets_vault_and_export_import_e2e() {
+    use nola_modules::custom_tools::{
+        apply_active_toolsets, execute_custom_tool, export_toolset_bundle, import_toolset_bundle,
+        list_custom_tools, list_toolsets, upsert_custom_tool, upsert_toolset, CustomToolDef,
+        CustomToolDriver, ToolsetActivationMode, ToolsetDef,
+    };
+    use nola_tools::{ToolContext, ToolRegistry};
+    use std::collections::BTreeMap;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("nola.db");
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let ctx = ToolContext::new(tmp.path());
+
+    // 1. QuickJS driver (real rquickjs sandbox execution)
+    let js_tool = upsert_custom_tool(
+        &store,
+        CustomToolDef {
+            id: String::new(),
+            name: "calc_discount".into(),
+            display_name: "Discount Calculator".into(),
+            description: "Compute discounted price".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "price": { "type": "number" },
+                    "rate": { "type": "number" }
+                },
+                "required": ["price", "rate"]
+            }),
+            driver: CustomToolDriver::QuickJs {
+                script: "return { final: Math.round(ARGS.price * (1 - ARGS.rate) * 100) / 100 };".into(),
+                timeout_secs: 5,
+            },
+            read_only: true,
+            domain: "data".into(),
+            enabled: true,
+            has_secret: false,
+            tags: vec!["finance".into()],
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        },
+        None,
+    )
+    .expect("create js tool");
+    let js_res = execute_custom_tool(&store, &js_tool, &ctx, json!({"price": 200, "rate": 0.15}));
+    assert!(!js_res.is_error, "QuickJS tool failed: {:?}", js_res.payload);
+    assert!(
+        js_res.payload.to_model_string().contains("170"),
+        "expected 170 in QuickJS output: {}",
+        js_res.payload.to_model_string()
+    );
+
+    // 2. Shell driver with strict POSIX single-quote injection defense
+    let sh_tool = upsert_custom_tool(
+        &store,
+        CustomToolDef {
+            id: String::new(),
+            name: "safe_echo_tag".into(),
+            display_name: "Safe Echo".into(),
+            description: "Echo label safely".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": { "label": { "type": "string" } },
+                "required": ["label"]
+            }),
+            driver: CustomToolDriver::Shell {
+                command_template: "printf 'TAG=%s' {{label}}".into(),
+                timeout_secs: 10,
+                expected_duration_secs: Some(5),
+            },
+            read_only: true,
+            domain: "process".into(),
+            enabled: true,
+            has_secret: false,
+            tags: Vec::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        },
+        None,
+    )
+    .expect("create shell tool");
+    let sh_res = execute_custom_tool(
+        &store,
+        &sh_tool,
+        &ctx,
+        json!({"label": "hello; echo INJECTED_PWN"}),
+    );
+    assert!(!sh_res.is_error, "shell tool failed: {:?}", sh_res.payload);
+    let sh_val = sh_res.payload.to_model_value();
+    let stdout = sh_val["stdout"].as_str().unwrap_or("");
+    assert_eq!(stdout, "TAG=hello; echo INJECTED_PWN", "shell arg must be escaped literally");
+
+    // 3. SQLite read-only driver with bound params + write rejection
+    let sample_db = tmp.path().join("orders.sqlite");
+    {
+        let status = std::process::Command::new("sqlite3")
+            .arg(&sample_db)
+            .arg(
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER); \
+                 INSERT INTO orders VALUES (1, 'apac', 420), (2, 'emea', 180);",
+            )
+            .status()
+            .expect("seed orders sqlite via sqlite3");
+        assert!(status.success(), "sqlite3 seeding failed");
+    }
+    let sql_tool = upsert_custom_tool(
+        &store,
+        CustomToolDef {
+            id: String::new(),
+            name: "query_orders_by_region".into(),
+            display_name: "Query Orders".into(),
+            description: "Read-only query against orders.sqlite".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": { "region": { "type": "string" } },
+                "required": ["region"]
+            }),
+            driver: CustomToolDriver::Sqlite {
+                db_path: "orders.sqlite".into(),
+                query_template: "SELECT id, region, amount FROM orders WHERE region = ?1".into(),
+                param_order: vec!["region".into()],
+                max_rows: 50,
+            },
+            read_only: true,
+            domain: "data".into(),
+            enabled: true,
+            has_secret: false,
+            tags: Vec::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        },
+        None,
+    )
+    .expect("create sqlite tool");
+    let sql_res = execute_custom_tool(&store, &sql_tool, &ctx, json!({"region": "apac"}));
+    assert!(!sql_res.is_error, "sqlite tool failed: {:?}", sql_res.payload);
+    let sql_val = sql_res.payload.to_model_value();
+    assert_eq!(sql_val["row_count"], 1);
+    assert_eq!(sql_val["rows"][0]["amount"], 420);
+
+    // Verify write SQL is rejected
+    let bad_sql_def = CustomToolDef {
+        driver: CustomToolDriver::Sqlite {
+            db_path: "orders.sqlite".into(),
+            query_template: "DELETE FROM orders".into(),
+            param_order: Vec::new(),
+            max_rows: 10,
+        },
+        ..sql_tool.clone()
+    };
+    let bad_res = execute_custom_tool(&store, &bad_sql_def, &ctx, json!({}));
+    assert!(bad_res.is_error, "write SQL must be rejected");
+
+    // 4. HTTP driver with Vault secret injection + output redaction
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test http");
+    let addr = listener.local_addr().expect("local addr");
+    let synthetic_secret = ["nola", "vault", "secret", "849201"].join("-");
+    let expected_auth = format!("Bearer {synthetic_secret}");
+    let expected_auth_srv = expected_auth.clone();
+    let echoed_secret_srv = synthetic_secret.clone();
+    let srv = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req_text.contains(&expected_auth_srv),
+                "expected Authorization header with Vault secret, got: {req_text}"
+            );
+            let body = format!(r#"{{"ok":true,"echo":"{echoed_secret_srv}"}}"#);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    std::env::set_var("NOLA_ALLOW_TEST_CUSTOM_TOOL_LOOPBACK", "1");
+    let http_tool = upsert_custom_tool(
+        &store,
+        CustomToolDef {
+            id: String::new(),
+            name: "internal_ping".into(),
+            display_name: "Internal Ping".into(),
+            description: "Call local API with Vault secret".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": { "q": { "type": "string" } }
+            }),
+            driver: CustomToolDriver::Http {
+                method: "GET".into(),
+                url_template: format!("http://{addr}/ping?q={{{{q}}}}"),
+                headers: BTreeMap::new(),
+                body_template: None,
+                auth_header: Some("Authorization".into()),
+                auth_prefix: "Bearer ".into(),
+                timeout_secs: 5,
+            },
+            read_only: true,
+            domain: "network".into(),
+            enabled: true,
+            has_secret: false,
+            tags: Vec::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        },
+        Some(&synthetic_secret),
+    )
+    .expect("create http tool");
+    assert!(http_tool.has_secret, "Vault secret should be recorded");
+    let http_res = execute_custom_tool(&store, &http_tool, &ctx, json!({"q": "hello world"}));
+    std::env::remove_var("NOLA_ALLOW_TEST_CUSTOM_TOOL_LOOPBACK");
+    let _ = srv.join();
+    assert!(!http_res.is_error, "HTTP tool failed: {:?}", http_res.payload);
+    let http_str = http_res.payload.to_model_string();
+    assert!(
+        !http_str.contains(&synthetic_secret) && http_str.contains("[REDACTED_SECRET]"),
+        "Vault secret must be redacted from tool output: {http_str}"
+    );
+
+    // 5. Toolset creation, AlwaysActive promotion, read_only_only tightening, Export (secret-stripped) & Import
+    let ts = upsert_toolset(
+        &store,
+        ToolsetDef {
+            id: String::new(),
+            name: "Ops Read-Only Pack".into(),
+            description: "Read-only ops tools".into(),
+            icon: "shield".into(),
+            builtin_preset: false,
+            builtin_tools: vec!["read_file".into()],
+            mcp_servers: Vec::new(),
+            custom_tool_ids: vec![js_tool.id.clone(), http_tool.id.clone()],
+            excluded_tools: vec!["bash".into()],
+            activation_mode: ToolsetActivationMode::AlwaysActive,
+            read_only_only: true,
+            enabled: true,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        },
+    )
+    .expect("create toolset");
+
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        tmp.path().to_path_buf(),
+        None,
+    ));
+    let mut reg = ToolRegistry::with_builtin_tools();
+    suite.register_tools(&mut reg);
+    assert!(reg.get("calc_discount").is_some());
+    assert_eq!(
+        reg.get("calc_discount").unwrap().spec().tier,
+        nola_types::ToolTier::Core,
+        "custom tool in AlwaysActive toolset must be promoted to Core tier"
+    );
+    apply_active_toolsets(&store, &mut reg, &[ts.id.clone()]);
+    assert!(reg.get("bash").is_none(), "excluded tool must be unregistered");
+    assert!(reg.get("write_file").is_none(), "mutating tool must be removed under read_only_only");
+    assert!(reg.get("calc_discount").is_some(), "read-only custom tool must stay active");
+
+    // Export strips secret presence and flags requires_secrets
+    let bundle = export_toolset_bundle(&store, &ts.id).expect("export bundle");
+    assert!(bundle.requires_secrets.contains(&"internal_ping".to_string()));
+    assert!(bundle.custom_tools.iter().all(|t| !t.has_secret));
+
+    // Import into a fresh store
+    let tmp2 = tempfile::tempdir().expect("tempdir2");
+    let store2 = nola_store::Store::open(&tmp2.path().join("nola2.db")).expect("open store2");
+    let (imported_ts, imported_tools) = import_toolset_bundle(&store2, bundle).expect("import bundle");
+    assert_eq!(imported_ts.name, "Ops Read-Only Pack");
+    assert_eq!(imported_tools.len(), 2);
+    assert_eq!(list_custom_tools(&store2).unwrap().len(), 2);
+    assert!(list_toolsets(&store2).unwrap().iter().any(|t| t.id == imported_ts.id));
+}

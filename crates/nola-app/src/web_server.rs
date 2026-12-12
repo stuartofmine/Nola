@@ -5960,6 +5960,261 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
         }
+        (Method::Get, "/api/tools/custom") => {
+            match nola_modules::custom_tools::list_custom_tools(&store) {
+                Ok(items) => {
+                    let _ = respond_api_json(req, 200, &json!({"ok": true, "tools": items}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, "/api/tools/custom") => {
+            let secret = body.str_any(&["secret", "api_key", "token"]).map(ToString::to_string);
+            let mut def_val = body.clone();
+            if let Some(obj) = def_val.as_object_mut() {
+                obj.entry("id".to_string()).or_insert_with(|| json!(""));
+                obj.remove("secret");
+                obj.remove("api_key");
+                obj.remove("token");
+            }
+            match serde_json::from_value::<nola_modules::custom_tools::CustomToolDef>(def_val) {
+                Ok(def) => match nola_modules::custom_tools::upsert_custom_tool(&store, def, secret.as_deref()) {
+                    Ok(saved) => {
+                        let _ = respond_api_json(req, 200, &json!({"ok": true, "tool": saved}), crypto_tok);
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    }
+                },
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid custom tool payload: {e}")}), crypto_tok);
+                }
+            }
+        }
+        (Method::Patch, p) if p.starts_with("/api/tools/custom/") && !p.ends_with("/test") => {
+            let id = p.trim_start_matches("/api/tools/custom/").trim_matches('/');
+            let existing = nola_modules::custom_tools::get_custom_tool(&store, id).ok().flatten();
+            let secret = body.get("secret").and_then(Value::as_str).map(ToString::to_string);
+            let mut merged = existing
+                .and_then(|e| serde_json::to_value(e).ok())
+                .unwrap_or_else(|| json!({"id": id}));
+            if let (Some(base), Some(patch)) = (merged.as_object_mut(), body.as_object()) {
+                for (k, v) in patch {
+                    if k != "secret" {
+                        base.insert(k.clone(), v.clone());
+                    }
+                }
+                base.insert("id".into(), json!(id));
+            }
+            match serde_json::from_value::<nola_modules::custom_tools::CustomToolDef>(merged) {
+                Ok(def) => match nola_modules::custom_tools::upsert_custom_tool(&store, def, secret.as_deref()) {
+                    Ok(saved) => {
+                        let _ = respond_api_json(req, 200, &json!({"ok": true, "tool": saved}), crypto_tok);
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    }
+                },
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid patch: {e}")}), crypto_tok);
+                }
+            }
+        }
+        (Method::Delete, p) if p.starts_with("/api/tools/custom/") => {
+            let id = p.trim_start_matches("/api/tools/custom/").trim_matches('/');
+            match nola_modules::custom_tools::delete_custom_tool(&store, id) {
+                Ok(deleted) => {
+                    let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": deleted}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/tools/custom/") && p.ends_with("/test") => {
+            let id = p
+                .trim_start_matches("/api/tools/custom/")
+                .trim_end_matches("/test")
+                .trim_matches('/');
+            match nola_modules::custom_tools::get_custom_tool(&store, id) {
+                Ok(Some(def)) => {
+                    let test_args = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    let mut ctx = nola_tools::ToolContext::new(&suite.workspace_root);
+                    ctx.session_id = format!("custom_tool_test:{id}");
+                    let res = nola_modules::custom_tools::execute_custom_tool(&store, &def, &ctx, test_args);
+                    let _ = respond_api_json(
+                        req,
+                        200,
+                        &json!({
+                            "ok": !res.is_error,
+                            "isError": res.is_error,
+                            "display": res.payload.ui_summary(),
+                            "output": res.payload.to_model_value(),
+                        }),
+                        crypto_tok,
+                    );
+                }
+                Ok(None) => {
+                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": "custom tool not found"}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                }
+            }
+        }
+        (Method::Get, "/api/toolsets") => {
+            match nola_modules::custom_tools::list_toolsets(&store) {
+                Ok(items) => {
+                    let _ = respond_api_json(req, 200, &json!({"ok": true, "toolsets": items}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, "/api/toolsets") => {
+            let mut def_val = body.clone();
+            if let Some(obj) = def_val.as_object_mut() {
+                obj.entry("id".to_string()).or_insert_with(|| json!(""));
+                obj.insert("builtin_preset".into(), json!(false));
+            }
+            match serde_json::from_value::<nola_modules::custom_tools::ToolsetDef>(def_val) {
+                Ok(def) => match nola_modules::custom_tools::upsert_toolset(&store, def) {
+                    Ok(saved) => {
+                        let _ = respond_api_json(req, 200, &json!({"ok": true, "toolset": saved}), crypto_tok);
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    }
+                },
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid toolset payload: {e}")}), crypto_tok);
+                }
+            }
+        }
+        (Method::Post, "/api/toolsets/import") => {
+            match serde_json::from_value::<nola_modules::custom_tools::ToolsetExportBundle>(body.clone()) {
+                Ok(bundle) => match nola_modules::custom_tools::import_toolset_bundle(&store, bundle) {
+                    Ok((ts, tools)) => {
+                        let _ = respond_api_json(req, 200, &json!({"ok": true, "toolset": ts, "customTools": tools}), crypto_tok);
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    }
+                },
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid toolset bundle: {e}")}), crypto_tok);
+                }
+            }
+        }
+        (Method::Get, p) if p.starts_with("/api/toolsets/") && p.ends_with("/export") => {
+            let id = p
+                .trim_start_matches("/api/toolsets/")
+                .trim_end_matches("/export")
+                .trim_matches('/');
+            match nola_modules::custom_tools::export_toolset_bundle(&store, id) {
+                Ok(bundle) => {
+                    let _ = respond_api_json(req, 200, &json!({"ok": true, "bundle": bundle}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Patch, p) if p.starts_with("/api/toolsets/") => {
+            let id = p.trim_start_matches("/api/toolsets/").trim_matches('/');
+            let existing = nola_modules::custom_tools::list_toolsets(&store)
+                .ok()
+                .and_then(|v| v.into_iter().find(|t| t.id == id));
+            let mut merged = existing
+                .and_then(|e| serde_json::to_value(e).ok())
+                .unwrap_or_else(|| json!({"id": id}));
+            if let (Some(base), Some(patch)) = (merged.as_object_mut(), body.as_object()) {
+                for (k, v) in patch {
+                    base.insert(k.clone(), v.clone());
+                }
+                base.insert("id".into(), json!(id));
+            }
+            match serde_json::from_value::<nola_modules::custom_tools::ToolsetDef>(merged) {
+                Ok(def) => match nola_modules::custom_tools::upsert_toolset(&store, def) {
+                    Ok(saved) => {
+                        let _ = respond_api_json(req, 200, &json!({"ok": true, "toolset": saved}), crypto_tok);
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    }
+                },
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid toolset patch: {e}")}), crypto_tok);
+                }
+            }
+        }
+        (Method::Delete, p) if p.starts_with("/api/toolsets/") => {
+            let id = p.trim_start_matches("/api/toolsets/").trim_matches('/');
+            match nola_modules::custom_tools::delete_toolset(&store, id) {
+                Ok(deleted) => {
+                    let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": deleted}), crypto_tok);
+                }
+                Err(e) => {
+                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                }
+            }
+        }
+        (Method::Get, "/api/settings/compaction") => {
+            let pct = store.get_auto_compact_percent().unwrap_or(85);
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "autoCompactTriggerPercent": pct,
+                    "auto_compact_percent": pct,
+                    "defaultPercent": 85,
+                    "minPercent": 50,
+                    "maxPercent": 92
+                }),
+                crypto_tok,
+            );
+        }
+        (Method::Patch, "/api/settings/compaction") => {
+            let requested = body
+                .u64_any(&["autoCompactTriggerPercent", "auto_compact_percent"])
+                .and_then(|v| u8::try_from(v.clamp(50, 92)).ok());
+            match requested {
+                Some(pct) => match store.set_auto_compact_percent(pct) {
+                    Ok(saved) => {
+                        let _ = respond_api_json(
+                            req,
+                            200,
+                            &json!({
+                                "ok": true,
+                                "autoCompactTriggerPercent": saved,
+                                "auto_compact_percent": saved
+                            }),
+                            crypto_tok,
+                        );
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(
+                            req,
+                            500,
+                            &json!({"ok": false, "error": e.to_string()}),
+                            crypto_tok,
+                        );
+                    }
+                },
+                None => {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({"ok": false, "error": "missing or invalid auto_compact_percent (50..=92)"}),
+                        crypto_tok,
+                    );
+                }
+            }
+        }
         (Method::Get, "/api/memory/core-profile") => {
             let built = nola_modules::memory::build_core_profile_block(&store, None, false, 400);
             let (profile_text, items) = match built {

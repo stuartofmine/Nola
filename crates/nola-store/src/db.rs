@@ -1919,6 +1919,48 @@ impl Store {
 
     // --- KV Settings / Model Config ---
 
+    /// Read the user-configured global auto-compaction trigger percentage (`50..=92`)
+    /// from the canonical `product_setting:assistant.auto_compact_trigger_percent` KV entry.
+    pub fn get_auto_compact_percent(&self) -> Option<u8> {
+        let raw = self
+            .get_kv("product_setting:assistant.auto_compact_trigger_percent")
+            .ok()??;
+        let inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
+            if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            raw.get("value")?
+        } else {
+            &raw
+        };
+        let parsed = inner
+            .as_u64()
+            .or_else(|| inner.as_i64().and_then(|v| (v > 0).then_some(v as u64)))
+            .or_else(|| inner.as_str().and_then(|s| s.trim().parse::<u64>().ok()))?;
+        Some((parsed.clamp(50, 92)) as u8)
+    }
+
+    /// Persist the global auto-compaction trigger percentage (`50..=92`) into the canonical
+    /// `product_setting:assistant.auto_compact_trigger_percent` KV entry shared across all clients.
+    pub fn set_auto_compact_percent(&self, percent: u8) -> Result<u8, StoreError> {
+        let clamped = percent.clamp(50, 92);
+        let key = "product_setting:assistant.auto_compact_trigger_percent";
+        let prev_rev = self
+            .get_kv(key)?
+            .and_then(|v| v.get("revision").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let entry = serde_json::json!({
+            "__nola_setting": true,
+            "key": "assistant.auto_compact_trigger_percent",
+            "value": clamped,
+            "revision": prev_rev + 1,
+            "deleted": false,
+            "updated_at_ms": now_ms(),
+        });
+        self.set_kv(key, &entry)?;
+        Ok(clamped)
+    }
+
     /// Atomically write a JSON KV value only if the stored JSON object's `"revision"` field
     /// matches `expected_revision` (missing `"revision"` is treated as `0`).
     ///

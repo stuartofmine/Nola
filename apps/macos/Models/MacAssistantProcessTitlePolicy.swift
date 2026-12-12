@@ -9,7 +9,11 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     case searching
     case editing
     case git
+    case building
+    case testing
+    case inspectingDevice = "inspecting_device"
     case running
+    case desktop
     case webSearch = "web_search"
     case memory
     case delegating
@@ -37,8 +41,16 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return .editing
         case "git", "diff", "commit", "git_status", "git_diff":
             return .git
-        case "running", "run", "command", "shell", "executing", "testing", "building", "verifying":
+        case "running", "run", "command", "shell", "executing":
             return .running
+        case "building", "build", "compiling":
+            return .building
+        case "testing", "test", "verifying":
+            return .testing
+        case "inspecting_device", "device", "emulator", "simulator", "adb":
+            return .inspectingDevice
+        case "desktop", "computer", "controlling_desktop", "gui", "screen":
+            return .desktop
         case "web_search", "web", "browsing", "fetching", "browser", "search_web":
             return .webSearch
         case "memory", "recall", "knowledge", "context", "consulting_memory":
@@ -90,6 +102,14 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             || normalized.contains("skill")
             || normalized.contains("note") {
             return .memory
+        }
+
+        if normalized == "computer"
+            || normalized.hasPrefix("computer_")
+            || normalized.contains("desktop")
+            || normalized.contains("screenshot")
+            || normalized.contains("screen_") {
+            return .desktop
         }
 
         if normalized.contains("web")
@@ -164,13 +184,41 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         return .working
     }
 
+    /// Classifies a tool call into a calm semantic phase using its structured
+    /// `capability_id` plus its Rust-formatted action title (0-token local refinement
+    /// for shell build/test/device/git sub-phases).
+    static func from(capabilityID: String, title: String?) -> MacExecutionStage {
+        let base = from(capabilityID: capabilityID)
+        guard base == .running, let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTitle.isEmpty else {
+            return base
+        }
+        let lower = rawTitle.lowercased()
+        if lower.hasPrefix("adb ") || lower.contains("uiautomator") || lower.contains("screencap") || lower.contains("simctl") {
+            return .inspectingDevice
+        }
+        if lower.hasPrefix("cargo test") || lower.hasPrefix("xcode test") || lower.contains("pytest") || lower.contains("node --test") || (lower.hasPrefix("gradle ") && lower.contains("test")) {
+            return .testing
+        }
+        if lower.hasPrefix("gradle ") || lower.hasPrefix("xcode ") || lower.hasPrefix("cargo build") || lower.hasPrefix("cargo check") || lower.contains("vite build") || lower.contains("run build") {
+            return .building
+        }
+        if lower.hasPrefix("git ") {
+            return .git
+        }
+        return base
+    }
+
     var symbolName: String {
         switch self {
         case .reading: return "doc.text"
         case .searching: return "magnifyingglass"
         case .editing: return "pencil.line"
         case .git: return "arrow.triangle.merge"
+        case .building: return "hammer"
+        case .testing: return "checkmark.seal"
+        case .inspectingDevice: return "iphone"
         case .running: return "terminal"
+        case .desktop: return "macwindow"
         case .webSearch: return "globe"
         case .memory: return "brain.head.profile"
         case .delegating: return "arrow.triangle.branch"
@@ -190,8 +238,16 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(localized: "process.stage.running.editing", defaultValue: "Editing files…")
         case .git:
             return String(localized: "process.stage.running.git", defaultValue: "Checking Git…")
+        case .building:
+            return String(localized: "process.stage.running.building", defaultValue: "Building project…")
+        case .testing:
+            return String(localized: "process.stage.running.testing", defaultValue: "Running tests…")
+        case .inspectingDevice:
+            return String(localized: "process.stage.running.inspecting_device", defaultValue: "Inspecting device UI…")
         case .running:
             return String(localized: "process.stage.running.command", defaultValue: "Running command…")
+        case .desktop:
+            return String(localized: "process.stage.running.desktop", defaultValue: "Controlling desktop…")
         case .webSearch:
             return String(localized: "process.stage.running.web", defaultValue: "Searching web…")
         case .memory:
@@ -221,8 +277,16 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(localized: "process.stage.group.editing", defaultValue: "Editing files")
         case .git:
             return String(localized: "process.stage.group.git", defaultValue: "Git operations")
+        case .building:
+            return String(localized: "process.stage.group.building", defaultValue: "Building project")
+        case .testing:
+            return String(localized: "process.stage.group.testing", defaultValue: "Running tests")
+        case .inspectingDevice:
+            return String(localized: "process.stage.group.inspecting_device", defaultValue: "Device inspection")
         case .running:
             return String(localized: "process.stage.group.command", defaultValue: "Running commands")
+        case .desktop:
+            return String(localized: "process.stage.group.desktop", defaultValue: "Desktop actions")
         case .webSearch:
             return String(localized: "process.stage.group.web", defaultValue: "Searching web")
         case .memory:
@@ -249,8 +313,16 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(format: String(localized: "process.stage.done.editing", defaultValue: "Edited %lld"), value)
         case .git:
             return String(format: String(localized: "process.stage.done.git", defaultValue: "Git %lld"), value)
+        case .building:
+            return String(format: String(localized: "process.stage.done.building", defaultValue: "Built %lld"), value)
+        case .testing:
+            return String(format: String(localized: "process.stage.done.testing", defaultValue: "Tested %lld"), value)
+        case .inspectingDevice:
+            return String(format: String(localized: "process.stage.done.inspecting_device", defaultValue: "Device %lld"), value)
         case .running:
             return String(format: String(localized: "process.stage.done.command", defaultValue: "Ran %lld commands"), value)
+        case .desktop:
+            return String(format: String(localized: "process.stage.done.desktop", defaultValue: "Desktop %lld"), value)
         case .webSearch:
             return String(format: String(localized: "process.stage.done.web", defaultValue: "Searched %lld"), value)
         case .memory:
@@ -331,6 +403,62 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         return String(cleaned.prefix(25)) + "…"
     }
 
+    /// Returns a concrete, non-generic tool action heading when Rust Core supplied
+    /// a specific action+target title (e.g. "Open NeteaseMusic.app", "Gradle :app:assembleDebug").
+    /// Returns `nil` when the title is empty or just a bare tool/placeholder name so callers
+    /// can cleanly fall back to the semantic stage narrative.
+    static func concreteToolHeading(title: String?, capabilityID: String) -> String? {
+        guard let raw = title?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        let capLower = capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == capLower
+            || lower == "tool"
+            || lower == "processing"
+            || lower == "working"
+            || lower == "running" {
+            return nil
+        }
+        return raw
+    }
+
+    /// Extracts a concise headline from live reasoning text (latest markdown heading
+    /// or first concise sentence) so thinking steps reflect actual progress.
+    static func reasoningHeadline(from text: String?) -> String? {
+        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lines = raw.components(separatedBy: .newlines)
+        var picked: String?
+        for line in lines.reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("**") && trimmed.hasSuffix("**") && trimmed.count > 4 {
+                picked = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+            if trimmed.hasPrefix("#") {
+                let heading = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                if !heading.isEmpty {
+                    picked = heading
+                    break
+                }
+            }
+        }
+        let candidate = picked ?? (lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "")
+        let cleaned = candidate
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-*•># \t"))
+            .replacingOccurrences(of: "**", with: "")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard cleaned.count >= 3 else { return nil }
+        if cleaned.count <= 46 {
+            return cleaned
+        }
+        return String(cleaned.prefix(45)) + "…"
+    }
+
     static func formattedDuration(seconds: Int) -> String? {
         guard seconds > 0 else { return nil }
         if seconds < 60 {
@@ -351,10 +479,10 @@ nonisolated enum MacAssistantProcessTitlePolicy {
 
         if isStreaming {
             if let runningTool = toolTraces.last(where: { $0.state == .running || $0.state == .waiting }) {
-                return MacExecutionStage.from(capabilityID: runningTool.capabilityID).runningNarrative
+                return MacExecutionStage.from(capabilityID: runningTool.capabilityID, title: runningTool.title).runningNarrative
             }
             if let lastTool = toolTraces.last {
-                return MacExecutionStage.from(capabilityID: lastTool.capabilityID).runningNarrative
+                return MacExecutionStage.from(capabilityID: lastTool.capabilityID, title: lastTool.title).runningNarrative
             }
             if traces.contains(where: { $0.kind == .thinking }) {
                 return String(localized: "Thinking")
@@ -363,7 +491,7 @@ nonisolated enum MacAssistantProcessTitlePolicy {
         }
 
         if !toolTraces.isEmpty {
-            let stages = toolTraces.map { MacExecutionStage.from(capabilityID: $0.capabilityID) }
+            let stages = toolTraces.map { MacExecutionStage.from(capabilityID: $0.capabilityID, title: $0.title) }
             if let summary = MacExecutionStage.completedSummary(stages: stages) {
                 return summary
             }

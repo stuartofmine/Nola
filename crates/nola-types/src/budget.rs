@@ -426,7 +426,7 @@ pub fn is_context_overflow_message(msg: &str) -> bool {
 pub struct ContextBudget {
     pub context_window_tokens: usize,
     pub reserved_output_tokens: usize,
-    /// Percentage of `prompt_token_limit` at which auto-compaction triggers (default 75%).
+    /// Percentage of `prompt_token_limit` at which auto-compaction triggers (default 85%).
     pub auto_compact_percent: u8,
     /// Optional per-model explicit token threshold for auto-compaction.
     /// Always clamped safely below `92%` of `prompt_token_limit` (including after dynamic `/2` halving).
@@ -450,7 +450,7 @@ impl ContextBudget {
         Self {
             context_window_tokens: window,
             reserved_output_tokens,
-            auto_compact_percent: 75,
+            auto_compact_percent: 85,
             explicit_compact_threshold_tokens: None,
             compact_target_percent: 45,
         }
@@ -529,7 +529,7 @@ impl ContextBudget {
 
     /// Auto-compaction threshold: uses per-model explicit token threshold when configured
     /// (safely clamped to `<= 92%` of `prompt_token_limit`), otherwise scales cleanly at
-    /// `auto_compact_percent` (default 75%) of `prompt_token_limit`.
+    /// `auto_compact_percent` (default 85%) of `prompt_token_limit`.
     pub fn auto_compact_threshold(&self) -> usize {
         let limit = self.prompt_token_limit();
         if let Some(explicit) = self.explicit_compact_threshold_tokens.filter(|&v| v >= 1_024) {

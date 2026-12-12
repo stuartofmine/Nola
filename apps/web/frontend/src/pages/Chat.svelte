@@ -331,6 +331,34 @@
     let expertHighlightIdx = $state(0);
     let selectedExperts = $state<V2Expert[]>([]);
 
+    // Conversation-scoped Toolset Selector
+    interface ChatToolsetOption {
+        id: string;
+        name: string;
+        description: string;
+        builtin_preset?: boolean;
+        read_only_only: boolean;
+        activation_mode: string;
+        enabled: boolean;
+    }
+    function localizedChatToolsetName(ts: ChatToolsetOption): string {
+        if (!ts.builtin_preset) return ts.name;
+        const key = `customTools.${ts.id}_name`;
+        const val = t($locale, key);
+        return val !== key ? val : ts.name;
+    }
+    function localizedChatToolsetDesc(ts: ChatToolsetOption): string {
+        if (!ts.builtin_preset) return ts.description;
+        const key = `customTools.${ts.id}_desc`;
+        const val = t($locale, key);
+        return val !== key ? val : ts.description;
+    }
+    let availableToolsets = $state<ChatToolsetOption[]>([]);
+    let toolsetsLoaded = $state(false);
+    let toolsetPickerOpen = $state(false);
+    let activeToolsetIds = $state<string[]>([]);
+    let toolsetSaving = $state(false);
+
     // Plan Mode & Active Stream Reconnection
     let conversationPlan = $state<V2ConversationPlan>({ enabled: false, status: 'idle', steps: [] });
     let planBusy = $state(false);
@@ -1558,6 +1586,49 @@
         saveDraftForKey(currentDraftKey());
     }
 
+    async function ensureToolsetsLoaded(force = false) {
+        if (toolsetsLoaded && !force) return;
+        try {
+            const res = await api<{ toolsets?: ChatToolsetOption[] }>('/api/toolsets');
+            availableToolsets = Array.isArray(res.toolsets) ? res.toolsets.filter(item => item.enabled !== false) : [];
+            toolsetsLoaded = true;
+        } catch {
+            // Non-fatal: keep existing list
+        }
+    }
+
+    function toggleToolsetPicker() {
+        toolsetPickerOpen = !toolsetPickerOpen;
+        if (toolsetPickerOpen) {
+            expertPickerOpen = false;
+            void ensureToolsetsLoaded(true);
+        }
+    }
+
+    async function updateActiveToolsets(nextIds: string[]) {
+        const prev = activeToolsetIds;
+        activeToolsetIds = nextIds;
+        if (!active?.conversationId) return;
+        toolsetSaving = true;
+        try {
+            const snap = await patchV2ConversationRuntimeState(active.conversationId, {
+                active_toolset_ids: nextIds,
+            });
+            activeToolsetIds = [...(snap.control.active_toolset_ids ?? nextIds)];
+        } catch (cause) {
+            activeToolsetIds = prev;
+            pushToast({ kind: 'error', message: errorMessage(cause) });
+        } finally {
+            toolsetSaving = false;
+        }
+    }
+
+    function toggleConversationToolset(id: string) {
+        const exists = activeToolsetIds.includes(id);
+        const next = exists ? activeToolsetIds.filter(item => item !== id) : [...activeToolsetIds, id];
+        void updateActiveToolsets(next);
+    }
+
     async function handlePermissionModeChange(nextMode: V2PermissionProfile) {
         const prevMode = permissionProfile;
         const normalized = normalizeV2PermissionProfile(nextMode);
@@ -1766,6 +1837,7 @@
             if (runtimeResult.status === 'fulfilled') {
                 const snap = runtimeResult.value;
                 runtimeSnapshot = snap;
+                activeToolsetIds = [...(snap.control.active_toolset_ids ?? [])];
                 if (cfgResult.status === 'rejected') {
                     permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
                     reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
@@ -3431,6 +3503,56 @@
                                 />
                             {/if}
 
+                            {#if toolsetPickerOpen}
+                                <div class="toolset-popover" role="menu">
+                                    <button
+                                        type="button"
+                                        class="toolset-popover-item"
+                                        class:selected={activeToolsetIds.length === 0}
+                                        onclick={() => {
+                                            void updateActiveToolsets([]);
+                                            toolsetPickerOpen = false;
+                                        }}
+                                    >
+                                        <span class="toolset-popover-title">{t($locale, 'customTools.chatToolsetsAll')}</span>
+                                    </button>
+                                    {#if availableToolsets.length === 0}
+                                        <div class="toolset-popover-empty">{t($locale, 'customTools.chatToolsetsEmpty')}</div>
+                                    {:else}
+                                        {#each availableToolsets as ts (ts.id)}
+                                            <button
+                                                type="button"
+                                                class="toolset-popover-item"
+                                                class:selected={activeToolsetIds.includes(ts.id)}
+                                                onclick={() => toggleConversationToolset(ts.id)}
+                                            >
+                                                <span class="toolset-popover-row">
+                                                    <span class="toolset-popover-title">{localizedChatToolsetName(ts)}</span>
+                                                    {#if ts.read_only_only}
+                                                        <span class="toolset-popover-badge">{t($locale, 'customTools.readOnly')}</span>
+                                                    {/if}
+                                                </span>
+                                                {#if localizedChatToolsetDesc(ts)}
+                                                    <span class="toolset-popover-desc">{localizedChatToolsetDesc(ts)}</span>
+                                                {/if}
+                                            </button>
+                                        {/each}
+                                    {/if}
+                                    <div class="toolset-popover-foot">
+                                        <button
+                                            type="button"
+                                            class="toolset-popover-manage"
+                                            onclick={() => {
+                                                toolsetPickerOpen = false;
+                                                navigateWorkspace('/capabilities');
+                                            }}
+                                        >
+                                            {t($locale, 'customTools.chatToolsetsManage')} →
+                                        </button>
+                                    </div>
+                                </div>
+                            {/if}
+
                             <div class="composer-context-bar">
                                 <button
                                     type="button"
@@ -3459,6 +3581,24 @@
                                 >
                                     <span class="context-at">@</span>
                                     <span>{t($locale, 'rooms.experts')}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    class="composer-context-pill"
+                                    class:active={toolsetPickerOpen || activeToolsetIds.length > 0}
+                                    disabled={streaming || toolsetSaving}
+                                    aria-expanded={toolsetPickerOpen}
+                                    onclick={toggleToolsetPicker}
+                                >
+                                    <svg class="inline-icon-svg" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                                    </svg>
+                                    <span>
+                                        {t($locale, 'customTools.chatToolsetsLabel')}
+                                        {#if activeToolsetIds.length > 0}
+                                            · {activeToolsetIds.length}
+                                        {/if}
+                                    </span>
                                 </button>
                             </div>
 
@@ -4043,6 +4183,91 @@
     .composer-context-pill.active {
         background: var(--accent-subtle);
         border-color: var(--glass-rim);
+    }
+    .toolset-popover {
+        align-self: flex-start;
+        margin-bottom: 6px;
+        width: min(320px, 100%);
+        max-height: 280px;
+        overflow-y: auto;
+        padding: 6px;
+        border-radius: 14px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+    .toolset-popover-item {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        background: transparent;
+        color: var(--content);
+        text-align: left;
+        cursor: pointer;
+    }
+    .toolset-popover-item:hover {
+        background: var(--panel);
+    }
+    .toolset-popover-item.selected {
+        background: var(--accent-subtle);
+        border-color: var(--glass-rim);
+    }
+    .toolset-popover-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+    }
+    .toolset-popover-title {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--content);
+    }
+    .toolset-popover-badge {
+        font-size: 10.5px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        color: var(--success);
+        border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+    }
+    .toolset-popover-desc {
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.35;
+    }
+    .toolset-popover-empty {
+        padding: 10px;
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .toolset-popover-foot {
+        margin-top: 4px;
+        padding-top: 6px;
+        border-top: 1px solid var(--glass-rim);
+    }
+    .toolset-popover-manage {
+        width: 100%;
+        padding: 6px 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        text-align: left;
+        cursor: pointer;
+    }
+    .toolset-popover-manage:hover {
+        background: var(--panel);
+        color: var(--content);
     }
     .composer-footer-spacer {
         flex: 1 1 auto;
