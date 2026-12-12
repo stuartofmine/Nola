@@ -1541,6 +1541,122 @@ pub fn dispatch_command(
                 crate::runtime_state::patch_conversation_control_state(store, &rt, conv_id, patch)?;
             serde_json::to_value(&snap).map_err(|e| ("internal_error", e.to_string()))
         }
+        "custom_tools_list" => {
+            let tools = nola_modules::custom_tools::list_custom_tools(store)
+                .map_err(|e| ("storage_error", e.to_string()))?;
+            Ok(json!({ "ok": true, "tools": tools }))
+        }
+        "custom_tool_create" => {
+            let payload = args.get("tool").unwrap_or(args);
+            let mut def: nola_modules::custom_tools::CustomToolDef =
+                serde_json::from_value(payload.clone())
+                    .map_err(|e| ("invalid_params", format!("invalid custom tool payload: {e}")))?;
+            if def.id.trim().is_empty() {
+                def.id = format!("ct_{}", new_id());
+            }
+            let secret = args
+                .str_any(&["secret"])
+                .or_else(|| payload.str_any(&["secret"]))
+                .map(|s| s.to_string());
+            let saved = nola_modules::custom_tools::upsert_custom_tool(store, def, secret.as_deref())
+                .map_err(|e| ("invalid_params", e.to_string()))?;
+            Ok(json!({ "ok": true, "tool": saved }))
+        }
+        "custom_tool_update" => {
+            let id = args.req_str_non_empty(&["id", "tool_id"], "invalid_params", "missing id")?;
+            let payload = args.get("tool").unwrap_or(args);
+            let mut def: nola_modules::custom_tools::CustomToolDef =
+                serde_json::from_value(payload.clone())
+                    .map_err(|e| ("invalid_params", format!("invalid custom tool payload: {e}")))?;
+            def.id = id.to_string();
+            let secret = args
+                .str_any(&["secret"])
+                .or_else(|| payload.str_any(&["secret"]))
+                .map(|s| s.to_string());
+            let saved = nola_modules::custom_tools::upsert_custom_tool(store, def, secret.as_deref())
+                .map_err(|e| ("invalid_params", e.to_string()))?;
+            Ok(json!({ "ok": true, "tool": saved }))
+        }
+        "custom_tool_delete" => {
+            let id = args.req_str_non_empty(&["id", "tool_id"], "invalid_params", "missing id")?;
+            let deleted = nola_modules::custom_tools::delete_custom_tool(store, id)
+                .map_err(|e| ("storage_error", e.to_string()))?;
+            Ok(json!({ "ok": true, "deleted": deleted, "id": id }))
+        }
+        "custom_tool_test" => {
+            let id = args.req_str_non_empty(&["id", "tool_id"], "invalid_params", "missing id")?;
+            let def = nola_modules::custom_tools::get_custom_tool(store, id)
+                .map_err(|e| ("storage_error", e.to_string()))?
+                .ok_or(("not_found", format!("custom tool not found: {id}")))?;
+            let test_args = args
+                .get("arguments")
+                .or_else(|| args.get("args"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let ws_root = args
+                .str_any(&["workspace_root"])
+                .map(PathBuf::from)
+                .unwrap_or_else(|| suite.workspace_root.clone());
+            let mut ctx = nola_tools::ToolContext::new(&ws_root);
+            ctx.session_id = format!("custom_tool_test:{id}");
+            let res = nola_modules::custom_tools::execute_custom_tool(store, &def, &ctx, test_args);
+            Ok(json!({
+                "ok": !res.is_error,
+                "isError": res.is_error,
+                "display": res.payload.ui_summary(),
+                "output": res.payload.to_model_value(),
+            }))
+        }
+        "toolsets_list" => {
+            let toolsets = nola_modules::custom_tools::list_toolsets(store)
+                .map_err(|e| ("storage_error", e.to_string()))?;
+            Ok(json!({ "ok": true, "toolsets": toolsets }))
+        }
+        "toolset_create" => {
+            let payload = args.get("toolset").unwrap_or(args);
+            let mut ts: nola_modules::custom_tools::ToolsetDef =
+                serde_json::from_value(payload.clone())
+                    .map_err(|e| ("invalid_params", format!("invalid toolset payload: {e}")))?;
+            if ts.id.trim().is_empty() {
+                ts.id = format!("ts_{}", new_id());
+            }
+            ts.builtin_preset = false;
+            let saved = nola_modules::custom_tools::upsert_toolset(store, ts)
+                .map_err(|e| ("invalid_params", e.to_string()))?;
+            Ok(json!({ "ok": true, "toolset": saved }))
+        }
+        "toolset_update" => {
+            let id = args.req_str_non_empty(&["id", "toolset_id"], "invalid_params", "missing id")?;
+            let payload = args.get("toolset").unwrap_or(args);
+            let mut ts: nola_modules::custom_tools::ToolsetDef =
+                serde_json::from_value(payload.clone())
+                    .map_err(|e| ("invalid_params", format!("invalid toolset payload: {e}")))?;
+            ts.id = id.to_string();
+            let saved = nola_modules::custom_tools::upsert_toolset(store, ts)
+                .map_err(|e| ("invalid_params", e.to_string()))?;
+            Ok(json!({ "ok": true, "toolset": saved }))
+        }
+        "toolset_delete" => {
+            let id = args.req_str_non_empty(&["id", "toolset_id"], "invalid_params", "missing id")?;
+            let deleted = nola_modules::custom_tools::delete_toolset(store, id)
+                .map_err(|e| ("invalid_params", e.to_string()))?;
+            Ok(json!({ "ok": true, "deleted": deleted, "id": id }))
+        }
+        "toolset_export" => {
+            let id = args.req_str_non_empty(&["id", "toolset_id"], "invalid_params", "missing id")?;
+            let bundle = nola_modules::custom_tools::export_toolset_bundle(store, id)
+                .map_err(|e| ("not_found", e.to_string()))?;
+            Ok(json!({ "ok": true, "bundle": bundle }))
+        }
+        "toolset_import" => {
+            let payload = args.get("bundle").unwrap_or(args);
+            let bundle: nola_modules::custom_tools::ToolsetExportBundle =
+                serde_json::from_value(payload.clone())
+                    .map_err(|e| ("invalid_params", format!("invalid toolset bundle: {e}")))?;
+            let saved = nola_modules::custom_tools::import_toolset_bundle(store, bundle)
+                .map_err(|e| ("invalid_params", e.to_string()))?;
+            Ok(json!({ "ok": true, "toolset": saved }))
+        }
         "sessions_list" | "list_conversations" => {
             let sessions = store
                 .list_sessions(200)
@@ -8563,7 +8679,7 @@ pub fn dispatch_command(
                             cb.entry("prompt_token_limit".to_string()).or_insert(json!(lim));
                             cb.entry("auto_compact_tokens".to_string()).or_insert(json!((lim * 80) / 100));
                             cb.entry("compaction_target_tokens".to_string()).or_insert(json!((lim * 50) / 100));
-                            cb.entry("auto_compact_percent".to_string()).or_insert(json!(80));
+                            cb.entry("auto_compact_percent".to_string()).or_insert(json!(85));
                             cb.entry("compaction_target_percent".to_string()).or_insert(json!(50));
                         }
                     }

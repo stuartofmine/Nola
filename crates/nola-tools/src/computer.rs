@@ -459,6 +459,48 @@ pub fn shutdown_computer_worker() {
     *guard = None;
 }
 
+/// Encode a screenshot PNG referenced by `output["path"]` into a resized `MediaAttachment`
+/// and attach `coordinate_space` metadata (shared by native macOS `MacComputerUseService` bridge).
+pub fn attach_screenshot_media_from_output(
+    output: &mut Value,
+    max_width: u32,
+    remove_temp_file: bool,
+) -> Vec<MediaAttachment> {
+    let mut media = Vec::new();
+    let Some(shot_path) = output.get("path").and_then(Value::as_str).map(ToString::to_string) else {
+        return media;
+    };
+    if !shot_path.ends_with(".png") {
+        return media;
+    }
+    let logical_rect = extract_logical_screen_rect(output);
+    let capped_width = if max_width == 0 {
+        DEFAULT_MAX_SCREENSHOT_WIDTH
+    } else {
+        max_width.clamp(320, 4096)
+    };
+    if let Some((bytes, coord_space)) =
+        load_and_scale_screenshot(Path::new(&shot_path), capped_width, logical_rect)
+    {
+        if bytes.len() <= 20 * 1024 * 1024 {
+            if let Some(obj) = output.as_object_mut() {
+                obj.insert("coordinate_space".into(), coord_space);
+            }
+            media.push(MediaAttachment {
+                mime_type: "image/png".into(),
+                filename: "desktop_screenshot.png".into(),
+                sha256: sha256_hex(&bytes),
+                raw_bytes_len: bytes.len(),
+                bytes_base64: B64.encode(&bytes),
+            });
+        }
+    }
+    if remove_temp_file {
+        let _ = fs::remove_file(Path::new(&shot_path));
+    }
+    media
+}
+
 fn call_persistent_worker(
     helper_path: &Path,
     request: &Value,

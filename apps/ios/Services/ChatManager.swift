@@ -210,7 +210,7 @@ public final class ChatManager: ObservableObject {
             }
         }
     }
-    public nonisolated static let autoCompactTriggerPercentDefault = 80
+    public nonisolated static let autoCompactTriggerPercentDefault = 85
     public nonisolated static let autoCompactTriggerPercentRange = 50...95
 
     static func localAgentModePrompt(for prompt: String) -> String {

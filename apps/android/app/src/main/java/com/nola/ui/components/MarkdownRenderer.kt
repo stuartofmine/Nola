@@ -184,7 +184,10 @@ private fun MarkdownTextSegments(
     // Always keep the same Column + key(segment.id) tree regardless of whether a
     // code block or table has appeared yet, so earlier prose blocks never unmount
     // and lose their measured height mid-stream.
-    Column(modifier.fillMaxWidth()) {
+    Column(
+        modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         segments.forEach { segment ->
             key(segment.id) {
                 val structured = remember(segment.markdown) {
@@ -2066,7 +2069,7 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f))
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -2079,7 +2082,7 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                     clipboard.setText(AnnotatedString(block.code))
                     haptics.success()
                     copied = true
-                }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                }, modifier = Modifier.size(36.dp)) {
                     AnimatedContent(
                         targetState = copied,
                         transitionSpec = {
@@ -2106,10 +2109,11 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                 text = block.code,
                 modifier = Modifier
                     .horizontalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurface
             )

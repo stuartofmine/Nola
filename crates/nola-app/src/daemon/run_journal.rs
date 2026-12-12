@@ -1085,7 +1085,7 @@ pub(super) fn dispatch_begin_assistant_turn(
         cb.entry("prompt_token_limit".to_string()).or_insert(json!(lim));
         cb.entry("auto_compact_tokens".to_string()).or_insert(json!((lim * 80) / 100));
         cb.entry("compaction_target_tokens".to_string()).or_insert(json!((lim * 50) / 100));
-        cb.entry("auto_compact_percent".to_string()).or_insert(json!(80));
+        cb.entry("auto_compact_percent".to_string()).or_insert(json!(85));
         cb.entry("compaction_target_percent".to_string()).or_insert(json!(50));
     }
     let remote_tool_plan = input

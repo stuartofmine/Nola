@@ -202,6 +202,18 @@ pub fn load_conversation_control_state(
     .to_string();
     let plan_mode = is_plan_mode(store, conversation_id);
 
+    let active_toolset_ids: Vec<String> = draft_kv
+        .get("active_toolset_ids")
+        .or_else(|| meta_kv.get("activeToolsetIds"))
+        .or_else(|| meta_kv.get("active_toolset_ids"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+
     ConversationControlState {
         draft_text,
         draft_attachments,
@@ -211,6 +223,7 @@ pub fn load_conversation_control_state(
         projection_cursor: persisted_cursor.max(live_seq),
         model_override,
         reasoning_effort,
+        active_toolset_ids,
         updated_at_ms,
     }
 }
@@ -362,6 +375,13 @@ pub fn patch_conversation_control_state(
             }
             if let Some(experts) = field("draft_experts", "draftExperts").filter(|v| v.is_array()) {
                 draft["draft_experts"] = experts.clone();
+            }
+            if let Some(toolsets) = field("active_toolset_ids", "activeToolsetIds").and_then(Value::as_array) {
+                let cleaned: Vec<String> = toolsets
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                    .collect();
+                draft["active_toolset_ids"] = json!(cleaned);
             }
             if let Some(cursor) =
                 field("projection_cursor", "projectionCursor").and_then(Value::as_u64)

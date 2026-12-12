@@ -289,6 +289,40 @@ internal fun activeExecutionStage(
  * When reply text has started streaming and no tool is actively running, shows "Drafting reply…".
  * Otherwise stays anchored on [activeExecutionStage].
  */
+internal fun resolveConcreteLiveHeading(
+    parts: List<ConversationProjectionV1.Part>,
+    isLive: Boolean,
+    hasStreamingText: Boolean = false,
+): String? {
+    if (!isLive) return null
+    fun concrete(raw: String?, capabilityId: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        val capLower = capabilityId?.trim()?.lowercase().orEmpty()
+        if (lower == capLower || lower == "tool" || lower == "processing" || lower == "working" || lower == "running" || lower == "thinking") {
+            return null
+        }
+        return trimmed
+    }
+    val activeTool = parts.lastOrNull {
+        it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
+    } as? ConversationProjectionV1.Part.Tool
+    if (activeTool != null) {
+        return concrete(activeTool.title, activeTool.capabilityId)
+    }
+    if (hasStreamingText) return null
+    val lastTool = parts.lastOrNull { it is ConversationProjectionV1.Part.Tool } as? ConversationProjectionV1.Part.Tool
+    if (lastTool != null) {
+        return concrete(lastTool.title, lastTool.capabilityId)
+    }
+    val reasoning = parts.lastOrNull { it is ConversationProjectionV1.Part.Reasoning } as? ConversationProjectionV1.Part.Reasoning
+    if (reasoning != null) {
+        return concrete(reasoning.title, "thinking")
+    }
+    return null
+}
+
 internal fun resolveLiveExecutionNarrativeResId(
     parts: List<ConversationProjectionV1.Part>,
     isLive: Boolean,

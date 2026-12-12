@@ -239,7 +239,7 @@ struct ModelParametersView: View {
                         .foregroundColor(.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     TextField(
-                        NSLocalizedString("model.parameters.compact_threshold_placeholder", value: "Auto (75%)", comment: "Automatic compaction threshold placeholder"),
+                        NSLocalizedString("model.parameters.compact_threshold_placeholder", value: "Auto (85%)", comment: "Automatic compaction threshold placeholder"),
                         text: $compactThresholdText
                     )
                     .keyboardType(.numberPad)

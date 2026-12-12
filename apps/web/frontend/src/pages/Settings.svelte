@@ -30,6 +30,12 @@
     let webPrefs = $state(readWebPreferences());
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
         webPrefs = writeWebPreferences({ [key]: value });
+        if (key === 'autoCompactTriggerPercent' && typeof value === 'number') {
+            void api('/api/settings/compaction', {
+                method: 'PATCH',
+                body: JSON.stringify({ autoCompactTriggerPercent: value }),
+            }).catch(() => {});
+        }
     }
     let confirmation: ConfirmationDialog;
     let session = $state<SettingsSession>();
@@ -118,7 +124,17 @@
         if (section === 'notifications' || section === 'updates') void tick().then(() => {
             if (!disposed && pageLocation.active()) pageElements.element(section === 'updates' ? 'settings-updates' : 'settings-notifications')?.scrollIntoView({block: 'start'});
         });
-        void load(); return () => { disposed = true; reads.cancel(); };
+        void load();
+        void api<{ autoCompactTriggerPercent?: number }>('/api/settings/compaction')
+            .then(res => {
+                if (disposed) return;
+                const pct = res?.autoCompactTriggerPercent;
+                if (typeof pct === 'number' && pct >= 50 && pct <= 92) {
+                    webPrefs = writeWebPreferences({ autoCompactTriggerPercent: Math.round(pct) });
+                }
+            })
+            .catch(() => {});
+        return () => { disposed = true; reads.cancel(); };
     });
     async function logout() {
         if (busy || !session?.sessionAuthenticated) return;

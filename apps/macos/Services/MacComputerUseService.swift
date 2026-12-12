@@ -8,6 +8,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import Vision
 
 @MainActor
 enum MacComputerUseService {
@@ -60,6 +61,9 @@ enum MacComputerUseService {
     }
 
     private static func execute(toolName: String, arguments: [String: Any]) async -> Result {
+        if toolName == "computer" {
+            return await executeUnifiedComputer(arguments)
+        }
         switch toolName {
         case "computer_status":
             return status()
@@ -225,6 +229,10 @@ enum MacComputerUseService {
                 "display_id": Int(display.displayID),
                 "width": image.width,
                 "height": image.height,
+                "logical_width": sourceRect.width,
+                "logical_height": sourceRect.height,
+                "origin_x": sourceRect.minX,
+                "origin_y": sourceRect.minY,
                 "screen_recording_permission": true,
                 "permission_subject": MacSystemPermissionProbe.permissionSubject(),
             ], "Mac screenshot captured")
@@ -825,6 +833,302 @@ enum MacComputerUseService {
 
     private static func integer(_ value: Any?, default defaultValue: Int, range: ClosedRange<Int>) -> Int {
         min(max((value as? NSNumber)?.intValue ?? defaultValue, range.lowerBound), range.upperBound)
+    }
+
+    // MARK: - Unified `computer` Action Dispatcher (in-process inside signed Nola.app)
+
+    private static func executeUnifiedComputer(_ rawArguments: [String: Any]) async -> Result {
+        var merged = rawArguments
+        if let nested = rawArguments["params"] as? [String: Any] {
+            for (k, v) in nested where merged[k] == nil { merged[k] = v }
+        }
+        if let nested = rawArguments["args"] as? [String: Any] {
+            for (k, v) in nested where merged[k] == nil { merged[k] = v }
+        }
+        let rawAction = (string(merged["action"]) ?? "status").lowercased()
+        let action = rawAction.hasPrefix("computer_")
+            ? String(rawAction.dropFirst("computer_".count))
+            : rawAction
+        let includeScreenshot = bool(merged["include_screenshot"], default: false)
+
+        let primary: Result
+        switch action {
+        case "status":
+            primary = status()
+        case "list_displays":
+            primary = listDisplays()
+        case "screenshot", "zoom":
+            return await screenshot(merged)
+        case "open_item":
+            primary = await openItem(merged)
+        case "activate_app":
+            primary = await activateApp(merged)
+        case "click", "press_at":
+            primary = click(merged)
+        case "double_click":
+            var args = merged
+            args["clicks"] = 2
+            primary = click(args)
+        case "right_click":
+            var args = merged
+            args["button"] = "right"
+            primary = click(args)
+        case "move_mouse":
+            primary = move(merged)
+        case "mouse_down":
+            primary = mouseButton(merged, down: true)
+        case "mouse_up":
+            primary = mouseButton(merged, down: false)
+        case "drag":
+            primary = drag(merged)
+        case "scroll":
+            primary = scroll(merged)
+        case "get_position":
+            let point = CGEvent(source: nil)?.location ?? .zero
+            primary = .ok(["x": point.x, "y": point.y], "Pointer position read")
+        case "type_text":
+            primary = await typeText(merged)
+        case "press_key":
+            primary = pressKey(merged)
+        case "hotkey":
+            primary = hotkey(merged)
+        case "key_down":
+            primary = keyTransition(merged, down: true)
+        case "key_up":
+            primary = keyTransition(merged, down: false)
+        case "copy_selection":
+            primary = await copySelection(merged)
+        case "get_clipboard":
+            primary = getClipboard()
+        case "set_clipboard":
+            primary = setClipboard(merged)
+        case "wait", "sleep":
+            let ms = integer(merged["ms"] ?? merged["duration_ms"], default: 500, range: 50...15_000)
+            try? await Task.sleep(for: .milliseconds(ms))
+            primary = .ok(["waited_ms": ms], "Waited \(ms)ms")
+        case "find_text":
+            let axResult = executeAccessibility(toolName: "computer_find_text", arguments: merged)
+            if !axResult.isError,
+               let dict = axResult.output as? [String: Any],
+               (dict["found"] as? Bool) == true {
+                primary = axResult
+            } else {
+                primary = await visionFindText(merged, clickMatch: false)
+            }
+        case "click_text":
+            let axResult = executeAccessibility(toolName: "computer_click_text", arguments: merged)
+            if !axResult.isError {
+                primary = axResult
+            } else {
+                primary = await visionFindText(merged, clickMatch: true)
+            }
+        default:
+            primary = executeAccessibility(toolName: "computer_\(action)", arguments: merged)
+        }
+
+        guard includeScreenshot, !primary.isError else {
+            return primary
+        }
+        try? await Task.sleep(for: .milliseconds(350))
+        let shot = await screenshot([:])
+        if !shot.isError, let shotDict = shot.output as? [String: Any] {
+            var combined = (primary.output as? [String: Any]) ?? ["result": primary.output]
+            for key in ["path", "width", "height", "logical_width", "logical_height", "origin_x", "origin_y", "display_id"] {
+                if let val = shotDict[key] { combined[key] = val }
+            }
+            return .ok(combined, primary.display)
+        }
+        return primary
+    }
+
+    private static func openItem(_ arguments: [String: Any]) async -> Result {
+        guard let target = string(arguments["target"] ?? arguments["path"] ?? arguments["url"]) else {
+            return .failure("open_item requires 'target'")
+        }
+        if target.hasPrefix("/") || target.hasPrefix("~") {
+            let expanded = (target as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                return .failure("Target path does not exist: \(expanded)")
+            }
+            if url.pathExtension.lowercased() == "app" {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                do {
+                    _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+                    return .ok(["target": url.path, "opened": true, "executor": "nola_mac_app"], "Computer action 'open_item' completed")
+                } catch {
+                    return .failure("Failed to open app \(url.path): \(error.localizedDescription)")
+                }
+            }
+            let opened = NSWorkspace.shared.open(url)
+            return opened
+                ? .ok(["target": url.path, "opened": true, "executor": "nola_mac_app"], "Computer action 'open_item' completed")
+                : .failure("Failed to open \(url.path)")
+        }
+        guard let url = URL(string: target),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https", "file", "x-apple.systempreferences"].contains(scheme) else {
+            return .failure("target URL scheme must be http, https, file, or x-apple.systempreferences")
+        }
+        let opened = NSWorkspace.shared.open(url)
+        return opened
+            ? .ok(["target": target, "opened": true, "executor": "nola_mac_app"], "Computer action 'open_item' completed")
+            : .failure("Failed to open URL: \(target)")
+    }
+
+    private static func resolveApplicationURL(named rawQuery: String) -> URL? {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = query.lowercased()
+        let fm = FileManager.default
+        let searchRoots = [
+            URL(fileURLWithPath: "/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/System/Applications/Utilities", isDirectory: true),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true),
+        ]
+        var partialMatch: URL?
+        for root in searchRoots {
+            guard let items = try? fm.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.localizedNameKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for url in items where url.pathExtension.lowercased() == "app" {
+                let fileStem = url.deletingPathExtension().lastPathComponent
+                let displayName = fm.displayName(atPath: url.path)
+                    .replacingOccurrences(of: ".app", with: "", options: [.caseInsensitive, .anchored, .backwards])
+                let bundle = Bundle(url: url)
+                let bundleID = bundle?.bundleIdentifier ?? ""
+                let localizedDisplay = (bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+                    ?? (bundle?.localizedInfoDictionary?["CFBundleName"] as? String)
+                    ?? ""
+                let candidates = [fileStem, displayName, localizedDisplay, bundleID]
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { !$0.isEmpty }
+                if candidates.contains(lower) {
+                    return url
+                }
+                if partialMatch == nil, candidates.contains(where: { $0.contains(lower) || lower.contains($0) }) {
+                    partialMatch = url
+                }
+            }
+        }
+        return partialMatch
+    }
+
+    private static func activateApp(_ arguments: [String: Any]) async -> Result {
+        guard let rawApp = string(arguments["app"] ?? arguments["target"] ?? arguments["name"]) else {
+            return .failure("activate_app requires 'app'")
+        }
+        let lower = rawApp.lowercased()
+        if let running = NSWorkspace.shared.runningApplications.first(where: { app in
+            let loc = app.localizedName?.lowercased() ?? ""
+            let bid = app.bundleIdentifier?.lowercased() ?? ""
+            let stem = app.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() ?? ""
+            return loc == lower || bid == lower || stem == lower || loc.contains(lower) || stem.contains(lower)
+        }) {
+            let activated = running.activate(options: [.activateAllWindows])
+            return .ok([
+                "app": running.localizedName ?? rawApp,
+                "bundle_id": running.bundleIdentifier ?? "",
+                "activated": activated,
+                "executor": "nola_mac_app",
+            ], "Activated \(running.localizedName ?? rawApp)")
+        }
+        if let appURL = resolveApplicationURL(named: rawApp) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            do {
+                let launched = try await NSWorkspace.shared.openApplication(at: appURL, configuration: config)
+                return .ok([
+                    "app": launched.localizedName ?? appURL.deletingPathExtension().lastPathComponent,
+                    "path": appURL.path,
+                    "bundle_id": launched.bundleIdentifier ?? "",
+                    "activated": true,
+                    "executor": "nola_mac_app",
+                ], "Activated \(launched.localizedName ?? rawApp)")
+            } catch {
+                return .failure("Failed to launch \(appURL.path): \(error.localizedDescription)")
+            }
+        }
+        return .failure("Application not found: \(rawApp)")
+    }
+
+    private static func visionFindText(_ arguments: [String: Any], clickMatch: Bool) async -> Result {
+        guard let query = string(arguments["text"] ?? arguments["query"]) else {
+            return .failure("text is required")
+        }
+        let shot = await screenshot([:])
+        if shot.isError { return shot }
+        guard let shotDict = shot.output as? [String: Any],
+              let path = shotDict["path"] as? String,
+              let logicalW = (shotDict["logical_width"] as? NSNumber)?.doubleValue,
+              let logicalH = (shotDict["logical_height"] as? NSNumber)?.doubleValue,
+              let originX = (shotDict["origin_x"] as? NSNumber)?.doubleValue,
+              let originY = (shotDict["origin_y"] as? NSNumber)?.doubleValue,
+              let cgSource = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(cgSource, 0, nil) else {
+            return .failure("Failed to load captured screenshot for Vision OCR")
+        }
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            return .failure("Vision OCR failed: \(error.localizedDescription)")
+        }
+
+        let needle = query.lowercased()
+        let observations = request.results ?? []
+        var matches: [[String: Any]] = []
+        for obs in observations {
+            guard let text = obs.topCandidates(1).first?.string else { continue }
+            if text.lowercased().contains(needle) {
+                let box = obs.boundingBox
+                // Vision boundingBox origin is bottom-left normalized [0,1]; convert to top-left logical points
+                let cx = originX + Double(box.midX) * logicalW
+                let cy = originY + Double(1.0 - box.midY) * logicalH
+                matches.append([
+                    "text": text,
+                    "x": Int(cx.rounded()),
+                    "y": Int(cy.rounded()),
+                    "confidence": Double(obs.confidence),
+                    "source": "vision_ocr",
+                ])
+            }
+        }
+        guard let first = matches.first,
+              let x = first["x"] as? Int,
+              let y = first["y"] as? Int else {
+            return .failure("Text '\(query)' not found on screen via Accessibility or Vision OCR")
+        }
+        if clickMatch {
+            var clickArgs = arguments
+            clickArgs["x"] = x
+            clickArgs["y"] = y
+            let clickRes = click(clickArgs)
+            if clickRes.isError { return clickRes }
+            return .ok([
+                "clicked": true,
+                "text": first["text"] ?? query,
+                "x": x,
+                "y": y,
+                "source": "vision_ocr",
+                "executor": "nola_mac_app",
+            ], "Clicked '\(query)' via Vision OCR at (\(x), \(y))")
+        }
+        return .ok([
+            "found": true,
+            "match_count": matches.count,
+            "matches": matches,
+            "source": "vision_ocr",
+            "executor": "nola_mac_app",
+        ], "Found '\(query)' via Vision OCR")
     }
 }
 

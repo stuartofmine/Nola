@@ -4123,10 +4123,60 @@ end tell
     return ok(_append_screenshot(text, args, state_dir), f"selected {' > '.join(menu_path)}")
 
 
+def _macos_resolve_app_bundle(app_name):
+    needle = app_name.strip().lower()
+    if not needle:
+        return None
+    roots = [
+        Path("/Applications"),
+        Path("/System/Applications"),
+        Path("/System/Applications/Utilities"),
+        Path.home() / "Applications",
+    ]
+    partial = None
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = sorted(root.iterdir())
+        except Exception:
+            continue
+        for entry in entries:
+            if entry.suffix.lower() != ".app":
+                continue
+            stem = entry.stem.lower()
+            candidates = [stem]
+            try:
+                out = subprocess.run(
+                    ["mdls", "-raw", "-name", "kMDItemDisplayName", str(entry)],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                ).stdout.strip()
+                if out and out != "(null)":
+                    candidates.append(out.removesuffix(".app").strip().lower())
+            except Exception:
+                pass
+            if needle in candidates:
+                return str(entry)
+            if partial is None and any(needle in c or c in needle for c in candidates):
+                partial = str(entry)
+    return partial
+
+
 def activate_app(args, state_dir):
     ensure_macos("activate app")
     app_name = computer_app_name(args)
-    output = run_osascript(f"tell {target_expression(app_name)} to activate", timeout=12)
+    try:
+        output = run_osascript(f"tell {target_expression(app_name)} to activate", timeout=12)
+    except Exception:
+        resolved = _macos_resolve_app_bundle(app_name)
+        if not resolved:
+            raise
+        res = subprocess.run(["open", "-a", resolved], capture_output=True, text=True, timeout=12)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or f"Failed to open {resolved}")
+        output = resolved
     text = _action_text("activate_app", f"Activated: {app_name}", output=output)
     return ok(_append_screenshot(text, args, state_dir), f"activated {app_name}")
 
@@ -4157,8 +4207,8 @@ def open_item_target(args):
     parsed = urllib.parse.urlparse(target)
     if parsed.scheme:
         scheme = parsed.scheme.lower()
-        if scheme not in {"http", "https", "file"}:
-            raise RuntimeError("target URL scheme must be http, https, or file")
+        if scheme not in {"http", "https", "file", "x-apple.systempreferences"}:
+            raise RuntimeError("target URL scheme must be http, https, file, or x-apple.systempreferences")
         if scheme == "file":
             if parsed.username or parsed.password:
                 raise RuntimeError("file URL credentials are not allowed")

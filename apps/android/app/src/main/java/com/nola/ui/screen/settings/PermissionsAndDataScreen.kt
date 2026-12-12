@@ -709,7 +709,10 @@ private fun PermissionsSegmentedTabs(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             tabs.forEachIndexed { index, titleRes ->
@@ -719,12 +722,11 @@ private fun PermissionsSegmentedTabs(
                     color = if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
                     shadowElevation = if (selected) 1.dp else 0.dp,
                     modifier = Modifier
-                        .weight(1f)
                         .clip(RoundedCornerShape(9.dp))
                         .clickable { onSelect(index) },
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -733,7 +735,7 @@ private fun PermissionsSegmentedTabs(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
                         )
                     }
                 }
@@ -742,6 +744,7 @@ private fun PermissionsSegmentedTabs(
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun DataBoundaryTab(
     policy: AndroidSecurityPolicyState,
@@ -761,9 +764,10 @@ private fun DataBoundaryTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 AndroidPiiRedactionMode.entries.forEach { mode ->
                     val selected = policy.piiRedactionMode == mode
@@ -831,9 +835,10 @@ private fun DataBoundaryTab(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    androidx.compose.foundation.layout.FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AndroidDataTrustTier.entries.forEach { tier ->
                             val selected = entry.trustTier == tier

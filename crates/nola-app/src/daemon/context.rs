@@ -655,6 +655,7 @@ pub(crate) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
         route.as_ref().is_some_and(|r| r.capabilities.reasoning),
     )
     .with_explicit_output_limit(route.as_ref().and_then(|r| r.max_output_tokens))
+    .with_auto_compact_percent(store.get_auto_compact_percent())
     .with_explicit_compact_threshold(route.as_ref().and_then(|r| r.compact_threshold_tokens));
     let context_window_tokens = (budget.context_window_tokens as u64).max(1);
     let prompt_token_limit = (budget.prompt_token_limit() as u64).max(1);
@@ -934,6 +935,8 @@ pub(super) fn build_conversation_projection_response(
                                 .or_else(|| tc.get("input"))
                                 .cloned()
                                 .unwrap_or_else(|| json!({}));
+                            let display_title =
+                                nola_engine::runtime::format_tool_activity_title(name, &arguments);
                             parts.push(json!({
                                 "kind": "tool",
                                 "part_id": format!("tool:{call_id}"),
@@ -941,7 +944,7 @@ pub(super) fn build_conversation_projection_response(
                                 "execution_source": {"kind": "model"},
                                 "tool_call_id": call_id,
                                 "capability_id": name,
-                                "title": name,
+                                "title": display_title,
                                 "summary": summary,
                                 "origin": {"kind": "core"},
                                 "permission": Value::Null,

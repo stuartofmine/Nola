@@ -166,11 +166,11 @@ enum MacAssistantPreferences {
     }
 
     static var autoCompactTriggerPercent: Int {
-        min(max(value(for: MacProductSettingKeys.autoCompactTriggerPercent, default: 80, in: MacApplicationPort.shared), 60), 95)
+        min(max(value(for: MacProductSettingKeys.autoCompactTriggerPercent, default: 85, in: MacApplicationPort.shared), 50), 92)
     }
 
     static func setAutoCompactTriggerPercent(_ percent: Int, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(min(max(percent, 60), 95), for: MacProductSettingKeys.autoCompactTriggerPercent, in: store)
+        set(min(max(percent, 50), 92), for: MacProductSettingKeys.autoCompactTriggerPercent, in: store)
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 

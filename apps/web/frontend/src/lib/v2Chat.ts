@@ -3093,6 +3093,7 @@ export interface V2ConversationControlState {
     projection_cursor: number;
     model_override?: string | null;
     reasoning_effort?: string | null;
+    active_toolset_ids?: string[];
     updated_at_ms: number;
 }
 
@@ -3105,6 +3106,7 @@ export interface V2ConversationControlPatch {
     projection_cursor?: number;
     model_override?: string | null;
     reasoning_effort?: string | null;
+    active_toolset_ids?: string[];
 }
 
 export interface V2RuntimePendingInteraction {
@@ -3146,6 +3148,7 @@ export interface V2LiveTurnSnapshot {
     compaction_notice?: string | null;
     usage?: V2TokenUsage;
     stage?: string | null;
+    stage_detail?: string | null;
     step_count?: number | null;
     stage_timeline?: V2StageTimelineEntry[];
     context_breakdown?: V2ContextBreakdown | null;
@@ -3431,6 +3434,11 @@ export function parseRuntimeSnapshot(
                           ...(lt as unknown as V2LiveTurnSnapshot),
                           reply_attribution: parsedAttr ?? null,
                           stage: typeof lt.stage === 'string' && lt.stage.trim() ? lt.stage.trim() : null,
+                          stage_detail:
+                              typeof (lt.stage_detail ?? lt.stageDetail) === 'string' &&
+                              String(lt.stage_detail ?? lt.stageDetail).trim()
+                                  ? String(lt.stage_detail ?? lt.stageDetail).trim()
+                                  : null,
                           step_count:
                               typeof rawStepCount === 'number' && Number.isFinite(rawStepCount)
                                   ? Math.max(0, Math.round(rawStepCount))
@@ -3450,6 +3458,9 @@ export function parseRuntimeSnapshot(
             projection_cursor: Number(ctrlRaw.projection_cursor ?? 0),
             model_override: typeof ctrlRaw.model_override === 'string' ? ctrlRaw.model_override : null,
             reasoning_effort: typeof ctrlRaw.reasoning_effort === 'string' ? ctrlRaw.reasoning_effort : null,
+            active_toolset_ids: Array.isArray(ctrlRaw.active_toolset_ids)
+                ? ctrlRaw.active_toolset_ids.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+                : [],
             updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
         },
         background_tasks,

@@ -15,15 +15,17 @@
     import type { Capability, CapabilityMode, CapabilitySettings } from '../lib/capabilities';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
-    const allTabs = ['skills', 'mcp', 'experts', 'plugins'] as const;
+    import CustomToolsAndToolsets from '../components/CustomToolsAndToolsets.svelte';
+    const allTabs = ['skills', 'mcp', 'toolsets', 'experts', 'plugins'] as const;
     type CapabilityTab = typeof allTabs[number];
     const requestedTab = $derived.by((): CapabilityTab => {
         const raw = pageLocation.read().searchParams.get('tab');
-        return raw === 'plugins' || raw === 'mcp' || raw === 'experts' || raw === 'skills' ? raw : 'skills';
+        return raw === 'plugins' || raw === 'mcp' || raw === 'toolsets' || raw === 'experts' || raw === 'skills' ? raw : 'skills';
     });
     let activeTab = $state<CapabilityTab>(untrack(() => requestedTab));
     const plugins = $derived(activeTab === 'plugins');
     const experts = $derived(activeTab === 'experts');
+    const toolsetsTab = $derived(activeTab === 'toolsets');
     const isCapabilityListTab = $derived(activeTab === 'skills' || activeTab === 'mcp');
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -364,12 +366,14 @@
 </header>
 <div class="content management-content">
     <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
-        {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
+        {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'toolsets' ? 'customTools.tabTitle' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
     </div>
     {#if plugins}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-plugins"><HarnessPlugins /></div>
     {:else if experts}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-experts"><ExpertRoomManager standalone={true} /></div>
+    {:else if toolsetsTab}
+    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-toolsets"><CustomToolsAndToolsets /></div>
     {:else}
     <details class="scope-disclosure" aria-label={t($locale, 'execution.scope.host')}>
         <summary class="scope-disclosure-summary">
@@ -547,7 +551,12 @@
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }
     textarea { width: 100%; resize: vertical; min-height: 72px; font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 12px; }
-    @media (max-width: 560px) { .capability-row { gap: 8px; } }
+    @media (max-width: 560px) {
+        .capability-row { gap: 8px; }
+        .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+        .tabs::-webkit-scrollbar { display: none; }
+        .tabs button { flex: 0 0 auto; white-space: nowrap; }
+    }
     .instructions { font-family: ui-monospace, monospace; } .check { width: auto; }
     details { border-bottom: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; } summary { cursor: pointer; }
     .github-dialog { width: min(640px, calc(100vw - 32px)); }

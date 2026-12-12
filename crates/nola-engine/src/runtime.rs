@@ -796,6 +796,10 @@ pub enum TurnActivityStage {
     Thinking,
     Exploring,
     Editing,
+    Building,
+    Testing,
+    InspectingDevice,
+    ControllingDesktop,
     RunningCommand,
     SearchingWeb,
     ConsultingMemory,
@@ -808,6 +812,10 @@ impl TurnActivityStage {
     /// Derive the authoritative activity stage strictly from Core's tool presentation
     /// category (`tool_presentation_meta(name).display_category`) — never from prompt keywords.
     pub fn from_tool_name(tool_name: &str) -> Self {
+        let lower = tool_name.trim().to_ascii_lowercase();
+        if lower == "computer" || lower.starts_with("computer_") {
+            return Self::ControllingDesktop;
+        }
         match nola_types::tool_presentation_meta(tool_name).display_category {
             "read_file" | "workspace" | "changes" | "search_tools" | "read_output" => {
                 Self::Exploring
@@ -821,6 +829,49 @@ impl TurnActivityStage {
             "ui_surface" | "goal_complete" => Self::Responding,
             _ => Self::Thinking,
         }
+    }
+
+    /// Refine the semantic phase using structured tool arguments (0-token local inspection
+    /// of shell toolchain commands such as gradlew/xcodebuild/cargo/adb/pytest).
+    pub fn from_tool_call(tool_name: &str, args: &Value) -> Self {
+        let base = Self::from_tool_name(tool_name);
+        if base != Self::RunningCommand {
+            return base;
+        }
+        let Some(cmd) = args.get("command").and_then(|v| v.as_str()) else {
+            return base;
+        };
+        let lower = cmd.to_ascii_lowercase();
+        if lower.contains("adb ")
+            || lower.contains("/adb")
+            || lower.contains("uiautomator")
+            || lower.contains("screencap")
+            || lower.contains("simctl ")
+        {
+            return Self::InspectingDevice;
+        }
+        if lower.contains("cargo test")
+            || lower.contains("xcodebuild test")
+            || lower.contains("node --test")
+            || lower.contains("pytest")
+            || lower.contains("vitest")
+            || lower.contains("jest")
+            || lower.contains("gradlew ") && lower.contains("test")
+            || lower.contains("npm test")
+        {
+            return Self::Testing;
+        }
+        if lower.contains("gradlew ")
+            || lower.contains("xcodebuild ")
+            || lower.contains("cargo build")
+            || lower.contains("cargo check")
+            || lower.contains("vite build")
+            || lower.contains("npm run build")
+            || lower.contains("npm --prefix") && lower.contains("run build")
+        {
+            return Self::Building;
+        }
+        base
     }
 }
 
@@ -888,6 +939,8 @@ pub struct LiveTurnSnapshot {
     pub usage: TokenUsage,
     #[serde(default)]
     pub stage: TurnActivityStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_detail: Option<String>,
     #[serde(default)]
     pub step_count: u32,
     #[serde(default)]
@@ -931,6 +984,357 @@ impl LiveTurnSnapshot {
     }
 }
 
+/// Produce a concise, concrete human-readable action title for a tool invocation
+/// strictly from its structured tool name and arguments (never raw user prompts).
+pub fn format_tool_activity_title(name: &str, args: &Value) -> String {
+    fn clip(s: &str, max_chars: usize) -> String {
+        let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if trimmed.chars().count() <= max_chars {
+            trimmed
+        } else {
+            let head: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+            format!("{head}…")
+        }
+    }
+    fn basename(raw: &str) -> String {
+        std::path::Path::new(raw)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| clip(raw, 40))
+    }
+    fn summarize_shell_command(raw: &str) -> String {
+        let mut best_segment = raw.trim();
+        for seg in raw.split(|c| c == ';' || c == '\n') {
+            let s = seg.trim();
+            if s.is_empty()
+                || s.starts_with('#')
+                || s.starts_with("set ")
+                || s.starts_with("export ")
+                || s.starts_with("cd ")
+                || s.contains("(){")
+                || s.starts_with("for ")
+            {
+                continue;
+            }
+            // Skip pure variable assignments like `d=$(cat ...)` or `adb=/path`
+            if let Some((lhs, _)) = s.split_once('=') {
+                if !lhs.is_empty()
+                    && !lhs.contains(' ')
+                    && lhs
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    continue;
+                }
+            }
+            best_segment = s;
+            break;
+        }
+        // Strip leading `cd ... && `
+        let mut cleaned = best_segment.trim();
+        while let Some((_, rest)) = cleaned.split_once("&&") {
+            let left = cleaned.split("&&").next().unwrap_or("").trim();
+            if left.starts_with("cd ") || left.starts_with("set ") || left.starts_with("export ") {
+                cleaned = rest.trim();
+            } else {
+                break;
+            }
+        }
+        // Highlight recognizable build/test/device toolchains cleanly
+        let tokens: Vec<&str> = cleaned.split_whitespace().collect();
+        if let Some(first) = tokens.first() {
+            let bin = std::path::Path::new(first)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(first);
+            match bin {
+                "gradlew" => {
+                    let task = tokens.iter().skip(1).find(|t| !t.starts_with('-')).copied();
+                    return match task {
+                        Some(t) => format!("Gradle {}", clip(t, 36)),
+                        None => "Gradle build".to_string(),
+                    };
+                }
+                "xcodebuild" => {
+                    let action = tokens.iter().skip(1).find(|t| !t.starts_with('-')).copied();
+                    return match action {
+                        Some(a) => format!("Xcode {}", clip(a, 32)),
+                        None => "Xcode build".to_string(),
+                    };
+                }
+                "cargo" => {
+                    let sub = tokens.get(1).copied().unwrap_or("build");
+                    return format!("Cargo {}", clip(sub, 32));
+                }
+                "adb" => {
+                    let rest = tokens
+                        .iter()
+                        .skip(1)
+                        .skip_while(|t| **t == "-s" || t.starts_with("emulator-"))
+                        .take(3)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !rest.is_empty() {
+                        return format!("ADB {}", clip(&rest, 36));
+                    }
+                    return "ADB command".to_string();
+                }
+                "git" => {
+                    let sub = tokens.get(1).copied().unwrap_or("status");
+                    return format!("Git {}", clip(sub, 32));
+                }
+                _ => {}
+            }
+        }
+        format!("Run {}", clip(cleaned, 48))
+    }
+
+    // Prefer an explicit concise description if the caller provided one (e.g. bash/subagent/custom)
+    if let Some(desc) = args
+        .get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 60)
+    {
+        return clip(desc, 52);
+    }
+
+    match name {
+        "read_file" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|p| {
+                if let Some(pg) = args.get("page").and_then(|v| v.as_u64()) {
+                    format!("Read {} (p.{pg})", basename(p))
+                } else {
+                    format!("Read {}", basename(p))
+                }
+            })
+            .unwrap_or_else(|| "Read file".to_string()),
+        "write_file" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("Write {}", basename(p)))
+            .unwrap_or_else(|| "Write file".to_string()),
+        "edit_file" | "multi_edit_file" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("Edit {}", basename(p)))
+            .unwrap_or_else(|| "Edit file".to_string()),
+        "delete_file" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("Delete {}", basename(p)))
+            .unwrap_or_else(|| "Delete file".to_string()),
+        "bash" | "shell" | "run_command" => args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(summarize_shell_command)
+            .unwrap_or_else(|| "Run command".to_string()),
+        "bash_control" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            match action {
+                "wait_any" => "Wait background jobs".to_string(),
+                "wait" => "Wait background job".to_string(),
+                "send_input" => "Send input to job".to_string(),
+                "kill" | "cancel" => "Stop background job".to_string(),
+                _ => "Check background job".to_string(),
+            }
+        }
+        "computer" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("action");
+            match action {
+                "open_item" => args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .map(|t| format!("Open {}", basename(t)))
+                    .unwrap_or_else(|| "Open item".to_string()),
+                "activate_app" | "launch_app" => args
+                    .get("app")
+                    .or_else(|| args.get("target"))
+                    .and_then(|v| v.as_str())
+                    .map(|a| format!("Open {}", clip(a, 32)))
+                    .unwrap_or_else(|| "Switch app".to_string()),
+                "click_text" => args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|t| format!("Click \"{}\"", clip(t, 28)))
+                    .unwrap_or_else(|| "Click text".to_string()),
+                "find_text" => args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|t| format!("Find \"{}\"", clip(t, 28)))
+                    .unwrap_or_else(|| "Find text".to_string()),
+                "click" | "double_click" | "right_click" => {
+                    match (args.get("x").and_then(|v| v.as_i64()), args.get("y").and_then(|v| v.as_i64())) {
+                        (Some(x), Some(y)) => format!("Click ({x}, {y})"),
+                        _ => "Click screen".to_string(),
+                    }
+                }
+                "type_text" | "paste_text" => args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|t| format!("Type \"{}\"", clip(t, 24)))
+                    .unwrap_or_else(|| "Type text".to_string()),
+                "press_key" | "hotkey" => args
+                    .get("key")
+                    .or_else(|| args.get("keys"))
+                    .and_then(|v| v.as_str())
+                    .map(|k| format!("Press {}", clip(k, 24)))
+                    .unwrap_or_else(|| "Press key".to_string()),
+                "screenshot" => "Capture screen".to_string(),
+                "scroll" => "Scroll screen".to_string(),
+                _ => format!("Desktop {action}"),
+            }
+        }
+        "git" => args
+            .get("subcommand")
+            .or_else(|| args.get("action"))
+            .or_else(|| args.get("command"))
+            .and_then(|v| v.as_str())
+            .map(|s| format!("Git {}", clip(s, 36)))
+            .unwrap_or_else(|| "Git operation".to_string()),
+        "web_search" => args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(|q| format!("Search \"{}\"", clip(q, 42)))
+            .unwrap_or_else(|| "Search web".to_string()),
+        "web_fetch" => args
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(|u| {
+                let target = u
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://");
+                format!("Fetch {}", clip(target, 42))
+            })
+            .unwrap_or_else(|| "Fetch page".to_string()),
+        "tool_search" => args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(|q| format!("Find tools: {}", clip(q, 36)))
+            .unwrap_or_else(|| "Find tools".to_string()),
+        "grep" => args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("Grep \"{}\"", clip(p, 40)))
+            .unwrap_or_else(|| "Search code".to_string()),
+        "glob" => args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("Glob {}", clip(p, 40)))
+            .unwrap_or_else(|| "Find files".to_string()),
+        "list_dir" => args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(|p| format!("List {}", basename(p)))
+            .unwrap_or_else(|| "List workspace".to_string()),
+        "spawn_agent" | "delegate_expert" => {
+            let role = args
+                .get("expert_name")
+                .or_else(|| args.get("expert"))
+                .or_else(|| args.get("role"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("subagent");
+            let prompt = args
+                .get("prompt")
+                .or_else(|| args.get("task"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if prompt.is_empty() {
+                format!("Delegate @{role}")
+            } else {
+                format!("Delegate @{role}: {}", clip(prompt, 40))
+            }
+        }
+        "task_control" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+            let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+            if tid.is_empty() {
+                format!("Subagent {action}")
+            } else {
+                format!("Subagent {action} {}", clip(tid, 16))
+            }
+        }
+        "set_workspace" => args
+            .get("path")
+            .or_else(|| args.get("workspace_root"))
+            .and_then(|v| v.as_str())
+            .map(|p| format!("Switch workspace to {}", basename(p)))
+            .unwrap_or_else(|| "Switch workspace".to_string()),
+        "list_experts" => "List saved experts".to_string(),
+        _ if name.starts_with("memory_") => args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(|q| format!("Recall \"{}\"", clip(q, 36)))
+            .unwrap_or_else(|| format!("Memory {}", name.trim_start_matches("memory_"))),
+        _ if name.starts_with("browser_") || name.starts_with("chrome_native_") => {
+            if let Some(u) = args.get("url").and_then(|v| v.as_str()) {
+                let target = u.trim_start_matches("https://").trim_start_matches("http://");
+                format!("Open {}", clip(target, 40))
+            } else {
+                let act = name
+                    .trim_start_matches("chrome_native_")
+                    .trim_start_matches("browser_")
+                    .replace('_', " ");
+                format!("Browser {act}")
+            }
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// Extract a concise headline from streaming model reasoning (e.g., latest markdown
+/// bold heading or first concise sentence) so thinking phases reflect real progress.
+pub fn extract_reasoning_headline(reasoning: &str) -> Option<String> {
+    let trimmed = reasoning.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut candidate: Option<&str> = None;
+    for line in trimmed.lines().rev() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if l.starts_with("**") && l.ends_with("**") && l.len() > 4 {
+            candidate = Some(l.trim_matches('*').trim());
+            break;
+        }
+        if l.starts_with('#') {
+            let h = l.trim_start_matches('#').trim();
+            if !h.is_empty() {
+                candidate = Some(h);
+                break;
+            }
+        }
+    }
+    let raw = candidate.unwrap_or_else(|| {
+        trimmed
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+    });
+    let clean = raw
+        .trim_start_matches(['-', '*', '•', '>', '#'])
+        .trim()
+        .replace("**", "");
+    let single_line = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.chars().count() < 3 {
+        return None;
+    }
+    if single_line.chars().count() <= 46 {
+        Some(single_line)
+    } else {
+        let head: String = single_line.chars().take(45).collect();
+        Some(format!("{head}…"))
+    }
+}
+
 fn default_permission_profile() -> String {
     "workspace_auto".to_string()
 }
@@ -957,6 +1361,8 @@ pub struct ConversationControlState {
     pub model_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_toolset_ids: Vec<String>,
     #[serde(default)]
     pub updated_at_ms: i64,
 }
@@ -972,6 +1378,7 @@ impl Default for ConversationControlState {
             projection_cursor: 0,
             model_override: None,
             reasoning_effort: None,
+            active_toolset_ids: Vec::new(),
             updated_at_ms: 0,
         }
     }
@@ -1167,6 +1574,7 @@ impl ConversationRuntime {
             compaction_notice: None,
             usage: TokenUsage::default(),
             stage: TurnActivityStage::Starting,
+            stage_detail: None,
             step_count: 0,
             stage_timeline: vec![StageSummary {
                 stage: TurnActivityStage::Starting,
@@ -1229,6 +1637,9 @@ impl ConversationRuntime {
                     turn.reasoning.push_str(delta);
                     if !delta.is_empty() {
                         turn.record_stage(TurnActivityStage::Thinking, now);
+                        if let Some(headline) = extract_reasoning_headline(&turn.reasoning) {
+                            turn.stage_detail = Some(headline);
+                        }
                     }
                     turn.updated_at_ms = now;
                 }
@@ -1260,7 +1671,11 @@ impl ConversationRuntime {
                             finished_at_ms: None,
                         });
                         turn.step_count = turn.step_count.saturating_add(1);
-                        turn.record_stage_action(TurnActivityStage::from_tool_name(name), now);
+                        turn.record_stage_action(
+                            TurnActivityStage::from_tool_call(name, arguments),
+                            now,
+                        );
+                        turn.stage_detail = Some(format_tool_activity_title(name, arguments));
                     }
                     entry.committed_text_len = turn.text.len();
                     entry.committed_reasoning_len = turn.reasoning.len();

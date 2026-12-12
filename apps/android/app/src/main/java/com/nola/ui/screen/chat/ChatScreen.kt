@@ -2213,7 +2213,9 @@ internal fun ChatScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 color = NolaColors.glassFill,
                                 border = BorderStroke(1.dp, NolaColors.glassBorder),
-                                modifier = Modifier.testTag("chat.modelPicker"),
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .testTag("chat.modelPicker"),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2364,7 +2366,7 @@ internal fun ChatScreen(
                                     else NolaColors.glassBorder
                                 ),
                                 modifier = Modifier
-                                    .heightIn(min = 44.dp)
+                                    .heightIn(min = 38.dp)
                                     .testTag("chat.composer.permissionMode"),
                             ) {
                                 Row(
@@ -3220,7 +3222,7 @@ internal fun ChatTranscript(
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty(),
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) +
                 androidx.compose.animation.slideInVertically(
                     animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base),
@@ -3242,7 +3244,7 @@ internal fun ChatTranscript(
                     0.5.dp,
                     MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                 ),
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(38.dp),
             ) {
                 IconButton(
                     onClick = {
@@ -3913,14 +3915,14 @@ fun ChatEmptyState(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 32.dp),
+            .padding(horizontal = 24.dp, vertical = if (hasModels) 36.dp else 96.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 600.dp)
                 .fillMaxWidth(),
-            horizontalAlignment = Alignment.Start
+            horizontalAlignment = if (hasModels) Alignment.Start else Alignment.CenterHorizontally,
         ) {
             Text(
                 text = stringResource(R.string.chat_empty_title),
@@ -3931,7 +3933,7 @@ fun ChatEmptyState(
                 ),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Start
+                textAlign = if (hasModels) TextAlign.Start else TextAlign.Center,
             )
             val guidance = when {
                 !hasModels -> R.string.chat_empty_no_models
@@ -3941,7 +3943,7 @@ fun ChatEmptyState(
                 currentModel.source == ModelInfo.ModelSource.Local -> R.string.chat_empty_mode_device
                 else -> R.string.chat_empty_mode_cloud
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = stringResource(guidance),
                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -3949,7 +3951,7 @@ fun ChatEmptyState(
                     lineHeight = 22.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Start,
+                textAlign = if (hasModels) TextAlign.Start else TextAlign.Center,
             )
             if (hasModels) {
                 Spacer(Modifier.height(24.dp))
@@ -4737,15 +4739,23 @@ fun MessageBubble(
             }
         } else {
             val assistantCardShape = RoundedCornerShape(NolaRadius.message)
-            val assistantCardFill = assistantContainerColor ?: MaterialTheme.colorScheme.surface
-            Box(modifier = Modifier.replyAttributionAccentBar(replyAttribution)) {
-            Column(
-                modifier = Modifier
+            val isExpertCard = assistantContainerColor != null
+            val assistantContainerModifier = if (isExpertCard) {
+                Modifier
                     .widthIn(max = compactExpertWidth?.coerceAtMost(720.dp) ?: 720.dp)
                     .clip(assistantCardShape)
-                    .background(assistantCardFill, assistantCardShape)
+                    .background(assistantContainerColor, assistantCardShape)
                     .border(0.75.dp, NolaColors.hairlineBorder, assistantCardShape)
-                    .padding(horizontal = if (assistantContainerColor == null) 16.dp else expertPadding, vertical = 14.dp),
+                    .padding(horizontal = expertPadding, vertical = 14.dp)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(vertical = 2.dp)
+            }
+            Box(modifier = Modifier.replyAttributionAccentBar(replyAttribution)) {
+            Column(
+                modifier = assistantContainerModifier,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (isRetryingModel || isCompactingContext) {

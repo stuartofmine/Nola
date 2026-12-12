@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::file_pipeline::{path_within_workspace, resolve_path};
 use crate::process_util::{
-    configure_process_group, drain_pipe_bounded, finish_pipe_readers, kill_process_group,
+    configure_process_group, finish_pipe_readers, kill_process_group,
     prune_exited_entries,
 };
 use crate::sandbox::build_shell_command;
@@ -242,36 +242,233 @@ fn read_workspace_regular_artifact(workspace_root: &Path, path: &Path) -> Option
     fs::read(path).ok()
 }
 
+fn looks_like_interactive_prompt(chunk: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(chunk);
+    let last_line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    let lower = last_line.to_ascii_lowercase();
+    let is_prompt = lower.ends_with("password:")
+        || lower.contains("passphrase for")
+        || lower.contains("[y/n]")
+        || lower.contains("(y/n)")
+        || lower.contains("[yes/no]")
+        || lower.contains("press enter")
+        || lower.contains("press any key")
+        || lower.contains("are you sure")
+        || lower.contains("enter verification code")
+        || lower.contains("paste this code")
+        || lower.contains("continue? (y");
+    if is_prompt {
+        let clipped: String = last_line.chars().take(160).collect();
+        Some(clipped)
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn parse_ps_cputime_centisecs(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (days, rest) = match trimmed.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, trimmed),
+    };
+    let parts: Vec<&str> = rest.split(':').collect();
+    let (hours, mins, sec_str) = match parts.as_slice() {
+        [m, s] => (0u64, m.parse::<u64>().ok()?, *s),
+        [h, m, s] => (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?, *s),
+        _ => return None,
+    };
+    let (secs, centis) = match sec_str.split_once('.') {
+        Some((s, frac)) => {
+            let cs = match frac.len() {
+                0 => 0,
+                1 => frac.parse::<u64>().ok()? * 10,
+                _ => frac[..2].parse::<u64>().ok()?,
+            };
+            (s.parse::<u64>().ok()?, cs)
+        }
+        None => (sec_str.parse::<u64>().ok()?, 0),
+    };
+    let total_secs = days
+        .saturating_mul(86_400)
+        .saturating_add(hours.saturating_mul(3_600))
+        .saturating_add(mins.saturating_mul(60))
+        .saturating_add(secs);
+    Some(total_secs.saturating_mul(100).saturating_add(centis))
+}
+
+#[cfg(unix)]
+fn sample_process_group_cpu_centisecs(pgid: u32) -> Option<u64> {
+    if pgid == 0 {
+        return None;
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "time=", "-g", &pgid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut sum = 0u64;
+    let mut any = false;
+    for line in stdout.lines() {
+        if let Some(cs) = parse_ps_cputime_centisecs(line) {
+            sum = sum.saturating_add(cs);
+            any = true;
+        }
+    }
+    any.then_some(sum)
+}
+
+#[cfg(not(unix))]
+fn sample_process_group_cpu_centisecs(_pgid: u32) -> Option<u64> {
+    None
+}
+
+fn bump_signal(sig: &(Mutex<u64>, Condvar)) {
+    let mut g = sig.0.lock().unwrap();
+    *g = g.wrapping_add(1);
+    sig.1.notify_all();
+}
+
+fn drain_pipe_with_activity(
+    reader: &mut dyn Read,
+    target: &Mutex<Vec<u8>>,
+    last_output_at: &Mutex<Instant>,
+    awaiting_input: &AtomicBool,
+    awaiting_prompt: &Mutex<Option<String>>,
+    done_signal: &(Mutex<bool>, Condvar),
+    any_event: &(Mutex<u64>, Condvar),
+    max_bytes: usize,
+) {
+    let mut chunk = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        if let Ok(mut ts) = last_output_at.lock() {
+            *ts = Instant::now();
+        }
+        if let Some(prompt_line) = looks_like_interactive_prompt(&chunk[..n]) {
+            if let Ok(mut p) = awaiting_prompt.lock() {
+                *p = Some(prompt_line);
+            }
+            awaiting_input.store(true, Ordering::SeqCst);
+            done_signal.1.notify_all();
+            bump_signal(any_event);
+        } else if awaiting_input.swap(false, Ordering::SeqCst) {
+            if let Ok(mut p) = awaiting_prompt.lock() {
+                *p = None;
+            }
+        }
+        if let Ok(mut buf) = target.lock() {
+            if buf.len() < max_bytes {
+                let take = (max_bytes - buf.len()).min(n);
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+    }
+}
+
+/// Event-driven completion notice pushed automatically when a background job exits.
+#[derive(Debug, Clone)]
+pub struct CompletedJobNotice {
+    pub job_id: String,
+    pub owner: String,
+    pub command: String,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub stdout_tail: String,
+    pub stderr_tail: String,
+}
+
 struct BackgroundJob {
     seq: u64,
+    pid: u32,
     owner: String,
     command: String,
-    child: Mutex<Child>,
-    readers: Vec<thread::JoinHandle<()>>,
+    started_at: Instant,
+    expected_duration_secs: u64,
+    child: Arc<Mutex<Child>>,
     stdout: Arc<Mutex<Vec<u8>>>,
     stderr: Arc<Mutex<Vec<u8>>>,
+    last_output_at: Arc<Mutex<Instant>>,
+    awaiting_input: Arc<AtomicBool>,
+    awaiting_prompt: Arc<Mutex<Option<String>>>,
+    last_cpu_sample: Mutex<Option<u64>>,
     stdout_cursor: Mutex<usize>,
     stderr_cursor: Mutex<usize>,
-    exit_code: Mutex<Option<i32>>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    done_signal: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl BackgroundJob {
     fn observed_exit_code(&self) -> Option<i32> {
-        // If explicitly stopped (exit_code already recorded), report non-running immediately
-        // without waiting for pipe reader threads to finish draining.
-        if let Some(code) = *self.exit_code.lock().unwrap() {
-            return Some(code);
+        *self.exit_code.lock().unwrap()
+    }
+
+    fn is_awaiting_input(&self) -> bool {
+        self.awaiting_input.load(Ordering::SeqCst)
+    }
+
+    /// Idempotent wait duration in milliseconds:
+    /// - Before `expected_duration_secs` elapses: waits for the remaining predicted time (capped at 120s).
+    /// - Once overdue: returns a fixed, bounded idempotent check window (`clamp(expected / 2, 15s, 60s)`).
+    fn idempotent_wait_ms(&self) -> u64 {
+        let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
+        let expected_ms = self.expected_duration_secs.saturating_mul(1_000);
+        if elapsed_ms < expected_ms {
+            (expected_ms - elapsed_ms).clamp(5_000, 120_000)
+        } else {
+            (expected_ms / 2).clamp(15_000, 60_000)
         }
-        // A process may have exited while its last bytes are still in an OS pipe.
-        if !self.readers.iter().all(thread::JoinHandle::is_finished) {
-            return None;
-        }
-        let mut child = self.child.lock().unwrap();
-        let mut exit = self.exit_code.lock().unwrap();
-        if exit.is_none() {
-            *exit = child.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1));
-        }
-        *exit
+    }
+
+    fn sample_cpu_active(&self) -> Option<bool> {
+        let current = sample_process_group_cpu_centisecs(self.pid)?;
+        let mut prev = self.last_cpu_sample.lock().unwrap();
+        let active = match *prev {
+            Some(old) => current > old,
+            None => current >= 10,
+        };
+        *prev = Some(current);
+        Some(active)
+    }
+
+    fn health_status(&self, running: bool) -> (&'static str, u64, bool, Option<String>) {
+        let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
+        let expected_ms = self.expected_duration_secs.saturating_mul(1_000);
+        let overdue = elapsed_ms >= expected_ms;
+        let idle_ms = self
+            .last_output_at
+            .lock()
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        let prompt = self.awaiting_prompt.lock().ok().and_then(|p| p.clone());
+        let health = if !running {
+            "completed"
+        } else if self.is_awaiting_input() {
+            "awaiting_input"
+        } else if idle_ms <= 15_000 {
+            "active_progress"
+        } else if idle_ms >= 30_000 {
+            match self.sample_cpu_active() {
+                Some(true) => "running_cpu_active",
+                _ if overdue && idle_ms >= 60_000 => "suspected_stall",
+                _ => "running_quiet",
+            }
+        } else {
+            "running_quiet"
+        };
+        (health, idle_ms, overdue, prompt)
     }
 }
 
@@ -279,6 +476,8 @@ impl BackgroundJob {
 #[derive(Default)]
 pub struct ShellExecutionPipeline {
     jobs: Mutex<BTreeMap<String, Arc<BackgroundJob>>>,
+    completed_notices: Arc<Mutex<Vec<CompletedJobNotice>>>,
+    any_event: Arc<(Mutex<u64>, Condvar)>,
     next_id: Mutex<u64>,
 }
 
@@ -303,7 +502,32 @@ impl ShellExecutionPipeline {
             if exit.is_none() {
                 *exit = Some(-1);
             }
+            let (lock, cvar) = &*job.done_signal;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
         }
+        if let Ok(mut notices) = self.completed_notices.lock() {
+            notices.retain(|n| n.owner != owner);
+        }
+    }
+
+    /// Drain event-driven completion notices for `owner` so the agent loop can inject them
+    /// automatically without requiring polling.
+    pub fn drain_completed_notices(&self, owner: &str) -> Vec<CompletedJobNotice> {
+        let Ok(mut notices) = self.completed_notices.lock() else {
+            return Vec::new();
+        };
+        let mut mine = Vec::new();
+        let mut keep = Vec::with_capacity(notices.len());
+        for n in notices.drain(..) {
+            if n.owner == owner {
+                mine.push(n);
+            } else {
+                keep.push(n);
+            }
+        }
+        *notices = keep;
+        mine
     }
 
     pub fn list_jobs(&self) -> Vec<Value> {
@@ -342,23 +566,50 @@ impl ShellExecutionPipeline {
         });
     }
 
-    fn spawn_background(&self, mut cmd: std::process::Command, raw_command: &str, owner: &str) -> Result<String, String> {
+    fn spawn_background(
+        &self,
+        mut cmd: std::process::Command,
+        raw_command: &str,
+        owner: &str,
+        expected_duration_secs: u64,
+    ) -> Result<String, String> {
         configure_process_group(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn background command: {e}"))?;
+        let pid = child.id();
+        let started_at = Instant::now();
         let out_buf = Arc::new(Mutex::new(Vec::new()));
         let err_buf = Arc::new(Mutex::new(Vec::new()));
+        let last_output_at = Arc::new(Mutex::new(started_at));
+        let awaiting_input = Arc::new(AtomicBool::new(false));
+        let awaiting_prompt = Arc::new(Mutex::new(None));
+        let exit_code = Arc::new(Mutex::new(None));
+        let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
 
         let mut readers = Vec::new();
         if let Some(mut stdout) = child.stdout.take() {
             let buf = Arc::clone(&out_buf);
-            readers.push(thread::spawn(move || drain_pipe_bounded(&mut stdout, &buf, MAX_CAPTURED_BYTES)));
+            let act = Arc::clone(&last_output_at);
+            let ai = Arc::clone(&awaiting_input);
+            let ap = Arc::clone(&awaiting_prompt);
+            let ds = Arc::clone(&done_signal);
+            let ae = Arc::clone(&self.any_event);
+            readers.push(thread::spawn(move || {
+                drain_pipe_with_activity(&mut stdout, &buf, &act, &ai, &ap, &ds, &ae, MAX_CAPTURED_BYTES)
+            }));
         }
         if let Some(mut stderr) = child.stderr.take() {
             let buf = Arc::clone(&err_buf);
-            readers.push(thread::spawn(move || drain_pipe_bounded(&mut stderr, &buf, MAX_CAPTURED_BYTES)));
+            let act = Arc::clone(&last_output_at);
+            let ai = Arc::clone(&awaiting_input);
+            let ap = Arc::clone(&awaiting_prompt);
+            let ds = Arc::clone(&done_signal);
+            let ae = Arc::clone(&self.any_event);
+            readers.push(thread::spawn(move || {
+                drain_pipe_with_activity(&mut stderr, &buf, &act, &ai, &ap, &ds, &ae, MAX_CAPTURED_BYTES)
+            }));
         }
 
         let (seq, id) = {
@@ -366,21 +617,84 @@ impl ShellExecutionPipeline {
             *n += 1;
             (*n, format!("job_{}", *n))
         };
+        let child_arc = Arc::new(Mutex::new(child));
         let job = Arc::new(BackgroundJob {
             seq,
+            pid,
             command: raw_command.to_string(),
             owner: owner.to_owned(),
-            child: Mutex::new(child),
-            readers,
-            stdout: out_buf,
-            stderr: err_buf,
+            started_at,
+            expected_duration_secs: expected_duration_secs.clamp(5, 1800),
+            child: Arc::clone(&child_arc),
+            stdout: Arc::clone(&out_buf),
+            stderr: Arc::clone(&err_buf),
+            last_output_at,
+            awaiting_input,
+            awaiting_prompt,
+            last_cpu_sample: Mutex::new(sample_process_group_cpu_centisecs(pid)),
             stdout_cursor: Mutex::new(0),
             stderr_cursor: Mutex::new(0),
-            exit_code: Mutex::new(None),
+            exit_code: Arc::clone(&exit_code),
+            done_signal: Arc::clone(&done_signal),
         });
         let mut guard = self.jobs.lock().unwrap();
         guard.insert(id.clone(), job);
         Self::prune_exited_locked(&mut guard);
+        drop(guard);
+
+        // Event-driven completion watcher: blocks on OS pipe EOF (0% CPU polling),
+        // records exit status, wakes any waiting listener via Condvar, and enqueues
+        // a push notification for the agent loop.
+        let notices_w = Arc::clone(&self.completed_notices);
+        let any_w = Arc::clone(&self.any_event);
+        let id_w = id.clone();
+        let owner_w = owner.to_owned();
+        let cmd_w = raw_command.to_string();
+        thread::spawn(move || {
+            for r in readers {
+                let _ = r.join();
+            }
+            let code = {
+                let mut ex = exit_code.lock().unwrap();
+                if let Some(existing) = *ex {
+                    existing
+                } else {
+                    let waited = child_arc
+                        .lock()
+                        .ok()
+                        .and_then(|mut ch| ch.wait().ok())
+                        .map(|s| s.code().unwrap_or(-1))
+                        .unwrap_or(-1);
+                    *ex = Some(waited);
+                    waited
+                }
+            };
+            let tail = |buf: &Mutex<Vec<u8>>| -> String {
+                let guard = buf.lock().unwrap();
+                let start = guard.len().saturating_sub(1200);
+                String::from_utf8_lossy(&guard[start..]).into_owned()
+            };
+            if let Ok(mut notices) = notices_w.lock() {
+                notices.push(CompletedJobNotice {
+                    job_id: id_w,
+                    owner: owner_w,
+                    command: cmd_w,
+                    exit_code: code,
+                    duration_ms: started_at.elapsed().as_millis() as u64,
+                    stdout_tail: tail(&out_buf),
+                    stderr_tail: tail(&err_buf),
+                });
+                if notices.len() > 64 {
+                    let drop_n = notices.len() - 64;
+                    notices.drain(..drop_n);
+                }
+            }
+            let (lock, cvar) = &*done_signal;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+            bump_signal(&any_w);
+        });
+
         Ok(id)
     }
 
@@ -388,7 +702,7 @@ impl ShellExecutionPipeline {
         &self,
         job_id: &str,
         owner: &str,
-        wait_ms: u64,
+        wait_ms: Option<u64>,
         stop: bool,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Value, String> {
@@ -401,46 +715,206 @@ impl ShellExecutionPipeline {
             .cloned()
             .ok_or_else(|| format!("unknown background job '{job_id}'"))?;
 
+        let effective_wait_ms = if stop {
+            0
+        } else {
+            wait_ms
+                .map(|w| w.clamp(50, 300_000))
+                .unwrap_or_else(|| job.idempotent_wait_ms())
+        };
+
         let mut cancelled = false;
         if stop {
             let mut ch = job.child.lock().unwrap();
             kill_shell_group(&mut ch);
             *job.exit_code.lock().unwrap() = Some(-1);
-        } else {
-            let deadline = Instant::now() + Duration::from_millis(wait_ms);
-            loop {
+            let (lock, cvar) = &*job.done_signal;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+            bump_signal(&self.any_event);
+        } else if effective_wait_ms > 0 {
+            let deadline = Instant::now() + Duration::from_millis(effective_wait_ms);
+            let (lock, cvar) = &*job.done_signal;
+            let mut done = lock.lock().unwrap();
+            while !*done && !job.is_awaiting_input() {
                 if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     cancelled = true;
                     break;
                 }
-                if job.observed_exit_code().is_some() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     break;
                 }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(25));
+                let step = remaining.min(Duration::from_millis(200));
+                let (guard, _) = cvar.wait_timeout(done, step).unwrap();
+                done = guard;
             }
         }
 
         let exit_code = job.observed_exit_code();
+        let running = exit_code.is_none();
+        if !running {
+            if let Ok(mut notices) = self.completed_notices.lock() {
+                notices.retain(|n| !(n.owner == owner && n.job_id == job_id));
+            }
+        }
         let (stdout_chunk, out_cursor) = read_incremental(&job.stdout, &job.stdout_cursor);
         let (stderr_chunk, err_cursor) = read_incremental(&job.stderr, &job.stderr_cursor);
+        let (health, idle_ms, overdue, awaiting_prompt) = job.health_status(running);
+        let next_wait_ms = if running {
+            Some(job.idempotent_wait_ms())
+        } else {
+            None
+        };
 
         let mut res = json!({
             "job_id": job_id,
-            "running": exit_code.is_none(),
+            "running": running,
             "exit_code": exit_code,
+            "elapsed_ms": job.started_at.elapsed().as_millis() as u64,
+            "expected_duration_secs": job.expected_duration_secs,
+            "overdue": overdue,
+            "idle_ms": idle_ms,
+            "health": health,
+            "waited_ms": effective_wait_ms,
+            "next_wait_ms": next_wait_ms,
             "stdout": stdout_chunk,
             "stderr": stderr_chunk,
             "stdout_cursor": out_cursor,
             "stderr_cursor": err_cursor,
         });
+        if let Some(prompt_line) = awaiting_prompt {
+            res["awaiting_prompt"] = json!(prompt_line);
+        }
         if stop || cancelled {
             res["local_stop"] = json!(true);
         }
         if cancelled {
             res["cancelled"] = json!(true);
+        }
+        Ok(res)
+    }
+
+    fn wait_any_jobs(
+        &self,
+        requested_ids: &[String],
+        owner: &str,
+        wait_ms: Option<u64>,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Value, String> {
+        let watched: Vec<(String, Arc<BackgroundJob>)> = {
+            let guard = self.jobs.lock().unwrap();
+            if requested_ids.is_empty() {
+                guard
+                    .iter()
+                    .filter(|(_, job)| job.owner == owner && job.observed_exit_code().is_none())
+                    .map(|(id, job)| (id.clone(), Arc::clone(job)))
+                    .collect()
+            } else {
+                let mut out = Vec::with_capacity(requested_ids.len());
+                for id in requested_ids {
+                    let job = guard
+                        .get(id)
+                        .filter(|j| j.owner == owner)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown background job '{id}'"))?;
+                    out.push((id.clone(), job));
+                }
+                out
+            }
+        };
+        if watched.is_empty() {
+            return Ok(json!({
+                "triggered_job_ids": [],
+                "jobs": [],
+                "all_done": true,
+                "waited_ms": 0
+            }));
+        }
+
+        let is_triggered = |job: &BackgroundJob| -> bool {
+            job.observed_exit_code().is_some() || job.is_awaiting_input()
+        };
+
+        let effective_wait_ms = wait_ms
+            .map(|w| w.clamp(50, 300_000))
+            .unwrap_or_else(|| {
+                watched
+                    .iter()
+                    .filter(|(_, j)| !is_triggered(j))
+                    .map(|(_, j)| j.idempotent_wait_ms())
+                    .min()
+                    .unwrap_or(0)
+            });
+
+        let wait_start = Instant::now();
+        let mut cancelled = false;
+        if effective_wait_ms > 0 && !watched.iter().any(|(_, j)| is_triggered(j)) {
+            let deadline = wait_start + Duration::from_millis(effective_wait_ms);
+            let (lock, cvar) = &*self.any_event;
+            let mut gen = lock.lock().unwrap();
+            while !watched.iter().any(|(_, j)| is_triggered(j)) {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    cancelled = true;
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let step = remaining.min(Duration::from_millis(200));
+                let (next_gen, _) = cvar.wait_timeout(gen, step).unwrap();
+                gen = next_gen;
+            }
+        }
+
+        let mut triggered_ids = Vec::new();
+        let mut job_views = Vec::with_capacity(watched.len());
+        let mut all_done = true;
+        for (id, job) in &watched {
+            let exit_code = job.observed_exit_code();
+            let running = exit_code.is_none();
+            if running {
+                all_done = false;
+            } else if let Ok(mut notices) = self.completed_notices.lock() {
+                notices.retain(|n| !(n.owner == owner && n.job_id == *id));
+            }
+            if is_triggered(job) {
+                triggered_ids.push(id.clone());
+            }
+            let (stdout_chunk, out_cursor) = read_incremental(&job.stdout, &job.stdout_cursor);
+            let (stderr_chunk, err_cursor) = read_incremental(&job.stderr, &job.stderr_cursor);
+            let (health, idle_ms, overdue, awaiting_prompt) = job.health_status(running);
+            let mut entry = json!({
+                "job_id": id,
+                "running": running,
+                "exit_code": exit_code,
+                "elapsed_ms": job.started_at.elapsed().as_millis() as u64,
+                "expected_duration_secs": job.expected_duration_secs,
+                "overdue": overdue,
+                "idle_ms": idle_ms,
+                "health": health,
+                "next_wait_ms": if running { Some(job.idempotent_wait_ms()) } else { None },
+                "stdout": stdout_chunk,
+                "stderr": stderr_chunk,
+                "stdout_cursor": out_cursor,
+                "stderr_cursor": err_cursor,
+            });
+            if let Some(prompt_line) = awaiting_prompt {
+                entry["awaiting_prompt"] = json!(prompt_line);
+            }
+            job_views.push(entry);
+        }
+
+        let mut res = json!({
+            "triggered_job_ids": triggered_ids,
+            "jobs": job_views,
+            "all_done": all_done,
+            "waited_ms": wait_start.elapsed().as_millis() as u64,
+        });
+        if cancelled {
+            res["cancelled"] = json!(true);
+            res["local_stop"] = json!(true);
         }
         Ok(res)
     }
@@ -509,6 +983,10 @@ impl ToolHandler for BashTool {
                         "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120, max 1800)" },
                         "background": { "type": "boolean", "description": "Run asynchronously and return job_id" },
                         "require_escalated": { "type": "boolean", "description": "Request running outside the workspace OS sandbox (triggers user approval)" },
+                        "expected_duration_secs": {
+                            "type": "integer",
+                            "description": "Predicted runtime in seconds when background=true (default 30, e.g. 60 for Rust build, 180 for Gradle/Android build). Event-driven completion notifications fire automatically; only call bash_control(action='wait') if no completion notice arrives past this estimate."
+                        },
                         "output_artifacts": {
                             "type": "array",
                             "items": { "type": "string" },
@@ -614,10 +1092,24 @@ impl ToolHandler for BashTool {
         };
 
         if background {
-            return match ctx.shell.spawn_background(cmd, command, &ctx.session_id) {
+            let expected_secs = args
+                .get("expected_duration_secs")
+                .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0)
+                .unwrap_or(30)
+                .clamp(5, 1800);
+            return match ctx.shell.spawn_background(cmd, command, &ctx.session_id, expected_secs) {
                 Ok(job_id) => ToolExecutionResult::ok_structured(
-                    json!({"job_id": job_id, "background": true, "command": command}),
-                    format!("Started background shell {job_id}"),
+                    json!({
+                        "job_id": job_id,
+                        "background": true,
+                        "command": command,
+                        "expected_duration_secs": expected_secs,
+                        "recommended_check_after_ms": expected_secs.saturating_mul(1_000),
+                        "event_driven_completion": true,
+                        "hint": "Event-driven completion notification is active. Do NOT poll rapidly; if no completion notice arrives past expected_duration_secs, call bash_control(action='wait') without wait_ms for an idempotent event-driven wait."
+                    }),
+                    format!("Started background shell {job_id} (expected ~{expected_secs}s; event-driven completion active)"),
                 ),
                 Err(e) => ToolExecutionResult::err_structured("spawn_error", e, None),
             };
@@ -855,15 +1347,20 @@ impl ToolHandler for BashControlTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "bash_control".into(),
-                description: "Inspect, wait on, or stop a background bash job and retrieve incremental stdout/stderr.".into(),
+                description: "Listen for completion, inspect CPU/output health, or stop background bash jobs. Supports action='wait_any' to multiplex multiple concurrent jobs on one event-driven Condvar (wakes immediately on completion or interactive prompt). Omit wait_ms to use idempotent expected-duration wait windows.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "job_id": { "type": "string" },
-                        "action": { "type": "string", "enum": ["status", "wait", "stop"] },
-                        "wait_ms": { "type": "integer", "description": "Wait duration in ms for action=wait (default 2000)" }
+                        "job_id": { "type": "string", "description": "Required for status/wait/stop" },
+                        "job_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional list of job IDs for action='wait_any' (omit to listen on all running jobs in this conversation)"
+                        },
+                        "action": { "type": "string", "enum": ["status", "wait", "wait_any", "stop"] },
+                        "wait_ms": { "type": "integer", "description": "Optional max listen duration in ms (50..300000). Omit to use the automatic idempotent wait window derived from expected_duration_secs." }
                     },
-                    "required": ["job_id", "action"]
+                    "required": ["action"]
                 }),
             },
             tier: ToolTier::Core,
@@ -873,18 +1370,48 @@ impl ToolHandler for BashControlTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(job_id) = args.get("job_id").and_then(|v| v.as_str()) else {
-            return ToolExecutionResult::err_structured("missing_param", "missing 'job_id'", None);
-        };
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
             .unwrap_or("status");
+        if action == "wait_any" {
+            let job_ids: Vec<String> = args
+                .get("job_ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let wait_ms = args
+                .get("wait_ms")
+                .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0)
+                .map(|n| n.clamp(50, 300_000));
+            return match ctx.shell.wait_any_jobs(&job_ids, &ctx.session_id, wait_ms, ctx.cancel.as_ref()) {
+                Ok(data) => {
+                    let triggered = data["triggered_job_ids"]
+                        .as_array()
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let total = data["jobs"].as_array().map(|a| a.len()).unwrap_or(0);
+                    ToolExecutionResult::ok_structured(
+                        data,
+                        format!("wait_any: {triggered}/{total} job(s) triggered"),
+                    )
+                }
+                Err(e) => ToolExecutionResult::err_structured("job_error", e, None),
+            };
+        }
+        let Some(job_id) = args.get("job_id").and_then(|v| v.as_str()) else {
+            return ToolExecutionResult::err_structured("missing_param", "missing 'job_id'", None);
+        };
         if !matches!(action, "status" | "wait" | "stop") {
             return ToolExecutionResult::err_structured(
                 "invalid_action",
                 format!(
-                    "unsupported bash_control action '{action}'; expected 'status', 'wait', or 'stop'"
+                    "unsupported bash_control action '{action}'; expected 'status', 'wait', 'wait_any', or 'stop'"
                 ),
                 None,
             );
@@ -894,17 +1421,17 @@ impl ToolHandler for BashControlTool {
                 .get("wait_ms")
                 .and_then(|v| v.as_u64())
                 .filter(|&n| n > 0)
-                .unwrap_or(2_000)
-                .clamp(50, 60_000),
-            _ => 0,
+                .map(|n| n.clamp(50, 300_000)),
+            _ => Some(0),
         };
         let stop = action == "stop";
         match ctx.shell.poll_job(job_id, &ctx.session_id, wait_ms, stop, ctx.cancel.as_ref()) {
             Ok(data) => {
                 let running = data["running"].as_bool().unwrap_or(false);
+                let health = data["health"].as_str().unwrap_or("unknown").to_string();
                 ToolExecutionResult::ok_structured(
                     data,
-                    format!("Job {job_id} ({action}, running={running})"),
+                    format!("Job {job_id} ({action}, running={running}, health={health})"),
                 )
             }
             Err(e) => ToolExecutionResult::err_structured("job_error", e, None),

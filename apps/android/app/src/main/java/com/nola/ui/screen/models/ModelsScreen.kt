@@ -2515,6 +2515,7 @@ private val API_PROVIDER_PRESETS = listOf(
     ApiProviderPreset("custom", null, "", "", ModelWireProtocol.ChatCompletions),
 )
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun EndpointConfigFields(
     initialEndpoint: String, initialApiKey: String, initialModel: String,
@@ -2559,9 +2560,10 @@ private fun EndpointConfigFields(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             API_PROVIDER_PRESETS.forEach { preset ->
                 val label = preset.label ?: stringResource(R.string.models_provider_custom)
@@ -2590,12 +2592,19 @@ private fun EndpointConfigFields(
                 )
             }
         }
+        val fieldColors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            unfocusedBorderColor = com.nola.ui.components.NolaColors.hairlineBorder,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+        )
         OutlinedTextField(
             endpoint,
             { endpoint = it },
             label = { Text(stringResource(R.string.models_base_url)) },
             placeholder = { Text("https://api.example.com/v1") },
             shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
             singleLine = true,
             enabled = !saving,
             isError = endpointInvalid,
@@ -2611,6 +2620,7 @@ private fun EndpointConfigFields(
             { key = it },
             label = { Text(stringResource(R.string.models_api_key)) },
             shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
             visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { showApiKey = !showApiKey }, enabled = !saving) {
@@ -2631,6 +2641,7 @@ private fun EndpointConfigFields(
             { model = it },
             label = { Text(stringResource(R.string.models_default_model_id)) },
             shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
             singleLine = true,
             enabled = !saving,
             keyboardOptions = KeyboardOptions(autoCorrect = false, imeAction = ImeAction.Done),

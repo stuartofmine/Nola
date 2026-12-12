@@ -19,7 +19,7 @@ const DEFAULTS: WebAssistantPreferences = {
     defaultExecutionBackend: 'nola',
     defaultReasoningEffort: 'automatic',
     responseStyle: 'balanced',
-    autoCompactTriggerPercent: 80,
+    autoCompactTriggerPercent: 85,
 };
 
 export function readWebPreferences(): WebAssistantPreferences {
