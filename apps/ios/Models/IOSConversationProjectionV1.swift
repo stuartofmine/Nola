@@ -333,12 +333,22 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let is_compaction: Bool
     }
 
+    // Conversation totals count requests. Only per-request usage has is_compaction.
+    struct ConversationCacheUsage: Decodable, Equatable, Sendable {
+        let input_tokens: UInt64?
+        let read_tokens: UInt64?
+        let write_tokens: UInt64?
+        let hit_rate_bps: UInt16?
+        let reported_requests: UInt64
+        let unreported_requests: UInt64
+    }
+
     struct ContextUsage: Decodable, Equatable, Sendable {
         var measurement: IOSContextMeasurement? = nil
         var promptCacheMeasurement: IOSContextMeasurement? = nil
         var promptCacheDiagnostic: AgentCorePromptCacheDiagnostic? = nil
         var cacheUsage: CacheUsage? = nil
-        var conversationCacheUsage: IOSCommittedRunContextUsage.RunCacheUsage? = nil
+        var conversationCacheUsage: ConversationCacheUsage? = nil
         let usedTokens: UInt64; let windowTokens: UInt64; let promptTokenLimit: UInt64; let estimated: Bool; let measuredAtRevision: UInt64
         private enum CodingKeys: String, CodingKey {
             case measurement

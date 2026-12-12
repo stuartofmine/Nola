@@ -149,6 +149,25 @@ lead to an understandable action.
 - A host cannot report a source as ready until it has passed the shared
   validation contract.
 
+### Android direct model conversations
+
+For ordinary text turns with tool calling enabled, open the conversation access
+sheet and enable each source separately. Complete Health Connect setup and grant
+the desired record permissions. For missing activity totals, check which apps
+contribute to the activity total in Health Connect under Data sources and priority.
+
+The model can request several metrics in one `device_read_health` call over up
+to 31 inclusive local dates. Totals use Health Connect aggregation. Other values
+use the latest sample per day. Missing readings stay absent. Contacts, calendar
+events, calendar alerts and configured custom sources have separate query tools.
+Android alerts describe reminder offsets on calendar events. Standalone task
+lists are outside this provider.
+
+The selected model receives requested results during the turn. This can include
+a remote provider when using a cloud model. The saved tool history omits raw
+results. Text already quoted in a reply remains in the conversation after a
+source is disabled.
+
 ## Privacy Rules
 
 Raw samples must not leave the device unless the source explicitly permits

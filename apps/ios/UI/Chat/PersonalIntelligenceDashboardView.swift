@@ -1394,14 +1394,19 @@ private struct PersonalCapabilityCard: View {
     let identifier: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
                 Image(icon).renderingMode(.template).resizable().scaledToFit()
                     .frame(width: 18, height: 18)
-                    .foregroundStyle(DesignTokens.actionColor)
-                    .frame(width: 34, height: 34)
-                    .background(DesignTokens.actionColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                Spacer()
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                Button(action: onEdit) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 Toggle("", isOn: Binding(get: { enabled }, set: onToggle))
                     .labelsHidden()
                     .accessibilityLabel(title)
@@ -1409,20 +1414,13 @@ private struct PersonalCapabilityCard: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
 
-            Button(action: onEdit) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                    Text(detail.replacingOccurrences(of: "\n", with: " "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            if !detail.isEmpty {
+                Text(detail.replacingOccurrences(of: "\n", with: " "))
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(NolaPressableStyle())
 
             HStack {
                 Button(action: onEdit) {
@@ -1451,13 +1449,8 @@ private struct PersonalCapabilityCard: View {
                 .accessibilityIdentifier("\(identifier).menu")
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 154, alignment: .topLeading)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }

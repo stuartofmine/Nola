@@ -77,6 +77,7 @@
         ),
     );
 
+    let selectedPayload = $state<Record<string, 'in' | 'out'>>({});
     let copiedKey = $state<string | null>(null);
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -146,11 +147,13 @@
                 </div>
             {:else}
             <div class="tool-stage-group" data-stage={group.stage}>
+                {#if group.calls.length > 1}
                 <div class="tool-stage-header">
                     <span class="tool-stage-dot" class:running={group.runningCount > 0} aria-hidden="true"></span>
                     <span class="tool-stage-label">{t($locale, `chatPage.execStageGroup_${group.stage}`)}</span>
                     <span class="tool-stage-count">({group.calls.length})</span>
                 </div>
+                {/if}
                 <div class="tool-stage-list">
                     {#each group.calls as tc (tc.callId)}
                         {@const createConflict = tc.name === 'write_file' && tc.status === 'failed' && tc.summary?.startsWith('already_exists:')}
@@ -159,6 +162,8 @@
                         {@const formattedArgs = formatToolArguments(tc.arguments)}
                         {@const isSubagentTool = tc.name === 'spawn_agent' || tc.name === 'delegate_expert' || tc.name === 'task_control'}
                         {@const callDuration = tc.startedAtMs && tc.finishedAtMs && tc.finishedAtMs > tc.startedAtMs ? formatElapsedDuration(tc.finishedAtMs - tc.startedAtMs) : ''}
+                        {@const input = !!formattedArgs && (!summary || selectedPayload[tc.callId] === 'in')}
+                        {@const copyKey = tc.callId + (input ? ':in' : ':out')}
                         <details
                             class="tool-card"
                             class:subagent-tool-card={isSubagentTool}
@@ -167,6 +172,15 @@
                             data-tool-name={tc.name}
                         >
                             <summary>
+                                <svg class="status-mark" viewBox="0 0 20 20" aria-hidden="true">
+                                    {#if tc.status === 'completed'}
+                                        <path d="m4 10 4 4 8-9" />
+                                    {:else if tc.status === 'failed'}
+                                        <circle cx="10" cy="10" r="7.5" /><path d="M10 6v5m0 3v.1" />
+                                    {:else}
+                                        <circle cx="10" cy="10" r="6" />
+                                    {/if}
+                                </svg>
                                 <span class="tool-name" title={tc.name}>{localizedToolName($locale, tc.name)}</span>
                                 {#if inlinePreview}
                                     <span class="tool-inline-preview" title={inlinePreview}>{inlinePreview}</span>
@@ -185,36 +199,28 @@
                                     <path d="M4 6l4 4 4-4" />
                                 </svg>
                             </summary>
-                            {#if formattedArgs}
-                                {@const inputKey = `${tc.callId}:in`}
+                            {#if formattedArgs || summary}
                                 <div class="tool-detail-section">
                                     <div class="tool-detail-head">
-                                        <span class="tool-detail-label">{t($locale, 'chatPage.toolInput')}</span>
-                                        <button
-                                            type="button"
-                                            class="tool-copy-btn"
-                                            onclick={() => void copyToolPayload(inputKey, formattedArgs)}
-                                        >
-                                            {t($locale, copiedKey === inputKey ? 'chatInspector.copied' : 'chatInspector.copy')}
+                                        {#if summary && formattedArgs}
+                                            <button type="button" class="tool-switch" aria-pressed={!input}
+                                                onclick={() => selectedPayload[tc.callId] = 'out'}>{t($locale, 'chatPage.toolPreview')}</button>
+                                            <button type="button" class="tool-switch" aria-pressed={input}
+                                                onclick={() => selectedPayload[tc.callId] = 'in'}>{t($locale, 'chatPage.toolInput')}</button>
+                                        {:else}
+                                            <span class="tool-detail-label">{t($locale, input ? 'chatPage.toolInput' : 'chatPage.toolPreview')}</span>
+                                        {/if}
+                                        <button type="button" class="tool-copy-btn"
+                                            onclick={() => void copyToolPayload(copyKey, input ? formattedArgs : summary)}>
+                                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                                                <rect x="5.5" y="5.5" width="8" height="9" rx="1.5"/>
+                                                <path d="M3 11H2.5A1.5 1.5 0 0 1 1 9.5V3a1.5 1.5 0 0 1 1.5-1.5H9A1.5 1.5 0 0 1 10.5 3"/>
+                                            </svg>
+                                            {t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')}
                                         </button>
                                     </div>
-                                    <pre class="interactive-args">{formattedArgs}</pre>
-                                </div>
-                            {/if}
-                            {#if summary}
-                                {@const outputKey = `${tc.callId}:out`}
-                                <div class="tool-detail-section">
-                                    <div class="tool-detail-head">
-                                        <span class="tool-detail-label">{t($locale, 'chatPage.toolPreview')}</span>
-                                        <button
-                                            type="button"
-                                            class="tool-copy-btn"
-                                            onclick={() => void copyToolPayload(outputKey, summary)}
-                                        >
-                                            {t($locale, copiedKey === outputKey ? 'chatInspector.copied' : 'chatInspector.copy')}
-                                        </button>
-                                    </div>
-                                    <pre class="tool-summary">{summary}</pre>
+                                    {#if summary}<pre class="tool-summary" hidden={input}>{summary}</pre>{/if}
+                                    {#if formattedArgs}<pre class="interactive-args" hidden={!input}>{formattedArgs}</pre>{/if}
                                 </div>
                             {/if}
                         </details>
@@ -365,8 +371,8 @@
     .tool-calls {
         display: flex;
         flex-direction: column;
-        gap: 10px;
-        padding-top: 2px;
+        gap: 0;
+        padding-block: 2px 6px;
     }
     .tool-stage-group {
         display: flex;
@@ -399,35 +405,60 @@
         font-variant-numeric: tabular-nums;
         opacity: 0.8;
     }
-    .tool-stage-list {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding-inline-start: 10px;
-        border-inline-start: 1.5px solid var(--hairline);
-        margin-inline-start: 4px;
+    .tool-stage-list, .tool-stage-group, .tool-history {
+        min-width: 0;
     }
+    .tool-stage-header { margin-top: 8px; }
     .tool-card {
-        border: 1px solid var(--hairline);
-        border-radius: 13px;
-        padding: 6px 12px;
-        background: var(--surface-subtle);
+        --tool-inset: 2px;
+        --tool-end: 5px;
+        --tool-icon: 17px;
+        --tool-gap: 8px;
+        --tool-body-inset: 8px;
+        --tool-after: 6px;
+        --state-color: var(--muted);
+        position: relative;
+        min-width: 0;
         font-size: 13px;
     }
-    .subagent-tool-card {
-        border-inline-start: 3px solid var(--info);
-        background: color-mix(in srgb, var(--info) 6%, var(--surface-subtle));
+    .tool-card[data-status='failed'] { --state-color: var(--danger); }
+    .tool-card[data-status='completed'] { --state-color: var(--success); }
+    .tool-card[data-status='running'] { --state-color: var(--info); }
+    .tool-card[open]::before {
+        content: '';
+        position: absolute;
+        inset-block: 33px var(--tool-after);
+        inset-inline-start: calc(var(--tool-inset) + (var(--tool-icon) - 1px) / 2);
+        width: 1px;
+        background: var(--hairline);
     }
+    .status-mark {
+        width: var(--tool-icon);
+        height: var(--tool-icon);
+        flex: none;
+        fill: none;
+        stroke: var(--state-color);
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+    .tool-card[data-status='running'] .status-mark {
+        stroke-dasharray: 27 11;
+        animation: tool-turn 900ms linear infinite;
+    }
+    @keyframes tool-turn { to { transform: rotate(1turn); } }
+    .subagent-tool-card .tool-name { color: var(--info); }
     .tool-card summary {
         list-style: none;
         cursor: pointer;
         color: var(--muted);
         display: flex;
         align-items: center;
-        gap: 8px;
-        min-height: 28px;
-        padding-block: 2px;
-        font-size: 12px;
+        gap: var(--tool-gap);
+        min-height: 39px;
+        padding-inline: var(--tool-inset) var(--tool-end);
+        border-radius: 8px;
+        font-size: 13px;
     }
     .tool-card summary::-webkit-details-marker {
         display: none;
@@ -449,102 +480,98 @@
         transform: rotate(180deg);
         opacity: 0.9;
     }
-    .tool-summary,
-    .interactive-args {
-        margin: 8px 0 2px;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        font-size: 12px;
-        color: var(--muted);
-        max-height: 240px;
-        overflow-y: auto;
-        overscroll-behavior: contain;
-    }
+    .tool-card summary:hover { background: var(--surface-subtle); }
     .tool-detail-section {
-        margin-top: 6px;
+        margin-block: 0 var(--tool-after);
+        margin-inline: calc(var(--tool-inset) + var(--tool-icon) + var(--tool-gap)) var(--tool-end);
+        min-width: 0;
+        background: var(--surface-subtle);
+        border-radius: 10px;
+        padding: 0 12px var(--tool-body-inset);
     }
     .tool-detail-head {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 2px;
+        gap: 14px;
+        flex-wrap: wrap;
+        row-gap: 0;
+        border-bottom: 1px solid var(--hairline);
     }
-    .tool-detail-label {
-        display: block;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--muted);
-    }
-    .tool-copy-btn {
-        min-height: 24px;
-        min-width: 0;
-        padding: 2px 8px;
-        border-radius: 6px;
-        border: 1px solid var(--hairline);
+    .tool-detail-head button, .tool-detail-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0;
+        min-height: 34px;
+        border: 0;
+        border-radius: 0;
         background: transparent;
         color: var(--muted);
-        font-size: 11px;
-        cursor: pointer;
+        font: inherit;
+        font-size: 12px;
     }
-    .tool-copy-btn:hover {
+    .tool-detail-head button { cursor: pointer; }
+    .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label {
         color: var(--content);
-        background: var(--composer-pill-hover-bg);
     }
-    .tool-name {
+    .tool-switch[aria-pressed='true'] {
+        font-weight: 600;
+        box-shadow: inset 0 -2px currentColor;
+    }
+    .tool-copy-btn { margin-inline-start: auto; }
+    .tool-copy-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.4; }
+    .tool-detail-section pre {
+        margin: var(--tool-body-inset) 0 0;
+        white-space: pre-wrap;
         overflow-wrap: anywhere;
-        font-weight: 550;
+        font: 12px/1.6 var(--font-code, monospace);
         color: var(--content);
-        min-width: 0;
+        max-height: min(32dvh, 240px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        tab-size: 2;
     }
+    .tool-detail-section pre[hidden] { display: none; }
+    .tool-card[data-status='failed'] .tool-summary { color: color-mix(in srgb, var(--danger) 72%, var(--content)); }
+    .tool-name { font-weight: 550; color: var(--content); overflow-wrap: anywhere; }
     .tool-inline-preview {
         flex: 1;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-family: var(--font-code, monospace);
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .tool-duration, .tool-status {
         font-size: 11.5px;
-        color: var(--muted);
-        opacity: 0.88;
-    }
-    .tool-card[open] .tool-inline-preview {
-        opacity: 0.6;
-    }
-    .tool-duration {
-        font-size: 11px;
-        color: var(--muted);
         font-variant-numeric: tabular-nums;
         flex: none;
     }
-    .tool-status {
-        display: inline-flex;
-        align-items: center;
-        margin-inline-start: auto;
-        padding: 1px 8px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        color: var(--muted);
-        font-size: 11px;
-        font-weight: 600;
-        line-height: 1.45;
-        flex: none;
+    .tool-duration, .tool-name + .tool-status { margin-inline-start: auto; }
+    .tool-status { color: var(--state-color); font-weight: 500; }
+    @supports (interpolate-size: allow-keywords) {
+        .tool-history, .tool-card { interpolate-size: allow-keywords; }
+        .tool-history::details-content, .tool-card::details-content {
+            height: 0;
+            overflow: clip;
+            opacity: 0;
+            transition: height 220ms ease, opacity 180ms ease, content-visibility 220ms allow-discrete;
+        }
+        .tool-history[open]::details-content, .tool-card[open]::details-content {
+            height: auto;
+            opacity: 1;
+        }
     }
-    .tool-card[data-status='running'] .tool-status {
-        color: var(--info);
-        border-color: color-mix(in srgb, var(--info) 40%, var(--border));
-        background: color-mix(in srgb, var(--info) 12%, transparent);
+    @media (max-width: 600px) {
+        .tool-card { --tool-gap: 6px; }
+        .tool-card summary { min-height: 44px; }
+        .tool-detail-section { padding-inline: 10px; }
+        .tool-detail-head { gap: 0 10px; }
+        .tool-detail-head button { min-height: 40px; }
     }
-    .tool-card[data-status='completed'] .tool-status {
-        color: var(--success);
-        border-color: color-mix(in srgb, var(--success) 40%, var(--border));
-        background: color-mix(in srgb, var(--success) 12%, transparent);
-    }
-    .tool-card[data-status='failed'] .tool-status,
-    .tool-card[data-status='error'] .tool-status {
-        color: var(--danger);
-        border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
-        background: color-mix(in srgb, var(--danger) 12%, transparent);
+    @media (prefers-reduced-motion: reduce) {
+        .tool-history::details-content, .tool-card::details-content, .disclosure-chevron { transition: none; }
+        .tool-card[data-status='running'] .status-mark { animation: none; }
     }
 </style>

@@ -621,7 +621,7 @@ private struct MacExternalAgentCardView: View {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(
-                                        isActive ? Color(nsColor: .controlBackgroundColor) : Color.clear,
+                                        isActive ? MacDesignColor.surfaceRaised : Color.clear,
                                         in: Capsule()
                                     )
                             }

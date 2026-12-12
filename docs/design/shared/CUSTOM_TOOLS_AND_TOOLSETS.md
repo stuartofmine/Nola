@@ -70,6 +70,9 @@ flowchart TB
 
 ### 2.3 会话与专家绑定
 - `ConversationControlState` 新增 `active_toolset_ids: Vec<String>`（增量可选字段，默认空数组表示沿用默认工具目录），通过 `PATCH /api/chat/conversations/{id}/runtime-state` 持久化。
+- 专家通过 `defaults.toolsetIds` 保存工具集 ID。会话和专家分别计算可用范围。同一层选中的成员取并集，排除项优先，任一只读限制作用于该层整个集合。会话范围、专家范围和专家手动指定的 `allowedTools` 取交集。清空会话选择后，专家自身限制仍然有效。
+- 只有排除项或只读规则的集合，可以用于过滤默认目录。已停用或缺失的已选集合会使这一轮的工具目录为空。移除失效选择或恢复工具集后再发起新一轮。
+- 工具集控制 Nola 提供给模型的候选工具。每次调用仍需经过原有权限和资源检查。外部执行器自带的工具遵循各自的权限机制。
 - 导入/导出工具集 JSON 时自动剥离 Vault 密钥，并标记 `requires_secret: true` 供导入方补填。
 
 ---
@@ -83,7 +86,7 @@ flowchart TB
 | `PATCH /api/tools/custom/{id}` | 更新自定义工具定义、启用状态或轮换 Vault 密钥 |
 | `DELETE /api/tools/custom/{id}` | 删除自定义工具并清理 Vault 密钥 |
 | `POST /api/tools/custom/{id}/test` | **一键试跑**：以给定参数真实执行并返回 `ok`、`output`、`display`、`duration_ms` |
-| `GET /api/toolsets` | 列出内置预设与用户自定义工具集 |
+| `GET /api/toolsets` | 列出内置预设与用户自定义工具集，附带内置工具名 `builtin_tools` 和已启用的 MCP 服务 ID `mcp_servers` |
 | `POST /api/toolsets` | 创建工具集 |
 | `PATCH /api/toolsets/{id}` | 更新工具集成员、暴露模式与收紧策略 |
 | `DELETE /api/toolsets/{id}` | 删除用户自定义工具集（内置预设不可删除） |
@@ -95,6 +98,7 @@ flowchart TB
 ## 4. 全端 UI 落点（9 语言）
 
 收口至现有 **「专家与技能 / 能力中心」**，新增 **「工具与工具集」** 分页，不增加顶栏一级碎片入口：
-1. **工具集区**：展示内置预设与自定义工具集卡片（成员统计、常驻/按需标记、一键导出/导入/删除）。
+1. **工具集区**提供内置预设与自定义工具集。内置预设可复制后编辑。通过搜索和勾选配置内置工具，另可选择 MCP 服务和自定义工具。
 2. **自定义工具区**：4 种驱动选择（HTTP / Shell / QuickJS / SQLite）+ 可视化参数编辑 + Vault 密钥输入框 + **内嵌「试跑测试」面板**。
-3. **会话检查器联动**：在对话右侧检查器中一键开关当前会话的 `active_toolset_ids`。
+3. **专家编辑器**可选择工具集，保留细粒度的手动工具限制。
+4. **对话输入区**支持多选工具集和恢复默认。Web 使用所连接 Host 的目录。原生端本地对话使用本地目录，远程对话不套用设备本地的工具集。

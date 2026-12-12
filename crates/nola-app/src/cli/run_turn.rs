@@ -778,18 +778,16 @@ pub(super) fn execute_agent_turn(
         policy = policy.with_plan_mode(true);
     }
 
+    let active_toolsets = crate::runtime_state::load_conversation_control_state(
+        store,
+        &effective_session_id,
+    ).active_toolset_ids;
     let mut registry = if opts.no_tools {
         ToolRegistry::default()
     } else {
         let mut r = ToolRegistry::with_builtin_tools();
         suite.register_tools(&mut r);
         crate::orchestrator::tools::register_orchestration_tools(&mut r, store.clone());
-        let active_toolsets = crate::runtime_state::load_conversation_control_state(
-            store,
-            &effective_session_id,
-        )
-        .active_toolset_ids;
-        nola_modules::custom_tools::apply_active_toolsets(store, &mut r, &active_toolsets);
         r
     };
 
@@ -1287,6 +1285,7 @@ pub(super) fn execute_agent_turn(
         subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
             suite,
             discovered_mcp_tools,
+            active_toolsets.clone(),
         )));
         register_subagent_tools(&subagents, &mut registry);
     }
@@ -1302,6 +1301,7 @@ pub(super) fn execute_agent_turn(
     ctx.sandbox_mode = SandboxMode::from_env();
 
     let cloud = caller.discloses_externally(&route);
+    nola_modules::custom_tools::apply_active_toolsets(store, &mut registry, &active_toolsets);
     let mut engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
         .with_source_delivery_check(crate::check_source_delivery);
     if let Some(ref rec) = atif_recorder {

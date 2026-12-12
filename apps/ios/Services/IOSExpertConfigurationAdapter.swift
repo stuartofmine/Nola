@@ -48,6 +48,9 @@ extension AppleExpertConfigurationDraft {
             allowedTools: allowedTools,
             subagentCallable: subagentCallable
         )
+        if case .array(let ids) = fields["toolsetIds"] {
+            toolsetIDs = ids.compactMap { if case .string(let id) = $0 { return id } else { return nil } }
+        }
         if let binding = fields["expertExecutor"], binding != .null {
             executor = try JSONDecoder().decode(AppleExpertExecutor.self, from: JSONEncoder().encode(binding))
         }

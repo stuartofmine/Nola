@@ -140,6 +140,7 @@ impl ToolContext {
 pub trait ToolHandler: Send + Sync {
     /// Original server, capability kind and name, before provider name normalization.
     fn mcp_identity(&self) -> Option<(&str, &str, &str)> { None }
+    fn custom_tool_id(&self) -> Option<&str> { None }
     fn spec(&self) -> ToolSpec;
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult;
 }

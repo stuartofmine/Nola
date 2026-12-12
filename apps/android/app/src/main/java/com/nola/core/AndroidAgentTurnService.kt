@@ -58,8 +58,8 @@ class AndroidAgentTurnHandle internal constructor(
     private val interactionBridge: CoreTurnInteractionBridge? = null,
 ) {
     suspend fun resolvePermission(decision: AndroidAgentPermissionDecision) {
-        if (interactionBridge?.resolve(decision) == true) return
-        coordinator.resolvePermission(decision)
+        if (interactionBridge != null) interactionBridge.resolve(decision)
+        else coordinator.resolvePermission(decision)
     }
 
     fun requestCancellation(reason: String = "user_requested"): Boolean {
@@ -86,6 +86,7 @@ class AndroidAgentTurnService @Inject constructor(
     private val deviceModelStore: com.nola.llm.local.DeviceModelStore,
     private val memoryProfileDataStore: MemoryProfileDataStore,
     private val memoryWorkerScheduler: MemoryWorkerScheduler,
+    private val dataTools: AndroidConversationDataTools,
     private val applicationRuntime: AndroidApplicationRuntime,
     @ApplicationContext context: Context,
 ) {
@@ -456,6 +457,8 @@ class AndroidAgentTurnService @Inject constructor(
             request.attachments.isEmpty()
         ) {
             val started = AndroidCoreAgentTurnRunner.startTurn(
+                dataTools = dataTools,
+                permissionBroker = permissionBroker,
                 applicationRuntime = applicationRuntime,
                 hostExecutor = hostExecutor,
                 request = request,

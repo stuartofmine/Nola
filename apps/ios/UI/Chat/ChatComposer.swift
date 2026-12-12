@@ -854,21 +854,15 @@ struct ChatComposer<ModelControl: View>: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .glassSurface(
-            in: RoundedRectangle(cornerRadius: 24, style: .continuous),
-            strong: true,
-            borderColor: composerBorderColor,
-            borderWidth: 1
-        )
-        .shadow(
-            color: DesignTokens.floatingShadowColor(for: colorScheme),
-            radius: focus.wrappedValue ? 14 : 8,
-            x: 0,
-            y: focus.wrappedValue ? 5 : 3
-        )
+        .background(DesignTokens.surfaceColor)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(composerBorderColor, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .tint(DesignTokens.actionColor)
         .padding(.top, 4)
         .padding(.bottom, 10)
@@ -1032,7 +1026,7 @@ struct ChatComposer<ModelControl: View>: View {
         if focus.wrappedValue {
             return DesignTokens.focusBorderColor(for: colorScheme)
         }
-        return DesignTokens.glassRimColor(for: colorScheme)
+        return DesignTokens.borderColor
     }
 
     private var disabledSendFill: Color {
@@ -1098,9 +1092,6 @@ struct ChatComposer<ModelControl: View>: View {
                 }
             }
             .frame(width: 34, height: 34)
-            .background(
-                Circle().fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.primary.opacity(0.055))
-            )
             .frame(width: composerButtonSize, height: composerButtonSize)
         }
         .buttonStyle(.nolaTactileControl)

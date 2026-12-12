@@ -804,8 +804,13 @@ nonisolated struct IOSCanonicalConversationSummary: Codable, Equatable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
 
+    var isPinned: Bool? = nil
+    var configurationRevision: Int64? = nil
+    var settingsJSON: String? = nil
+
     enum CodingKeys: String, CodingKey {
-        case id, title, revision
+        case id, title, revision, isPinned, configurationRevision
+        case settingsJSON = "settings_json"
         case createdAtMs = "created_at_ms"
         case updatedAtMs = "updated_at_ms"
     }
@@ -2113,6 +2118,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     private func listConversationDirectory(commandType: String) throws -> [IOSCanonicalConversationSummary] {
         struct Query: Encodable {
             let project_root: String? = nil
+            let directory_only = true
             let non_empty = false
             let limit = 1024
             let offset: Int
@@ -3387,10 +3393,14 @@ extension IOSApplicationRuntime {
     }
 
     nonisolated func listToolsets() throws -> [AppleToolsetDef] {
+        try toolsetDirectory().toolsets
+    }
+
+    nonisolated func toolsetDirectory() throws -> AppleToolsetsListResponse {
         let response: AppleToolsetsListResponse = try execute(
             AppleCustomToolsCommands.ListToolsets()
         )
-        return response.toolsets
+        return response
     }
 
     nonisolated func createToolset(_ toolset: AppleToolsetDef) throws -> AppleToolsetDef {

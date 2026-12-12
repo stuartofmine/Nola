@@ -536,7 +536,10 @@
     .retained-settings:has(button) { margin-bottom: 16px; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
     .category { display: grid; gap: 12px; margin-bottom: 24px; }
-    .gallery { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+    .management-content > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
+    .management-content > .tabs button { flex: none; padding-inline: 12px; }
+    #capability-panel { min-width: 0; }
     .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
     .capability-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .capability-open { display: grid; gap: 6px; flex: 1; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
@@ -546,7 +549,7 @@
     .capability-badge[data-builtin] { background: var(--accent-subtle); color: var(--content); }
     .capability-category { font-size: .8125rem; }
     .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 36px; }
-    .capability .summary { font-size: var(--text-body); }
+    .capability .summary { font-size: .9rem; line-height: 1.55; }
     .capability strong { font-size: 1rem; font-weight: 600; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }

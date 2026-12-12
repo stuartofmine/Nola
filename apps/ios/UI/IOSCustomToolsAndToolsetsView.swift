@@ -20,7 +20,7 @@ struct IOSCustomToolsAndToolsetsView: View {
     }
 
     private enum ActiveSheet: Identifiable {
-        case createToolset
+        case createToolset(AppleToolsetDef?)
         case importToolset
         case createCustomTool
         case testCustomTool(AppleCustomToolDef)
@@ -37,6 +37,7 @@ struct IOSCustomToolsAndToolsetsView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var selectedSection: Section = .toolsets
+    @State private var directory: AppleToolsetsListResponse?
     @State private var toolsets: [AppleToolsetDef] = []
     @State private var customTools: [AppleCustomToolDef] = []
     @State private var isLoading = false
@@ -83,8 +84,8 @@ struct IOSCustomToolsAndToolsetsView: View {
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .createToolset:
-                IOSCreateToolsetSheet(customTools: customTools) { toolset in
+            case .createToolset(let original):
+                IOSCreateToolsetSheet(original: original, directory: directory, customTools: customTools) { toolset in
                     Task { await createToolset(toolset) }
                 }
             case .importToolset:
@@ -184,13 +185,15 @@ struct IOSCustomToolsAndToolsetsView: View {
             HStack(spacing: 10) {
                 if selectedSection == .toolsets {
                     Button {
-                        activeSheet = .createToolset
+                        activeSheet = .createToolset(nil)
                     } label: {
                         Label(iosToolsText("tools.action.new_toolset", "New Toolset"), systemImage: "plus")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("ios.tools.new_toolset")
 
                     Button {
@@ -207,9 +210,11 @@ struct IOSCustomToolsAndToolsetsView: View {
                     } label: {
                         Label(iosToolsText("tools.action.new_tool", "New Custom Tool"), systemImage: "plus")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("ios.tools.new_custom_tool")
                 }
             }
@@ -293,7 +298,39 @@ struct IOSCustomToolsAndToolsetsView: View {
                         }
                     }
                 }
-                Spacer(minLength: 0)
+                Menu {
+                    if !toolset.builtinPreset {
+                        Button("tools.ui.edit") { activeSheet = .createToolset(toolset) }
+                    }
+                    Button("tools.ui.duplicate") {
+                        var copy = toolset
+                        copy.name = toolset.localizedName + " · " + String(localized: "tools.ui.duplicate")
+                        copy.description = toolset.localizedDescription
+                        copy.id = ""
+                        copy.builtinPreset = false
+                        copy.createdAtMs = 0
+                        activeSheet = .createToolset(copy)
+                    }
+                    Button {
+                        Task { await exportToolsetToClipboard(toolset) }
+                    } label: {
+                        Label(iosToolsText("tools.action.export_json", "Export JSON"), systemImage: "doc.on.doc")
+                    }
+                    if !toolset.builtinPreset {
+                        Divider()
+                        Button(role: .destructive) {
+                            pendingDeleteToolset = toolset
+                        } label: {
+                            Label(iosToolsText("tools.action.delete", "Delete"), systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(toolset.localizedName + " · " + String(localized: "tools.ui.sets"))
             }
 
             if !toolset.localizedDescription.isEmpty {
@@ -318,29 +355,6 @@ struct IOSCustomToolsAndToolsetsView: View {
             }
             .font(.caption)
             .foregroundStyle(DesignTokens.secondaryContentColor)
-
-            HStack(spacing: 10) {
-                Button {
-                    Task { await exportToolsetToClipboard(toolset) }
-                } label: {
-                    Label(iosToolsText("tools.action.export_json", "Export JSON"), systemImage: "doc.on.doc")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if !toolset.builtinPreset {
-                    Button(role: .destructive) {
-                        pendingDeleteToolset = toolset
-                    } label: {
-                        Label(iosToolsText("tools.action.delete", "Delete"), systemImage: "trash")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                Spacer(minLength: 0)
-            }
         }
         .padding(14)
         .background(DesignTokens.cardBackgroundColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -517,11 +531,12 @@ struct IOSCustomToolsAndToolsetsView: View {
         do {
             let result = try await Task.detached(priority: .userInitiated) {
                 let runtime = try IOSApplicationRuntime.requireShared()
-                let loadedToolsets = try runtime.listToolsets()
+                let loadedToolsets = try runtime.toolsetDirectory()
                 let loadedTools = try runtime.listCustomTools()
                 return (loadedToolsets, loadedTools)
             }.value
-            toolsets = result.0
+            directory = result.0
+            toolsets = result.0.toolsets
             customTools = result.1
             errorMessage = nil
         } catch {
@@ -534,9 +549,9 @@ struct IOSCustomToolsAndToolsetsView: View {
         do {
             _ = try await Task.detached(priority: .userInitiated) {
                 let runtime = try IOSApplicationRuntime.requireShared()
-                return try runtime.createToolset(toolset)
+                return try toolset.id.isEmpty ? runtime.createToolset(toolset) : runtime.updateToolset(id: toolset.id, toolset: toolset)
             }.value
-            noticeMessage = iosToolsText("tools.notice.toolset_created", "Toolset created.")
+            noticeMessage = toolset.id.isEmpty ? iosToolsText("tools.notice.toolset_created", "Toolset created.") : nil
             errorMessage = nil
             await reloadAll()
         } catch {
@@ -640,6 +655,8 @@ struct IOSCustomToolsAndToolsetsView: View {
 // MARK: - Create Toolset Sheet
 
 private struct IOSCreateToolsetSheet: View {
+    let original: AppleToolsetDef?
+    let directory: AppleToolsetsListResponse?
     let customTools: [AppleCustomToolDef]
     let onCreate: (AppleToolsetDef) -> Void
 
@@ -648,8 +665,8 @@ private struct IOSCreateToolsetSheet: View {
     @State private var description = ""
     @State private var activationMode: AppleToolsetActivationMode = .onDemand
     @State private var readOnlyOnly = false
-    @State private var builtinToolsCSV = ""
-    @State private var mcpServersCSV = ""
+    @State private var builtins = Set<String>()
+    @State private var servers = Set<String>()
     @State private var excludedToolsCSV = ""
     @State private var selectedCustomToolIDs: Set<String> = []
 
@@ -669,12 +686,7 @@ private struct IOSCreateToolsetSheet: View {
                 }
 
                 Section(iosToolsText("tools.section.toolsets", "Toolsets")) {
-                    TextField(iosToolsText("tools.field.builtin_tools", "Built-in Tools (comma-separated)"), text: $builtinToolsCSV)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    TextField(iosToolsText("tools.field.mcp_servers", "MCP Servers (comma-separated)"), text: $mcpServersCSV)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                    AppleToolsetMembers(directory: directory, builtins: $builtins, servers: $servers)
                     TextField(iosToolsText("tools.field.excluded_tools", "Excluded Tools (comma-separated)"), text: $excludedToolsCSV)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -694,7 +706,7 @@ private struct IOSCreateToolsetSheet: View {
                     }
                 }
             }
-            .navigationTitle(iosToolsText("tools.sheet.new_toolset.title", "New Toolset"))
+            .navigationTitle(original?.id.isEmpty == false ? String(localized: "tools.ui.edit") : iosToolsText("tools.sheet.new_toolset.title", "New Toolset"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -704,22 +716,39 @@ private struct IOSCreateToolsetSheet: View {
                     Button(iosToolsText("tools.action.create", "Create")) {
                         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmedName.isEmpty else { return }
-                        let toolset = AppleToolsetDef(
+                        var toolset = AppleToolsetDef(
                             name: trimmedName,
                             description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                            builtinTools: AppleCustomToolsHelpers.parseCSVList(builtinToolsCSV),
-                            mcpServers: AppleCustomToolsHelpers.parseCSVList(mcpServersCSV),
+                            builtinTools: builtins.sorted(),
+                            mcpServers: servers.sorted(),
                             customToolIds: Array(selectedCustomToolIDs).sorted(),
                             excludedTools: AppleCustomToolsHelpers.parseCSVList(excludedToolsCSV),
                             activationMode: activationMode,
                             readOnlyOnly: readOnlyOnly
                         )
+                        if let original {
+                            toolset.id = original.id
+                            toolset.icon = original.icon
+                            toolset.enabled = original.enabled
+                            toolset.createdAtMs = original.createdAtMs
+                        }
                         onCreate(toolset)
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+        }
+        .task {
+            guard let original else { return }
+            name = original.name
+            description = original.description
+            activationMode = original.activationMode
+            readOnlyOnly = original.readOnlyOnly
+            builtins = Set(original.builtinTools)
+            servers = Set(original.mcpServers)
+            excludedToolsCSV = original.excludedTools.joined(separator: ", ")
+            selectedCustomToolIDs = Set(original.customToolIds)
         }
     }
 }

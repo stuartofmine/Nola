@@ -63,18 +63,17 @@ fun Modifier.nolaSurface(radius: Dp = 20.dp, raised: Boolean = false,
                          border: Color = Color.Unspecified): Modifier {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val resolvedBorder = if (border != Color.Unspecified) border
-        else if (raised) NolaColors.glassBorder else NolaColors.glassBorder
+        else if (raised) NolaColors.glassBorder else Color.Transparent
     val shape = remember(radius) { NolaContinuousShape(radius) }
     val elevation = when {
         raised -> shadow(if (isDark) 10.dp else 8.dp, shape, clip = false,
             ambientColor = Color.Black.copy(alpha = if (isDark) .45f else .08f),
             spotColor = Color.Black.copy(alpha = if (isDark) .45f else .08f))
-        !isDark -> shadow(3.dp, shape, clip = false,
-            ambientColor = Color.Black.copy(alpha = .045f),
-            spotColor = Color.Black.copy(alpha = .045f))
         else -> this
     }
-    return elevation.background(fill, shape).border(1.dp, resolvedBorder, shape).clip(shape)
+    val surface = elevation.background(fill, shape)
+    return if (resolvedBorder == Color.Transparent) surface.clip(shape)
+        else surface.border(1.dp, resolvedBorder, shape).clip(shape)
 }
 
 /** Floating Liquid-Glass chrome surface with translucent fill, vertical sheen, specular rim, and soft elevation. */

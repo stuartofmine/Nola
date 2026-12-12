@@ -255,9 +255,12 @@ fn publish_journal_part_in_tx(
             map.insert(root_tracker_key, json!(tracked_roots));
         }
 
+        // The finished tool replaces its entire artifact list. Reusing the running
+        // generation would tell incremental readers to append to the empty JSON list.
+        let generation = if *field == "tool_artifacts" { jseq } else { 1 };
         body_refs.push(json!({
             "field": field,
-            "content_generation": "1",
+            "content_generation": generation.to_string(),
             "utf8_bytes": text.len().to_string(),
             "chunk_count": if text.is_empty() { "0" } else { "1" },
             "content_root": digest

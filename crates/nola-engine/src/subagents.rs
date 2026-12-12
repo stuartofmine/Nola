@@ -711,6 +711,7 @@ impl SubagentManager {
                 &task_prompt,
             )
         });
+        let expert_sets = expert_settings.map(crate::toolsets::expert_toolset_ids).unwrap_or_default();
         let run_child = move || {
             let done_observer = live_observer.clone();
             let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -735,6 +736,7 @@ impl SubagentManager {
                     }
                     reg = filtered;
                 }
+                crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
                 let child_registry = Arc::new(reg);
                 let mut engine = AgentEngine::new(store, child_registry, caller);
                 if let Some(check) = source_delivery_check {

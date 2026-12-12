@@ -1288,6 +1288,8 @@
     <string name="conversation_unpin">Désépingler</string>
     <string name="conversation_archive">Archiver</string>
     <string name="conversation_unarchive">Désarchiver</string>
+    <string name="conversations_filter">Filtrer les conversations</string>
+    <string name="conversations_section_recent">Conversations récentes</string>
     <string name="conversations_section_pinned">Épinglées</string>
     <string name="conversations_section_archived">Archivées (%1$d)</string>
     <string name="composer_command_goal">Objectif</string>
@@ -1590,7 +1592,7 @@
     <string name="custom_tools_error_import">Échec de l\'import du paquet.</string>
     <string name="custom_tools_error_test">Échec du test de l\'outil.</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">Audit de code (lecture seule)</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Inspectez les fichiers, recherchez dans le code et examinez l’historique Git sans modification.</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Consultez les fichiers, le code et les symboles en lecture seule.</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">Ingénierie Full-Stack</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">Flux complet de développement local : édition, builds/tests en bac à sable et revue Git.</string>
     <string name="custom_tools_preset_preset_research_web_name">Recherche web et connaissances</string>
@@ -1616,4 +1618,7 @@
     <string name="tool_action_check_job">Vérifier la tâche en arrière-plan</string>
     <string name="tool_action_stop_job">Arrêter la tâche en arrière-plan</string>
     <string name="tool_action_send_input">Envoyer une entrée à la tâche</string>
+    <string name="conversation_refresh_failed">Impossible d’actualiser les conversations. Réessayez.</string>
+    <string name="chat_calendar_reminders">Rappels du calendrier</string>
+    <string name="chat_calendar_events">Événements du calendrier</string>
 </resources>

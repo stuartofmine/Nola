@@ -483,6 +483,20 @@ fn execute_single_expert_turn(
     }
     let mut registry = ToolRegistry::with_builtin_tools();
     turn_ctx.suite.register_tools(&mut registry);
+    let store = &turn_ctx.suite.store;
+    let owner = &turn_ctx.room.session_id;
+    let controls = store.get_kv(&format!("session_draft:{owner}"));
+    let meta = store.get_kv(&format!("conv_meta:{owner}"));
+    if let (Ok(draft), Ok(meta)) = (controls, meta) {
+        let selected = nola_engine::toolsets::conversation_toolset_ids(
+            &draft.unwrap_or_default(), &meta.unwrap_or_default(),
+        );
+        crate::custom_tools::apply_active_toolsets(store, &mut registry, &selected);
+    } else {
+        registry = ToolRegistry::default();
+    }
+    let defaults = nola_engine::toolsets::expert_toolset_ids(settings);
+    crate::custom_tools::apply_active_toolsets(store, &mut registry, &defaults);
     if !expert.allowed_tools.is_empty() {
         let mut filtered = ToolRegistry::default();
         for spec in registry.all_specs() {
@@ -527,7 +541,7 @@ fn execute_single_expert_turn(
         hooks: turn_ctx.hooks.clone(),
         approval: None,
         max_steps: 16,
-        force_tool_set: ForceToolSet::Auto,
+        force_tool_set: if expert.allowed_tools.is_empty() { ForceToolSet::Auto } else { ForceToolSet::All },
         stream: false,
         json_schema: None,
         cancel: Arc::clone(turn_ctx.cancel),

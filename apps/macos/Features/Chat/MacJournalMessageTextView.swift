@@ -2050,6 +2050,8 @@ struct MacJournalToolView: View {
         // huge raw input/result or move the user's reading position.
     }
 
+    private static let payloadFields: Set<String> = ["tool_input", "tool_output", "tool_output_text"]
+
     private func fieldLabel(_ field: String) -> LocalizedStringKey {
         switch field {
         case "tool_input": "Input"
@@ -2116,16 +2118,33 @@ struct MacJournalToolView: View {
                             isFinal: tool.state != "running" && tool.state != "pending",
                             presentation: .toolField(content.field), usesMonospacedText: false)
                     }
+                    let payloads = part.bodies.filter { Self.payloadFields.contains($0.field) }
+                    AppleToolPayload(outputTitle: String(localized: "Result"), inputTitle: String(localized: "Parameters"),
+                                     hasOutput: payloads.contains { $0.field != "tool_input" },
+                                     hasInput: payloads.contains { $0.field == "tool_input" }) {
+                        ForEach(payloads.filter { $0.field != "tool_input" }, id: \.field) { content in
+                            MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
+                                isFinal: tool.state != "running" && tool.state != "pending", presentation: .toolField(content.field))
+                        }
+                    } input: {
+                        ForEach(payloads.filter { $0.field == "tool_input" }, id: \.field) { content in
+                            MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
+                                isFinal: tool.state != "running" && tool.state != "pending", presentation: .toolField(content.field))
+                        }
+                    }
                     DisclosureGroup(isExpanded: Binding(get: { technicalExpanded }, set: { technicalExpanded = $0 })) {
                         technicalDetails
                     } label: {
                         Text("Technical details", tableName: "Chat")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+                    .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true, isTool: true))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("chat.journal.tool.technicalDetails")
-                }.padding(.top, 6)
+                }
+                .padding(.horizontal, MacRowDisclosureStyle.plainInset)
+                .padding(.leading, 18 + 10)
+                .padding(.top, 6)
             }
         } label: {
             HStack(alignment: .center, spacing: 10) {
@@ -2154,7 +2173,7 @@ struct MacJournalToolView: View {
             .font(.body)
             .frame(minHeight: 30)
         }
-        .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+        .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true, isTool: true))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.journal.tool")
     }
@@ -2192,7 +2211,7 @@ struct MacJournalToolView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            ForEach(part.bodies.filter { !MacJournalToolFieldPresentation.isResult($0.field) }, id: \.field) { content in
+            ForEach(part.bodies.filter { !MacJournalToolFieldPresentation.isResult($0.field) && !Self.payloadFields.contains($0.field) }, id: \.field) { content in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(fieldLabel(content.field)).font(.caption).foregroundStyle(.secondary)
                     MacJournalTextPreview(reference: reference, partID: part.part_id, content: content,
@@ -2236,6 +2255,7 @@ struct MacJournalProcessView<Content: View>: View {
     @Environment(\.journalPresentationOwner) private var owner
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var localChoices: [String: Bool] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     @State private var liveContentHeight: CGFloat = 0
     @State private var completedContentHeight: CGFloat = 0
@@ -2286,7 +2306,7 @@ struct MacJournalProcessView<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
-                withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
+                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
                     if let owner { for id in partIDs { owner.processChoices[id] = next } }
                     else { for id in partIDs { localChoices[id] = next } }
                 }
@@ -2370,7 +2390,7 @@ struct MacJournalProcessView<Content: View>: View {
             .accessibilityValue(expanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
             .accessibilityLabel(Text(verbatim: heading))
             .accessibilityIdentifier("chat.journal.process.toggle")
-            if expanded {
+            ReasoningReveal(expanded: expanded) {
                 if delivery == .running && !hasTasks {
                     // Single stable ScrollView that shrink-wraps cleanly to short
                     // live thoughts (1 line = ~32pt, zero empty box!) and caps at
@@ -2440,7 +2460,6 @@ struct MacJournalProcessView<Content: View>: View {
                             }
                         }
                     }
-                    .macDisclosureTransition()
                 } else {
                     ScrollView(.vertical, showsIndicators: completedContentHeight > 320) {
                         VStack(alignment: .leading, spacing: 6) { content() }
@@ -2456,7 +2475,6 @@ struct MacJournalProcessView<Content: View>: View {
                     }
                     .frame(height: completedContentHeight > 0 ? min(completedContentHeight, 320) : nil)
                     .frame(maxHeight: 320, alignment: .topLeading)
-                    .macDisclosureTransition()
                 }
             }
         }
@@ -2487,6 +2505,7 @@ private struct MacJournalActivityView: View {
     var inlineDetails = false
     var defaultExpanded = true
     @Environment(\.journalPresentationOwner) private var owner
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var localExpansion = MacJournalActivityExpansion()
     private var expansion: MacJournalActivityExpansion {
         get { owner?.expansions[part.part_id] ?? localExpansion }
@@ -2527,13 +2546,13 @@ private struct MacJournalActivityView: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(expanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
                 .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning.toggle" : "chat.journal.step.toggle")
-                if expanded { details.macDisclosureTransition() }
+                ReasoningReveal(expanded: expanded) { details }
             } else {
                 activityLabel
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(MacDesignTokens.Motion.disclosureAnimation, value: expanded)
+        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: expanded)
         .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning" : "chat.journal.step")
         .onChange(of: activity.isRunning, initial: true) { _, running in
             expansion.observe(isRunning: running)

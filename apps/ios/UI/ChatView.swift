@@ -1020,17 +1020,7 @@ struct ChatView: View {
             return pendingHostPermissionRequest
         }
         guard let request = pendingLocalAgentPermissionRequest else { return nil }
-        return HostAgentPermissionRequest(
-            id: request.presentationID,
-            allowConversation: request.allowConversation,
-            toolName: request.toolName,
-            argsPreview: request.scope ?? "",
-            match: request.scope ?? "*",
-            reason: request.presentationRationale,
-            message: request.presentationRationale,
-            originKind: request.originKind,
-            permissionInstructions: request.permissionInstructions
-        )
+        return request.permissionCard
     }
 
     private var availablePromptTemplates: [PromptTemplate] {
@@ -1671,7 +1661,6 @@ struct ChatView: View {
                         .foregroundStyle(DesignTokens.contentColor)
                 }
                 .frame(width: 42, height: 42)
-                .glassSurface(in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
             }
@@ -1696,7 +1685,6 @@ struct ChatView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: 40)
-                .glassSurface(in: Capsule(style: .continuous))
                 .frame(minHeight: 44)
                 .contentShape(Capsule(style: .continuous))
             }
@@ -1757,7 +1745,6 @@ struct ChatView: View {
                         .foregroundStyle(DesignTokens.contentColor)
                 }
                 .frame(width: 42, height: 42)
-                .glassSurface(in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
             }
@@ -2448,14 +2435,6 @@ struct ChatView: View {
             .foregroundStyle(isExternal ? tone : .primary)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(
-                (isExternal ? tone.opacity(0.13) : DesignTokens.surfaceColor),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .stroke(isExternal ? tone.opacity(0.32) : DesignTokens.borderColor, lineWidth: 1)
-            )
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -2582,7 +2561,6 @@ struct ChatView: View {
             .font(.caption.weight(.medium))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(.primary.opacity(0.06), in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -2924,6 +2902,11 @@ struct ChatView: View {
             .accessibilityLabel(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"))
             .accessibilityValue(permissionMode.title)
             .accessibilityIdentifier("chat.controls.permission")
+            if container.chatManager.getCurrentModel()?.isWebBackend != true {
+                AppleConversationToolsetPicker(owner: container.chatManager.currentConversationId?.uuidString ?? "") {
+                    container.chatManager.ensureCurrentConversation()?.uuidString
+                }.disabled(processingState.blocksInput)
+            }
 
             if permissionApplicationStatus != "saved" {
                 Text(permissionApplicationStatusText)
@@ -4838,6 +4821,7 @@ private struct IOSConversationAccessSheet: View {
                                     } catch { failure = error.localizedDescription }
                                 }))
                                 .disabled(blocked == nil)
+                                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                                 .accessibilityIdentifier("chat.access." + group.rawValue)
                         }
                     }
@@ -4954,6 +4938,7 @@ private struct IOSConversationAccessSheet: View {
             }
         }))
         .disabled(systemType != nil && requestingSource != nil)
+        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
         .accessibilityIdentifier("chat.access.source." + key)
     }
 }

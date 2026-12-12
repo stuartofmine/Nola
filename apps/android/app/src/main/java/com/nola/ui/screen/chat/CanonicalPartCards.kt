@@ -201,9 +201,13 @@ internal fun CanonicalActivityCards(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(4.dp))
-            NolaDisclosureChevron(expanded)
+            NolaDisclosureChevron(expanded, reasoning = hasReasoning)
         }
-        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = nolaDisclosureEnter(reasoning = hasReasoning),
+            exit = nolaDisclosureExit(reasoning = hasReasoning),
+        ) {
             Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val showStageHeaders = stageGroups.size > 1 || visible.any {
                     it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
@@ -381,8 +385,8 @@ internal fun CanonicalErrorPart(part: ConversationProjectionV1.Part.Error, onRea
 private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, details: Boolean, onDetailsChanged: (Boolean) -> Unit, onReadText: (CanonicalPartTextSnapshot) -> Unit) {
     val facts = part.cardFacts()
     val visualKind = resolveToolStatusVisualKind(facts.state)
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onDetailsChanged(!details) }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             when (visualKind) {
                 ToolStatusVisualKind.Running -> CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
@@ -418,33 +422,32 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
             Text(hostToolDisplayName(facts.capabilityId, facts.title), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             ActivityStateBadge(facts.state)
+            com.nola.ui.components.NolaDisclosureChevron(details, Modifier.size(18.dp), reasoning = true)
         }
         facts.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-            if (visualKind == ToolStatusVisualKind.Failed) {
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
-                        .border(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                )
-            } else {
-                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(summary, Modifier.padding(start = 24.dp), style = MaterialTheme.typography.bodySmall,
+                maxLines = if (details) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                color = if (visualKind == ToolStatusVisualKind.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (facts.artifacts.isNotEmpty()) {
+            Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                facts.artifacts.forEach { ArtifactCard(it) }
             }
         }
-        facts.artifacts.forEach { ArtifactCard(it) }
-        NolaDisclosureBar(
-            title = stringResource(if (details) R.string.canonical_hide_details else R.string.canonical_details),
-            expanded = details,
-            onToggle = { onDetailsChanged(!details) }
-        )
-        AnimatedVisibility(visible = details, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+        AnimatedVisibility(visible = details, modifier = Modifier.padding(start = 24.dp),
+            enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
             var showRawDetails by remember(part.partId) { mutableStateOf(false) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val result = facts.result?.let { formatToolJsonPayload(it) }.orEmpty()
+                val output = result.ifBlank { facts.preview.orEmpty() }
+                com.nola.ui.components.ToolPayloadPanel(output, formatToolJsonPayload(facts.input), visualKind == ToolStatusVisualKind.Failed) { input, label, text ->
+                    val field = when {
+                        input -> CanonicalPartReadField.ToolInput
+                        result.isBlank() -> CanonicalPartReadField.ToolPreview
+                        else -> CanonicalPartReadField.ToolResult
+                    }
+                    onReadText(CanonicalPartTextSnapshot(part.partId, field, label, text, true))
+                }
                 val friendlyOrigin = listOfNotNull(facts.origin.providerTitle, facts.origin.namespace).joinToString(" · ")
                 if (friendlyOrigin.isNotEmpty()) {
                     Text(friendlyOrigin, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -452,13 +455,9 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
                 facts.permission?.let { permission ->
                     Fact(part.partId, CanonicalPartReadField.ToolPermission, onReadText, stringResource(R.string.canonical_permission_record), listOfNotNull(permission.rationale, permission.permissionDomain, permission.decision).joinToString(" · "))
                 }
-                facts.result?.let { result ->
-                    val formatted = formatToolJsonPayload(result)
-                    if (formatted.isNotBlank()) {
-                        Fact(part.partId, CanonicalPartReadField.ToolResult, onReadText, stringResource(R.string.canonical_result), formatted, code = true)
-                    }
+                facts.preview?.takeIf { it != output }?.let {
+                    Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it, code = true)
                 }
-                facts.preview?.let { Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it, code = true) }
                 facts.startedAtMs?.let {
                     Fact(part.partId, CanonicalPartReadField.ToolStarted, onReadText, stringResource(R.string.canonical_started),
                         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM).format(java.util.Date(it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())))
@@ -476,10 +475,6 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(listOfNotNull(facts.capabilityId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val formattedInput = formatToolJsonPayload(facts.input)
-                        if (formattedInput.isNotBlank()) {
-                            Fact(part.partId, CanonicalPartReadField.ToolInput, onReadText, stringResource(R.string.canonical_input), formattedInput, code = true)
-                        }
                         Fact(part.partId, CanonicalPartReadField.ToolOrigin, onReadText, stringResource(R.string.canonical_origin), listOfNotNull(facts.origin.kind, facts.origin.providerId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "))
                         facts.permission?.let { Fact(part.partId, CanonicalPartReadField.ToolPermissionIdentity, onReadText, stringResource(R.string.canonical_permission_record), it.requestId) }
                         // Owner facts are selectable display only; there is intentionally no open/download action.

@@ -1080,6 +1080,10 @@ struct MacComposerView: View {
                     .layoutPriority(1)
                 reasoningMenu
                 permissionModeMenu
+                if state.localToolsetsEnabled && !state.conversationID.isEmpty {
+                    AppleConversationToolsetPicker(owner: state.conversationID) { nil }
+                        .id(state.conversationID).disabled(state.isRunning)
+                }
                 sendOrStopButton
                     .layoutPriority(2)
             }

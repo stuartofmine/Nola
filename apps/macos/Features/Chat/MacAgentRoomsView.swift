@@ -654,25 +654,27 @@ struct MacExpertDirectoryManagementView: View {
                                 }
                             }
                             Section(String(localized: "Model & Reasoning", table: "ExpertLibrary")) {
-                                AppleExpertExecutorControls(selected: $configuration.executor, catalog: executorOptions,
-                                    executorLabel: "Execution Engine", modelLabel: "Model", defaultLabel: "Use default model")
-                                if configuration.executor == nil {
-                                    Picker("Model", selection: $configuration.modelID) {
-                                        Text("Use application default model").tag("")
-                                        ForEach(modelOptions, id: \.id) { option in
-                                            Text(option.displayName).tag(option.id)
+                                DisclosureGroup("tools.ui.advanced") {
+                                    AppleExpertExecutorControls(selected: $configuration.executor, catalog: executorOptions,
+                                        executorLabel: "Execution Engine", modelLabel: "Model", defaultLabel: "Use default model")
+                                    if configuration.executor == nil {
+                                        Picker("Model", selection: $configuration.modelID) {
+                                            Text("Use application default model").tag("")
+                                            ForEach(modelOptions, id: \.id) { option in
+                                                Text(option.displayName).tag(option.id)
+                                            }
+                                            if !configuration.modelID.isEmpty && !modelOptions.contains(where: { $0.id == configuration.modelID }) {
+                                                Text("Unavailable model: \(configuration.modelID)").tag(configuration.modelID)
+                                            }
+                                        }.accessibilityIdentifier("mac-expert-model")
+                                        .onChange(of: configuration.modelID) { _, _ in
+                                            refreshReasoningEfforts()
                                         }
-                                        if !configuration.modelID.isEmpty && !modelOptions.contains(where: { $0.id == configuration.modelID }) {
-                                            Text("Unavailable model: \(configuration.modelID)").tag(configuration.modelID)
-                                        }
-                                    }.accessibilityIdentifier("mac-expert-model")
-                                    .onChange(of: configuration.modelID) { _, _ in
-                                        refreshReasoningEfforts()
+                                        reasoningControls
                                     }
-                                    reasoningControls
+                                    Text("Unset selections inherit application defaults. Existing conversations keep their captured configuration.")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
-                                Text("Unset selections inherit application defaults. Existing conversations keep their captured configuration.")
-                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             Section(String(localized: "Role & Prompt", table: "ExpertLibrary")) {
                                 roleControls
@@ -680,7 +682,8 @@ struct MacExpertDirectoryManagementView: View {
                                 editablePromptControls
                             }
                             Section(String(localized: "Tool Suite & Subagent", table: "ExpertLibrary")) {
-                                toolSuiteControls
+                                AppleExpertToolsets(selection: $configuration.toolsetIDs) { try MacApplicationPort.shared.listToolsets() }
+                                DisclosureGroup("tools.ui.advanced") { toolSuiteControls }
                                 Toggle(isOn: $configuration.subagentCallable) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("Callable as Subagent")

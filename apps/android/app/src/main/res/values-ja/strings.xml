@@ -1290,6 +1290,8 @@
     <string name="conversation_unpin">ピン留めを解除</string>
     <string name="conversation_archive">アーカイブ</string>
     <string name="conversation_unarchive">アーカイブ解除</string>
+    <string name="conversations_filter">会話を絞り込む</string>
+    <string name="conversations_section_recent">最近の会話</string>
     <string name="conversations_section_pinned">ピン留め済み</string>
     <string name="conversations_section_archived">アーカイブ済み (%1$d)</string>
     <string name="composer_command_goal">目標</string>
@@ -1592,7 +1594,7 @@
     <string name="custom_tools_error_import">ツールセットのインポートに失敗しました。</string>
     <string name="custom_tools_error_test">ツールのテスト実行に失敗しました。</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">読み取り専用コード監査</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">リポジトリの閲覧・検索・Git 履歴確認のみを行い、ファイル変更は行いません。</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">読み取り専用でリポジトリのファイル、コード、シンボルを調べます。</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">フルスタック開発</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">ファイル編集・サンドボックス実行/テスト・Git レビューを含む完全な開発ワークフロー。</string>
     <string name="custom_tools_preset_preset_research_web_name">Web・ナレッジ調査</string>
@@ -1618,4 +1620,7 @@
     <string name="tool_action_check_job">バックグラウンド処理確認</string>
     <string name="tool_action_stop_job">バックグラウンド処理停止</string>
     <string name="tool_action_send_input">ジョブへ入力送信</string>
+    <string name="conversation_refresh_failed">会話一覧を更新できませんでした。もう一度お試しください。</string>
+    <string name="chat_calendar_reminders">カレンダーの通知</string>
+    <string name="chat_calendar_events">カレンダーの予定</string>
 </resources>

@@ -15,6 +15,22 @@ extension EnvironmentValues {
     }
 }
 
+extension IOSAgentPermissionRequest {
+    var permissionCard: HostAgentPermissionRequest {
+        HostAgentPermissionRequest(
+            id: presentationID,
+            allowConversation: allowConversation,
+            toolName: toolName,
+            argsPreview: scope ?? "",
+            match: targetPreview ?? scope ?? "*",
+            reason: presentationRationale,
+            message: presentationRationale,
+            originKind: originKind,
+            permissionInstructions: permissionInstructions
+        )
+    }
+}
+
 struct HostPermissionDecisionCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.submittingHostPermissionRequestID) private var submittingRequestID
@@ -109,22 +125,23 @@ struct HostPermissionDecisionCard: View {
             }
             if let targetPreview {
                 ZStack(alignment: .topTrailing) {
-                    ScrollView {
-                        HStack(alignment: .top, spacing: 6) {
-                            Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
-                                .font(.caption.monospaced().weight(.medium))
-                                .foregroundStyle(isHighRisk ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
-                            Text(targetPreview)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.trailing, 30)
+                    let preview = HStack(alignment: .top, spacing: 6) {
+                        Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
+                            .font(.caption.monospaced().weight(.medium))
+                            .foregroundStyle(isHighRisk ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
+                        Text(targetPreview)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.trailing, 30)
+                    ViewThatFits(in: .vertical) {
+                        preview
+                        ScrollView { preview }
                     }
                     .frame(maxHeight: 112)
-                    .scrollBounceBehavior(.basedOnSize)
 
                     Button {
                         UIPasteboard.general.string = targetPreview
@@ -260,7 +277,8 @@ struct HostPermissionDecisionCard: View {
                     .buttonStyle(.nolaTactileControl)
                     .disabled(!request.canApprove)
                     .accessibilityIdentifier("chat.permission.allow_conversation")
-
+                }
+                if showAllowConv && request.originKind != "core_approval" {
                     Button {
                         NolaHaptics.success()
                         onPermissionDecision(request.id, .allowAlways)

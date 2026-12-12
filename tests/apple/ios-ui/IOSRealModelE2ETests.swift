@@ -124,6 +124,206 @@ final class IOSRealModelE2ETests: XCTestCase {
         #endif
     }
 
+    #if targetEnvironment(simulator)
+    @MainActor
+    private func launchDirectoryHost() throws -> XCUIApplication {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["NOLA_UI_TEST_HOST_PORT"].flatMap(UInt16.init),
+              let token = env["NOLA_UI_TEST_HOST_TOKEN"],
+              let identity = env["NOLA_UI_TEST_HOST_ID"] else {
+            throw XCTSkip("Requires an isolated live Host")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-testing", "-ui-testing-real-chat-host", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = UUID().uuidString
+        app.launchEnvironment["NOLA_REAL_WEB_AGENT_HOST_URL"] = "http://127.0.0.1:\(port)"
+        app.launchEnvironment["NOLA_REAL_WEB_AGENT_HOST_TOKEN"] = token
+        app.launchEnvironment["NOLA_REAL_WEB_AGENT_HOST_ID"] = identity
+        app.launch()
+        tapRootTab("chat", in: app)
+        return app
+    }
+    #endif
+
+    @MainActor
+    func testLiveHostWelcomeSuggestionsFillDraft() throws {
+        #if targetEnvironment(simulator)
+        let app = try launchDirectoryHost()
+        defer { app.terminate() }
+        let create = app.buttons["chat.conversations.new"]
+        XCTAssertTrue(create.waitForExistence(timeout: 12))
+        create.tap()
+        let welcome = app.staticTexts["我们从哪里开始？"]
+        XCTAssertTrue(welcome.waitForExistence(timeout: 10))
+        let plan = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "规划并执行")).firstMatch
+        XCTAssertTrue(plan.waitForExistence(timeout: 15))
+        XCTAssertTrue(plan.isHittable)
+        XCTAssertGreaterThanOrEqual(plan.frame.height, 44)
+        saveEvidenceScreenshot("ios-welcome.png")
+        plan.tap()
+        let input = app.textViews["chat.composer.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue((input.value as? String)?.contains("规划今天") == true)
+        #endif
+    }
+
+    @MainActor
+    func testLiveConversationDirectoryAndFilters() throws {
+        #if targetEnvironment(simulator)
+        let app = try launchDirectoryHost()
+        defer { app.terminate() }
+        let create = app.buttons["chat.conversations.new"]
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'chat.conversation.'"))
+        for (index, title) in ["规划并执行", "梳理近期动态", "处理文档内容"].enumerated() {
+            XCTAssertTrue(create.waitForExistence(timeout: 10))
+            create.tap()
+            let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+            XCTAssertTrue(suggestion.waitForExistence(timeout: 15))
+            suggestion.tap()
+            if index < 2 {
+                app.buttons["chat.composer.send"].tap()
+                XCTAssertTrue(app.otherElements["chat.assistant.bubble"].firstMatch.waitForExistence(timeout: 20))
+            }
+            app.buttons["chat.navigation.back"].tap()
+            XCTAssertTrue(rows.element(boundBy: index).waitForExistence(timeout: 10))
+        }
+        let filter = app.buttons["chat.conversations.filter"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        XCTAssertTrue(rows.matching(NSPredicate(format: "label CONTAINS %@", "草稿")).firstMatch.waitForExistence(timeout: 8))
+        rows.element(boundBy: 2).press(forDuration: 1)
+        let pin = app.buttons["置顶"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        pin.tap()
+        XCTAssertTrue(app.staticTexts["最近对话"].waitForExistence(timeout: 5))
+        saveEvidenceScreenshot("ios-directory.png")
+        filter.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "等待你回应")).firstMatch.tap()
+        let reset = app.buttons["chat.conversations.filter.clear"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        XCTAssertTrue(rows.element(boundBy: 2).waitForExistence(timeout: 5))
+        #endif
+    }
+
+    @MainActor
+    func testCompactNavigationAndLibrary() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = UUID().uuidString
+        app.launch()
+        for (tab, entry) in [("chat", "chat.conversations.new"), ("activity", "activity.plans"),
+                             ("information", "information.knowledge"), ("settings", "settings.category.general")] {
+            tapRootTab(tab, in: app)
+            XCTAssertTrue(app.buttons[entry].waitForExistence(timeout: 10))
+            if tab == "information" {
+                for key in ["knowledge", "memory", "sources"] {
+                    let row = app.buttons["information." + key]
+                    XCTAssertTrue(row.isHittable)
+                    XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+                }
+                XCTAssertFalse(app.buttons["information.hero.attention"].exists)
+            }
+            saveEvidenceScreenshot("page-" + tab + ".png")
+        }
+        for (key, page) in [("settings.category.agents", "experts"), ("settings.category.agent", "skills"),
+                            ("settings.models", "models")] {
+            let row = app.buttons[key]
+            XCTAssertTrue(row.waitForExistence(timeout: 6))
+            row.tap()
+            let back = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 6))
+            saveEvidenceScreenshot("page-" + page + ".png")
+            back.tap()
+        }
+        #endif
+    }
+
+    func testKoreanContactsAccessDetails() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-contact-access-\(UUID().uuidString)"
+        app.launch()
+        tapRootTab("information", in: app)
+        app.buttons["information.sources"].tap()
+        let contacts = app.buttons["data.center.source.contacts"]
+        XCTAssertTrue(contacts.waitForExistence(timeout: 8))
+        contacts.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["data.source.detail.contacts"].firstMatch.waitForExistence(timeout: 5))
+        saveEvidenceScreenshot("ios-contact-access-ko.png")
+        if app.staticTexts["접근 권한 필요"].exists {
+            XCTAssertTrue(app.buttons["접근 허용"].exists || app.buttons["설정 열기"].exists)
+        }
+        XCTAssertFalse(app.buttons["Allow access"].exists)
+        XCTAssertFalse(app.staticTexts["Not requested"].exists)
+        #endif
+    }
+
+    func testHostValidationStaysAboveKeyboard() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-host-validation-\(UUID().uuidString)"
+        app.launch()
+        tapRootTab("settings", in: app)
+        app.buttons["settings.models"].tap()
+        app.buttons["model.setup.source.2"].tap()
+        let connect = app.buttons["model.web_host.connect"]
+        for _ in 0..<3 where !connect.isHittable { app.swipeUp() }
+        connect.tap()
+        let error = app.descendants(matching: .any)["model.web_host.validation_error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.label.contains("HTTP"))
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.waitForExistence(timeout: 2) {
+            XCTAssertLessThanOrEqual(error.frame.maxY, keyboard.frame.minY)
+        }
+        saveEvidenceScreenshot("ios-host-validation.png")
+        let address = app.textFields["model.web_host.url_field"]
+        address.tap()
+        address.typeText("http://127.0.0.1:5001")
+        XCTAssertTrue(error.waitForNonExistence(timeout: 3))
+        #endif
+    }
+
+    func testConversationAccessReopensWithSavedSelection() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-access-\(UUID().uuidString)"
+        app.launch()
+        tapRootTab("chat", in: app)
+        let newChat = app.buttons["chat.conversations.new"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 12))
+        newChat.tap()
+        openConversationAccess(in: app)
+        let web = app.switches["chat.access.web"]
+        XCTAssertTrue(web.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["访问权限"].exists)
+        XCTAssertEqual(web.value as? String, "1")
+        web.tap()
+        XCTAssertEqual(web.value as? String, "0")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(web.waitForNonExistence(timeout: 5))
+        openConversationAccess(in: app)
+        XCTAssertTrue(web.waitForExistence(timeout: 5))
+        XCTAssertEqual(web.value as? String, "0")
+        saveEvidenceScreenshot("ios-access-reopened.png")
+        web.tap()
+        XCTAssertEqual(web.value as? String, "1")
+        #endif
+    }
+
     // MARK: - Test 1b: Deterministic Full-App Launch, Real Click-Through & ChatView Composer Typing (Zero LAN Dependency)
 
     func testDeterministicFullAppLaunchClickThroughAndChatComposerTyping() throws {

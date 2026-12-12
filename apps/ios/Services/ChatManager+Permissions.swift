@@ -375,7 +375,7 @@ extension ChatManager {
         if let continuation = coreAgentApprovalContinuations.removeValue(forKey: requestId) {
             if pendingHostPermissionRequest == nil { hostPermissionSubmissionError = nil }
             removeLocalAgentPermission(requestId: requestId)
-            continuation.resume(returning: decision != .deny)
+            continuation.resume(returning: decision)
             return
         }
         guard let request = localAgentPermissionRequest, request.presentationID == requestId,

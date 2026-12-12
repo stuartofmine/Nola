@@ -1117,7 +1117,6 @@ pub(super) fn handle_sse_chat_turn(
             &conv_id_c,
         )
         .active_toolset_ids;
-        nola_modules::custom_tools::apply_active_toolsets(&store, &mut registry, &active_toolsets);
         crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
         let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
         for srv in effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default() {
@@ -1188,6 +1187,7 @@ pub(super) fn handle_sse_chat_turn(
                 tool_factory: Some(crate::build_subagent_tool_factory(
                     &suite,
                     discovered_mcp_tools,
+                    active_toolsets.clone(),
                 )),
             },
         );
@@ -1197,6 +1197,7 @@ pub(super) fn handle_sse_chat_turn(
         let planning = Arc::new(PlanningState::default());
         planning.set_user_input_callback(Some(user_input_cb));
         register_planning_tools(store.clone(), &planning, &mut registry);
+        nola_modules::custom_tools::apply_active_toolsets(&store, &mut registry, &active_toolsets);
         drop(planning);
 
         let discloses_externally = caller.discloses_externally(&route);

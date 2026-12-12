@@ -42,6 +42,10 @@
     let loading = $state(false), busy = $state(false);
     let error = $state('');
     let disposed = false;
+    const categoryIcons = {
+        general: 'settings', providers: 'models', agent: 'person',
+        permissions: 'review', connections: 'folder', diagnostics: 'overview',
+    } as const satisfies Record<Category, string>;
     let selected = $state<Category>('general');
     let narrow = $state(window.innerWidth <= 760);
     let overview = $state(!resolveSettingsCategory(pageLocation.read().searchParams.get('section')));
@@ -163,11 +167,11 @@
     {#if showMobileOverview}
     <div class="settings-overview-groups">
         <nav class="settings-overview" aria-label={t($locale, 'settings.sections')}>
-            {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
+            {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
-            <a href="/capabilities"><span><strong>{t($locale, 'shell.nav.capabilities')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
-            <a href="/scheduled-actions"><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/capabilities"><PrototypeIcon name="artifacts" /><span><strong>{t($locale, 'shell.nav.capabilities')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/scheduled-actions"><PrototypeIcon name="clock" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
         </nav>
     </div>
     {/if}
@@ -175,7 +179,7 @@
         <div role="tablist" aria-label={t($locale, 'settings.sections')} aria-orientation={narrow ? 'horizontal' : 'vertical'}>
             {#each categories as category}
                 <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
-                    <PrototypeIcon name={category === 'general' ? 'settings' : category === 'providers' ? 'models' : category === 'assistant' ? 'person' : category === 'permissions' ? 'overview' : category === 'connections' ? 'folder' : 'review'} size={15} />
+                    <PrototypeIcon name={categoryIcons[category]} size={16} />
                     <span>{t($locale, `settings.category.${category}`)}</span>
                 </button>
             {/each}
@@ -294,10 +298,10 @@
     .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:24px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }
-    .settings-overview { display: grid; gap: 0; background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); overflow: hidden; }
-    .settings-overview a { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; min-height: 54px; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; transition: background-color var(--motion-fast) ease; }
-    .settings-overview a:last-child { border-bottom: 0; }
-    .settings-overview a > span:first-child { flex: 1; min-width: 0; display: grid; gap: 4px; }
+    .settings-overview { display: grid; gap: 0; background: var(--surface); border-radius: 18px; overflow: hidden; }
+    .settings-overview a { display: flex; align-items: center; position: relative; gap: 14px; padding: 14px; min-height: 56px; border: 0; outline-offset: -3px; border-radius: 0; transition: background-color var(--motion-fast) ease; }
+    .settings-overview a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--border); }
+    .settings-overview a > span:not(.settings-chevron) { flex: 1; min-width: 0; display: grid; gap: 4px; }
     .settings-overview a:hover { background: var(--accent-subtle); }
     .settings-overview strong { font-size: 16px; line-height: 22px; font-weight: 550; }
     .settings-chevron { flex: none; color: var(--ink-muted, var(--muted)); font-size: 20px; line-height: 1; font-weight: 400; }

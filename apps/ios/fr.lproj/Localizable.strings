@@ -832,6 +832,7 @@
 "chat.web_host.missing_config_notice" = "L’hôte n’est pas configuré. Associez d’abord cet appareil depuis Nola sur votre Mac.";
 "chat.web_host.auth_failed" = "Échec de l’authentification de l’hôte : %@";
 "chat.web_host.connection_failed" = "Impossible de se connecter à l’hôte %@. Ouvrez Nola sur votre Mac, activez les connexions d’appareils et vérifiez que les deux appareils utilisent le même réseau.";
+"chat.agent.permission_inactive" = "Cette demande d’autorisation n’est plus active.";
 "chat.agent.permission_resume_failed" = "La conversation n’est plus disponible, donc l’exécution d’outil hôte autorisée n’a pas pu être reprise.";
 "chat.markdown.code" = "Code";
 "chat.markdown.code.copied" = "Copié";
@@ -2923,7 +2924,7 @@
 "tools.test.passed" = "Réussi";
 "tools.test.failed" = "Échec";
 "custom_tools.preset.preset_readonly_code_audit.name" = "Audit de code (lecture seule)";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "Inspectez les fichiers, recherchez dans le code et examinez l’historique Git sans modification.";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "Consultez les fichiers, le code et les symboles en lecture seule.";
 "custom_tools.preset.preset_fullstack_dev.name" = "Ingénierie Full-Stack";
 "custom_tools.preset.preset_fullstack_dev.desc" = "Flux complet de développement local : édition, builds/tests en bac à sable et revue Git.";
 "custom_tools.preset.preset_research_web.name" = "Recherche web et connaissances";
@@ -2949,3 +2950,18 @@
 "tool.action.check_job" = "Vérifier la tâche en arrière-plan";
 "tool.action.stop_job" = "Arrêter la tâche en arrière-plan";
 "tool.action.send_input" = "Envoyer une entrée à la tâche";
+
+"tools.ui.edit" = "Modifier";
+"tools.ui.duplicate" = "Dupliquer";
+"tools.ui.advanced" = "Réglages avancés";
+"tools.ui.search" = "Rechercher des outils";
+"tools.ui.excluded" = "Outils exclus";
+"tools.ui.newExpert" = "Créer un expert";
+"tools.ui.templates" = "Experts intégrés";
+"tools.ui.mine" = "Mes experts";
+"tools.ui.name" = "Nom";
+"tools.ui.responsibility" = "Responsabilités";
+"tools.ui.sets" = "Ensembles d’outils";
+"tools.ui.inherit" = "Utiliser les outils par défaut";
+"tools.ui.unavailable" = "Ensemble indisponible";
+"tools.ui.strict" = "Les ensembles se combinent. Les exclusions et la lecture seule sont prioritaires.";

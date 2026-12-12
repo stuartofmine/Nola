@@ -206,7 +206,7 @@
     .notif-inbox {
         display: grid;
         gap: 12px;
-        margin-bottom: 16px;
+        margin-bottom: 0;
     }
     .inbox-head {
         display: flex;
@@ -232,16 +232,15 @@
     .filter-chip {
         padding: 4px 10px;
         border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface-subtle, var(--canvas));
+        border: 1px solid transparent;
+        background: var(--surface-subtle);
         color: var(--muted);
         font-size: 12px;
         cursor: pointer;
     }
     .filter-chip.active {
-        border-color: var(--accent);
-        background: color-mix(in srgb, var(--accent) 12%, transparent);
-        color: var(--accent);
+        background: var(--primary);
+        color: var(--on-primary);
         font-weight: 600;
     }
     .inbox-list {

@@ -1468,24 +1468,61 @@ class ChatViewModel @Inject constructor(
     val conversationPreviews = MutableStateFlow<Map<String, String>>(emptyMap())
     val conversationExperts = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val conversationActivity = MutableStateFlow<Map<String, ChatUiState>>(emptyMap())
-    val pinnedConversationIds: StateFlow<Set<String>> = prefs.pinnedConversationIds.stateIn(
-        viewModelScope,
-        kotlinx.coroutines.flow.SharingStarted.Eagerly,
-        emptySet(),
-    )
+    private var directoryGeneration = 0L
+    private val organizationWrites = mutableSetOf<String>()
     val archivedConversationIds: StateFlow<Set<String>> = prefs.archivedConversationIds.stateIn(
         viewModelScope,
         kotlinx.coroutines.flow.SharingStarted.Eagerly,
         emptySet(),
     )
 
-    fun toggleConversationPinned(convId: String) {
-        viewModelScope.launch { prefs.toggleConversationPinned(convId) }
+    fun toggleConversationPinned(convId: String) = organize(convId, archive = false)
+
+    fun toggleConversationArchived(convId: String) = organize(convId, archive = true)
+
+    private suspend fun setPin(row: Conversation, pinned: Boolean) {
+        val binding = row.executionHostBinding
+        if (binding != null) {
+            val host = resolveBoundHost(binding)
+            val pins = webAgentProvider.conversationPins(host)
+            val remoteId = readHostSession(host.expectedHostId, row.id) ?: row.id
+            val pin = requireNotNull(pins.read(listOf(remoteId))[remoteId])
+            check(pin.pinned == row.isPinned)
+            pins.set(remoteId, pin.revision, pinned)
+        } else {
+            val snapshot = applicationRuntime.patchConversationConfiguration(row.id, row.configurationRevision,
+                buildJsonObject { put("isPinned", pinned) }.toString()).requireCommitted()
+            check(snapshot["isPinned"] == JsonPrimitive(pinned))
+            _uiState.update { state ->
+                if (state.conversationId == row.id && state.configurationRevision == row.configurationRevision)
+                    state.copy(configurationRevision = row.configurationRevision + 1) else state
+            }
+        }
     }
 
-    fun toggleConversationArchived(convId: String) {
-        viewModelScope.launch { prefs.toggleConversationArchived(convId) }
+    private fun organize(id: String, archive: Boolean) {
+        val row = conversationCatalog.value.firstOrNull { it.id == id } ?: return
+        if (!organizationWrites.add(id)) return
+        viewModelScope.launch {
+            var failure: String? = null
+            try {
+                val archived = id in prefs.archivedConversationIds.first()
+                withContext(Dispatchers.IO) {
+                    val willArchive = archive && (!archived || row.isPinned)
+                    if (!archive || (willArchive && row.isPinned)) setPin(row, !archive && !row.isPinned)
+                    if (archived != willArchive) prefs.toggleConversationArchived(id)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failure = context.getString(R.string.chat_save_failed)
+            } finally {
+                organizationWrites.remove(id)
+            }
+            refreshDirectory(failure)
+        }
     }
+
     private suspend fun loadConversationExpertReplies(conversationId: String) {
         if (withContext(Dispatchers.IO) { conversationRepo.getConversation(conversationId)?.executionHostBinding != null }) {
             startRemoteExpertObservation(conversationId); return
@@ -1963,17 +2000,70 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun loadConversations() {
+    fun loadConversations() = refreshDirectory(null)
+
+    private fun refreshDirectory(writeError: String?) {
+        val generation = ++directoryGeneration
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { conversationRepo.getAllConversations().filter { it.agentRoomOwner == null } } }
-                .onSuccess { convs ->
-                    conversationCatalog.value = convs
-                    conversationListError.value = null
-                    _uiState.update { it.copy(conversations = convs) }
-                }.onFailure { error ->
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    conversationListError.value = error.message ?: error.toString()
+            try {
+                val rows = withContext(Dispatchers.IO) {
+                    conversationRepo.getAllConversations().filter { it.agentRoomOwner == null }
                 }
+                if (generation != directoryGeneration) return@launch
+                fun publish(list: List<Conversation>) {
+                    conversationCatalog.value = list
+                    _uiState.update { it.copy(conversations = list) }
+                }
+                val previous = conversationCatalog.value.associateBy { it.id }
+                val current = rows.map { row ->
+                    val old = previous[row.id]
+                    if (row.executionHostBinding != null && old?.executionHostBinding == row.executionHostBinding)
+                        row.copy(isPinned = old.isPinned)
+                    else row
+                }
+                publish(current)
+                conversationListError.value = writeError
+                val legacy = prefs.legacyPinIds.first()
+                val local = rows.filter { it.executionHostBinding == null && it.id in legacy }
+                if (local.isNotEmpty()) {
+                    for (row in local) {
+                        if (generation != directoryGeneration) return@launch
+                        if (!row.isPinned) withContext(Dispatchers.IO) { setPin(row, true) }
+                        prefs.retireLegacyPins(setOf(row.id))
+                    }
+                    if (generation == directoryGeneration) refreshDirectory(writeError)
+                    return@launch
+                }
+                val active = prefs.pairedWebHost() ?: return@launch
+                val remote = rows.filter { row ->
+                    row.executionHostBinding?.let { it.baseURL == active.address &&
+                        it.tlsCertificateSHA256.orEmpty() == active.pin } == true
+                }
+                if (remote.isEmpty()) return@launch
+                val config = resolveBoundHost(requireNotNull(remote.first().executionHostBinding))
+                val remoteIds = withContext(Dispatchers.IO) {
+                    remote.associate { row ->
+                        val ref = hostSessionReference(row.id)
+                        val id = when {
+                            ref == null -> row.id
+                            ref["host"] != JsonPrimitive(config.expectedHostId) -> null
+                            else -> ref.getValue("session").jsonPrimitive.content
+                        }
+                        row.id to id
+                    }
+                }
+                val pins = webAgentProvider.conversationPins(config).read(remoteIds.values.filterNotNull().distinct())
+                if (prefs.pairedWebHost()?.identity != config.expectedHostId || generation != directoryGeneration) return@launch
+                publish(current.map { row ->
+                    if (row.id !in remoteIds) row
+                    else row.copy(isPinned = pins[remoteIds[row.id]]?.pinned == true)
+                })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (generation == directoryGeneration)
+                    conversationListError.value = writeError ?: context.getString(R.string.conversation_refresh_failed)
+            }
         }
     }
 
@@ -3147,6 +3237,18 @@ class ChatViewModel @Inject constructor(
 
     fun consumeCompactionSourceTarget(request: Long) {
         _uiState.update { it.consumeCompactionSourceTarget(request) }
+    }
+
+    internal suspend fun availableToolsets() = withContext(Dispatchers.IO) {
+        com.nola.data.local.CustomToolsRepository(applicationRuntime).listToolsets().filter { it.enabled }
+    }
+
+    internal fun toolsetOwner(id: String?) = id ?: composerDrafts.ownerKey(null).removePrefix("draft:")
+
+    internal suspend fun conversationToolsets(id: String, selected: List<String>? = null) = withContext(Dispatchers.IO) {
+        val snapshot = if (selected == null) applicationRuntime.conversationRuntimeSnapshot(id)
+            else applicationRuntime.patchConversationControlState(id, com.nola.data.local.ConversationControlPatch(activeToolsetIds = selected))
+        snapshot.control.activeToolsetIds
     }
 
     fun newConversation() {
@@ -4609,20 +4711,20 @@ class ChatViewModel @Inject constructor(
 
     private val sourceSelectionMutex = kotlinx.coroutines.sync.Mutex()
 
-    fun setConversationDataSourceEnabled(sourceId: String, enabled: Boolean, requestHealth: suspend () -> Boolean) {
-        applyConversationDataSourceOverride(sourceId, enabled, requestHealth)
+    fun setConversationDataSourceEnabled(sourceId: String, enabled: Boolean, requestSourcePermission: suspend () -> Boolean) {
+        applyConversationDataSourceOverride(sourceId, enabled, requestSourcePermission)
     }
 
     fun restoreConversationDataSourceDefault(sourceId: String) {
         applyConversationDataSourceOverride(sourceId, null)
     }
 
-    private fun applyConversationDataSourceOverride(sourceId: String, enabled: Boolean?, requestHealth: (suspend () -> Boolean)? = null) {
+    private fun applyConversationDataSourceOverride(sourceId: String, enabled: Boolean?, requestSourcePermission: (suspend () -> Boolean)? = null) {
         val conversationId = displayedState.value.conversationId
         val owner = composerDrafts.ownerKey(conversationId)
         viewModelScope.launch {
             try {
-                conversationAccessSources(owner, sourceId, enabled, requestHealth)
+                conversationAccessSources(owner, sourceId, enabled, requestSourcePermission)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -7362,20 +7464,32 @@ class ChatViewModel @Inject constructor(
     }
 
     internal suspend fun conversationAccessSources(owner: String, sourceId: String? = null, enabled: Boolean? = null,
-        requestHealth: (suspend () -> Boolean)? = null): List<ConversationAccessSource> = sourceSelectionMutex.withLock {
+        requestSourcePermission: (suspend () -> Boolean)? = null): List<ConversationAccessSource> = sourceSelectionMutex.withLock {
         val id = conversationAccessId(owner)
         val cloud = displayedState.value.currentModel?.source != ModelInfo.ModelSource.Local
         val healthId = ANDROID_HEALTH_DATA_SOURCE_ID
-        if (sourceId == healthId && enabled == true && !healthDataSource.hasReadPermission()) {
-            check(requestHealth?.invoke() == true) { context.getString(R.string.data_health_permission_needed) }
+        val permissions = com.nola.core.AndroidConversationDataTools.permissions
+        fun granted(permission: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (enabled == true && sourceId != null && permissions[sourceId]?.let { !granted(it) } == true) {
+            check(requestSourcePermission?.invoke() == true && granted(permissions.getValue(sourceId))) {
+                context.getString(R.string.data_sources_status_access_needed)
+            }
+            check(conversationAccessId(owner) == id)
+        }
+        if (sourceId == healthId && enabled == true && !healthDataSource.hasAllReadPermissions()) {
+            requestSourcePermission?.invoke()
+            check(healthDataSource.hasReadPermission()) { context.getString(R.string.data_health_permission_needed) }
             check(conversationAccessId(owner) == id)
         }
         val (rows, revision) = withContext(Dispatchers.IO) {
             val health = readHealthConnectionState()
-            val change = if (sourceId == healthId) healthId to requireNotNull(enabled) else null
+            val change = if (sourceId != null && (sourceId == healthId || permissions.containsKey(sourceId))) {
+                sourceId to requireNotNull(enabled)
+            } else null
             val system = applicationRuntime.systemSources(id, change)
             val overrides = com.nola.data.local.CanonicalDataSourceOverrides { applicationRuntime.execute(it.jsonObject) }
-            if (sourceId != null && sourceId != healthId) {
+            if (sourceId != null && change == null) {
                 require(sourceId.startsWith("data_source:"))
                 val customId = sourceId.removePrefix("data_source:")
                 require(overrides.resolve(id, System.currentTimeMillis(), cloud).any { it.sourceId == customId && it.canSelect })
@@ -7399,14 +7513,30 @@ class ChatViewModel @Inject constructor(
                     health == UnifiedDataSourceConnectionState.NeedsPermission -> "authorization_unavailable"
                     else -> null
                 })
-            (custom + healthRow) to system.configurationRevision.takeIf { change != null }
+            val deviceRows = permissions.map { (key, permission) ->
+                val label = when (key) {
+                    com.nola.core.AndroidConversationDataTools.CONTACTS -> R.string.notifications_source_contact
+                    com.nola.core.AndroidConversationDataTools.CALENDARS -> R.string.chat_calendar_events
+                    else -> R.string.chat_calendar_reminders
+                }
+                ConversationAccessSource(key, context.getString(label), key in system.allowed,
+                    key in system.selectable || key in system.allowed, when {
+                        key !in system.selectable -> "conversation_access_denied"
+                        !granted(permission) -> "authorization_unavailable"
+                        else -> null
+                    })
+            }
+            (custom + healthRow + deviceRows) to system.configurationRevision.takeIf { change != null }
         }
-        displayedState.update { state ->
-            if (composerDrafts.ownerKey(state.conversationId) != owner) state
-            else state.copy(configurationRevision = maxOf(state.configurationRevision, revision ?: 0L),
+        fun applySelection(state: ChatUiState): ChatUiState {
+            if (composerDrafts.ownerKey(state.conversationId) != owner) return state
+            return state.copy(configurationRevision = maxOf(state.configurationRevision, revision ?: 0L),
                 selectedDataSourceIds = rows.filter { it.selected }.map { it.id },
                 selectableSourceIds = rows.filter { it.available }.mapTo(mutableSetOf()) { it.id })
         }
+        // A late presentation update from the previous turn must retain the new Core revision.
+        runRegistry.find(owner)?.state?.update(::applySelection)
+        displayedState.update(::applySelection)
         rows
     }
 

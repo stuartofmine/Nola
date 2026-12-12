@@ -784,9 +784,26 @@ pub(super) fn build_conversation_projection_response(
     // Read the cursor before the transcript so a racing append cannot stamp an
     // older snapshot with a newer cursor. A rewind also advances this cursor.
     let history_cursor = store.latest_event_sequence(&sess.id).unwrap_or(0);
+    // Embedded turns publish their first journal head before the final assistant
+    // event. Resolve the active identity before loading messages so completion
+    // cannot leave a gap between the live placeholder and the committed row.
+    let foreground = super::foreground_run(store, &sess.id).ok().flatten().or_else(|| {
+        let run_id = crate::shared_conversation_runtime().active_run_id(&sess.id)?;
+        let head = store.get_kv(&format!("journal_head:{}:{run_id}", sess.id)).ok()??;
+        let identity = &head["identity"];
+        if identity["conversation_id"] != sess.id || identity["run_id"] != run_id {
+            return None;
+        }
+        Some(json!({
+            "conversation_id": sess.id,
+            "run_id": run_id,
+            "assistant_message_id": identity["assistant_message_id"].as_str()?,
+            "status": "running"
+        }))
+    });
     let (raw_messages, events) = crate::web_api::reconstruct_v2_messages(store, &sess.id);
     let mut placeholder = None;
-    let active_run_val = super::foreground_run(store, &sess.id).ok().flatten()
+    let active_run_val = foreground
         .map(|mut ar| {
             let rid = ar.str_or(&["run_id"], "");
             let committed_run = if !rid.is_empty() {

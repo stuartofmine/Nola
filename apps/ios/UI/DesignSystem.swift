@@ -32,25 +32,26 @@ struct DesignTokens {
     static let primaryColor = mobileColor(0x111113, 0xF5F5F7)
     static let actionColor = mobileColor(0x18181B, 0xF5F5F7)
     static let contentColor = primaryColor
-    static let secondaryContentColor = mobileColor(0x4A4A54, 0xB4B4BE)
+    static let secondaryContentColor = mobileColor(0x45454E, 0xB8B8C2)
+    static let mutedContentColor = mobileColor(0x565660, 0xA8A8B4)
     static let onActionColor = mobileColor(0xFFFFFF, 0x000000)
     static let onAccentColor = onActionColor
-    static let accentSubtleColor = mobileColor(0xEAE8E3, 0x2A2A2F)
-    static let activePillColor = mobileColor(0xEAE8E3, 0x2A2A2F)
-    static let chatBackgroundColor = mobileColor(0xF7F6F3, 0x09090B)
+    static let accentSubtleColor = mobileColor(0xE8E8ED, 0x2A2A2D)
+    static let activePillColor = mobileColor(0xE8E8ED, 0x2A2A2D)
+    static let chatBackgroundColor = mobileColor(0xF6F6F8, 0x000000)
     static let successColor = Color("NolaSuccess")
     static let warningColor = Color("NolaWarning")
     static let dangerColor = Color("NolaDanger")
     static let infoColor = mobileColor(0x2563EB, 0x6CA8FF)
 
     // Both Apple clients align fallback surfaces with canonical Liquid Obsidian & Porcelain tokens.
-    static let backgroundColor = mobileColor(0xF7F6F3, 0x09090B)
-    static let chromeColor = mobileColor(0xF7F6F3, 0x09090B)
-    static let surfaceColor = mobileColor(0xFFFFFF, 0x18181B)
+    static let backgroundColor = mobileColor(0xF6F6F8, 0x000000)
+    static let chromeColor = mobileColor(0xF6F6F8, 0x000000)
+    static let surfaceColor = mobileColor(0xFFFFFF, 0x1C1C1E)
     static let cardBackgroundColor = surfaceColor
-    static let elevatedColor = mobileColor(0xFFFFFF, 0x222226)
-    static let rowFillColor = mobileColor(0xF1EFEA, 0x1E1E22)
-    static let choiceFillColor = mobileColor(0xF2F2F7, 0x242426)
+    static let elevatedColor = mobileColor(0xFFFFFF, 0x26262A)
+    static let rowFillColor = mobileColor(0xEFEFF2, 0x1A1A1E)
+    static let choiceFillColor = mobileColor(0xEFEFF2, 0x26262A)
     static let choiceSelectedFillColor = mobileColor(0x18181B, 0x2C2C2E)
     static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
     static let choiceSelectedBorderColor = Color(uiColor: UIColor { traits in
@@ -62,9 +63,9 @@ struct DesignTokens {
     static let secondaryBackgroundColor = rowFillColor
     static let mutedFillColor = secondaryBackgroundColor
     static let switchTintColor = successColor
-    static let borderColor = mobileColor(0xE5E5EA, 0x262629)
+    static let borderColor = mobileColor(0xE5E5EA, 0x323238)
     static let strongBorderColor = Color("NolaControlOutline")
-    static let separatorColor = mobileColor(0xE5E5EA, 0x262629)
+    static let separatorColor = mobileColor(0xE5E5EA, 0x323238)
 
     static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.075)
@@ -504,15 +505,10 @@ struct NolaPageHeader: View {
 }
 
 struct NolaCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     let content: Content
 
     init(@ViewBuilder content: () -> Content) {
         self.content = content()
-    }
-
-    private var strokeColor: Color {
-        DesignTokens.hairlineBorderColor(for: colorScheme)
     }
 
     var body: some View {
@@ -521,14 +517,7 @@ struct NolaCard<Content: View>: View {
         }
         .padding(DesignTokens.spacing_lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor, border: strokeColor,
-                                          cornerRadius: DesignTokens.radius_card))
-        .shadow(
-            color: colorScheme == .dark ? Color.clear : Color.black.opacity(0.035),
-            radius: 10,
-            x: 0,
-            y: 3
-        )
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
     }
 }
 
@@ -797,12 +786,14 @@ struct NolaSwitchToggleStyle: ToggleStyle {
 
 /// The title, chevron and trailing whitespace are one accessible disclosure action.
 struct NolaRowDisclosureStyle: DisclosureGroupStyle {
+    var isReasoning = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isPlain: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: isReasoning ? 0 : 4) {
             let toggleButton = Button {
-                withAnimation(DesignTokens.disclosureAnimation) {
+                withAnimation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation)) {
                     configuration.isExpanded.toggle()
                 }
             } label: {
@@ -824,7 +815,11 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
             } else {
                 toggleButton.buttonStyle(NolaActionButtonStyle())
             }
-            if configuration.isExpanded {
+            if isReasoning {
+                ReasoningReveal(expanded: configuration.isExpanded) {
+                    configuration.content.padding(.top, 4)
+                }
+            } else if configuration.isExpanded {
                 configuration.content.nolaDisclosureTransition()
             }
         }

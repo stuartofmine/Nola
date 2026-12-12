@@ -1288,6 +1288,8 @@
     <string name="conversation_unpin">Открепить</string>
     <string name="conversation_archive">Архивировать</string>
     <string name="conversation_unarchive">Разархивировать</string>
+    <string name="conversations_filter">Фильтр диалогов</string>
+    <string name="conversations_section_recent">Недавние диалоги</string>
     <string name="conversations_section_pinned">Закреплённые</string>
     <string name="conversations_section_archived">В архиве (%1$d)</string>
     <string name="composer_command_goal">Цель</string>
@@ -1590,7 +1592,7 @@
     <string name="custom_tools_error_import">Не удалось импортировать пакет набора.</string>
     <string name="custom_tools_error_test">Не удалось выполнить тест инструмента.</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">Аудит кода (только чтение)</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Просматривайте файлы, ищите по коду и изучайте историю Git без изменений.</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Просмотр файлов и поиск кода и символов в режиме чтения.</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">Full-Stack разработка</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">Полный цикл разработки: редактирование, сборка и тесты в песочнице, Git-ревью.</string>
     <string name="custom_tools_preset_preset_research_web_name">Веб-поиск и база знаний</string>
@@ -1616,4 +1618,7 @@
     <string name="tool_action_check_job">Проверка фоновой задачи</string>
     <string name="tool_action_stop_job">Остановка фоновой задачи</string>
     <string name="tool_action_send_input">Отправка ввода задаче</string>
+    <string name="conversation_refresh_failed">Не удалось обновить список диалогов. Повторите попытку.</string>
+    <string name="chat_calendar_reminders">Напоминания календаря</string>
+    <string name="chat_calendar_events">События календаря</string>
 </resources>

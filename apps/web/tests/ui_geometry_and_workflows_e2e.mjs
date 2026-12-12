@@ -292,7 +292,7 @@ async function startDeterministicMockLlm({ workspaceDir, modelId = 'mock-geo-mod
             // Auxiliary title / compaction requests
             if (
                 /generate a concise.*title|conversation title|short title/i.test(systemTexts) ||
-                /summarize the conversation|compact/i.test(systemTexts)
+                /summarize the conversation|compact the conversation/i.test(systemTexts)
             ) {
                 const reply = /title/i.test(systemTexts) ? '几何与工作流验证会话' : 'Compacted geometry summary.';
                 if (!stream) {
@@ -758,6 +758,146 @@ async function assertRightSidebarInlinePreview(page, extraPages, label) {
 // Main Deterministic E2E Runner
 // ---------------------------------------------------------------------------
 
+async function verifyToolDetails(page, snap) {
+    await page.locator('select:has(option[value="allow_all"])').selectOption('allow_all');
+    await sendChatMessage(page, '[GEO_TOOLS_AND_RICH_MD] 读取 notes.txt 并运行诊断命令，然后输出中文结构化报告。');
+    await waitForStreamComplete(page);
+    const history = page.locator('.tool-history').last();
+    await history.locator('> summary').click();
+    const success = history.locator('.tool-card[data-tool-name="read_file"][data-status="completed"]');
+    const failure = history.locator('.tool-card[data-tool-name="bash"][data-status="failed"]');
+    for (const card of [success, failure]) {
+        await card.locator('> summary').click();
+        await card.locator('.tool-summary').waitFor({ state: 'visible' });
+        assert.ok(await card.locator('.interactive-args').isHidden());
+    }
+    await failure.getByText('工具输入', { exact: true }).click();
+    assert.match(await failure.locator('.interactive-args').innerText(), /exit 128/);
+    assert.ok(await failure.locator('.tool-summary').isHidden());
+    assert.ok(await success.locator('.tool-summary').isVisible());
+    await failure.getByText('输出预览', { exact: true }).click();
+    for (const [width, height] of [[1280, 900], [390, 844]]) {
+        await page.setViewportSize({ width, height });
+        for (const colorScheme of ['light', 'dark']) {
+            await page.emulateMedia({ colorScheme });
+            await history.evaluate(el => el.scrollIntoView({ block: 'start' }));
+            await page.waitForTimeout(380);
+            assert.ok(await history.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+            for (const card of [success, failure]) {
+                const edges = await card.evaluate(el => {
+                    const rect = selector => el.querySelector(selector).getBoundingClientRect();
+                    const panel = rect('.tool-detail-section');
+                    return [
+                        panel.left - rect('.tool-name').left,
+                        panel.right - rect('summary .disclosure-chevron').right,
+                        rect('.tool-detail-head').left - rect('.tool-summary').left,
+                        rect('.tool-detail-head').top - panel.top,
+                        rect('.tool-summary').top - rect('.tool-detail-head').bottom - 8,
+                        panel.bottom - rect('.tool-summary').bottom - 8,
+                    ];
+                });
+                assert.ok(edges.every(delta => Math.abs(delta) <= 1), `Tool insets at ${width}px: ${edges}`);
+            }
+            await snap(page, `tool-${width}-${colorScheme}.png`);
+        }
+    }
+}
+
+async function verifyReasoning(page, snap, results) {
+    await sendChatMessage(page, '[GEO_LONG_REASONING] 请进行深度架构分析并给出结论。');
+
+    const reasoningPre = page.locator('.reasoning-box.open pre.reasoning-scroll').last();
+    await reasoningPre.waitFor({ state: 'visible', timeout: 10_000 });
+
+    // Wait until live streaming reasoning genuinely overflows its 180px max-height viewport
+    let liveReasoningMetrics = null;
+    const sampleDeadline = Date.now() + 8_000;
+    while (Date.now() < sampleDeadline) {
+        const metrics = await page.evaluate(() => {
+            const pre = document.querySelector('.reasoning-box.open pre.reasoning-scroll');
+            const stopBtn = document.querySelector('.composer-actions button.danger');
+            if (!pre) return null;
+            const rect = pre.getBoundingClientRect();
+            return {
+                isStreaming: Boolean(stopBtn),
+                height: rect.height,
+                width: rect.width,
+                scrollHeight: pre.scrollHeight,
+                clientHeight: pre.clientHeight,
+                scrollTop: pre.scrollTop,
+                textLen: (pre.textContent || '').length,
+                scrollWidth: document.documentElement.scrollWidth,
+                innerWidth: window.innerWidth,
+            };
+        });
+        if (metrics && metrics.scrollHeight > metrics.clientHeight + 40) {
+            liveReasoningMetrics = metrics;
+            break;
+        }
+        await page.waitForTimeout(80);
+    }
+
+    assert.ok(
+        liveReasoningMetrics,
+        'Expected live streaming reasoning box to overflow internally (scrollHeight > clientHeight + 40)',
+    );
+    assert.ok(
+        liveReasoningMetrics.height <= 181.5,
+        `Live reasoning box expanded beyond bounded 180px max-height: got ${liveReasoningMetrics.height}px`,
+    );
+    assert.ok(
+        liveReasoningMetrics.height >= 80,
+        `Live reasoning box collapsed unexpectedly: got ${liveReasoningMetrics.height}px`,
+    );
+    assert.ok(
+        liveReasoningMetrics.scrollHeight > liveReasoningMetrics.clientHeight,
+        `Expected internal scrolling in reasoning box: scrollHeight=${liveReasoningMetrics.scrollHeight} <= clientHeight=${liveReasoningMetrics.clientHeight}`,
+    );
+    assert.ok(
+        liveReasoningMetrics.scrollWidth <= liveReasoningMetrics.innerWidth + 2,
+        `Horizontal overflow during live reasoning stream: ${liveReasoningMetrics.scrollWidth} > ${liveReasoningMetrics.innerWidth}`,
+    );
+    await snap(page, 'web-rewrite-02-live-reasoning-bounded.png');
+
+    await waitForStreamComplete(page);
+    const reasoningReplyText = await page.locator('.message.assistant .message-body').last().innerText();
+    assert.match(reasoningReplyText, /LONG_REASONING_BOUNDED_OK/);
+    const disclosure = page.locator('.reasoning-box').last();
+    for (const opening of [true, false]) {
+        const heights = await disclosure.evaluate(async (box, open) => {
+            const button = box.querySelector('button');
+            const body = box.querySelector('.reasoning-reveal');
+            const samples = [body.getBoundingClientRect().height];
+            button.click();
+            const start = performance.now();
+            do {
+                await new Promise(requestAnimationFrame);
+                samples.push(body.getBoundingClientRect().height);
+            } while (performance.now() - start < 360);
+            if (button.getAttribute('aria-expanded') !== String(open) || body.inert === open) {
+                throw new Error('Reasoning visibility and accessibility state disagree');
+            }
+            return samples;
+        }, opening);
+        const max = Math.max(...heights);
+        assert.ok(max > 0 && heights.some(h => h > 0 && h < max), 'Reasoning must animate through intermediate heights');
+        assert.equal(heights.at(-1), opening ? max : 0);
+    }
+    const toggle = disclosure.locator('.reasoning-trigger');
+    await toggle.click();
+    await page.waitForTimeout(85);
+    await toggle.click();
+    await page.waitForTimeout(300);
+    assert.equal(await disclosure.locator('.reasoning-reveal').evaluate(el => el.offsetHeight), 0);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await toggle.click();
+    assert.equal(await disclosure.evaluate(box => box.getAnimations({subtree: true}).length), 0);
+    await toggle.click();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    results.suite2LiveReasoning = { ok: true, ...liveReasoningMetrics };
+    console.log('[geometry-e2e] Suite 2 PASSED (Live Streaming Long Reasoning Bounded Viewport)');
+}
+
 async function run() {
     const startedAt = Date.now();
     await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
@@ -897,20 +1037,34 @@ async function run() {
         await page.locator('.models-toolbar button.primary').click();
         const createDialog = page.locator('dialog[open]').last();
         await createDialog.waitFor({ state: 'visible' });
-        const inputs = createDialog.locator('.fields input:not([type="checkbox"]):not([type="number"])');
-        await inputs.nth(0).fill('Deterministic Mock LLM');
-        await inputs.nth(1).fill(mockLlm.v1Url);
-        await inputs.nth(2).fill(mockLlm.modelId);
-        await inputs.nth(3).fill('Mock Geo Model');
+        await createDialog.locator('input[type="url"]').fill(mockLlm.v1Url);
+        await createDialog.locator('[data-model-id]').fill(mockLlm.modelId);
+        await createDialog.locator('details.disclosure summary').click();
+        await createDialog.locator('.advanced-fields input').first().fill('Mock Geo Model');
         // Enable reasoning capability checkbox
         await createDialog.locator('.uses').nth(1).locator('input[type="checkbox"]').nth(2).check();
         await createDialog.locator('button.primary').click();
         await createDialog.waitFor({ state: 'hidden' });
 
         const saveCatalogBtn = page.locator('.catalog-actions button.primary');
-        await saveCatalogBtn.waitFor({ state: 'visible' });
-        await saveCatalogBtn.click();
-        await saveCatalogBtn.waitFor({ state: 'hidden' });
+        if (await saveCatalogBtn.isVisible()) {
+            await saveCatalogBtn.click();
+            await saveCatalogBtn.waitFor({ state: 'hidden' });
+        }
+
+        if (process.argv.includes('--tools-only')) {
+            await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
+            await verifyToolDetails(page, snap);
+            assert.deepEqual(pageErrors, []);
+            return;
+        }
+
+        if (process.argv.includes('--reasoning-only')) {
+            await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
+            await verifyReasoning(page, snap, results);
+            assert.deepEqual(pageErrors, []);
+            return;
+        }
 
         // A Web edit must preserve settings supplied by another client.
         const directoryUrl = `${baseUrl}/api/agent-rooms`;
@@ -1022,66 +1176,7 @@ async function run() {
         // ==================================================================
         // Suite 2: Live Streaming Long Reasoning Bounded Viewport
         // ==================================================================
-        await sendChatMessage(page, '[GEO_LONG_REASONING] 请进行深度架构分析并给出结论。');
-
-        const reasoningPre = page.locator('.reasoning-box[open] pre.reasoning-scroll').last();
-        await reasoningPre.waitFor({ state: 'visible', timeout: 10_000 });
-
-        // Wait until live streaming reasoning genuinely overflows its 180px max-height viewport
-        let liveReasoningMetrics = null;
-        const sampleDeadline = Date.now() + 8_000;
-        while (Date.now() < sampleDeadline) {
-            const metrics = await page.evaluate(() => {
-                const pre = document.querySelector('.reasoning-box[open] pre.reasoning-scroll');
-                const stopBtn = document.querySelector('.composer-actions button.danger');
-                if (!pre) return null;
-                const rect = pre.getBoundingClientRect();
-                return {
-                    isStreaming: Boolean(stopBtn),
-                    height: rect.height,
-                    width: rect.width,
-                    scrollHeight: pre.scrollHeight,
-                    clientHeight: pre.clientHeight,
-                    scrollTop: pre.scrollTop,
-                    textLen: (pre.textContent || '').length,
-                    scrollWidth: document.documentElement.scrollWidth,
-                    innerWidth: window.innerWidth,
-                };
-            });
-            if (metrics && metrics.scrollHeight > metrics.clientHeight + 40) {
-                liveReasoningMetrics = metrics;
-                break;
-            }
-            await page.waitForTimeout(80);
-        }
-
-        assert.ok(
-            liveReasoningMetrics,
-            'Expected live streaming reasoning box to overflow internally (scrollHeight > clientHeight + 40)',
-        );
-        assert.ok(
-            liveReasoningMetrics.height <= 181.5,
-            `Live reasoning box expanded beyond bounded 180px max-height: got ${liveReasoningMetrics.height}px`,
-        );
-        assert.ok(
-            liveReasoningMetrics.height >= 80,
-            `Live reasoning box collapsed unexpectedly: got ${liveReasoningMetrics.height}px`,
-        );
-        assert.ok(
-            liveReasoningMetrics.scrollHeight > liveReasoningMetrics.clientHeight,
-            `Expected internal scrolling in reasoning box: scrollHeight=${liveReasoningMetrics.scrollHeight} <= clientHeight=${liveReasoningMetrics.clientHeight}`,
-        );
-        assert.ok(
-            liveReasoningMetrics.scrollWidth <= liveReasoningMetrics.innerWidth + 2,
-            `Horizontal overflow during live reasoning stream: ${liveReasoningMetrics.scrollWidth} > ${liveReasoningMetrics.innerWidth}`,
-        );
-        await snap(page, 'web-rewrite-02-live-reasoning-bounded.png');
-
-        await waitForStreamComplete(page);
-        const reasoningReplyText = await page.locator('.message.assistant .message-body').last().innerText();
-        assert.match(reasoningReplyText, /LONG_REASONING_BOUNDED_OK/);
-        results.suite2LiveReasoning = { ok: true, ...liveReasoningMetrics };
-        console.log('[geometry-e2e] Suite 2 PASSED (Live Streaming Long Reasoning Bounded Viewport)');
+        await verifyReasoning(page, snap, results);
 
         // ==================================================================
         // Suite 3: Multi-Turn Interleaved Tools (read_file OK + bash Fail Red)

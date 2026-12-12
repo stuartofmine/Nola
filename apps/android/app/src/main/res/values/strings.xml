@@ -1299,6 +1299,8 @@
     <string name="conversation_unpin">Unpin</string>
     <string name="conversation_archive">Archive</string>
     <string name="conversation_unarchive">Unarchive</string>
+    <string name="conversations_filter">Filter conversations</string>
+    <string name="conversations_section_recent">Recent conversations</string>
     <string name="conversations_section_pinned">Pinned</string>
     <string name="conversations_section_archived">Archived (%1$d)</string>
     <string name="composer_command_goal">Goal</string>
@@ -1601,7 +1603,7 @@
     <string name="custom_tools_error_import">Failed to import toolset bundle.</string>
     <string name="custom_tools_error_test">Failed to run tool test.</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">Read-only Code Audit</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Inspect repository files, search code, and review git history without mutating files or running destructive commands.</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">Inspect repository files and search code and symbols using read-only tools.</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">Full-Stack Engineering</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">Complete local coding workflow: file edits, sandboxed shell builds/tests, git review, and code intelligence.</string>
     <string name="custom_tools_preset_preset_research_web_name">Web &amp; Knowledge Research</string>
@@ -1627,4 +1629,7 @@
     <string name="tool_action_check_job">Check background job</string>
     <string name="tool_action_stop_job">Stop background job</string>
     <string name="tool_action_send_input">Send input to job</string>
+    <string name="conversation_refresh_failed">Could not refresh conversations. Please try again.</string>
+    <string name="chat_calendar_reminders">Calendar reminders</string>
+    <string name="chat_calendar_events">Calendar events</string>
 </resources>

@@ -2,8 +2,6 @@ package com.nola.ui.screen.home
 
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.components.NolaRootPageTitle
-import com.nola.ui.theme.nolaGlassSurface
-import androidx.compose.ui.graphics.luminance
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedContent
@@ -198,14 +196,13 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
     }
 }
 
-/** Mobile Information is a cohesive single-page library hub: Hero overview on top, entries below. */
+/** Show actionable source issues first, then one count per destination. */
 @Composable
 internal fun InformationOverview(
     onOpen: (Int) -> Unit,
     viewModel: InformationOverviewViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
 ) {
     val overview by viewModel.state.collectAsStateWithLifecycle()
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val gutter = nolaPageGutter()
     val sections = remember {
         listOf(
@@ -242,18 +239,29 @@ internal fun InformationOverview(
             ),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            item(key = "info_entries_card") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .nolaGlassSurface(radius = 20.dp, strong = false),
-                ) {
-                    sections.forEachIndexed { index, (page, label, subtitle) ->
-                        val tint = when (page) {
-                            4 -> MaterialTheme.colorScheme.primary
-                            1 -> Color(0xFF9333EA)
-                            else -> com.nola.ui.components.NolaColors.success
+            if (overview.attentionSourceCount > 0) {
+                item(key = "info_attention") {
+                    Row(
+                        Modifier.fillMaxWidth().nolaSurface(radius = 18.dp)
+                            .clickable(role = Role.Button) { onOpen(0) }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.information_hero_attention),
+                                color = com.nola.ui.components.NolaColors.warning,
+                                style = MaterialTheme.typography.titleSmall)
+                            Text(stringResource(R.string.information_hero_attention_sources, overview.attentionSourceCount),
+                                style = MaterialTheme.typography.bodyMedium)
                         }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                    }
+                }
+            }
+            item(key = "info_entries_card") {
+                Column(Modifier.fillMaxWidth()) {
+                    sections.forEachIndexed { index, (page, label, subtitle) ->
                         val count = when (page) {
                             4 -> overview.knowledgeCount
                             1 -> overview.memoryCount
@@ -265,27 +273,20 @@ internal fun InformationOverview(
                                 .heightIn(min = 66.dp)
                                 .clickable(role = Role.Button) { onOpen(page) }
                                 .testTag("information.category.$page")
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(13.dp),
                         ) {
-                            Box(
-                                Modifier
-                                    .size(38.dp)
-                                    .background(tint.copy(alpha = 0.13f), RoundedCornerShape(11.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painterResource(when (page) {
-                                        4 -> R.drawable.nola_file
-                                        0 -> R.drawable.nola_folder
-                                        else -> R.drawable.nola_person
-                                    }),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = tint,
-                                )
-                            }
+                            Icon(
+                                painterResource(when (page) {
+                                    4 -> R.drawable.nola_file
+                                    0 -> R.drawable.nola_folder
+                                    else -> R.drawable.nola_person
+                                }),
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -293,32 +294,22 @@ internal fun InformationOverview(
                                 Text(
                                     text = stringResource(label),
                                     style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 15.5.sp,
+                                        fontSize = 16.sp,
                                         lineHeight = 21.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Medium,
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = stringResource(subtitle),
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Text(
                                 text = count.toString(),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .background(
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.05f),
-                                        CircleShape,
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -331,179 +322,24 @@ internal fun InformationOverview(
                             HorizontalDivider(
                                 color = com.nola.ui.components.NolaColors.hairlineBorder,
                                 thickness = 0.5.dp,
-                                modifier = Modifier.padding(start = 67.dp),
+                                modifier = Modifier.padding(start = 35.dp),
                             )
                         }
                     }
                 }
             }
-            item(key = "info_hero") {
-                val accentColor = MaterialTheme.colorScheme.primary
-                val purpleTint = Color(0xFF9333EA)
-                val attentionTint = when {
-                    overview.attentionSourceCount > 0 -> com.nola.ui.components.NolaColors.warning
-                    overview.totalCount == 0 -> accentColor
-                    else -> com.nola.ui.components.NolaColors.success
-                }
-                val attentionText = when {
-                    overview.attentionSourceCount > 0 -> stringResource(
-                        R.string.information_hero_attention_sources,
-                        overview.attentionSourceCount,
+            overview.lastUpdatedAtMs?.let { timestamp ->
+                item(key = "info_updated") {
+                    Text(
+                        java.text.DateFormat.getDateTimeInstance(
+                            java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+                        ).format(java.util.Date(timestamp)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    overview.totalCount == 0 -> stringResource(R.string.information_hero_attention_empty)
-                    else -> stringResource(R.string.information_hero_attention_healthy)
-                }
-                val updatedLabel = overview.lastUpdatedAtMs?.let { ts ->
-                    java.text.DateFormat.getDateTimeInstance(
-                        java.text.DateFormat.SHORT,
-                        java.text.DateFormat.SHORT,
-                    ).format(java.util.Date(ts))
-                } ?: stringResource(R.string.information_hero_not_synced)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = if (isDark) 0.18f else 0.09f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                            shape = RoundedCornerShape(22.dp),
-                        )
-                        .nolaGlassSurface(radius = 22.dp, strong = false)
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = stringResource(R.string.information_hero_total),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = overview.totalCount.toString(),
-                                style = MaterialTheme.typography.displaySmall.copy(
-                                    fontSize = 36.sp,
-                                    lineHeight = 42.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .background(
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.05f),
-                                    CircleShape,
-                                )
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.nola_clock),
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = updatedLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.05f else 0.035f),
-                                RoundedCornerShape(14.dp),
-                            )
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        @Composable
-                        fun StatCell(label: String, count: Int, dot: Color, targetPage: Int) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { onOpen(targetPage) },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = count.toString(),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(Modifier.size(5.dp).background(dot, CircleShape))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                        StatCell(stringResource(R.string.information_stat_knowledge), overview.knowledgeCount, accentColor, 4)
-                        Box(Modifier.width(0.75.dp).height(28.dp).background(com.nola.ui.components.NolaColors.hairlineBorder))
-                        StatCell(stringResource(R.string.information_stat_memory), overview.memoryCount, purpleTint, 1)
-                        Box(Modifier.width(0.75.dp).height(28.dp).background(com.nola.ui.components.NolaColors.hairlineBorder))
-                        StatCell(stringResource(R.string.information_stat_sources), overview.dataSourceCount, com.nola.ui.components.NolaColors.success, 0)
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                attentionTint.copy(alpha = if (isDark) 0.14f else 0.09f),
-                                RoundedCornerShape(12.dp),
-                            )
-                            .clickable { onOpen(0) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(8.dp).background(attentionTint, CircleShape))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = stringResource(R.string.information_hero_attention),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = attentionTint,
-                            )
-                            Text(
-                                text = attentionText,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
             }
-
         }
     }
 }

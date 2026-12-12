@@ -62,8 +62,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -237,44 +237,11 @@ internal fun NolaBottomNavigation(
 ) {
     val haptics = rememberNolaHaptics()
     val largeLabels = LocalDensity.current.fontScale > 1.3f
-    val isDark = NolaColors.isDark
-    val capsuleShape = RoundedCornerShape(999.dp)
-    val glassFillBrush = Brush.verticalGradient(
-        colors = if (isDark) {
-            listOf(Color(0xEB1D1D22), Color(0xE6131317))
-        } else {
-            listOf(Color(0xECF2F2EF), Color(0xE2EAEAE6))
-        }
-    )
-    val glassRimBrush = Brush.verticalGradient(
-        colors = if (isDark) {
-            listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))
-        } else {
-            listOf(Color.White.copy(alpha = 0.96f), Color.Black.copy(alpha = 0.09f))
-        }
-    )
-    val activePillColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White
-    val activePillBorder = Brush.verticalGradient(
-        colors = if (isDark) {
-            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.05f))
-        } else {
-            listOf(Color.White, Color.Black.copy(alpha = 0.08f))
-        }
-    )
-    val bottomFeatherBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.Transparent,
-            MaterialTheme.colorScheme.background.copy(alpha = if (isDark) 0.56f else 0.48f),
-        )
-    )
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bottomFeatherBrush)
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp)
-            .padding(top = 4.dp, bottom = 8.dp),
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (largeLabels) {
@@ -291,21 +258,12 @@ internal fun NolaBottomNavigation(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(58.dp)
-                .shadow(
-                    elevation = if (isDark) 16.dp else 12.dp,
-                    shape = capsuleShape,
-                    clip = false,
-                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.12f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.50f else 0.12f),
-                )
-                .background(glassFillBrush, capsuleShape)
-                .border(1.dp, glassRimBrush, capsuleShape)
-                .clip(capsuleShape)
-                .padding(5.dp)
+                .height(56.dp)
+                .padding(horizontal = 10.dp)
                 .testTag("navigation.bottom"),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -313,17 +271,11 @@ internal fun NolaBottomNavigation(
             listOf(NolaTab.Chat, NolaTab.Activity, NolaTab.Information, NolaTab.Settings).forEach { tab ->
                 val tabLabel = stringResource(tab.labelRes)
                 val selected = selectedTab == tab
-                val containerColor by animateColorAsState(
-                    targetValue = if (selected) activePillColor else Color.Transparent,
-                    animationSpec = nolaTween(NolaMotion.fast),
-                    label = "bottom-nav-container",
-                )
                 val tint by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    targetValue = if (selected) MaterialTheme.colorScheme.onSurface else NolaColors.inkMuted,
                     animationSpec = nolaTween(NolaMotion.fast),
                     label = "bottom-nav-tint",
                 )
-                val tabShape = RoundedCornerShape(999.dp)
                 val interactionSource = remember { MutableInteractionSource() }
                 Column(
                     modifier = Modifier
@@ -333,12 +285,13 @@ internal fun NolaBottomNavigation(
                             interactionSource = interactionSource,
                             pressedScale = 0.93f,
                         )
-                        .clip(tabShape)
-                        .background(containerColor, tabShape)
-                        .then(
-                            if (selected) Modifier.border(0.75.dp, activePillBorder, tabShape)
-                            else Modifier
-                        )
+                        .drawBehind {
+                            if (selected) {
+                                val half = 10.dp.toPx()
+                                drawLine(tint, Offset(center.x - half, 1.dp.toPx()),
+                                    Offset(center.x + half, 1.dp.toPx()), strokeWidth = 2.dp.toPx())
+                            }
+                        }
                         .selectable(
                             selected = selected,
                             interactionSource = interactionSource,

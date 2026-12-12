@@ -516,6 +516,7 @@ struct PersistedSessionState {
 /// never deep-clones the entire conversation `history`, `policy`, or `activated_tools`.
 #[derive(Serialize)]
 struct PersistedSessionStateRef<'a> {
+    #[serde(serialize_with = "serialize_session_history")]
     history: &'a [HistoryMessage],
     policy: &'a EffectivePolicy,
     activated_tools: &'a [String],
@@ -526,6 +527,49 @@ struct PersistedSessionStateRef<'a> {
     effective_context_window: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     effective_context_model: Option<&'a str>,
+}
+
+// These bounded device reads are scoped to the live turn. In particular, never
+// issue a tool_output handle that can outlive a conversation's source grant.
+fn private_device_read(name: &str) -> bool {
+    matches!(
+        name,
+        "device_read_health"
+            | "device_search_contacts"
+            | "device_search_reminders"
+            | "device_search_calendar_events"
+            | "data_source_query"
+    )
+}
+
+/// Keep the tool-call pair valid on resume without replaying private device data.
+/// The current turn still sees the complete result in its in-memory history.
+fn serialize_session_history<S: serde::Serializer>(
+    history: &[HistoryMessage],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(history.len()))?;
+    for message in history {
+        match message {
+            HistoryMessage::Tool {
+                call_id,
+                tool_name,
+                is_error,
+                ..
+            } if private_device_read(tool_name) => {
+                seq.serialize_element(&HistoryMessage::Tool {
+                    call_id: call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    payload: ToolModelPayload::text("private_result_not_retained"),
+                    is_error: *is_error,
+                    media: Vec::new(),
+                })?;
+            }
+            _ => seq.serialize_element(message)?,
+        }
+    }
+    seq.end()
 }
 
 /// Lightweight projection for `load_session_usage` that skips deserializing `history`.
@@ -2223,7 +2267,9 @@ impl AgentEngine {
                 // so huge logs/diffs never blow up the LLM context window, and auto-activate
                 // `tool_output` at the catalog tail so the model can immediately inspect slices!
                 let mut full_output_ref: Option<String> = None;
-                let effective_payload = if tc.name != "tool_output" {
+                let effective_payload = if tc.name != "tool_output"
+                    && !private_device_read(&tc.name)
+                {
                     if let Some((compact, meta)) = run_ctx.output_store.maybe_spill_payload_scoped(
                         &session_id,
                         &tc.name,
@@ -2274,7 +2320,11 @@ impl AgentEngine {
                     atif.record_tool_observation(
                         step_idx,
                         &tc.call_id,
-                        effective_payload.to_model_string(),
+                        if private_device_read(&tc.name) {
+                            "private_result_not_retained".to_string()
+                        } else {
+                            effective_payload.to_model_string()
+                        },
                         out.result.is_error,
                         referenced_task_id.as_deref(),
                     );

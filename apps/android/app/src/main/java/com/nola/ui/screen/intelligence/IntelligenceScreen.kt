@@ -3,6 +3,7 @@ package com.nola.ui.screen.intelligence
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.screen.models.HostPairingSheet
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import com.nola.ui.components.GithubSkillSourceLink
 import com.nola.ui.components.DiscardChangesDialog
@@ -637,15 +638,9 @@ fun IntelligenceScreen(
 
 @Composable
 private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (CapabilitySection) -> Unit) {
-    val isDark = com.nola.ui.components.NolaColors.isDark
-    val trackShape = CircleShape
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(com.nola.ui.components.NolaColors.segmentTrack, trackShape)
-            .border(1.dp, com.nola.ui.components.NolaColors.glassBorder, trackShape)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         CapabilitySection.entries.forEach { section ->
             val label = when (section) {
@@ -660,30 +655,9 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
                 CapabilitySection.MCP -> INTELLIGENCE_CAPABILITY_MCP_TAB_TAG
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
-            val isSelected = section == selected
-            val itemShape = CircleShape
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 42.dp)
-                    .clip(itemShape)
-                    .testTag(tag)
-                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(section) }),
-                shape = itemShape,
-                color = if (isSelected) com.nola.ui.components.NolaColors.segmentSelected else Color.Transparent,
-                contentColor = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-            ) {
-                Box(Modifier.padding(horizontal = 6.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-            }
+            com.nola.ui.components.NolaListTab(
+                label, section == selected, { onSelect(section) }, modifier = Modifier.testTag(tag),
+            )
         }
     }
 }
@@ -774,9 +748,8 @@ private fun selectionBackground(selected: Boolean): Color {
 @Composable
 private fun IntelligenceHero(preferences: Int, memories: Int, knowledge: Int) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
     ) {
         Column(
             modifier = Modifier
@@ -847,9 +820,8 @@ private fun MemorySectionCard(
     onDelete: (Int) -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
         modifier = Modifier.animateContentSize(
             animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base)
         )
@@ -926,9 +898,8 @@ private fun IntelligenceEntryRow(text: String, onEdit: () -> Unit, onDelete: () 
 @Composable
 private fun KnowledgeAssetsCard(documentCount: Int) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
             Text(stringResource(R.string.intelligence_knowledge_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1131,29 +1102,14 @@ private fun CapabilityTile(
     Surface(
         onClick = { if (canReadContent) onEdit() },
         enabled = canReadContent,
-        modifier = modifier.heightIn(min = 132.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder)
+        modifier = modifier,
+        color = Color.Transparent,
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Row(verticalAlignment = Alignment.Top) {
-                Surface(
-                    shape = RoundedCornerShape(11.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
-                ) {
-                    Icon(
-                        painterResource(icon),
-                        contentDescription = null,
-                        modifier = Modifier.padding(8.dp).size(18.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(Modifier.weight(1f))
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 NolaSwitch(
                     checked = enabled,
                     onCheckedChange = onToggle,
@@ -1161,14 +1117,6 @@ private fun CapabilityTile(
                     enabled = canEdit,
                 )
             }
-
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
 
             if (detail.isNotBlank()) {
                 Text(
@@ -1206,6 +1154,7 @@ private fun CapabilityTile(
                     }
                 }
             }
+            androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
@@ -1642,9 +1591,8 @@ internal fun GitHubSkillInstallSheet(
                         state.results.forEach { item ->
                             val isThisInstalling = state.isInstalling && state.installingSource == item.repo
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(

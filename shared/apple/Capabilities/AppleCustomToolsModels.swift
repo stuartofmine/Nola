@@ -521,6 +521,8 @@ nonisolated struct AppleCustomToolTestResponse: Decodable, Equatable, Sendable {
 nonisolated struct AppleToolsetsListResponse: Decodable, Sendable {
     let ok: Bool?
     let toolsets: [AppleToolsetDef]
+    let builtin_tools: [String]?
+    let mcp_servers: [String]?
 }
 
 nonisolated struct AppleToolsetSingleResponse: Decodable, Sendable {
@@ -604,5 +606,167 @@ nonisolated enum AppleCustomToolsHelpers {
         raw.split { $0 == "," || $0 == "\n" || $0 == ";" }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+}
+
+import SwiftUI
+
+struct AppleToolsetMembers: View {
+    let directory: AppleToolsetsListResponse?
+    @Binding var builtins: Set<String>
+    @Binding var servers: Set<String>
+    @State private var search = ""
+
+    var body: some View {
+        DisclosureGroup {
+            TextField("tools.ui.search", text: $search)
+            choices(directory?.builtin_tools, $builtins, isBuiltin: true)
+        } label: {
+            Text(String(format: String(localized: "tools.count.builtin"), builtins.count))
+        }
+        if !servers.isEmpty || directory?.mcp_servers?.isEmpty == false {
+            DisclosureGroup {
+                choices(directory?.mcp_servers, $servers)
+            } label: {
+                Text(String(format: String(localized: "tools.count.mcp"), servers.count))
+            }
+        }
+    }
+
+    private func choices(_ values: [String]?, _ selection: Binding<Set<String>>, isBuiltin: Bool = false) -> some View {
+        let ids = Set(values ?? []).union(selection.wrappedValue).sorted()
+        let matches = ids.filter { id in
+            !isBuiltin || search.isEmpty || id.localizedCaseInsensitiveContains(search)
+                || AppleToolDisplayName.localized(id)?.localizedCaseInsensitiveContains(search) == true
+        }
+        return ScrollView {
+            LazyVStack(alignment: .leading) {
+                ForEach(matches, id: \.self) { id in
+                    Toggle(isBuiltin ? AppleToolDisplayName.localized(id) ?? id : id, isOn: Binding(get: { selection.wrappedValue.contains(id) }, set: { enabled in
+                        if enabled { selection.wrappedValue.insert(id) } else { selection.wrappedValue.remove(id) }
+                    }))
+                }
+            }
+        }.frame(height: min(210, CGFloat(matches.count) * 44))
+    }
+}
+
+struct AppleExpertToolsets: View {
+    @Binding var selection: [String]
+    let load: @Sendable () throws -> [AppleToolsetDef]
+    @State private var options: [AppleToolsetDef] = []
+    @State private var failure: String?
+
+    var body: some View {
+        DisclosureGroup {
+            ForEach(options) { item in
+                Toggle(toolsetTitle(item), isOn: Binding(get: { selection.contains(item.id) }, set: { enabled in
+                    selection.removeAll { $0 == item.id }
+                    if enabled { selection.append(item.id) }
+                }))
+            }
+            ForEach(selection.filter { id in !options.contains { $0.id == id } }, id: \.self) { id in
+                Button { selection.removeAll { $0 == id } } label: {
+                    Label(String(localized: "tools.ui.unavailable") + " · " + id, systemImage: "minus.circle")
+                }
+            }
+            if let failure { Text(failure).foregroundStyle(.red) }
+            Text("tools.ui.strict").font(.caption).foregroundStyle(.secondary)
+        } label: {
+            Text(String(localized: "tools.ui.sets") + " · " + String(selection.count))
+        }.task {
+            do {
+                let fetch = load
+                options = try await Task.detached { try fetch().filter(\.enabled) }.value
+            } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+private func toolsetTitle(_ item: AppleToolsetDef) -> String {
+    item.localizedName + (item.readOnlyOnly ? " · " + String(localized: "tools.badge.read_only") : "")
+}
+
+struct AppleConversationToolsetPicker: View {
+    let owner: String
+    let ensureOwner: () -> String?
+    @State private var options: [AppleToolsetDef] = []
+    @State private var selection: [String] = []
+    @State private var failure: String?
+    @State private var refresh = false
+    @State private var pending: Task<Void, Never>?
+    private var busy: Bool { pending != nil }
+
+    private var title: String {
+        let labels = selection.map { id in options.first { $0.id == id }.map(toolsetTitle) ?? String(localized: "tools.ui.unavailable") }
+        return labels.isEmpty ? String(localized: "tools.ui.sets") : labels.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Menu {
+            Button("tools.ui.inherit") { save([]) }
+            Divider()
+            ForEach(options) { item in
+                let active = selection.contains(item.id)
+                Button {
+                    save(active ? selection.filter { $0 != item.id } : selection + [item.id])
+                } label: {
+                    Label(toolsetTitle(item), systemImage: active ? "checkmark.circle.fill" : "circle")
+                }
+            }
+            Text("tools.ui.strict")
+            Button("tools.action.refresh") { refresh.toggle() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: selection.isEmpty ? "square.stack" : "square.stack.fill")
+                if !selection.isEmpty { Text(title).font(.caption).lineLimit(1).frame(maxWidth: 100) }
+            }.frame(minWidth: 28, minHeight: 28)
+        }
+        .fixedSize()
+        .disabled(busy)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("chat.controls.toolsets")
+        .alert("tools.ui.unavailable", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+        } message: { Text(failure ?? "") }
+        .task(id: owner + String(refresh)) {
+            // Reread after the initial draft becomes a real conversation.
+            if let pending { await pending.value }
+            guard !Task.isCancelled else { return }
+            do {
+                let id = owner
+                let result = try await Task.detached {
+                    #if os(macOS)
+                    let runtime = MacApplicationPort.shared
+                    #else
+                    let runtime = try IOSApplicationRuntime.requireShared()
+                    #endif
+                    let items = try runtime.listToolsets().filter(\.enabled)
+                    let ids = id.isEmpty ? [] : try runtime.conversationRuntimeSnapshot(conversationID: id).control.activeToolsetIDs
+                    return (items, ids)
+                }.value
+                guard !Task.isCancelled, !busy else { return }
+                (options, selection) = result
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
+    }
+
+    private func save(_ ids: [String]) {
+        guard let id = owner.isEmpty ? ensureOwner() : owner else {
+            failure = String(localized: "tools.ui.unavailable")
+            return
+        }
+        pending = Task {
+            defer { pending = nil }
+            do {
+                selection = try await Task.detached {
+                    #if os(macOS)
+                    let runtime = MacApplicationPort.shared
+                    #else
+                    let runtime = try IOSApplicationRuntime.requireShared()
+                    #endif
+                    return try runtime.patchConversationControlState(conversationID: id, patch: .init(activeToolsetIDs: ids)).control.activeToolsetIDs
+                }.value
+            } catch { failure = error.localizedDescription }
+        }
     }
 }

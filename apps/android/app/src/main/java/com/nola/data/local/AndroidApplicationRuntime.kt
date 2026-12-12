@@ -1279,7 +1279,7 @@ class AndroidApplicationRuntime(
             val response = exec("list_root_conversations") {
                 put("query", buildJsonObject {
                     put("project_root", JsonNull); put("non_empty", false)
-                    put("limit", 1024); put("offset", result.size)
+                    put("limit", 1024); put("offset", result.size); put("directory_only", true)
                 })
             }
             val page = (response as? JsonObject)?.get("conversations") as? JsonArray
@@ -1297,6 +1297,7 @@ class AndroidApplicationRuntime(
                     settingsJson = r.optStr("settings_json"),
                     revision = rev,
                     configurationRevision = configRev,
+                    isPinned = r["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
                     messages = emptyList(),
                 )
             }
@@ -1327,7 +1328,7 @@ class AndroidApplicationRuntime(
             val page = exec(commandType) {
                 put("query", buildJsonObject {
                     put("project_root", JsonNull); put("non_empty", false)
-                    put("limit", 1024); put("offset", result.size)
+                    put("limit", 1024); put("offset", result.size); put("directory_only", true)
                 })
             }.extractJsonArray("sessions", "conversations", "items", "records")
             result += page.map { value ->
@@ -1485,6 +1486,7 @@ data class CanonicalConversation(
     val settingsJson: String?,
     val messages: List<CanonicalConversationMessage>,
     val configurationRevision: Long? = null,
+    val isPinned: Boolean = false,
 )
 
 sealed interface ConfigurationCommitResult {
@@ -1614,6 +1616,7 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
     val rawMessages = (this["messages"] ?: root["messages"]) as? JsonArray ?: JsonArray(emptyList())
     return CanonicalConversation(
         id = root.reqStr("id"),
+        isPinned = root["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
         title = root.optStr("title").orEmpty(),
         revision = root.optLong("revision") ?: 0L,
         configurationRevision = root.optLong("configuration_revision") ?: root.optLong("configurationRevision") ?: 0L,

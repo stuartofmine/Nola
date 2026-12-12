@@ -89,7 +89,6 @@ struct HostToolEventsView: View {
                     .nolaDisclosureTransition()
                 }
             }
-            .padding(.top, 8)
         } label: {
             HStack(spacing: 8) {
                     Image(systemName: "wrench.and.screwdriver")
@@ -311,7 +310,7 @@ struct HostToolEventCard: View {
     }
 
     private var summary: String {
-        if let summary = canonicalTool?.summary { return summary }
+        if let summary = canonicalTool?.summary { return HostAgentToolEvent.redactSensitiveContent(summary) }
         if isFilePayloadEvent {
             return resourceSummary.isEmpty ? displayName : resourceSummary
         }
@@ -386,7 +385,12 @@ struct HostToolEventCard: View {
             let origin = tool.origin
             Text([origin.kind, origin.providerTitle, origin.providerId, origin.namespace].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(.secondary)
-            if let preview = tool.outputPreview, tool.output != nil {
+            if let summary = tool.summary, !details.result.isEmpty, summary != details.result, summary != tool.outputPreview {
+                toolTextBlock(title: String(localized: "chat.host_tool.summary"),
+                              text: HostAgentToolEvent.redactSensitiveContent(summary),
+                              identifier: "chat.assistant.tool.summary.\(event.id)")
+            }
+            if let preview = tool.outputPreview, tool.output != nil, preview != details.result {
                 toolTextBlock(title: NSLocalizedString("chat.host_tool.preview", value: "Preview", comment: "Independent tool preview"),
                               text: preview, identifier: "chat.assistant.tool.preview.\(event.id)")
             }
@@ -405,8 +409,19 @@ struct HostToolEventCard: View {
     var body: some View {
         DisclosureGroup(isExpanded: readingExpansion ?? $expanded) {
             VStack(alignment: .leading, spacing: 8) {
-                if let summary = canonicalTool?.summary, !event.containsSensitiveData {
-                    Text(summary).font(.caption).textSelection(.enabled)
+                if !event.containsSensitiveData {
+                    let resultTitle = String(localized: "chat.host_tool.result")
+                    let inputTitle = String(localized: "chat.host_tool.args")
+                    let fallback = canonicalTool?.summary.map { HostAgentToolEvent.redactSensitiveContent($0) } ?? event.redactedDisplay
+                    let output = details.result.isEmpty ? fallback : details.result
+                    AppleToolPayload(outputTitle: resultTitle, inputTitle: inputTitle,
+                                     hasOutput: !output.isEmpty, hasInput: !details.arguments.isEmpty) {
+                        toolTextBlock(title: resultTitle, text: output,
+                                      identifier: "chat.assistant.tool.result.\(event.id)", embedded: true, failed: event.status == .failed)
+                    } input: {
+                        toolTextBlock(title: inputTitle, text: details.arguments,
+                                      identifier: "chat.assistant.tool.arguments.\(event.id)", embedded: true)
+                    }
                 }
                 if let tool = canonicalTool, !event.containsSensitiveData {
                     ForEach(Array(tool.artifacts.enumerated()), id: \.offset) { _, artifact in
@@ -492,7 +507,8 @@ struct HostToolEventCard: View {
                             .fill(DesignTokens.rowFillColor)
                     )
                     .accessibilityIdentifier("chat.assistant.tool.resources.\(event.id)")
-                } else if !event.containsSensitiveData, !fileOperationSummary.isEmpty {
+                } else if !event.containsSensitiveData, !fileOperationSummary.isEmpty,
+                          fileOperationSummary != summary || event.status == .failed || fileOperationSummary.count > 40 || fileOperationSummary.contains("\n") {
                     toolTextBlock(
                         title: NSLocalizedString("chat.host_tool.files", value: "Files", comment: "Files affected by a tool call"),
                         text: fileOperationSummary,
@@ -500,32 +516,19 @@ struct HostToolEventCard: View {
                     )
                 }
 
-                DisclosureGroup(isExpanded: technicalReadingExpansion ?? $technicalExpanded) {
-                    if technicalReadingExpansion?.wrappedValue ?? technicalExpanded {
+                if canonicalTool != nil && !event.containsSensitiveData {
+                    DisclosureGroup(isExpanded: technicalReadingExpansion ?? $technicalExpanded) {
                         canonicalDetails
-                        if !event.containsSensitiveData, !details.arguments.isEmpty {
-                            toolTextBlock(
-                                title: NSLocalizedString("chat.host_tool.args", value: "参数", comment: "Host tool args title"),
-                                text: details.arguments,
-                                identifier: "chat.assistant.tool.arguments.\(event.id)"
-                            )
-                        }
-                        if !event.containsSensitiveData, !details.result.isEmpty {
-                            toolTextBlock(
-                                title: NSLocalizedString("chat.host_tool.result", value: "结果", comment: "Host tool result title"),
-                                text: details.result,
-                                identifier: "chat.assistant.tool.result.\(event.id)"
-                            )
-                        }
+                    } label: {
+                        Text(NSLocalizedString("scheduled.run_detail.technical.title", value: "Technical details", comment: "Technical details"))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("chat.assistant.tool.technical.\(event.id)")
                     }
-                } label: {
-                    Text(NSLocalizedString("scheduled.run_detail.technical.title", value: "Technical details", comment: "Technical details"))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("chat.assistant.tool.technical.\(event.id)")
+                    .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true))
                 }
-                .disclosureGroupStyle(NolaRowDisclosureStyle())
             }
-            .padding(.top, 8)
+            .padding(.horizontal, DesignTokens.spacing_sm)
+            .padding(.leading, 18 + 9)
         } label: {
             HStack(alignment: .top, spacing: 9) {
                 if event.status == .running && (canonicalTool == nil || canonicalTool?.state == .running) {
@@ -549,41 +552,25 @@ struct HostToolEventCard: View {
                         Text(shortStatusBadgeText)
                             .font(.caption2.weight(.semibold))
                             .foregroundColor(tint)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(tint.opacity(0.13), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    if event.status == .failed && !failureReason.isEmpty {
+                    if !event.containsSensitiveData && event.status == .failed && !failureReason.isEmpty {
                         Text(failureReason)
                             .font(.caption)
                             .foregroundColor(DesignTokens.dangerColor)
-                            .lineLimit((readingExpansion?.wrappedValue ?? expanded) ? 4 : 2)
-                    } else if !summary.isEmpty && summary != displayName {
+                            .lineLimit(2)
+                    } else if !event.containsSensitiveData && !summary.isEmpty && summary != displayName {
                         Text(summary)
                             .font(.caption)
                             .foregroundColor(.secondary)
-                            .lineLimit((readingExpansion?.wrappedValue ?? expanded) ? 4 : 2)
+                            .lineLimit(2)
                     }
                 }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("chat.assistant.tool.\(event.id)")
         }
-        .disclosureGroupStyle(NolaRowDisclosureStyle())
-        .padding(.leading, 14)
-        .padding(.trailing, 4)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .fill(DesignTokens.rowFillColor.opacity(0.46))
-        )
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1, style: .continuous)
-                .fill(tint.opacity(0.78))
-                .frame(width: 2)
-                .padding(.vertical, 8)
-        }
-        .animation(DesignTokens.disclosureAnimation, value: readingExpansion?.wrappedValue ?? expanded)
+        .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true))
         .onChange(of: event.id) { _, _ in readerSelection = nil }
         .fullScreenCover(item: readingSelection == nil ? $readerSelection : .constant(nil)) { selection in
             HostToolTextReader(snapshot: selection, onClose: { readerSelection = nil })
@@ -593,12 +580,14 @@ struct HostToolEventCard: View {
     private func toolTextBlock(
         title: String,
         text: String,
-        identifier: String
+        identifier: String,
+        embedded: Bool = false,
+        failed: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(.secondary)
+            if !embedded {
+                Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            }
             if ChatToolTextPresentation.needsReader(text) {
                 Button(NSLocalizedString("chat.tool_reader.open", comment: "Open text reader")) {
                     if let readingSelection { readingSelection.wrappedValue = HostToolTextSnapshot(title: title, text: text) }
@@ -608,16 +597,23 @@ struct HostToolEventCard: View {
                 .frame(minHeight: 44)
                 .accessibilityIdentifier(identifier + ".reader")
             }
-            Text(preview(text))
-                .font(.caption2.monospaced())
-                .foregroundColor(.secondary)
+            let content = Text(verbatim: preview(text))
+                .font(.caption.monospaced())
+                .foregroundStyle(failed ? DesignTokens.dangerColor : DesignTokens.contentColor)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView { content }
+            }
+            .frame(maxHeight: 180, alignment: .topLeading)
         }
-        .padding(8)
+        .padding(embedded ? 0 : 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                .fill(DesignTokens.rowFillColor)
+                .fill(embedded ? Color.clear : DesignTokens.rowFillColor)
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)

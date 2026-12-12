@@ -103,9 +103,12 @@ object NolaColors {
     val danger: Color @Composable get() = MaterialTheme.colorScheme.error
     val info: Color @Composable get() = if (isDark) Color(0xFF6CA8FF) else Color(0xFF2563EB)
 
-    val bgLight = Color(0xFFF7F6F3)
-    val bgDark = Color(0xFF09090B)
-    val chrome: Color @Composable get() = if (isDark) Color(0xFF1A1A1E) else Color(0xFFF1EFEA)
+    val inkMutedLight = Color(0xFF565660)
+    val inkMutedDark = Color(0xFFA8A8B4)
+    val inkMuted: Color @Composable get() = if (isDark) inkMutedDark else inkMutedLight
+    val bgLight = Color(0xFFF6F6F8)
+    val bgDark = Color(0xFF000000)
+    val chrome: Color @Composable get() = if (isDark) Color(0xFF1A1A1E) else Color(0xFFEFEFF2)
     val userBubble: Color @Composable get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFF18181B)
     val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF3A3A3D) else Color(0xFF18181B)
     val userBubbleText: Color @Composable get() = if (isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF)
@@ -199,6 +202,8 @@ object NolaMotion {
     const val slow = 220
     const val controlState = 160
     const val disclosure = 180
+    const val reasoning = 220
+    val reasoningEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
     const val streamReveal = 120
     const val messageEntrance = 190
     const val maximumVisualBacklog = 320
@@ -267,16 +272,21 @@ fun <T> nolaTween(
     easing = easing,
 )
 
+internal fun <T> disclosureTween(reasoning: Boolean): TweenSpec<T> =
+    if (reasoning) nolaTween(NolaMotion.reasoning, NolaMotion.reasoningEasing)
+    else nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing)
+
 /** The same glyph rotates with the body instead of swapping at the first frame. */
 @Composable
 fun NolaDisclosureChevron(
     expanded: Boolean,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
+    reasoning: Boolean = false,
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
+        animationSpec = disclosureTween(reasoning),
         label = "reply-disclosure-chevron",
     )
     Icon(Icons.Filled.ExpandMore, contentDescription = contentDescription,
@@ -284,17 +294,17 @@ fun NolaDisclosureChevron(
         tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-fun nolaDisclosureEnter(): EnterTransition =
-    fadeIn(nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing)) +
+fun nolaDisclosureEnter(reasoning: Boolean = false): EnterTransition =
+    fadeIn(disclosureTween(reasoning)) +
         expandVertically(
-            animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
+            animationSpec = disclosureTween(reasoning),
             expandFrom = Alignment.Top,
         )
 
-fun nolaDisclosureExit(): ExitTransition =
-    fadeOut(nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing)) +
+fun nolaDisclosureExit(reasoning: Boolean = false): ExitTransition =
+    fadeOut(disclosureTween(reasoning)) +
         shrinkVertically(
-            animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
+            animationSpec = disclosureTween(reasoning),
             shrinkTowards = Alignment.Top,
         )
 
@@ -364,7 +374,7 @@ internal fun NolaRootPageTitle(
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onBackground)
         actions()
     }
@@ -599,22 +609,12 @@ fun NolaEmptyState(
             .padding(NolaSpacing.xxl),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            shape = NolaContinuousShape(NolaRadius.lg),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.padding(13.dp).size(24.dp),
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)
-            )
-        }
+        Icon(icon, contentDescription = null, modifier = Modifier.size(26.dp), tint = NolaColors.inkMuted)
         Spacer(Modifier.height(NolaSpacing.md))
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.widthIn(max = 520.dp)
@@ -802,7 +802,7 @@ object NolaDialogTokens {
         @Composable get() = MaterialTheme.colorScheme.outlineVariant
 
     val optionContainerColor: Color
-        @Composable get() = if (NolaColors.isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)
+        @Composable get() = if (NolaColors.isDark) Color(0xFF2C2C2E) else Color(0xFFEFEFF2)
 
     val optionSelectedContainerColor: Color
         @Composable get() = if (NolaColors.isDark) Color(0xFF3A3A3D) else Color(0xFFE5E5EA)
@@ -909,7 +909,7 @@ fun nolaSegmentedButtonColors() = androidx.compose.material3.SegmentedButtonDefa
     activeContainerColor = if (NolaColors.isDark) Color(0xFF2C2C2E) else MaterialTheme.colorScheme.primaryContainer,
     activeContentColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.onPrimaryContainer,
     activeBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.20f) else MaterialTheme.colorScheme.outlineVariant,
-    inactiveContainerColor = if (NolaColors.isDark) Color(0xFF161618) else MaterialTheme.colorScheme.surface,
+    inactiveContainerColor = if (NolaColors.isDark) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
     inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
 )

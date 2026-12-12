@@ -103,7 +103,6 @@
     let editText = $state('');
     let editTextarea = $state<HTMLTextAreaElement>();
     let editCompositionEndMs = 0;
-    let userToggledReasoning = false;
     $effect(() => {
         if (confirmingEdit) {
             editText = msg.content;
@@ -298,26 +297,20 @@
     {/if}
 
     {#if msg.reasoning}
-        <details
-            class="reasoning-box"
-            open={reasoningOpen}
-            ontoggle={event => {
-                if (!userToggledReasoning) return;
-                userToggledReasoning = false;
-                const next = event.currentTarget.open;
-                if (next !== reasoningOpen) {
-                    ontoggleReasoning(next);
-                }
-            }}
-        >
-            <summary onclick={() => { userToggledReasoning = true; }}>
+        <div class="reasoning-box" class:open={reasoningOpen}>
+            <button type="button" class="reasoning-trigger" aria-expanded={reasoningOpen}
+                onclick={() => ontoggleReasoning(!reasoningOpen)}>
                 <span class="disclosure-label">{t($locale, 'chatPage.thinking')}</span>
                 <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M4 6l4 4 4-4" />
                 </svg>
-            </summary>
-            <pre class="reasoning-scroll" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>{msg.reasoning}</pre>
-        </details>
+            </button>
+            <div class="reasoning-reveal" inert={!reasoningOpen}>
+                <div class="reasoning-clip">
+                    <pre class="reasoning-scroll" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>{msg.reasoning}</pre>
+                </div>
+            </div>
+        </div>
     {/if}
     {#if msg.toolCalls?.length || (isStreamingMessage && liveTurn?.stage)}
         <ChatMessageToolCalls
@@ -739,8 +732,13 @@
         background: var(--surface-subtle);
         font-size: 13px;
     }
-    .reasoning-box summary {
-        list-style: none;
+    .reasoning-trigger {
+        width: 100%;
+        border: 0;
+        background: transparent;
+        padding: 0;
+        font: inherit;
+        text-align: start;
         cursor: pointer;
         color: var(--muted);
         display: flex;
@@ -750,8 +748,20 @@
         padding-block: 2px;
         font-size: 12px;
     }
-    .reasoning-box summary::-webkit-details-marker {
-        display: none;
+    .reasoning-reveal {
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transition: grid-template-rows 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease;
+    }
+    .reasoning-box.open .reasoning-reveal {
+        grid-template-rows: 1fr;
+        opacity: 1;
+    }
+    .reasoning-clip {
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
     }
     .disclosure-label {
         flex: 1;
@@ -769,9 +779,12 @@
         stroke-linejoin: round;
         opacity: 0.65;
         transform-origin: 50% 50%;
-        transition: transform 140ms ease, opacity 140ms ease;
+        transition: transform 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease;
     }
-    .reasoning-box[open] > summary .disclosure-chevron {
+    @media (prefers-reduced-motion: reduce) {
+        .reasoning-reveal, .disclosure-chevron { transition: none; }
+    }
+    .reasoning-box.open .disclosure-chevron {
         transform: rotate(180deg);
         opacity: 0.9;
     }

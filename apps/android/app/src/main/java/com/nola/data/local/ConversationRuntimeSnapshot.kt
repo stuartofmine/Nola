@@ -33,6 +33,7 @@ enum class ConversationPhase(val wireValue: String) {
 }
 
 data class ConversationControlState(
+    val activeToolsetIds: List<String> = emptyList(),
     val draftText: String = "",
     val permissionProfile: String = "workspace_auto",
     val planMode: Boolean = false,
@@ -43,6 +44,7 @@ data class ConversationControlState(
 )
 
 data class ConversationControlPatch(
+    val activeToolsetIds: List<String>? = null,
     val draftText: String? = null,
     val permissionProfile: String? = null,
     val planMode: Boolean? = null,
@@ -54,6 +56,7 @@ data class ConversationControlPatch(
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
         draftText?.let { put("draft_text", it) }
+        activeToolsetIds?.let { ids -> put("active_toolset_ids", JsonArray(ids.map { JsonPrimitive(it) })) }
         permissionProfile?.let { put("permission_profile", it) }
         planMode?.let { put("plan_mode", it) }
         projectionCursor?.let { put("projection_cursor", it) }
@@ -136,6 +139,7 @@ internal object ConversationRuntimeSnapshotDecoder {
         val controlObj = obj["control"] as? JsonObject ?: JsonObject(emptyMap())
         val control = ConversationControlState(
             draftText = controlObj.str("draft_text").orEmpty(),
+            activeToolsetIds = (controlObj["active_toolset_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
             permissionProfile = controlObj.str("permission_profile") ?: "workspace_auto",
             planMode = controlObj.bool("plan_mode") ?: false,
             projectionCursor = controlObj.long("projection_cursor") ?: 0L,

@@ -1279,6 +1279,8 @@
     <string name="conversation_unpin">고정 해제</string>
     <string name="conversation_archive">보관</string>
     <string name="conversation_unarchive">보관 해제</string>
+    <string name="conversations_filter">대화 필터</string>
+    <string name="conversations_section_recent">최근 대화</string>
     <string name="conversations_section_pinned">고정됨</string>
     <string name="conversations_section_archived">보관됨 (%1$d)</string>
     <string name="composer_command_goal">목표</string>
@@ -1581,7 +1583,7 @@
     <string name="custom_tools_error_import">도구 세트 번들을 가져오지 못했습니다.</string>
     <string name="custom_tools_error_test">도구 테스트를 실행하지 못했습니다.</string>
     <string name="custom_tools_preset_preset_readonly_code_audit_name">읽기 전용 코드 감사</string>
-    <string name="custom_tools_preset_preset_readonly_code_audit_desc">파일을 수정하지 않고 저장소 탐색, 코드 검색 및 Git 이력 검토만 수행합니다.</string>
+    <string name="custom_tools_preset_preset_readonly_code_audit_desc">읽기 전용 도구로 저장소 파일, 코드 및 기호를 검색합니다.</string>
     <string name="custom_tools_preset_preset_fullstack_dev_name">풀스택 엔지니어링</string>
     <string name="custom_tools_preset_preset_fullstack_dev_desc">파일 편집, 샌드박스 빌드/테스트, Git 리뷰 등 전체 로컬 개발 워크플로.</string>
     <string name="custom_tools_preset_preset_research_web_name">웹 및 지식 리서치</string>
@@ -1607,4 +1609,7 @@
     <string name="tool_action_check_job">백그라운드 작업 확인</string>
     <string name="tool_action_stop_job">백그라운드 작업 중지</string>
     <string name="tool_action_send_input">작업에 입력 전송</string>
+    <string name="conversation_refresh_failed">대화 목록을 새로 고치지 못했습니다. 다시 시도하세요.</string>
+    <string name="chat_calendar_reminders">캘린더 알림</string>
+    <string name="chat_calendar_events">캘린더 일정</string>
 </resources>

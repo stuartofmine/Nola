@@ -1788,7 +1788,7 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
 
     var body: some View {
         label
-            .padding(.horizontal, 6)
+            .padding(.horizontal, MacRowDisclosureStyle.plainInset)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             .contentShape(Rectangle())
@@ -1810,16 +1810,21 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
 
 /// The title, chevron and trailing whitespace are one accessible horizontal-bar disclosure action.
 struct MacRowDisclosureStyle: DisclosureGroupStyle {
+    static let plainInset: CGFloat = 6
     var toggleIdentifier = ""
     var isPlain = false
+    var isTool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: isTool ? 0 : 6) {
             disclosureButton(configuration: configuration)
                 .accessibilityIdentifier(toggleIdentifier)
                 .accessibilityValue(configuration.isExpanded ? Text("Expanded", tableName: "Chat") : Text("Collapsed", tableName: "Chat"))
 
-            if configuration.isExpanded {
+            if isTool {
+                ReasoningReveal(expanded: configuration.isExpanded) { configuration.content }
+            } else if configuration.isExpanded {
                 configuration.content
                     .macDisclosureTransition()
             }
@@ -1829,7 +1834,7 @@ struct MacRowDisclosureStyle: DisclosureGroupStyle {
     @ViewBuilder
     private func disclosureButton(configuration: Configuration) -> some View {
         let button = Button {
-            withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
+            withAnimation(reduceMotion ? nil : (isTool ? ReasoningMotion.reveal : MacDesignTokens.Motion.disclosureAnimation)) {
                 configuration.isExpanded.toggle()
             }
         } label: {

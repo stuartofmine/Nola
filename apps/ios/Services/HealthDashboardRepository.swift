@@ -62,9 +62,9 @@ final class HealthDashboardRepository: @unchecked Sendable {
 
     private let store = HKHealthStore()
     private let calendar = Calendar.autoupdatingCurrent
-    private let logger = Logger.shared
 
     func fetchSnapshot(now: Date = Date()) async throws -> HealthDashboardSnapshot {
+        try Task.checkCancellation()
         guard HKHealthStore.isHealthDataAvailable() else {
             throw HealthDashboardError.unavailable
         }
@@ -75,17 +75,18 @@ final class HealthDashboardRepository: @unchecked Sendable {
         let sleepStart = calendar.date(byAdding: .hour, value: -36, to: now) ?? now.addingTimeInterval(-36 * 3_600)
         let workoutStart = calendar.date(byAdding: .day, value: -30, to: now) ?? now.addingTimeInterval(-30 * 86_400)
 
-        async let todaySteps = cumulativeQuantity(.stepCount, unit: .count(), start: today, end: now)
-        async let todayDistance = cumulativeQuantity(.distanceWalkingRunning, unit: .meterUnit(with: .kilo), start: today, end: now)
-        async let todayEnergy = cumulativeQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: today, end: now)
-        async let todayExercise = cumulativeQuantity(.appleExerciseTime, unit: .minute(), start: today, end: now)
+        // HealthKit can return data for just one type. Never discard it because another query failed.
+        async let todaySteps = try? cumulativeQuantity(.stepCount, unit: .count(), start: today, end: now)
+        async let todayDistance = try? cumulativeQuantity(.distanceWalkingRunning, unit: .meterUnit(with: .kilo), start: today, end: now)
+        async let todayEnergy = try? cumulativeQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: today, end: now)
+        async let todayExercise = try? cumulativeQuantity(.appleExerciseTime, unit: .minute(), start: today, end: now)
         async let latestHeart = try? latestQuantity(.heartRate, unit: HKUnit(from: "count/min"), start: recentHeartStart, end: now)
         async let restingHeart = try? latestQuantity(.restingHeartRate, unit: HKUnit(from: "count/min"), start: recentHeartStart, end: now)
         async let sleep = try? recentSleep(start: sleepStart, end: now)
         async let workout = try? latestWorkout(start: workoutStart, end: now)
-        async let dailySteps = dailyStepValues(start: weekStart, end: now)
+        async let dailySteps = try? dailyStepValues(start: weekStart, end: now)
 
-        let values = try await (
+        let values = await (
             todaySteps,
             todayDistance,
             todayEnergy,
@@ -97,15 +98,17 @@ final class HealthDashboardRepository: @unchecked Sendable {
             dailySteps
         )
 
+        try Task.checkCancellation()
         var activityDate = today
-        var activitySteps = values.0
-        var activityDistance = values.1
-        var activityEnergy = values.2
-        var activityExercise = values.3
-        let stepHistory = values.8
+        var activitySteps = values.0 ?? 0
+        var activityDistance = values.1 ?? 0
+        var activityEnergy = values.2 ?? 0
+        var activityExercise = values.3 ?? 0
+        let stepHistory = values.8 ?? []
 
         if activitySteps <= 0 && activityDistance <= 0 && activityEnergy <= 0 && activityExercise <= 0 {
             for dayOffset in 1...6 {
+                try Task.checkCancellation()
                 guard let fallbackStart = calendar.date(byAdding: .day, value: -dayOffset, to: today) else {
                     continue
                 }
@@ -169,16 +172,50 @@ final class HealthDashboardRepository: @unchecked Sendable {
         guard snapshot.hasReadableData else {
             throw HealthDashboardError.noReadableData
         }
-        logger.log(.info, "HealthDashboardRepository", "Dashboard snapshot loaded", metadata: [
-            "activityDate": activityDate.description,
-            "steps": String(Int(activitySteps)),
-            "distanceKm": String(format: "%.2f", activityDistance),
-            "activeEnergyKcal": String(Int(activityEnergy)),
-            "exerciseMinutes": String(Int(activityExercise)),
-            "stepDays": String(stepHistory.count)
-        ])
+        try Task.checkCancellation()
         recordPersonalIntelligence(snapshot)
         return snapshot
+    }
+
+    /// Run only the requested HealthKit query. Never update dashboard caches or memory.
+    func readMetric(_ metric: IOSHealthTool.Metric, start: Date, end: Date) async throws -> IOSHealthTool.Reading? {
+        guard HKHealthStore.isHealthDataAvailable() else { throw HealthDashboardError.unavailable }
+        typealias Reading = IOSHealthTool.Reading
+        func total(_ type: HKQuantityTypeIdentifier, _ unit: HKUnit, _ label: String) async throws -> Reading? {
+            let value = try await cumulativeQuantity(type, unit: unit, start: start, end: end)
+            return value > 0 ? Reading(value: value, unit: label) : nil
+        }
+        func latest(_ type: HKQuantityTypeIdentifier, _ unit: HKUnit, _ label: String, scale: Double = 1) async throws -> Reading? {
+            guard let sample = try await latestQuantity(type, unit: unit, start: start, end: end) else { return nil }
+            return Reading(value: sample.value * scale, unit: label, observedAt: sample.date)
+        }
+        switch metric {
+        case .weight: return try await latest(.bodyMass, .gramUnit(with: .kilo), "kg")
+        case .bodyFat: return try await latest(.bodyFatPercentage, .percent(), "%", scale: 100)
+        case .oxygen: return try await latest(.oxygenSaturation, .percent(), "%", scale: 100)
+        case .hrv: return try await latest(.heartRateVariabilitySDNN, .secondUnit(with: .milli), "ms")
+        case .systolic: return try await latest(.bloodPressureSystolic, .millimeterOfMercury(), "mmHg")
+        case .diastolic: return try await latest(.bloodPressureDiastolic, .millimeterOfMercury(), "mmHg")
+        case .steps: return try await total(.stepCount, .count(), "steps")
+        case .distance: return try await total(.distanceWalkingRunning, .meterUnit(with: .kilo), "km")
+        case .activeEnergy: return try await total(.activeEnergyBurned, .kilocalorie(), "kcal")
+        case .exercise: return try await total(.appleExerciseTime, .minute(), "min")
+        case .heartRate, .restingHeartRate:
+            let type: HKQuantityTypeIdentifier = metric == .heartRate ? .heartRate : .restingHeartRate
+            return try await latest(type, HKUnit(from: "count/min"), "bpm")
+        case .sleep:
+            // Include the previous evening, but only report a session ending on the requested day.
+            let evening = calendar.date(byAdding: .hour, value: -12, to: start) ?? start
+            // A session crossing midnight belongs to the day it ends. Include adjacent
+            // sleep stages for grouping so the previous day never counts a partial night.
+            let horizon = min(Date(), calendar.date(byAdding: .hour, value: 12, to: end) ?? end)
+            guard let sleep = try await recentSleep(start: evening, end: horizon, endingBefore: end),
+                  sleep.endDate >= start else { return nil }
+            return Reading(value: sleep.hours, unit: "h", observedAt: sleep.endDate)
+        case .workout:
+            guard let workout = try await latestWorkout(start: start, end: end, includeEnergy: false) else { return nil }
+            return Reading(value: workout.durationMinutes, unit: "min", observedAt: workout.startDate, activity: workout.name)
+        }
     }
 
     private func recordPersonalIntelligence(_ snapshot: HealthDashboardSnapshot) {
@@ -277,13 +314,17 @@ final class HealthDashboardRepository: @unchecked Sendable {
         end: Date
     ) async throws -> Double {
         guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return 0 }
-        let statisticsValue: Double = try await withCheckedThrowingContinuation { continuation in
+        let statisticsValue: Double = try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
             let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: .cumulativeSum) { _, result, error in
+                if let error, HealthDataSource.isHealthKitNoDataError(error) {
+                    continuation.resume(returning: 0)
+                    return
+                }
                 if let error { continuation.resume(throwing: error); return }
                 continuation.resume(returning: result?.sumQuantity()?.doubleValue(for: unit) ?? 0)
             }
-            store.execute(query)
+            return query
         }
         guard statisticsValue <= 0 else { return statisticsValue }
 
@@ -301,7 +342,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
         end: Date
     ) async throws -> (value: Double, date: Date)? {
         guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return nil }
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: 1, sortDescriptors: [sort]) { _, samples, error in
@@ -312,7 +353,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 }
                 continuation.resume(returning: (sample.quantity.doubleValue(for: unit), sample.endDate))
             }
-            store.execute(query)
+            return query
         }
     }
 
@@ -322,7 +363,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
         start: Date,
         end: Date
     ) async throws -> Double {
-        let samples: [HKQuantitySample] = try await withCheckedThrowingContinuation { continuation in
+        let samples: [HKQuantitySample] = try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
             let query = HKSampleQuery(
                 sampleType: type,
@@ -333,7 +374,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 if let error { continuation.resume(throwing: error); return }
                 continuation.resume(returning: samples as? [HKQuantitySample] ?? [])
             }
-            store.execute(query)
+            return query
         }
         return samples.reduce(0) { partial, sample in
             partial + sample.quantity.doubleValue(for: unit)
@@ -345,7 +386,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
         start: Date,
         end: Date
     ) async throws -> [HealthDayValue] {
-        let samples: [HKQuantitySample] = try await withCheckedThrowingContinuation { continuation in
+        let samples: [HKQuantitySample] = try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
             let query = HKSampleQuery(
                 sampleType: type,
@@ -356,7 +397,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 if let error { continuation.resume(throwing: error); return }
                 continuation.resume(returning: samples as? [HKQuantitySample] ?? [])
             }
-            store.execute(query)
+            return query
         }
 
         var totals: [Date: Double] = [:]
@@ -378,7 +419,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
 
     private func dailyStepValues(start: Date, end: Date) async throws -> [HealthDayValue] {
         guard let type = HKObjectType.quantityType(forIdentifier: .stepCount) else { return [] }
-        let collectionValues: [HealthDayValue] = try await withCheckedThrowingContinuation { continuation in
+        let collectionValues: [HealthDayValue] = try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
             var interval = DateComponents()
             interval.day = 1
@@ -390,6 +431,10 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 intervalComponents: interval
             )
             query.initialResultsHandler = { _, collection, error in
+                if let error, HealthDataSource.isHealthKitNoDataError(error) {
+                    continuation.resume(returning: [])
+                    return
+                }
                 if let error { continuation.resume(throwing: error); return }
                 var values: [HealthDayValue] = []
                 collection?.enumerateStatistics(from: start, to: end) { statistics, _ in
@@ -400,7 +445,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 }
                 continuation.resume(returning: values)
             }
-            store.execute(query)
+            return query
         }
         guard collectionValues.allSatisfy({ $0.steps <= 0 }) else {
             return collectionValues
@@ -410,16 +455,16 @@ final class HealthDashboardRepository: @unchecked Sendable {
         return rawValues.contains(where: { $0.steps > 0 }) ? rawValues : collectionValues
     }
 
-    private func recentSleep(start: Date, end: Date) async throws -> (hours: Double, endDate: Date)? {
+    private func recentSleep(start: Date, end: Date, endingBefore cutoff: Date? = nil) async throws -> (hours: Double, endDate: Date)? {
         guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return nil }
-        let samples: [HKCategorySample] = try await withCheckedThrowingContinuation { continuation in
+        let samples: [HKCategorySample] = try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
             let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: [sort]) { _, samples, error in
                 if let error { continuation.resume(throwing: error); return }
                 continuation.resume(returning: samples as? [HKCategorySample] ?? [])
             }
-            store.execute(query)
+            return query
         }
 
         let asleepValues: Set<Int> = [
@@ -443,7 +488,10 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 sessions.append([interval])
             }
         }
-        guard let latestSession = sessions.last else { return nil }
+        guard let latestSession = sessions.last(where: { session in
+            guard let cutoff else { return true }
+            return session.allSatisfy { $0.end < cutoff }
+        }) else { return nil }
         var merged: [DateInterval] = []
         for interval in latestSession {
             if let last = merged.last, interval.start <= last.end {
@@ -456,8 +504,8 @@ final class HealthDashboardRepository: @unchecked Sendable {
         return (seconds / 3_600, merged.last?.end ?? end)
     }
 
-    private func latestWorkout(start: Date, end: Date) async throws -> HealthWorkoutSnapshot? {
-        let workout: HKWorkout? = try await withCheckedThrowingContinuation { continuation in
+    private func latestWorkout(start: Date, end: Date, includeEnergy: Bool = true) async throws -> HealthWorkoutSnapshot? {
+        let workout: HKWorkout? = try await HealthQueryWait.read(from: store) { continuation in
             let type = HKObjectType.workoutType()
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
             let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
@@ -465,13 +513,13 @@ final class HealthDashboardRepository: @unchecked Sendable {
                 if let error { continuation.resume(throwing: error); return }
                 continuation.resume(returning: samples?.first as? HKWorkout)
             }
-            store.execute(query)
+            return query
         }
         guard let workout else { return nil }
-        let energy = try await workoutEnergyKilocalories(
+        let energy = includeEnergy ? try await workoutEnergyKilocalories(
             start: workout.startDate,
             end: workout.endDate
-        )
+        ) : nil
         return HealthWorkoutSnapshot(
             name: Self.workoutName(workout.workoutActivityType),
             startDate: workout.startDate,
@@ -484,7 +532,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
         guard let energyType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) else {
             return nil
         }
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await HealthQueryWait.read(from: store) { continuation in
             let predicate = HKQuery.predicateForSamples(
                 withStart: start,
                 end: end,
@@ -503,7 +551,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
                     returning: statistics?.sumQuantity()?.doubleValue(for: .kilocalorie())
                 )
             }
-            store.execute(query)
+            return query
         }
     }
 
@@ -519,7 +567,7 @@ final class HealthDashboardRepository: @unchecked Sendable {
     }
 }
 
-private enum HealthDashboardError: LocalizedError {
+enum HealthDashboardError: LocalizedError {
     case unavailable
     case noReadableData
 

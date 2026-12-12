@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -343,7 +345,7 @@ fun ThinkingBlock(
     }
     val disclosureRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
+        animationSpec = disclosureTween(reasoning = true),
         label = "thinking-disclosure-rotation"
     )
     val cardBackground by animateColorAsState(
@@ -352,12 +354,12 @@ fun ThinkingBlock(
             expanded -> MaterialTheme.colorScheme.surfaceContainerHigh
             else -> MaterialTheme.colorScheme.surfaceContainer
         },
-        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
+        animationSpec = disclosureTween(reasoning = true),
         label = "thinking-card-background"
     )
     val cardBorder by animateColorAsState(
         targetValue = if (!finished) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else NolaColors.hairlineBorder,
-        animationSpec = nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing),
+        animationSpec = disclosureTween(reasoning = true),
         label = "thinking-card-border"
     )
     AnimatedVisibility(
@@ -365,8 +367,8 @@ fun ThinkingBlock(
         modifier = modifier.testTag("assistant.reasoning.block").semantics {
             this[ThinkingBodyVisibleCharactersKey] = if (expanded) thinking.length else 0
         },
-        enter = nolaDisclosureEnter(),
-        exit = nolaDisclosureExit()
+        enter = nolaDisclosureEnter(reasoning = true),
+        exit = nolaDisclosureExit(reasoning = true)
     ) {
         Column(
             modifier = Modifier
@@ -439,8 +441,8 @@ fun ThinkingBlock(
             }
             AnimatedVisibility(
                 visible = expanded && thinking.isNotBlank(),
-                enter = nolaDisclosureEnter(),
-                exit = nolaDisclosureExit()
+                enter = nolaDisclosureEnter(reasoning = true),
+                exit = nolaDisclosureExit(reasoning = true)
             ) {
                 ThinkingBody(
                     thinking = thinking,
@@ -580,34 +582,14 @@ fun HostToolCard(
         HostToolVisualKind.Completed -> Icons.Filled.CheckCircle
         HostToolVisualKind.Neutral, HostToolVisualKind.Running -> hostToolIcon(toolName)
     }
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 2.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (visualKind == HostToolVisualKind.Failed) {
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.24f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
-            },
-            contentColor = MaterialTheme.colorScheme.onSurface
-        ),
-        border = BorderStroke(
-            0.75.dp,
-            if (visualKind == HostToolVisualKind.Failed) {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
-            } else {
-                NolaColors.hairlineBorder
-            }
-        ),
-        shape = RoundedCornerShape(NolaRadius.lg)
-    ) {
+    val iconGap = 8.dp
+    Column(modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(role = androidx.compose.ui.semantics.Role.Button) { expanded = !expanded }
                 .heightIn(min = 48.dp)
-                .padding(horizontal = 10.dp, vertical = 9.dp),
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             HostToolStatusGlyph(
@@ -615,7 +597,7 @@ fun HostToolCard(
                 tint = tint,
                 running = visualKind == HostToolVisualKind.Running
             )
-            Spacer(modifier = Modifier.width(9.dp))
+            Spacer(modifier = Modifier.width(iconGap))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -635,11 +617,7 @@ fun HostToolCard(
                         text = displayStatus,
                         style = MaterialTheme.typography.labelSmall,
                         color = tint,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(tint.copy(alpha = 0.14f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                        fontWeight = FontWeight.Medium
                     )
                 }
                 if (!containsSensitiveData && visibleSummary.isNotBlank()) {
@@ -652,133 +630,157 @@ fun HostToolCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
                         },
-                        maxLines = if (expanded) 6 else 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (visualKind == HostToolVisualKind.Failed) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                                } else Modifier
-                            )
-                            .animateContentSize(nolaTween(NolaMotion.disclosure, NolaMotion.disclosureEasing))
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                    Column {
-                        if (!containsSensitiveData && fileSummary.isNotBlank()) {
-                            HostToolDetailBlock(
-                                title = stringResource(R.string.chat_host_tool_files),
-                                text = fileSummary
-                            )
-                        }
-                        if (!containsSensitiveData && visibleArgs.isNotBlank()) {
-                            HostToolDetailBlock(
-                                title = stringResource(R.string.chat_host_tool_parameters),
-                                text = visibleArgs
-                            )
-                        }
-                        if (!containsSensitiveData && redactedDetail.isNotBlank()) {
-                            HostToolDetailBlock(
-                                title = stringResource(R.string.chat_host_tool_result),
-                                text = redactedDetail
-                            )
-                        }
-                        if (!containsSensitiveData && visibleFullOutputRef.isNotBlank()) {
-                            HostToolDetailBlock(
-                                title = stringResource(R.string.chat_host_tool_full_output),
-                                text = visibleFullOutputRef
-                            )
-                        }
-                        if (!containsSensitiveData && recoveryGuidance.isNotBlank()) {
-                            HostToolDetailBlock(
-                                title = stringResource(R.string.chat_host_tool_recovery_title),
-                                text = recoveryGuidance
-                            )
-                        }
-                        if (redactedScreenshotWarning != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(R.string.chat_host_tool_screenshot_warning, redactedScreenshotWarning),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                        if (containsSensitiveData) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.chat_host_tool_sensitive_result_hidden),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                        if (hostToolShouldShowComputerScreenshotHint(toolName, containsSensitiveData, screenshotUri)) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(R.string.chat_host_tool_computer_screenshot_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!containsSensitiveData && screenshotUri != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            HostToolScreenshotPreview(
-                                screenshotUri = screenshotUri,
-                                onOpen = { openUriOrToast(screenshotUri) }
-                            )
-                        }
-                        if (!containsSensitiveData && (screenshotUri != null || finalUri != null || downloadUri != null)) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+            }
+            NolaDisclosureChevron(expanded, Modifier.size(18.dp),
+                stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), reasoning = true)
+        }
+        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
+            Column(Modifier.padding(start = hostToolGlyphSize + iconGap)) {
+                if (!containsSensitiveData) {
+                    ToolPayloadPanel(redactedDetail.ifBlank { visibleSummary }, visibleArgs, visualKind == HostToolVisualKind.Failed)
+                    if (fileSummary.isNotBlank() && (fileSummary != visibleSummary || redactedDetail.isNotBlank())) {
+                        HostToolDetailBlock(stringResource(R.string.chat_host_tool_files), fileSummary)
+                    }
+                }
+                if (!containsSensitiveData && visibleFullOutputRef.isNotBlank()) {
+                    HostToolDetailBlock(
+                        title = stringResource(R.string.chat_host_tool_full_output),
+                        text = visibleFullOutputRef
+                    )
+                }
+                if (!containsSensitiveData && recoveryGuidance.isNotBlank()) {
+                    HostToolDetailBlock(
+                        title = stringResource(R.string.chat_host_tool_recovery_title),
+                        text = recoveryGuidance
+                    )
+                }
+                if (redactedScreenshotWarning != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.chat_host_tool_screenshot_warning, redactedScreenshotWarning),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                if (containsSensitiveData) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.chat_host_tool_sensitive_result_hidden),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                if (hostToolShouldShowComputerScreenshotHint(toolName, containsSensitiveData, screenshotUri)) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.chat_host_tool_computer_screenshot_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!containsSensitiveData && screenshotUri != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HostToolScreenshotPreview(
+                        screenshotUri = screenshotUri,
+                        onOpen = { openUriOrToast(screenshotUri) }
+                    )
+                }
+                if (!containsSensitiveData && (screenshotUri != null || finalUri != null || downloadUri != null)) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (screenshotUri != null) {
+                            TextButton(
+                                onClick = { openUriOrToast(screenshotUri) }
                             ) {
-                                if (screenshotUri != null) {
-                                    TextButton(
-                                        onClick = { openUriOrToast(screenshotUri) }
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.chat_host_tool_open_screenshot),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                if (finalUri != null) {
-                                    TextButton(
-                                        onClick = { openUriOrToast(finalUri) }
-                                    ) {
-                                        Text(
-                                            text = pageTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_host_tool_open_url),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                if (downloadUri != null) {
-                                    TextButton(
-                                        onClick = { openUriOrToast(downloadUri) }
-                                    ) {
-                                        Text(
-                                            text = downloadFilename?.takeIf { it.isNotBlank() }
-                                                ?: stringResource(R.string.chat_host_tool_open_download),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = stringResource(R.string.chat_host_tool_open_screenshot),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (finalUri != null) {
+                            TextButton(
+                                onClick = { openUriOrToast(finalUri) }
+                            ) {
+                                Text(
+                                    text = pageTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_host_tool_open_url),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (downloadUri != null) {
+                            TextButton(
+                                onClick = { openUriOrToast(downloadUri) }
+                            ) {
+                                Text(
+                                    text = downloadFilename?.takeIf { it.isNotBlank() }
+                                        ?: stringResource(R.string.chat_host_tool_open_download),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
                 }
             }
-            NolaDisclosureChevron(expanded, Modifier.size(18.dp),
-                stringResource(if (expanded) R.string.common_collapse else R.string.common_expand))
+        }
+    }
+}
+
+@Composable
+internal fun ToolPayloadPanel(
+    output: String,
+    input: String,
+    failed: Boolean,
+    onRead: ((Boolean, String, String) -> Unit)? = null,
+) {
+    if (output.isBlank() && input.isBlank()) return
+    var inputSelected by remember { mutableStateOf(false) }
+    val showInput = output.isBlank() || (inputSelected && input.isNotBlank())
+    val content = if (showInput) input else output
+    val labels = listOf(stringResource(R.string.chat_host_tool_result), stringResource(R.string.chat_host_tool_parameters))
+    val ink = MaterialTheme.colorScheme.onSurface
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.045f)).padding(horizontal = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            labels.forEachIndexed { index, label ->
+                val isInput = index == 1
+                if ((if (isInput) input else output).isBlank()) return@forEachIndexed
+                val active = isInput == showInput
+                val toggle = if (input.isBlank() || output.isBlank()) Modifier else Modifier.selectable(
+                    selected = active, role = androidx.compose.ui.semantics.Role.Tab, onClick = { inputSelected = isInput }
+                )
+                Box(toggle.heightIn(min = 48.dp).drawBehind {
+                    if (active) drawRect(ink, topLeft = androidx.compose.ui.geometry.Offset(0f, size.height - 2.dp.toPx()))
+                }, contentAlignment = Alignment.Center) {
+                    Text(label, style = MaterialTheme.typography.labelMedium,
+                        color = if (active) ink else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        androidx.compose.material3.HorizontalDivider(color = ink.copy(alpha = 0.10f))
+        androidx.compose.runtime.key(showInput) {
+            androidx.compose.foundation.text.selection.SelectionContainer {
+                Text(if (onRead != null && content.length > 2000) content.take(2000) + "…" else content,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                    color = if (failed && !showInput) MaterialTheme.colorScheme.error else ink)
+            }
+        }
+        if (onRead != null && content.length > 2000) {
+            TextButton(onClick = { onRead(showInput, labels[if (showInput) 1 else 0], content) }) {
+                Text(stringResource(R.string.canonical_reader_open))
+            }
         }
     }
 }
@@ -793,6 +795,8 @@ internal fun hostToolIcon(toolName: String): ImageVector {
         else -> Icons.Filled.Computer
     }
 }
+
+private val hostToolGlyphSize = 28.dp
 
 @Composable
 private fun HostToolStatusGlyph(
@@ -815,7 +819,7 @@ private fun HostToolStatusGlyph(
     } else {
         1f
     }
-    Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = Modifier.size(hostToolGlyphSize), contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
                 .size(26.dp)
@@ -1019,6 +1023,7 @@ fun PermissionDialog(
     allowEnabled: Boolean = true,
     reason: String? = null,
     commandPreview: String? = null,
+    targetPreview: String? = null,
 ) {
     var instruction by remember(permissionIdentity) { mutableStateOf("") }
     var editingInstruction by remember(permissionIdentity) { mutableStateOf(false) }
@@ -1035,11 +1040,12 @@ fun PermissionDialog(
             AndroidPermissionReasonLocalizer.localize(message, fallbackTool = displayName)
         else -> ""
     }
-    val previewText = commandPreview?.trim()?.takeIf { it.isNotEmpty() }
+    val previewText = targetPreview?.takeIf { it.isNotBlank() } ?: commandPreview?.trim()?.takeIf { it.isNotEmpty() }
         ?: message.trim().takeIf { it.isNotEmpty() && it != rawReasonText && it != localizedReason }
     val detailsBody = listOfNotNull(
         localizedReason.takeIf { it.isNotBlank() },
         previewText,
+        commandPreview?.trim()?.takeIf { it.isNotEmpty() },
         message.trim().takeIf { it.isNotBlank() && it != rawReasonText && it != previewText && it != localizedReason },
     ).distinct().joinToString("\n\n")
     if (showingDetails) {
@@ -1242,7 +1248,7 @@ fun PermissionDialog(
             }
             Spacer(modifier = Modifier.height(10.dp))
             val configuration = LocalConfiguration.current
-            val stackPrimaryButtons = configuration.screenWidthDp < 360 || configuration.fontScale > 1.2f
+            val stackPrimaryButtons = configuration.screenWidthDp < 500 || configuration.fontScale > 1.2f
             val optionShape = NolaDialogTokens.optionShape
             val allowOnceInteraction = remember { MutableInteractionSource() }
             val allowAlwaysInteraction = remember { MutableInteractionSource() }

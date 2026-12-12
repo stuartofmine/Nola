@@ -101,7 +101,8 @@ fun CustomToolsAndToolsetsPanel(
     val clipboard = LocalClipboardManager.current
 
     var subTab by rememberSaveable { mutableStateOf(CustomToolsSubTab.TOOLSETS) }
-    var showCreateToolsetDialog by rememberSaveable { mutableStateOf(false) }
+    var original by remember { mutableStateOf<ToolsetDef?>(null) }
+    var showCreateToolsetDialog by remember { mutableStateOf(false) }
     var showImportDialog by rememberSaveable { mutableStateOf(false) }
     var showCreateToolDialog by rememberSaveable { mutableStateOf(false) }
     var testingTool by remember { mutableStateOf<CustomToolDef?>(null) }
@@ -206,7 +207,8 @@ fun CustomToolsAndToolsetsPanel(
                 ToolsetsSection(
                     toolsets = state.toolsets,
                     isBusy = state.isBusy,
-                    onCreate = { showCreateToolsetDialog = true },
+                    onCreate = { original = null; showCreateToolsetDialog = true },
+                    onEdit = { original = it; showCreateToolsetDialog = true },
                     onImport = { showImportDialog = true },
                     onExport = { toolset ->
                         viewModel.exportToolset(toolset.id) { json ->
@@ -234,6 +236,7 @@ fun CustomToolsAndToolsetsPanel(
 
     if (showCreateToolsetDialog) {
         CreateToolsetDialog(
+            original = original, builtinOptions = state.builtins, serverOptions = state.servers,
             availableCustomTools = state.customTools,
             isBusy = state.isBusy,
             onDismiss = { showCreateToolsetDialog = false },
@@ -342,6 +345,7 @@ private fun ToolsetsSection(
     isBusy: Boolean,
     onCreate: () -> Unit,
     onImport: () -> Unit,
+    onEdit: (ToolsetDef) -> Unit,
     onExport: (ToolsetDef) -> Unit,
     onDelete: (ToolsetDef) -> Unit,
 ) {
@@ -409,6 +413,7 @@ private fun ToolsetsSection(
                     ToolsetCard(
                         toolset = toolset,
                         isBusy = isBusy,
+                        onEdit = onEdit,
                         onExport = { onExport(toolset) },
                         onDelete = { onDelete(toolset) },
                     )
@@ -422,6 +427,7 @@ private fun ToolsetsSection(
 private fun ToolsetCard(
     toolset: ToolsetDef,
     isBusy: Boolean,
+    onEdit: (ToolsetDef) -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -443,16 +449,7 @@ private fun ToolsetCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val displayName = if (toolset.builtinPreset) {
-                    when (toolset.id) {
-                        "preset_readonly_code_audit" -> stringResource(R.string.custom_tools_preset_preset_readonly_code_audit_name)
-                        "preset_fullstack_dev" -> stringResource(R.string.custom_tools_preset_preset_fullstack_dev_name)
-                        "preset_research_web" -> stringResource(R.string.custom_tools_preset_preset_research_web_name)
-                        else -> toolset.name
-                    }
-                } else {
-                    toolset.name
-                }
+                val displayName = toolset.localizedTitle()
                 Text(
                     text = displayName,
                     style = MaterialTheme.typography.titleSmall,
@@ -513,13 +510,18 @@ private fun ToolsetCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (!toolset.builtinPreset) {
+                    TextButton(onClick = { onEdit(toolset) }, enabled = !isBusy) { Text(stringResource(R.string.toolset_ui_edit)) }
+                }
+                val copyName = toolset.localizedTitle() + " · " + stringResource(R.string.toolset_ui_duplicate)
+                TextButton(onClick = {
+                    onEdit(toolset.copy(id = "", name = copyName, description = displayDesc, builtinPreset = false, createdAtMs = 0, updatedAtMs = 0))
+                }, enabled = !isBusy) { Text(stringResource(R.string.toolset_ui_duplicate)) }
                 TextButton(
                     onClick = onExport,
                     enabled = !isBusy,
@@ -530,21 +532,12 @@ private fun ToolsetCard(
                     Text(stringResource(R.string.custom_tools_export_json))
                 }
                 if (!toolset.builtinPreset) {
-                    TextButton(
-                        onClick = onDelete,
-                        enabled = !isBusy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
+                    androidx.compose.material3.IconButton(onClick = onDelete, enabled = !isBusy) {
                         Icon(
                             Icons.Filled.Delete,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            contentDescription = stringResource(R.string.common_delete),
+                            modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            stringResource(R.string.common_delete),
-                            color = MaterialTheme.colorScheme.error,
                         )
                     }
                 }
@@ -763,23 +756,36 @@ private fun StatusPill(text: String) {
 }
 
 @Composable
+internal fun ToolsetDef.localizedTitle(): String = when (id) {
+    "preset_readonly_code_audit" -> stringResource(R.string.custom_tools_preset_preset_readonly_code_audit_name)
+    "preset_fullstack_dev" -> stringResource(R.string.custom_tools_preset_preset_fullstack_dev_name)
+    "preset_research_web" -> stringResource(R.string.custom_tools_preset_preset_research_web_name)
+    else -> name
+}
+
+@Composable
 private fun CreateToolsetDialog(
+    original: ToolsetDef?, builtinOptions: List<String>, serverOptions: List<String>,
     availableCustomTools: List<CustomToolDef>,
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onCreate: (ToolsetDef) -> Unit,
 ) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var description by rememberSaveable { mutableStateOf("") }
-    var activationMode by rememberSaveable { mutableStateOf("on_demand") }
-    var readOnlyOnly by rememberSaveable { mutableStateOf(false) }
-    var builtinToolsCsv by rememberSaveable { mutableStateOf("") }
-    var mcpServersCsv by rememberSaveable { mutableStateOf("") }
-    var selectedCustomToolIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val base = original ?: ToolsetDef(name = "")
+    var name by remember { mutableStateOf(base.name) }
+    var description by remember { mutableStateOf(base.description) }
+    var activationMode by remember { mutableStateOf(base.activationMode) }
+    var readOnlyOnly by remember { mutableStateOf(base.readOnlyOnly) }
+    var builtins by remember { mutableStateOf(base.builtinTools) }
+    var mcps by remember { mutableStateOf(base.mcpServers) }
+    var excluded by remember { mutableStateOf(base.excludedTools.joinToString(",")) }
+    var search by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(false) }
+    var selectedCustomToolIds by remember { mutableStateOf(base.customToolIds.toSet()) }
 
     NolaAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.custom_tools_new_toolset)) },
+        title = { Text(stringResource(if (base.id.isEmpty()) R.string.custom_tools_new_toolset else R.string.toolset_ui_edit)) },
         text = {
             Column(
                 modifier = Modifier
@@ -847,23 +853,33 @@ private fun CreateToolsetDialog(
                     )
                 }
 
-                OutlinedTextField(
-                    value = builtinToolsCsv,
-                    onValueChange = { builtinToolsCsv = it },
-                    label = { Text(stringResource(R.string.custom_tools_field_builtin_tools)) },
-                    placeholder = { Text("read_file, grep, glob") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = mcpServersCsv,
-                    onValueChange = { mcpServersCsv = it },
-                    label = { Text(stringResource(R.string.custom_tools_field_mcp_servers)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(stringResource(R.string.custom_tools_toolset_counts, builtins.size, selectedCustomToolIds.size, mcps.size) +
+                        if (expanded) "  ▴" else "  ▾")
+                }
+                if (expanded) {
+                    OutlinedTextField(search, { search = it }, label = { Text(stringResource(R.string.toolset_ui_search)) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+                    listOf(false, true).forEach { server ->
+                        val selected = if (server) mcps else builtins
+                        val entries = ((if (server) serverOptions else builtinOptions) + selected).distinct().sorted()
+                        entries.forEach { id ->
+                            val label = if (server) "MCP · $id" else com.nola.ui.components.BuiltinToolNames.label(id, null, locale) ?: id
+                            if (id.contains(search, true) || label.contains(search, true)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    androidx.compose.material3.Checkbox(id in selected, { checked ->
+                                        val updated = if (checked) selected + id else selected - id
+                                        if (server) mcps = updated else builtins = updated
+                                    })
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(excluded, { excluded = it }, label = { Text(stringResource(R.string.toolset_ui_excluded)) },
+                        modifier = Modifier.fillMaxWidth())
+                }
                 if (availableCustomTools.isNotEmpty()) {
                     Text(
                         text = stringResource(R.string.custom_tools_section_title),
@@ -905,10 +921,9 @@ private fun CreateToolsetDialog(
                 border = nolaPrimaryButtonBorder(),
                 elevation = nolaFlatButtonElevation(),
                 onClick = {
-                    val builtins = builtinToolsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                    val mcps = mcpServersCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                     onCreate(
-                        ToolsetDef(
+                        base.copy(
+                            excludedTools = excluded.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
                             name = name.trim(),
                             description = description.trim(),
                             builtinPreset = false,

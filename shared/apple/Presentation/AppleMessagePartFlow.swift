@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Presentation-only contiguous segments. The canonical sequence is never rewritten.
+import SwiftUI
+
 nonisolated enum AppleMessagePartFlowKind { case reasoning, tool, content }
 nonisolated enum AppleMessagePartSegmentKind { case process, content }
 
@@ -34,5 +36,67 @@ nonisolated enum AppleMessagePartFlow {
             }
         }
         return result
+    }
+}
+
+/// Keep the text at its reading width and reveal it from the top. The timeline
+/// receives an intermediate height on every frame, including on reversal.
+private struct ReasoningRevealLayout: Layout {
+    var fraction: CGFloat
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let body = subviews.first else { return .zero }
+        let size = body.sizeThatFits(.init(width: proposal.width, height: nil))
+        return CGSize(width: size.width, height: size.height * min(1, max(0, fraction)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                             proposal: .init(width: bounds.width, height: nil))
+    }
+}
+
+enum ReasoningMotion {
+    static let reveal = Animation.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.22)
+}
+
+struct ReasoningReveal<Content: View>: View {
+    let expanded: Bool
+    let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var retained: Bool
+    @State private var fraction: CGFloat
+
+    init(expanded: Bool, @ViewBuilder content: @escaping () -> Content) {
+        self.expanded = expanded
+        self.content = content
+        _retained = State(initialValue: expanded)
+        _fraction = State(initialValue: expanded ? 1 : 0)
+    }
+
+    var body: some View {
+        ReasoningRevealLayout(fraction: fraction) {
+            if expanded || retained {
+                VStack(alignment: .leading, spacing: 0) { content() }
+                    .transition(.identity)
+            }
+        }
+        .clipped()
+        .opacity(Double(fraction))
+        .allowsHitTesting(expanded)
+        .accessibilityHidden(!expanded)
+        .onChange(of: expanded) { _, open in
+            if open { retained = true }
+            withAnimation(reduceMotion ? nil : ReasoningMotion.reveal, completionCriteria: .removed) {
+                fraction = open ? 1 : 0
+            } completion: {
+                // A second tap may already have reversed the collapse.
+                if !open && fraction == 0 { retained = false }
+            }
+        }
     }
 }

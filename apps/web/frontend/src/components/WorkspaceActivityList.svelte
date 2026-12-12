@@ -236,12 +236,12 @@
     .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
     .full { width: 100%; }
     .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-    .act-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--glass-bg); border: 1px solid var(--glass-rim); backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%); box-shadow: var(--shadow-float); }
-    .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
-    .act-tabs button.selected { background: var(--surface); color: var(--content); font-weight: 600; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
+    .act-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px; border-radius: 24px; background: var(--surface-subtle); }
+    .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-hit-size); padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
+    .act-tabs button.selected { background: var(--surface-elevated); color: var(--content); font-weight: 600; }
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); justify-content: flex-end; }
-    .act-search { flex: 1; max-width: 280px; min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); color: var(--content); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
+    .act-search { min-width: 0; flex: 1; max-width: 280px; min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); color: var(--content); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
     .act-refresh { min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); white-space: nowrap; }
     .act-section { display: grid; gap: 10px; }
     .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -251,8 +251,8 @@
     .act-dot.is-info { background: var(--info, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info, var(--accent)) 22%, transparent); }
     .act-dot.is-success { background: var(--success); }
     .act-cards { display: grid; gap: 10px; }
-    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--glass-bg); border: 1px solid var(--glass-rim); box-shadow: var(--shadow-float); transition: border-color var(--motion-fast) ease; }
-    .act-glass-card:hover { border-color: var(--outline); }
+    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--surface); border: 1px solid transparent; transition: border-color var(--motion-fast) ease; }
+    .act-glass-card:not(.act-empty):hover { border-color: var(--outline); }
     .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
     .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; background: transparent; padding: 0; box-shadow: none; }
@@ -266,7 +266,7 @@
     .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
     .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 550; white-space: nowrap; }
     .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary); }
-    .act-empty { flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
+    .act-empty { background: transparent; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
     .execution-facts { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }

@@ -815,6 +815,7 @@
 "chat.web_host.missing_config_notice" = "Хост не настроен. Сначала свяжите это устройство через Nola на Mac.";
 "chat.web_host.auth_failed" = "Ошибка аутентификации хоста: %@";
 "chat.web_host.connection_failed" = "Не удалось подключиться к хосту %@. Откройте Nola на Mac, включите подключения устройств и убедитесь, что оба устройства находятся в одной сети.";
+"chat.agent.permission_inactive" = "Этот запрос на подтверждение больше не действует.";
 "chat.agent.permission_resume_failed" = "Диалог больше недоступен, поэтому продолжение запуска авторизованного инструмента хоста не удалось.";
 "chat.markdown.code" = "Код";
 "chat.markdown.code.copied" = "Скопировано";
@@ -2906,7 +2907,7 @@
 "tools.test.passed" = "Успешно";
 "tools.test.failed" = "Ошибка";
 "custom_tools.preset.preset_readonly_code_audit.name" = "Аудит кода (только чтение)";
-"custom_tools.preset.preset_readonly_code_audit.desc" = "Просматривайте файлы, ищите по коду и изучайте историю Git без изменений.";
+"custom_tools.preset.preset_readonly_code_audit.desc" = "Просмотр файлов и поиск кода и символов в режиме чтения.";
 "custom_tools.preset.preset_fullstack_dev.name" = "Full-Stack разработка";
 "custom_tools.preset.preset_fullstack_dev.desc" = "Полный цикл разработки: редактирование, сборка и тесты в песочнице, Git-ревью.";
 "custom_tools.preset.preset_research_web.name" = "Веб-поиск и база знаний";
@@ -2932,3 +2933,18 @@
 "tool.action.check_job" = "Проверка фоновой задачи";
 "tool.action.stop_job" = "Остановка фоновой задачи";
 "tool.action.send_input" = "Отправка ввода задаче";
+
+"tools.ui.edit" = "Изменить";
+"tools.ui.duplicate" = "Создать копию";
+"tools.ui.advanced" = "Дополнительные настройки";
+"tools.ui.search" = "Найти инструмент";
+"tools.ui.excluded" = "Исключённые инструменты";
+"tools.ui.newExpert" = "Создать эксперта";
+"tools.ui.templates" = "Встроенные эксперты";
+"tools.ui.mine" = "Мои эксперты";
+"tools.ui.name" = "Название";
+"tools.ui.responsibility" = "Обязанности";
+"tools.ui.sets" = "Наборы инструментов";
+"tools.ui.inherit" = "По умолчанию";
+"tools.ui.unavailable" = "Набор недоступен";
+"tools.ui.strict" = "Наборы объединяются. Исключения и режим чтения имеют приоритет.";

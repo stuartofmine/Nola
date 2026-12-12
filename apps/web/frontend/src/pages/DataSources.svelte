@@ -6,6 +6,7 @@
     const pageLocation = workspacePageLocation();
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
@@ -141,16 +142,6 @@
     const policyKeys: Record<string, string> = { defaultEnabled: 'default', conversationOptIn: 'opt_in', askWhenRelevant: 'ask', blocked: 'blocked' };
     function message(error: unknown) { return error instanceof DataSourceError ? t($locale, error.key) : errorMessage(error); }
     function policyKey(policy: string, hint = false) { return `data_sources.policy.${policyKeys[policy]}${hint ? '_hint' : ''}`; }
-    function sourceKindLabel(kind: string) {
-        if (kind === 'http') return 'HTTP / HTTPS';
-        if (kind === 'rss') return t($locale, 'data_sources.kind.rss');
-        if (kind === 'sqlite') return t($locale, 'data_sources.kind.sqlite');
-        if (kind === 'git') return t($locale, 'data_sources.kind.git');
-        if (kind === 'imap') return t($locale, 'data_sources.kind.imap');
-        if (kind === 'localFile') return t($locale, 'data_sources.kind.local');
-        if (kind === 'localFolder' || kind === 'directory') return t($locale, 'data_sources.kind.folder');
-        return kind;
-    }
     function locationPlaceholder(kind: string) {
         if (kind === 'http') return 'https://example.com/data.json';
         if (kind === 'rss') return 'https://example.com/feed.xml';
@@ -284,7 +275,16 @@
 <div class="content management-content" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'}>
     {#if viewportWidth <= 760 && tab === 'overview'}
         <nav bind:this={directory} class="information-navigation" aria-label={t($locale, 'shell.information')}>
-            {#each tabs as item}<a href={`/data-sources?tab=${item}`} onclick={event => openInformation(event, item)}><span class="information-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d={informationIcons[item]} /></svg></span><span class="information-copy"><strong>{t($locale, overviewLabel(item))}</strong></span></a>{/each}
+            {#each tabs as item (item)}
+                <a href={`/data-sources?tab=${item}`} onclick={event => openInformation(event, item)}>
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d={informationIcons[item]} /></svg>
+                    <span class="information-copy">
+                        <strong>{t($locale, overviewLabel(item))}</strong>
+                        <small>{t($locale, tabHint(item))}</small>
+                    </span>
+                    <span aria-hidden="true">›</span>
+                </a>
+            {/each}
         </nav>
     {/if}
     {#if viewportWidth > 760}<div class="data-tabs" role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
@@ -303,7 +303,7 @@
             {#each sources as source (source.id)}
                 <article class="source">
                     <div class="row between"><div><h2>{source.name}</h2><p class="muted location">{source.location}</p></div><span>{t($locale, `data_sources.state.${sourceState(source)}`)}</span></div>
-                    <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind)}</p>
+                    <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind, $locale)}</p>
                     {#if source.validationContract}<p class="muted">{source.validationContract.recordCount} {t($locale, 'data_sources.contract.records')} · {resultTime(source.validationContract.validatedAt, $locale)}</p>{/if}
                     <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button><button type="button" disabled={busy} onclick={() => mutate('index', source)}>{t($locale, 'data_sources.action.index')}</button></div>
                 </article>
@@ -380,15 +380,16 @@
     .imap-security-note svg { flex: none; margin-top: 2px; color: var(--success); }
     .information-back { padding: 4px 16px 0; }
     .information-back button { display: flex; gap: 8px; align-items: center; min-height: 44px; padding: 4px; background: transparent; border: 0; }
-    .information-navigation { display: grid; gap: 0; overflow: visible; border-top: 1px solid var(--border); }
-    .information-navigation a { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; white-space: normal; }
+    .information-navigation { display: grid; grid-template-columns: minmax(0, 1fr); background: var(--surface); border-radius: 18px; overflow: hidden; }
+    .information-navigation a { position: relative; white-space: normal; height: auto; display: flex; align-items: center; gap: 14px; padding: 14px; min-height: 74px; outline-offset: -3px; }
+    .information-navigation a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--border); }
     .information-navigation a:hover { background: var(--accent-subtle); }
-    .information-icon { width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; border: 1px solid var(--glass-rim); border-radius: var(--radius-control); }
-    .information-icon svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; }
-    .information-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
-    .information-copy strong { font-size: 17px; line-height: 24px; font-weight: 600; }
+    .information-navigation svg { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+    .information-copy { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+    .information-copy strong { font-size: 16px; line-height: 22px; font-weight: 600; }
+    .information-copy small { font-size: 14px; line-height: 1.45; color: var(--muted); }
     @media (max-width: 760px) {
-        .page-header.mobile-overview { padding: 24px 20px 22px; }
+        .page-header.mobile-overview { padding: 4px 20px 22px; }
         .page-header.mobile-overview h1 { font-size: 28px; line-height: 36px; font-weight: 650; }
         .page-header.mobile-overview p { font-size: 15px; line-height: 24px; margin-top: 6px; }
         .content.mobile-overview { padding: 0 20px 28px; gap: 24px; }

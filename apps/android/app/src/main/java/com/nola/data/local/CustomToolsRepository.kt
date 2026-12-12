@@ -184,10 +184,15 @@ class CustomToolsRepository @Inject constructor(
         )
     }
 
-    fun listToolsets(): List<ToolsetDef> {
+    data class Directory(val sets: List<ToolsetDef>, val builtins: List<String>, val servers: List<String>)
+
+    fun listToolsets(): List<ToolsetDef> = directory().sets
+
+    fun directory(): Directory {
         val reply = runtime.execute(buildJsonObject { put("type", "toolsets_list") }).jsonObject
-        val array = reply["toolsets"]?.jsonArray ?: return emptyList()
-        return array.map { decodeJson.decodeFromJsonElement<ToolsetDef>(it) }
+        fun names(key: String) = reply[key]?.jsonArray.orEmpty().map { decodeJson.decodeFromJsonElement<String>(it) }
+        return Directory(reply["toolsets"]?.jsonArray.orEmpty().map { decodeJson.decodeFromJsonElement<ToolsetDef>(it) },
+            names("builtin_tools"), names("mcp_servers"))
     }
 
     fun createToolset(toolset: ToolsetDef): ToolsetDef {

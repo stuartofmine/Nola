@@ -1975,6 +1975,16 @@ impl ConversationRuntime {
         snap
     }
 
+    /// Read just the foreground identity without cloning the live transcript.
+    pub fn active_run_id(&self, conversation_id: &str) -> Option<String> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .get(conversation_id)?
+            .active_run_id
+            .clone()
+    }
+
     /// Read a consistent, client-agnostic `ConversationSnapshot` for `conversation_id`.
     pub fn snapshot(&self, conversation_id: &str) -> ConversationSnapshot {
         let pending = self.interactions.pending_for_conversation(conversation_id);

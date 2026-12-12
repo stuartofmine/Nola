@@ -24,6 +24,7 @@ data class AndroidAgentPermissionRequest(
     val permissionInstructions: List<AgentPermissionInstruction> = emptyList(),
     val allowsInstruction: Boolean = true,
     val originKind: String? = null,
+    val targetPreview: String? = null,
 )
 
 sealed interface AndroidAgentPermissionAction {
@@ -79,6 +80,8 @@ data class AndroidAgentPermissionDecision(
 }
 
 class AndroidAgentPermissionBroker(private val context: Context) {
+    internal val inactiveApprovalMessage: String get() = context.getString(com.nola.R.string.chat_permission_inactive)
+
     private data class BoundPlan(val plan: AgentCoreAndroidToolPlan, val refresh: (() -> AgentCoreAndroidToolPlan)?)
     private val requestPlans = ConcurrentHashMap<String, BoundPlan>()
     private val coreConfirmations = ConcurrentHashMap<String, AndroidAgentPermissionRequest>()
